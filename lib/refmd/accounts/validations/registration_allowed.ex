@@ -1,8 +1,9 @@
 defmodule Refmd.Accounts.Validations.RegistrationAllowed do
   @moduledoc """
-  Allows a new user only while registration is open or the email address has
-  a pending invitation (requirement F-ACCT-3). Signing in as an existing user
-  through an upserting action is always allowed.
+  Allows a new user only while registration is open, the email address has a
+  pending invitation (requirement F-ACCT-3), or an operator creates the user.
+  Signing in as an existing user through an upserting action is always
+  allowed.
   """
 
   use Ash.Resource.Validation
@@ -15,6 +16,7 @@ defmodule Refmd.Accounts.Validations.RegistrationAllowed do
 
     cond do
       is_nil(email) -> :ok
+      changeset.context[:operator] == true -> :ok
       Refmd.Accounts.Methods.registration() == :open -> :ok
       existing?(email) -> :ok
       Refmd.Accounts.Invitations.pending?(email) -> :ok

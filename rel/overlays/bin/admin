@@ -1,0 +1,10 @@
+#!/bin/sh
+# Administers the deployment: bin/admin with no arguments lists the commands.
+set -eu
+cd -P -- "$(dirname -- "$0")"
+args=""
+for arg in "$@"; do
+  escaped=$(printf '%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  args="$args\"$escaped\", "
+done
+exec ./refmd eval "{:ok, _} = Application.ensure_all_started(:refmd); System.halt(Refmd.Admin.run([${args%, }]))"

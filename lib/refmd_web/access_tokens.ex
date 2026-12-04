@@ -9,7 +9,7 @@ defmodule RefmdWeb.AccessTokens do
   def user_from_bearer(conn) do
     with ["Bearer " <> token] <- Plug.Conn.get_req_header(conn, "authorization"),
          {:ok, user_id} <- RefmdWeb.OAuth.verify_access_token(token),
-         {:ok, user} <- Refmd.Accounts.get_user(user_id) do
+         {:ok, user} <- Refmd.Accounts.get_active_user(user_id) do
       {:ok, user}
     else
       _ -> :error

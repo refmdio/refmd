@@ -73,12 +73,30 @@ Backups contain ciphertext, account data, server-visible metadata, and
 published pages in plaintext (requirements, section 2.7). Protect them like
 the database.
 
-## 5. Account Recovery by the Operator
+## 5. Administration
+
+`bin/admin` administers a running deployment's database (`mix refmd.admin` in
+a development checkout):
+
+| Command | Effect |
+| --- | --- |
+| `bin/admin users` | Lists users with their state, account, and registration time |
+| `bin/admin create-user EMAIL` | Creates a user, also while registration needs an invitation; the user signs in with an email code, a passkey, OpenID Connect, or an operator login code |
+| `bin/admin disable EMAIL` | Disables a user: sign-in, sessions, access tokens, and connections are refused |
+| `bin/admin enable EMAIL` | Enables a disabled user |
+| `bin/admin login-code EMAIL` | Issues a one-time login code (section 6) |
+| `bin/admin usage` | Lists the stored bytes of every account and workspace with its creator |
+| `bin/admin retention` | Applies retention now instead of at the daily run |
+
+Disabling a user does not remove the user's account or workspaces: other
+members keep their access, and the content stays encrypted.
+
+## 6. Account Recovery by the Operator
 
 A user who has lost every login method can be given a one-time login code:
 
 ```
-bin/refmd eval 'Refmd.Release.login_code("user@example.com")'
+bin/admin login-code user@example.com
 ```
 
 The code restores access to the account's login only. Content stays encrypted

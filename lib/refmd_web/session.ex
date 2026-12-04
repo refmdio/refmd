@@ -7,7 +7,14 @@ defmodule RefmdWeb.Session do
 
   alias AshAuthentication.Plug.Helpers
 
-  @doc "Signs `user` in, issuing a session token if the user has none yet."
+  @doc """
+  Signs `user` in, issuing a session token if the user has none yet. A
+  disabled user is not signed in, whichever method it used.
+  """
+  def sign_in(conn, %{disabled_at: %DateTime{}}) do
+    Phoenix.Controller.put_flash(conn, :error, "This account is disabled.")
+  end
+
   def sign_in(conn, user) do
     user =
       case user.__metadata__[:token] do

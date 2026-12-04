@@ -19,7 +19,7 @@ defmodule RefmdWeb.UserSocket do
     token = connect_info[:auth_token] || params["token"]
 
     with {:ok, user_id} <- RefmdWeb.SocketToken.verify(token),
-         {:ok, user} <- Refmd.Accounts.get_user(user_id) do
+         {:ok, user} <- Refmd.Accounts.get_active_user(user_id) do
       {:ok, socket |> assign(:user_id, user.id) |> assign(:account, user.account_id)}
     else
       _ -> :error

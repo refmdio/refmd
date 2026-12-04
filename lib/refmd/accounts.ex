@@ -13,6 +13,9 @@ defmodule Refmd.Accounts do
   resources do
     resource Refmd.Accounts.User do
       define :get_user, action: :read, get_by: [:id]
+      define :get_active_user, action: :active, args: [:id]
+      define :disable_user, action: :disable
+      define :enable_user, action: :enable
       define :get_user_by_email, action: :by_email, args: [:email]
       define :get_user_by_account, action: :by_account, args: [:account_id]
       define :bind_account, action: :bind_account, args: [:account_id]

@@ -54,10 +54,18 @@ defmodule Refmd.Accounts.User do
     defaults [:read]
 
     read :get_by_subject do
-      description "Gets a user by the subject claim of a token."
+      description "Gets an enabled user by the subject claim of a token."
       argument :subject, :string, allow_nil?: false
       get? true
       prepare AshAuthentication.Preparations.FilterBySubject
+      filter expr(is_nil(disabled_at))
+    end
+
+    read :active do
+      description "Gets an enabled user by identifier."
+      argument :id, :uuid, allow_nil?: false
+      get? true
+      filter expr(id == ^arg(:id) and is_nil(disabled_at))
     end
 
     read :by_email do
@@ -97,6 +105,7 @@ defmodule Refmd.Accounts.User do
       argument :email, :ci_string, allow_nil?: false
       argument :password, :string, allow_nil?: false, sensitive?: true
       get? true
+      filter expr(is_nil(disabled_at))
       prepare AshAuthentication.Strategy.Password.SignInPreparation
 
       metadata :token, :string do
@@ -138,6 +147,15 @@ defmodule Refmd.Accounts.User do
       validate Refmd.Accounts.Validations.RegistrationAllowed
     end
 
+    update :disable do
+      description "Disables a user: it can no longer sign in or use its tokens."
+      change set_attribute(:disabled_at, &DateTime.utc_now/0)
+    end
+
+    update :enable do
+      change set_attribute(:disabled_at, nil)
+    end
+
     update :bind_account do
       description "Binds the user to a protocol account identifier."
       argument :account_id, :binary, allow_nil?: false
@@ -159,6 +177,10 @@ defmodule Refmd.Accounts.User do
     end
 
     attribute :account_id, :binary do
+      public? true
+    end
+
+    attribute :disabled_at, :utc_datetime_usec do
       public? true
     end
 
