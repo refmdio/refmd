@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::access::{Access, Action};
 use crate::error::CliError;
-use crate::path::{self, Path, Target};
+use crate::path::{self, Path, Segment, Target};
 
 /// The prefix of item URIs: `refmd://items/{workspace}/{item}`.
 pub const URI_PREFIX: &str = "refmd://items/";
@@ -52,23 +52,72 @@ pub fn describe(
     })
 }
 
-/// Checks `action` in `workspace` for `reference`, reporting a workspace
-/// outside the scope as the reference not existing, so that the scope does
-/// not reveal what lies outside it.
+/// Checks `action` in `workspace`, or on `resource`, for `reference`,
+/// reporting what lies outside the scope as the reference not existing, so
+/// that the scope does not reveal it.
 pub(crate) fn check(
+    engine: &Engine,
     access: &Access,
     workspace: Id,
+    resource: Option<Id>,
     action: Action,
     reference: &str,
 ) -> Result<(), CliError> {
     access
-        .check(workspace, action)
+        .check(engine, workspace, resource, action)
         .map_err(|error| match error.kind {
             crate::error::ErrorKind::NotFound => {
                 CliError::not_found(format!("{reference} does not exist"))
             }
             _ => error,
         })
+}
+
+/// Resolves the workspace a path starts with among the visible workspaces
+/// only, so that names outside the scope neither resolve nor make a name
+/// ambiguous.
+pub(crate) fn visible_workspace(
+    engine: &Engine,
+    access: &Access,
+    parsed: &Path,
+    reference: &str,
+) -> Result<Id, CliError> {
+    let missing = || CliError::not_found(format!("{reference} does not exist"));
+    let visible = access.workspaces(engine)?;
+    match &parsed.workspace {
+        Segment::Id(id) => visible
+            .iter()
+            .find(|summary| summary.workspace == *id)
+            .map(|summary| summary.workspace)
+            .ok_or_else(missing),
+        Segment::Title(name) => {
+            let matches: Vec<Id> = visible
+                .iter()
+                .filter(|summary| summary.name.as_deref() == Some(name.as_str()))
+                .map(|summary| summary.workspace)
+                .collect();
+            match matches.as_slice() {
+                [workspace] => Ok(*workspace),
+                [] => Err(missing()),
+                _ => Err(CliError::not_found(format!(
+                    "several workspaces are named {name:?}; use one of {}",
+                    matches
+                        .iter()
+                        .map(|id| format!("@{}", encode_id(id)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))),
+            }
+        }
+    }
+}
+
+/// The path with its workspace given by identifier, once resolved.
+pub(crate) fn anchored(parsed: &Path, workspace: Id) -> Path {
+    Path {
+        workspace: Segment::Id(workspace),
+        items: parsed.items.clone(),
+    }
 }
 
 /// Resolves a workspace given by name, `@id`, or path within the scope.
@@ -79,8 +128,8 @@ pub fn workspace(
     action: Action,
 ) -> Result<Id, CliError> {
     let parsed = Path::parse(reference)?;
-    let workspace = path::resolve_workspace(engine, &parsed.workspace)?;
-    check(access, workspace, action, reference)?;
+    let workspace = visible_workspace(engine, access, &parsed, reference)?;
+    check(engine, access, workspace, None, action, reference)?;
     Ok(workspace)
 }
 
@@ -91,8 +140,8 @@ pub fn item(
     reference: &str,
     action: Action,
 ) -> Result<(Id, DocumentSummary), CliError> {
-    if let Some((workspace, id)) = parse_uri(reference) {
-        check(access, workspace, action, reference)?;
+    let (workspace, found) = if let Some((workspace, id)) = parse_uri(reference) {
+        check(engine, access, workspace, None, Action::Read, reference)?;
         let found = engine
             .documents(workspace)?
             .into_iter()
@@ -100,22 +149,34 @@ pub fn item(
             .ok_or_else(|| {
                 CliError::not_found(format!("{reference} does not exist or is in the trash"))
             })?;
-        return Ok((workspace, found));
-    }
-    if reference.contains("://") {
-        return Err(CliError::usage(format!(
-            "{reference} is not a RefMD URI; give a URI from a previous result or a path"
-        )));
-    }
-    let parsed = Path::parse(reference)?;
-    let workspace = path::resolve_workspace(engine, &parsed.workspace)?;
-    check(access, workspace, action, reference)?;
-    match path::resolve(engine, &parsed)? {
-        Target::Item { workspace, item } => Ok((workspace, item)),
-        Target::Workspace(_) => Err(CliError::usage(format!(
-            "{reference} is a workspace; give a document or folder"
-        ))),
-    }
+        (workspace, found)
+    } else {
+        if reference.contains("://") {
+            return Err(CliError::usage(format!(
+                "{reference} is not a RefMD URI; give a URI from a previous result or a path"
+            )));
+        }
+        let parsed = Path::parse(reference)?;
+        let workspace = visible_workspace(engine, access, &parsed, reference)?;
+        check(engine, access, workspace, None, Action::Read, reference)?;
+        match path::resolve(engine, &anchored(&parsed, workspace))? {
+            Target::Item { workspace, item } => (workspace, item),
+            Target::Workspace(_) => {
+                return Err(CliError::usage(format!(
+                    "{reference} is a workspace; give a document or folder"
+                )));
+            }
+        }
+    };
+    check(
+        engine,
+        access,
+        workspace,
+        Some(found.resource),
+        action,
+        reference,
+    )?;
+    Ok((workspace, found))
 }
 
 /// Resolves a document, not a folder.
@@ -134,7 +195,9 @@ pub fn document(
     Ok((workspace, item))
 }
 
-/// Resolves the folder a reference names: `None` for a workspace's top level.
+/// Resolves the folder a reference names: `None` for a workspace's top
+/// level. `action` is checked in the folder, or in the workspace for its top
+/// level.
 pub fn folder(
     engine: &Engine,
     access: &Access,
@@ -149,12 +212,13 @@ pub fn folder(
         return Ok((workspace, Some(item.resource)));
     }
     let parsed = Path::parse(reference)?;
-    let workspace = path::resolve_workspace(engine, &parsed.workspace)?;
-    check(access, workspace, action, reference)?;
-    let target = path::resolve(engine, &parsed)?;
+    let workspace = visible_workspace(engine, access, &parsed, reference)?;
+    check(engine, access, workspace, None, Action::Read, reference)?;
+    let target = path::resolve(engine, &anchored(&parsed, workspace))?;
     let folder = target
         .as_folder()
         .ok_or_else(|| CliError::usage(format!("{reference} is not a folder")))?;
+    check(engine, access, workspace, folder, action, reference)?;
     Ok((workspace, folder))
 }
 

@@ -886,5 +886,52 @@ pub fn trash_purge(remote: &dyn Remote, target: &str) -> Result<Report, CliError
     ))
 }
 
+/// This device's kind and, for a restricted device, the workspaces and
+/// resources its certificate grants with their permissions.
+pub fn device_access(engine: &Engine) -> (String, Value) {
+    let Some(scope) = engine.device_scope() else {
+        return ("full device".into(), json!({ "kind": "full" }));
+    };
+    let mut parts = Vec::new();
+    let mut entries = Vec::new();
+    for entry in &scope {
+        let workspace = engine
+            .workspace_name(entry.workspace)
+            .map(|name| path::escape(&name))
+            .unwrap_or_else(|| format!("@{}", id_text(&entry.workspace)));
+        let target = match entry.resource {
+            None => workspace,
+            Some(resource) => {
+                let title = engine
+                    .all_documents(entry.workspace)
+                    .ok()
+                    .and_then(|documents| {
+                        documents
+                            .into_iter()
+                            .find(|item| item.resource == resource)
+                            .map(|item| path::escape(&item.title))
+                    })
+                    .unwrap_or_else(|| format!("@{}", id_text(&resource)));
+                format!("{workspace}/{title}")
+            }
+        };
+        let permissions: Vec<&str> = entry
+            .permissions
+            .iter()
+            .map(|permission| permission.name())
+            .collect();
+        parts.push(format!("{target} ({})", permissions.join(", ")));
+        entries.push(json!({
+            "workspace": id_text(&entry.workspace),
+            "resource": entry.resource.as_ref().map(id_text),
+            "permissions": permissions,
+        }));
+    }
+    (
+        format!("restricted device: {}", parts.join("; ")),
+        json!({ "kind": "restricted", "scope": entries }),
+    )
+}
+
 #[cfg(test)]
 mod tests;

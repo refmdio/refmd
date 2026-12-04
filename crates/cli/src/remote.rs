@@ -102,7 +102,7 @@ impl Online {
     ) -> Result<(), CliError> {
         let deadline = Instant::now() + timeout;
         loop {
-            if self.session.is_full_device() {
+            if self.session.is_full_device() || self.session.is_restricted_device() {
                 return Ok(());
             }
             let remaining = deadline.saturating_duration_since(Instant::now());

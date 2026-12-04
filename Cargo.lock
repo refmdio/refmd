@@ -7769,6 +7769,7 @@ dependencies = [
  "clap",
  "dirs 6.0.0",
  "refmd-engine",
+ "refmd-protocol",
  "serde_json",
  "tempfile",
  "tokio",

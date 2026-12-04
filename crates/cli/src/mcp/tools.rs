@@ -22,8 +22,8 @@ pub struct Tool {
     pub name: &'static str,
     pub title: &'static str,
     pub description: &'static str,
-    /// Whether the tool changes workspaces.
-    pub changes: bool,
+    /// What the tool does to a workspace.
+    pub action: Action,
     pub destructive: bool,
     pub idempotent: bool,
     pub input: fn() -> Value,
@@ -39,7 +39,7 @@ impl Tool {
             "inputSchema": (self.input)(),
             "annotations": {
                 "title": self.title,
-                "readOnlyHint": !self.changes,
+                "readOnlyHint": self.action == Action::Read,
                 "destructiveHint": self.destructive,
                 "idempotentHint": self.idempotent,
                 "openWorldHint": false,
@@ -69,7 +69,7 @@ pub const TOOLS: &[Tool] = &[
         name: "list_workspaces",
         title: "List workspaces",
         description: "Lists the user's RefMD workspaces with their names and identifiers.",
-        changes: false,
+        action: Action::Read,
         destructive: false,
         idempotent: true,
         input: || schema(json!({}), &[]),
@@ -79,7 +79,7 @@ pub const TOOLS: &[Tool] = &[
         title: "List documents",
         description: "Lists the documents and folders of a workspace or folder, with their paths and URIs. \
                       Without arguments, lists every workspace's items.",
-        changes: false,
+        action: Action::Read,
         destructive: false,
         idempotent: true,
         input: || {
@@ -99,7 +99,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Search documents",
         description: "Searches the titles and text of documents for a word or phrase, ignoring case, and \
                       returns the matching documents with an excerpt.",
-        changes: false,
+        action: Action::Read,
         destructive: false,
         idempotent: true,
         input: || {
@@ -117,7 +117,7 @@ pub const TOOLS: &[Tool] = &[
         name: "read_document",
         title: "Read a document",
         description: "Returns a document's text, which is Markdown for Markdown documents.",
-        changes: false,
+        action: Action::Read,
         destructive: false,
         idempotent: true,
         input: || {
@@ -131,7 +131,7 @@ pub const TOOLS: &[Tool] = &[
         name: "create_document",
         title: "Create a document",
         description: "Creates a Markdown document at a path that does not exist yet.",
-        changes: true,
+        action: Action::Edit,
         destructive: false,
         idempotent: false,
         input: || {
@@ -152,7 +152,7 @@ pub const TOOLS: &[Tool] = &[
                       exactly once in the text as it is after the previous edits, with `new_text`. Include \
                       enough surrounding text to make `old_text` unique. Read the document first. Either \
                       every edit applies or none does.",
-        changes: true,
+        action: Action::Edit,
         destructive: false,
         idempotent: false,
         input: || {
@@ -182,7 +182,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Replace a document's text",
         description: "Replaces a document's whole text. Prefer edit_document for changes to parts of it; \
                       concurrent edits by others to the replaced parts are overwritten.",
-        changes: true,
+        action: Action::Edit,
         destructive: true,
         idempotent: true,
         input: || {
@@ -199,7 +199,7 @@ pub const TOOLS: &[Tool] = &[
         name: "create_folder",
         title: "Create a folder",
         description: "Creates a folder at a path.",
-        changes: true,
+        action: Action::Edit,
         destructive: false,
         idempotent: false,
         input: || {
@@ -217,7 +217,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Move a document or folder",
         description: "Moves a document or folder into another folder of the same workspace, or to the top of \
                       the workspace when no destination is given.",
-        changes: true,
+        action: Action::Edit,
         destructive: false,
         idempotent: true,
         input: || {
@@ -234,7 +234,7 @@ pub const TOOLS: &[Tool] = &[
         name: "rename_item",
         title: "Rename a document or folder",
         description: "Gives a document or folder a new title.",
-        changes: true,
+        action: Action::Edit,
         destructive: false,
         idempotent: true,
         input: || {
@@ -252,7 +252,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Move to the trash",
         description: "Moves a document or folder, with everything in it, to the trash, from which the user can \
                       restore it.",
-        changes: true,
+        action: Action::Delete,
         destructive: true,
         idempotent: true,
         input: || {
@@ -266,9 +266,7 @@ pub const TOOLS: &[Tool] = &[
 
 /// The tools offered within `access`.
 pub fn offered(access: &Access) -> impl Iterator<Item = &'static Tool> {
-    TOOLS
-        .iter()
-        .filter(|tool| !tool.changes || access.allows_changes())
+    TOOLS.iter().filter(|tool| access.offers(tool.action))
 }
 
 /// The result of a tool.
@@ -399,7 +397,10 @@ impl Runner<'_> {
             let documents = engine.documents(workspace)?;
             let mut found = Vec::new();
             commands::collect(&documents, parent, recursive, &mut found);
-            for item in found {
+            for item in found
+                .into_iter()
+                .filter(|item| self.access.sees_item(workspace, item.resource))
+            {
                 if listed.len() == limit {
                     truncated = true;
                     break 'roots;
@@ -425,7 +426,9 @@ impl Runner<'_> {
             .transpose()?;
         let mut results = Vec::new();
         for hit in engine.search(query.trim())? {
-            if !self.access.sees(hit.workspace) || only.is_some_and(|only| only != hit.workspace) {
+            if !self.access.sees_item(hit.workspace, hit.resource)
+                || only.is_some_and(|only| only != hit.workspace)
+            {
                 continue;
             }
             let documents = engine.documents(hit.workspace)?;
@@ -507,10 +510,11 @@ impl Runner<'_> {
         let parsed = Path::parse(&target)?;
         let (workspace, resource) = {
             let mut engine = self.remote.lock()?;
-            let workspace = path::resolve_workspace(&engine, &parsed.workspace)?;
-            items::check(self.access, workspace, Action::Edit, &target)?;
+            let workspace = items::visible_workspace(&engine, self.access, &parsed, &target)?;
+            items::check(&engine, self.access, workspace, None, Action::Edit, &target)?;
+            let anchored = items::anchored(&parsed, workspace);
             let (workspace, parent, last) =
-                commands::parent_of(&mut engine, &parsed, create_folders)?;
+                commands::parent_of(&mut engine, &anchored, create_folders)?;
             let documents = engine.documents(workspace)?;
             if path::find_child(&documents, parent, last)?.is_some() {
                 return Err(CliError::usage(format!(
@@ -603,24 +607,30 @@ impl Runner<'_> {
     fn create_folder(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
         let target = arguments.string("path")?;
         let create_folders = arguments.boolean("create_folders", false)?;
-        {
-            let engine = self.remote.lock()?;
-            let workspace = path::resolve_workspace(&engine, &Path::parse(&target)?.workspace)?;
-            items::check(self.access, workspace, Action::Edit, &target)?;
-        }
-        let report = commands::mkdir(&*self.remote, &target, create_folders)?;
-        let workspace = report.json["workspace"]
-            .as_str()
-            .and_then(refmd_engine::session::auth::decode_id);
-        let folder = report.json["id"]
-            .as_str()
-            .and_then(refmd_engine::session::auth::decode_id);
-        match (workspace, folder) {
-            (Some(workspace), Some(folder)) => self.changed(workspace, folder, Map::new()),
-            _ => Err(CliError::failure(
-                "the folder was created but could not be described",
-            )),
-        }
+        let parsed = Path::parse(&target)?;
+        let (workspace, folder) = {
+            let mut engine = self.remote.lock()?;
+            let workspace = items::visible_workspace(&engine, self.access, &parsed, &target)?;
+            items::check(&engine, self.access, workspace, None, Action::Edit, &target)?;
+            let anchored = items::anchored(&parsed, workspace);
+            let (workspace, parent, last) =
+                commands::parent_of(&mut engine, &anchored, create_folders)?;
+            let documents = engine.documents(workspace)?;
+            let folder = match path::find_child(&documents, parent, last)? {
+                Some(item) if item.kind == KIND_FOLDER && create_folders => item.resource,
+                Some(_) => return Err(CliError::usage(format!("{target} already exists"))),
+                None => {
+                    let Segment::Title(title) = last else {
+                        return Err(CliError::usage(
+                            "give the new folder's title, not an identifier",
+                        ));
+                    };
+                    engine.create_document(workspace, title, KIND_FOLDER, parent, now())?
+                }
+            };
+            (workspace, folder)
+        };
+        self.changed(workspace, folder, Map::new())
     }
 
     fn move_item(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {

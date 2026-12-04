@@ -451,6 +451,16 @@ fn limits_tools_to_reading_and_workspaces_to_the_scope() {
         ))
         .ends_with("does not exist")
     );
+    // A hidden workspace reads like one that does not exist.
+    let hidden = failed(&one(
+        &mut server,
+        call(70, "read_document", json!({ "document": "Private/Secret" })),
+    ));
+    let missing = failed(&one(
+        &mut server,
+        call(71, "read_document", json!({ "document": "Nothing/Secret" })),
+    ));
+    assert_eq!(hidden.replace("Private", "Nothing"), missing);
     let searched = one(
         &mut server,
         call(7, "search_documents", json!({ "query": "hidden" })),
@@ -510,4 +520,112 @@ fn serves_documents_as_resources() {
         modern(5, "resources/read", json!({ "uri": "file:///etc/passwd" })),
     );
     assert_eq!(foreign["error"]["code"], -32602);
+}
+
+#[test]
+fn runs_as_a_restricted_device_within_its_certificate() {
+    use refmd_protocol::account::ScopeEntry;
+    use refmd_protocol::authorization::{Permission, Permissions};
+
+    let mut full = device();
+    workspace_create(&full, "Private").unwrap();
+    full.sync().unwrap();
+    write(&full, "Notes/Plan", "goals", false).unwrap();
+    write(&full, "Private/Diary", "secret", false).unwrap();
+    full.sync().unwrap();
+    let notes = {
+        let engine = full.lock().unwrap();
+        path::resolve_workspace(&engine, &path::Segment::Title("Notes".into())).unwrap()
+    };
+    let scope = |permissions: &[Permission]| {
+        vec![ScopeEntry {
+            workspace: notes,
+            resource: None,
+            permissions: Permissions::of(permissions),
+        }]
+    };
+
+    // Read and comment only: the server offers the reading tools.
+    let mut reader = crate::testing::restricted_device(&mut full, scope(&[Permission::Comment]));
+    let (description, _) = commands::device_access(&reader.lock().unwrap());
+    assert_eq!(description, "restricted device: Notes (comment)");
+    let access = Access::for_device(&reader.lock().unwrap(), None, false);
+    assert!(access.is_restricted());
+    let mut server = Server::new(&mut reader, access);
+    let tools = one(&mut server, modern(1, "tools/list", json!({})));
+    assert_eq!(
+        names(&tools),
+        [
+            "list_workspaces",
+            "list_documents",
+            "search_documents",
+            "read_document"
+        ]
+    );
+    let workspaces = one(&mut server, call(2, "list_workspaces", json!({})));
+    let listed = ok(&workspaces)["workspaces"].as_array().unwrap().clone();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "Notes");
+    let read = one(
+        &mut server,
+        call(3, "read_document", json!({ "document": "Notes/Plan" })),
+    );
+    assert_eq!(read["result"]["content"][1]["text"], "goals");
+    let hidden = one(
+        &mut server,
+        call(4, "read_document", json!({ "document": "Private/Diary" })),
+    );
+    assert!(failed(&hidden).contains("does not exist"));
+
+    // Changing documents too: the editing tools, but not the trash.
+    let mut editor = crate::testing::restricted_device(
+        &mut full,
+        scope(&[Permission::Comment, Permission::Edit]),
+    );
+    let access = Access::for_device(&editor.lock().unwrap(), None, false);
+    let mut server = Server::new(&mut editor, access);
+    let tools = names(&one(&mut server, modern(5, "tools/list", json!({}))));
+    assert!(tools.contains(&"edit_document".to_owned()));
+    assert!(
+        !tools.contains(&"trash_item".to_owned()),
+        "moving to the trash needs `delete`"
+    );
+    let edited = one(
+        &mut server,
+        call(
+            6,
+            "edit_document",
+            json!({
+        "document": "Notes/Plan", "edits": [{ "old_text": "goals", "new_text": "goals: ship" }] }),
+        ),
+    );
+    ok(&edited);
+    let created = one(
+        &mut server,
+        call(7, "create_document", json!({ "path": "Private/Note" })),
+    );
+    assert!(failed(&created).contains("does not exist"));
+    drop(server);
+    assert!(
+        editor
+            .lock()
+            .unwrap()
+            .scopes_with_outbox()
+            .unwrap()
+            .is_empty(),
+        "the server accepted it"
+    );
+    full.sync().unwrap();
+    assert_eq!(
+        commands::cat(&full, "Notes/Plan").unwrap().text,
+        "goals: ship"
+    );
+
+    // --read-only still applies to a device that may edit.
+    let access = Access::for_device(&editor.lock().unwrap(), None, true);
+    let mut server = Server::new(&mut editor, access);
+    assert_eq!(
+        names(&one(&mut server, modern(8, "tools/list", json!({})))).len(),
+        4
+    );
 }

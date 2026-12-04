@@ -44,3 +44,61 @@ pub fn device() -> Local {
     local.sync().unwrap();
     local
 }
+
+/// Adds a restricted device with `scope` to the account of `full`, through
+/// the same code comparison as any device, on the same in-memory server.
+pub fn restricted_device(
+    full: &mut Local,
+    scope: Vec<refmd_protocol::account::ScopeEntry>,
+) -> Local {
+    use refmd_engine::{AddingDevice, Changes, Enrolling};
+
+    // The in-memory server stores every object at time 0, and enrollment
+    // answers only commitments stored within its window.
+    let now = || 1_000;
+    let account = full.lock().unwrap().account().unwrap().unwrap();
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    engine.prepare_device(account).unwrap();
+    let mut device = Local {
+        engine: Arc::new(Mutex::new(engine)),
+        server: full.server.clone(),
+    };
+    device.sync().unwrap();
+    full.lock().unwrap().start_adding_device(now()).unwrap();
+    full.sync().unwrap();
+    device.sync().unwrap();
+    device.lock().unwrap().enrollment_progress(now()).unwrap();
+    device.sync().unwrap();
+    full.sync().unwrap();
+    let progress = full.lock().unwrap().adding_device_progress(now()).unwrap();
+    assert!(
+        matches!(progress, AddingDevice::Confirm { .. }),
+        "{progress:?}"
+    );
+    full.sync().unwrap();
+    device.sync().unwrap();
+    let progress = device.lock().unwrap().enrollment_progress(now()).unwrap();
+    assert!(
+        matches!(progress, Enrolling::Compare { .. }),
+        "{progress:?}"
+    );
+    full.lock()
+        .unwrap()
+        .approve_restricted_device(scope, now())
+        .unwrap();
+    full.sync().unwrap();
+    device.sync().unwrap();
+    assert_eq!(
+        device.lock().unwrap().enrollment_progress(now()).unwrap(),
+        Enrolling::Enrolled
+    );
+    device.sync().unwrap();
+    device
+        .lock()
+        .unwrap()
+        .receive_scoped_keys(&mut Changes::default())
+        .unwrap();
+    device.sync().unwrap();
+    device
+}

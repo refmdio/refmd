@@ -9,16 +9,36 @@ and synchronized like any other change.
 
 ## 1. Setup
 
-Sign in with the command-line client first (`refmd account create` or
-`refmd login`; see [Command-Line Client](cli.md), section 1). Then configure the
-AI tool to start `refmd mcp`. Most tools accept a configuration like this:
+Give the AI tool a device of its own with limited access, so that it can use
+only the workspaces it needs:
+
+1. Sign in with the command-line client as a device with limited access, in a
+   data directory of its own:
+
+   ```sh
+   refmd --data-dir ~/.local/share/refmd-mcp login --restricted --server https://refmd.example
+   ```
+
+2. On a device of the account, add the new device with limited access: in
+   RefMD, open the account, choose to add a device, choose limited access, and
+   select the workspaces, and whether the device may change documents; or run
+   `refmd device add --restricted --workspace Notes [--edit]`. Confirm that both
+   devices show the same code.
+
+The device's certificate then names its workspaces and permissions, and it
+receives the keys of those workspaces only (section 5). Without `--restricted`,
+`refmd login` asks for full access, which suits a person's own command line but
+gives an AI tool every workspace of the account.
+
+Then configure the AI tool to start `refmd mcp` with that data directory. Most
+tools accept a configuration like this:
 
 ```json
 {
   "mcpServers": {
     "refmd": {
       "command": "refmd",
-      "args": ["mcp", "--workspace", "Notes"]
+      "args": ["--data-dir", "/home/me/.local/share/refmd-mcp", "mcp"]
     }
   }
 }
@@ -27,7 +47,7 @@ AI tool to start `refmd mcp`. Most tools accept a configuration like this:
 | Option | Meaning |
 | --- | --- |
 | `--read-only` | Offers only the tools that read (section 2). |
-| `--workspace WORKSPACE` | Makes only this workspace visible, by name or `@id`. May be given several times. Without it, every workspace of the account is visible. |
+| `--workspace WORKSPACE` | Makes only this workspace visible, by name or `@id`. May be given several times. Without it, every workspace the device can use is visible. |
 | `--offline` | Uses the copy on this device without connecting to the server. Changes are sent by the next `refmd` command that synchronizes. |
 | `--server`, `--data-dir`, `--timeout` | As for every `refmd` command. |
 
@@ -90,23 +110,30 @@ exist.
 
 ## 5. Scope and Permissions
 
-What the server offers is bounded in three ways:
+What the server can see and change is bounded by the device it runs as, by its
+options, and by the account's role:
 
-- `--workspace` limits the visible workspaces. Items of other workspaces are
-  reported as not existing.
-- `--read-only` removes the tools that change workspaces; calling one fails as
-  an unknown tool.
-- In each workspace, changes need the account's permissions: `edit` for
+- **A device with limited access** (a restricted device;
+  [Key Hierarchy](crypto/key-hierarchy.md), section 2.4) holds a certificate
+  that names its workspaces, or single documents, and its permissions there. It
+  receives the keys of those workspaces only, so it cannot decrypt anything
+  else, and the server offers only the workspaces and documents of the
+  certificate. It changes documents only where the certificate grants `edit`,
+  and moves to the trash only where it grants `delete`; with neither, the
+  server offers only the reading tools.
+- **A device with full access** holds the keys of every workspace of the
+  account. The options below limit what the server offers, not what the device
+  can decrypt. When the server runs as such a device, it says so on standard
+  error.
+- `--workspace` limits the visible workspaces further, and `--read-only`
+  removes the tools that change workspaces; calling one fails as an unknown
+  tool.
+- In each workspace, changes also need the account's permissions: `edit` for
   creating, changing, moving, and renaming, and `delete` for moving to the
   trash ([Authorization](security/authorization.md), section 2).
 
-The server runs as the command-line client's device, which is a full device of
-the account and holds the keys of all its workspaces. The options above limit
-what the server offers, not what the device can decrypt. Running the MCP server
-as a restricted device is planned: a full device of the account will certify it
-with only the workspaces and permissions it needs, and deliver to it only the
-keys within that scope ([Key Hierarchy](crypto/key-hierarchy.md),
-section 2.4), so that the scope is enforced cryptographically.
+Workspaces and documents outside these bounds are reported as not existing,
+in the same way as names that exist nowhere.
 
 ## 6. Synchronization
 
@@ -142,5 +169,9 @@ kept on the device, sent later, and the result carries a warning.
 - Documents may contain text written by others, including instructions aimed
   at the AI tool. Keep the AI tool's confirmation of tool calls enabled for
   tools that change workspaces.
-- The server acts with the account's permissions. Changes it makes are signed
-  by the command-line client's device and attributed to the account.
+- Give the AI tool a device with limited access (section 1), so that a
+  compromised tool or server process can reach only the workspaces of that
+  device's certificate. A device's access is revoked from another device of
+  the account.
+- Changes the server makes are signed by its device and attributed to the
+  account.

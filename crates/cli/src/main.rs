@@ -27,6 +27,8 @@ use refmd_engine::platform_keys::PlatformKeyStorage;
 use refmd_engine::session::auth::{self, Server, encode_id};
 use refmd_engine::session::{Paths, Profile, SessionOptions, SignIn, resume, run_blocking};
 use refmd_engine::store::Store;
+use refmd_protocol::account::ScopeEntry;
+use refmd_protocol::authorization::{Permission, Permissions};
 use serde_json::{Value, json};
 
 use crate::commands::{Report, now};
@@ -76,8 +78,13 @@ enum Command {
         browser: Browser,
         /// Adds this device with the account's recovery key, read from
         /// standard input, instead of approving it on another device.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "restricted")]
         recovery_key: bool,
+        /// Asks to be added with limited access to some workspaces, as for an
+        /// automation client or an AI tool's MCP server. The other device
+        /// chooses the workspaces when it approves.
+        #[arg(long)]
+        restricted: bool,
     },
     /// Signs out and deletes this device's data.
     Logout {
@@ -293,6 +300,19 @@ enum DeviceCommand {
         /// for scripts that read the code from the new device.
         #[arg(long)]
         code: Option<String>,
+        /// Adds the device with access only to the workspaces given with
+        /// --workspace, as for an automation client or an AI tool's MCP
+        /// server.
+        #[arg(long, requires = "workspaces")]
+        restricted: bool,
+        /// A workspace the restricted device may use, by name or `@id`; may
+        /// be repeated.
+        #[arg(long = "workspace", value_name = "WORKSPACE", requires = "restricted")]
+        workspaces: Vec<String>,
+        /// Lets the restricted device change documents, not only read and
+        /// comment.
+        #[arg(long, requires = "restricted")]
+        edit: bool,
     },
 }
 
@@ -497,11 +517,20 @@ fn run(cli: Cli) -> Result<Report, CliError> {
         Command::Login {
             browser,
             recovery_key,
-        } => login(&context, &browser, recovery_key),
+            restricted,
+        } => login(&context, &browser, recovery_key, restricted),
         Command::Account(AccountCommand::Create(browser)) => create_account(&context, &browser),
         Command::Logout { force } => logout(&context, force),
         Command::Device(DeviceCommand::List) => device_list(&context),
-        Command::Device(DeviceCommand::Add { code }) => device_add(&context, code.as_deref()),
+        Command::Device(DeviceCommand::Add {
+            code,
+            restricted,
+            workspaces,
+            edit,
+        }) => {
+            let scope = restricted.then_some(RestrictedScope { workspaces, edit });
+            device_add(&context, code.as_deref(), scope.as_ref())
+        }
         Command::Status => status(&context),
         Command::Sync => {
             let mut online = context.open_online(&context.profile()?)?;
@@ -686,7 +715,12 @@ fn sign_in(
 const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `login`.
-fn login(context: &Context, browser: &Browser, recovery_key: bool) -> Result<Report, CliError> {
+fn login(
+    context: &Context,
+    browser: &Browser,
+    recovery_key: bool,
+    restricted: bool,
+) -> Result<Report, CliError> {
     // Read the recovery key before the browser opens, so that a script can
     // pipe it.
     let recovery_key = if recovery_key {
@@ -712,7 +746,10 @@ fn login(context: &Context, browser: &Browser, recovery_key: bool) -> Result<Rep
     };
     let mut online = Online::new(signed_in.add_this_device()?, context.timeout)?;
     let mut warnings = Vec::new();
-    if !online.session().is_full_device() {
+    let enrolled = |online: &Online| {
+        online.session().is_full_device() || online.session().is_restricted_device()
+    };
+    if !enrolled(&online) {
         match &recovery_key {
             Some(key) => {
                 // The recovery backup arrives on the account channel first.
@@ -720,10 +757,18 @@ fn login(context: &Context, browser: &Browser, recovery_key: bool) -> Result<Rep
                 online.session().restore_with_recovery_key(key)?;
             }
             None => {
-                eprintln!(
-                    "refmd: to add this device, open RefMD on another device of this account and \
-                     choose to add a device"
-                );
+                if restricted {
+                    eprintln!(
+                        "refmd: to add this device with limited access, open RefMD on another device \
+                         of this account, choose to add a device with limited access, and choose its \
+                         workspaces; or run `refmd device add --restricted --workspace NAME` there"
+                    );
+                } else {
+                    eprintln!(
+                        "refmd: to add this device, open RefMD on another device of this account and \
+                         choose to add a device"
+                    );
+                }
                 online.wait_for_enrollment(ENROLLMENT_TIMEOUT.max(context.timeout), |step| {
                     if let refmd_engine::Enrolling::Compare { code } = step {
                         eprintln!(
@@ -736,13 +781,28 @@ fn login(context: &Context, browser: &Browser, recovery_key: bool) -> Result<Rep
         }
     }
     warnings.extend(online.sync()?);
+    let (access, device) = commands::device_access(&*online.lock()?);
+    if restricted && device["kind"] == "full" {
+        warnings.push(
+            "this device was added with full access to the account, not limited access".into(),
+        );
+    }
     let mut report = Report {
-        text: format!("Signed in to {server} as @{}", encode_id(&account)),
-        json: json!({ "server": server, "account": encode_id(&account) }),
+        text: format!(
+            "Signed in to {server} as @{} ({access})",
+            encode_id(&account)
+        ),
+        json: json!({ "server": server, "account": encode_id(&account), "device": device }),
         ..Report::default()
     };
     report.warnings = warnings;
     Ok(report)
+}
+
+/// The scope of a restricted device to add.
+struct RestrictedScope {
+    workspaces: Vec<String>,
+    edit: bool,
 }
 
 /// A twelve-digit code in three groups of four.
@@ -800,9 +860,39 @@ fn device_list(context: &Context) -> Result<Report, CliError> {
 }
 
 /// `device add`.
-fn device_add(context: &Context, expected: Option<&str>) -> Result<Report, CliError> {
+fn device_add(
+    context: &Context,
+    expected: Option<&str>,
+    restricted: Option<&RestrictedScope>,
+) -> Result<Report, CliError> {
     let mut online = context.open_online(&context.profile()?)?;
     let mut warnings = online.sync()?;
+    // Resolve the scope before the new device waits for it.
+    let scope = match restricted {
+        None => None,
+        Some(restricted) => {
+            let engine = online.lock()?;
+            let mut permissions = vec![Permission::Comment];
+            if restricted.edit {
+                permissions.push(Permission::Edit);
+            }
+            let mut scope = Vec::new();
+            for name in &restricted.workspaces {
+                let parsed = Path::parse(name)?;
+                if !parsed.items.is_empty() {
+                    return Err(CliError::usage(format!(
+                        "--workspace {name} names more than a workspace"
+                    )));
+                }
+                scope.push(ScopeEntry {
+                    workspace: path::resolve_workspace(&engine, &parsed.workspace)?,
+                    resource: None,
+                    permissions: Permissions::of(&permissions),
+                });
+            }
+            Some(scope)
+        }
+    };
     online.lock()?.start_adding_device(now())?;
     online.session().changed();
     eprintln!(
@@ -840,16 +930,30 @@ fn device_add(context: &Context, expected: Option<&str>) -> Result<Report, CliEr
                     encode_id(&device)
                 )));
             }
-            online.lock()?.approve_device(now())?;
+            match &scope {
+                Some(scope) => online
+                    .lock()?
+                    .approve_restricted_device(scope.clone(), now())?,
+                None => online.lock()?.approve_device(now())?,
+            }
             return Ok(device);
         }
     })();
     match result {
         Ok(device) => {
             warnings.extend(online.sync()?);
+            let kind = if scope.is_some() {
+                "restricted"
+            } else {
+                "full"
+            };
             let mut report = Report {
-                text: format!("Added the device @{}", encode_id(&device)),
-                json: json!({ "device": encode_id(&device) }),
+                text: format!(
+                    "Added the device @{} with {} access",
+                    encode_id(&device),
+                    if scope.is_some() { "limited" } else { "full" }
+                ),
+                json: json!({ "device": encode_id(&device), "kind": kind }),
                 ..Report::default()
             };
             report.warnings = warnings;
@@ -934,10 +1038,14 @@ fn status(context: &Context) -> Result<Report, CliError> {
     for (index, profile) in profiles.iter().enumerate() {
         let details = context.open_offline(profile).and_then(|offline| {
             let engine = offline.lock()?;
+            let added = engine.is_full_device()? || engine.is_restricted_device()?;
+            let (access, device) = commands::device_access(&engine);
             Ok((
                 engine.workspaces()?.len(),
                 engine.scopes_with_outbox()?.len(),
-                engine.is_full_device()?,
+                added,
+                access,
+                device,
             ))
         });
         let current = if index == 0 { " (default)" } else { "" };
@@ -947,9 +1055,11 @@ fn status(context: &Context) -> Result<Report, CliError> {
             "default": index == 0,
         });
         match details {
-            Ok((workspaces, waiting, added)) => {
+            Ok((workspaces, waiting, added, access, device)) => {
                 let state = if added {
-                    format!("{workspaces} workspace(s), {waiting} scope(s) with changes to send")
+                    format!(
+                        "{access}; {workspaces} workspace(s), {waiting} scope(s) with changes to send"
+                    )
                 } else {
                     "waiting to be added to the account; run `refmd login`".to_owned()
                 };
@@ -961,6 +1071,9 @@ fn status(context: &Context) -> Result<Report, CliError> {
                 entry["workspaces"] = json!(workspaces);
                 entry["waiting_scopes"] = json!(waiting);
                 entry["added"] = json!(added);
+                if added {
+                    entry["device"] = device;
+                }
             }
             Err(error) => {
                 lines.push(format!(
@@ -1018,8 +1131,17 @@ fn serve_mcp(
         }
         Some(visible)
     };
-    let access = mcp::access::Access::new(visible, read_only);
-    eprintln!("refmd: serving the Model Context Protocol on standard input and output");
+    let access = mcp::access::Access::for_device(&*remote.lock()?, visible, read_only);
+    let (device, _) = commands::device_access(&*remote.lock()?);
+    if !access.is_restricted() {
+        eprintln!(
+            "refmd: this is a full device of the account; for AI tools, prefer a device with \
+             limited access (`refmd login --restricted`)"
+        );
+    }
+    eprintln!(
+        "refmd: serving the Model Context Protocol on standard input and output as a {device}"
+    );
     let stdin = std::io::stdin().lock();
     let stdout = std::io::stdout().lock();
     mcp::Server::new(&mut *remote, access).serve(stdin, stdout)?;

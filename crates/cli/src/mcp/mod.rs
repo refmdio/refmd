@@ -287,7 +287,7 @@ impl<'a> Server<'a> {
              of it. Changes are encrypted on this device and synchronized with the user's other devices and \
              collaborators.",
         );
-        if !self.access.allows_changes() {
+        if !self.access.offers(access::Action::Edit) {
             text.push_str(" This server only reads documents.");
         }
         text
@@ -355,10 +355,10 @@ impl<'a> Server<'a> {
                 .map_err(|error| internal(error.into()))?;
             let mut ordered = Vec::new();
             crate::commands::collect(&documents, None, true, &mut ordered);
-            for item in ordered
-                .iter()
-                .filter(|item| item.kind != refmd_engine::document::KIND_FOLDER)
-            {
+            for item in ordered.iter().filter(|item| {
+                item.kind != refmd_engine::document::KIND_FOLDER
+                    && self.access.sees_item(summary.workspace, item.resource)
+            }) {
                 let described = items::describe(&engine, summary.workspace, &documents, item);
                 resources.push(json!({
                     "uri": described["uri"],

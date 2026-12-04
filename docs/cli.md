@@ -49,6 +49,12 @@ not yet one of the account's devices, it is added in one of two ways
 - **With the recovery key.** `refmd login --recovery-key` reads the account's
   recovery key from standard input and adds the device with it.
 
+The other device chooses whether to give the new device full access or limited
+access to some workspaces. A device with limited access holds the keys of
+those workspaces only, and every command works only within them; it suits
+automation and AI tools ([Model Context Protocol Server](mcp.md)).
+`refmd login --restricted` tells the user to choose limited access.
+
 ### Global options
 
 | Option | Environment variable | Meaning |
@@ -62,12 +68,12 @@ not yet one of the account's devices, it is added in one of two ways
 
 | Command | Does |
 | --- | --- |
-| `refmd login [--no-browser] [--recovery-key]` | Signs in to an existing account, adding this device to it if needed (section 1). |
+| `refmd login [--no-browser] [--recovery-key \| --restricted]` | Signs in to an existing account, adding this device to it if needed (section 1). With `--restricted`, asks to be added with limited access. |
 | `refmd logout [--force]` | Signs out and deletes this device's data and key. Refuses while changes wait to be sent, unless `--force`. |
-| `refmd status` | Shows the accounts on this device, their workspaces, and what waits to be sent. Does not connect. |
+| `refmd status` | Shows the accounts on this device, the device's access, their workspaces, and what waits to be sent. Does not connect. |
 | `refmd account create [--no-browser]` | Signs in and creates the account. |
 | `refmd device list` | Lists the account's devices. |
-| `refmd device add [--code CODE]` | Adds a new device to the account after comparing codes. With `--code`, approves without asking if the new device shows that code. |
+| `refmd device add [--code CODE] [--restricted --workspace WORKSPACE... [--edit]]` | Adds a new device to the account after comparing codes. With `--code`, approves without asking if the new device shows that code. With `--restricted`, adds it with limited access to the given workspaces: reading and commenting, and changing documents with `--edit`. |
 | `refmd sync` | Sends waiting changes and receives the server's. |
 | `refmd workspace list` | Lists the workspaces. |
 | `refmd workspace create NAME` | Creates a workspace. |
