@@ -122,7 +122,7 @@ product does and the qualities it must have.
 | Windows | 10 (22H2) and 11 |
 | Linux | Current releases of major distributions, on Wayland and X11 |
 | Web | The two most recent major versions of Chrome, Edge, Firefox, and Safari |
-| iOS and Android | Supported; the implementation approach is chosen after evaluating browser and native options |
+| iOS and Android | The web client, installed as a web app; on iOS, added to the Home Screen |
 
 All platforms provide the same functionality, except where a platform lacks a
 capability, such as file system access in a browser.

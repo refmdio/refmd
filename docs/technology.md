@@ -87,6 +87,11 @@ roles, names, and states, and actions that assistive technology performs on
 those elements are returned to GPUI. This requires changes to GPUI Fast, which
 RefMD contributes upstream and carries as a patch until they are released.
 
+On iOS and Android, the web client runs as an installed web app. It requests
+persistent storage, because browsers may otherwise evict an origin's data,
+including device keys and unsent changes. On iOS, persistent storage is granted
+to web apps added to the Home Screen.
+
 ### 3.1 Plugins
 
 A plugin is one WebAssembly module, which runs unchanged on every platform.
@@ -189,7 +194,6 @@ completed before RefMD makes public security claims.
 
 | Topic | Options |
 | --- | --- |
-| Mobile clients | GPUI web client in the mobile browser, or GPUI's experimental mobile platform. A native mobile client runs plugins with an interpreter where just-in-time compilation is unavailable: Wasmtime's interpreter or Wasmi |
 | Math rendering | RaTeX, or katex-rs |
 | Plugin views that need HTML rendering, such as slides | GPUI Kit's WebView component, or conversion to SVG |
 
@@ -215,4 +219,12 @@ run plugins inside the web client's own WebAssembly. Rendering a 1 MiB Markdown
 document with the same plugin took about 2.3 seconds that way, against about
 45 milliseconds in the browser's WebAssembly engine and 29 milliseconds in
 Wasmtime.
+
+**Mobile through the web client.** GPUI Kit provides no mobile platform for
+GPUI Fast, and the available mobile platforms for GPUI do not yet support input
+method composition or accessibility, which the requirements need on every
+platform. In Chrome on Android, the web client renders, accepts touch and
+Japanese input method composition, and exposes its interface to TalkBack.
+Native mobile clients will be reconsidered when a GPUI mobile platform supports
+these.
 
