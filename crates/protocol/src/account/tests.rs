@@ -510,37 +510,53 @@ fn enrollment_codes_bind_the_request_and_both_nonces() {
     );
 }
 
-fn secrets() -> AccountSecrets {
-    AccountSecrets {
-        authority_generation: 3,
-        certification_seed: Zeroizing::new(signing_key().seed().as_slice().try_into().unwrap()),
-        encryption_generation: 5,
-        encryption_seed: Zeroizing::new(*kem_key().seed()),
-    }
-}
-
 #[test]
-fn account_secrets_open_only_with_the_expected_context() {
-    let secrets = secrets();
-    let (account, device) = (Id::random().unwrap(), Id::random().unwrap());
+fn account_secrets_are_accepted_only_if_they_match_the_log() {
+    let mut builder = Builder::new();
+    let encryption = kem_key();
+    builder.key_record(false, 0, &encryption);
+    let log = builder.log().unwrap();
+    let secrets = AccountSecrets {
+        authority_generation: 0,
+        certification_seed: Zeroizing::new(
+            builder.certification.seed().as_slice().try_into().unwrap(),
+        ),
+        encryption_generation: 0,
+        encryption_seed: Zeroizing::new(*encryption.seed()),
+    };
+    let device = Id::random().unwrap();
     let recipient = kem_key();
     let sealed = secrets
-        .seal(account, device, &recipient.encapsulation_key())
+        .seal(builder.account, device, &recipient.encapsulation_key())
         .unwrap();
-    let context = AccountSecretsContext {
-        account,
-        device,
-        authority_generation: 3,
-        encryption_generation: 5,
-    };
-    let opened = AccountSecrets::open(&context, &recipient, &sealed).unwrap();
+    let opened = AccountSecrets::open(device, &recipient, &sealed, &log).unwrap();
     assert_eq!(opened.certification_seed, secrets.certification_seed);
     assert_eq!(opened.encryption_seed, secrets.encryption_seed);
-    let stale = AccountSecretsContext {
-        encryption_generation: 4,
-        ..context
+    assert!(AccountSecrets::open(Id::random().unwrap(), &recipient, &sealed, &log).is_err());
+
+    // Secrets of someone else's choosing, sealed with the right context.
+    let forged = AccountSecrets {
+        encryption_seed: Zeroizing::new(*kem_key().seed()),
+        ..secrets.clone()
     };
-    assert!(AccountSecrets::open(&stale, &recipient, &sealed).is_err());
+    let sealed = forged
+        .seal(builder.account, device, &recipient.encapsulation_key())
+        .unwrap();
+    assert_eq!(
+        AccountSecrets::open(device, &recipient, &sealed, &log).err(),
+        Some(Error::InvalidValue)
+    );
+    let forged = AccountSecrets {
+        certification_seed: Zeroizing::new(*signing_key().seed()),
+        ..secrets
+    };
+    let sealed = forged
+        .seal(builder.account, device, &recipient.encapsulation_key())
+        .unwrap();
+    assert_eq!(
+        AccountSecrets::open(device, &recipient, &sealed, &log).err(),
+        Some(Error::InvalidValue)
+    );
 }
 
 #[test]

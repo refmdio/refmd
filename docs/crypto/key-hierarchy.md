@@ -98,6 +98,12 @@ the same request, in one of two ways:
 After confirmation, the existing device appends the new device's certificate to
 the account log and sends the device certification key and the account
 encryption key to the new device, encapsulated to its device encryption key.
+The new device accepts them only if they generate the current public keys in
+the account log, because the encapsulation does not authenticate the sender.
+
+In the code comparison, the new device sends its request only after it has
+received the existing device's commitment, so that neither device can choose
+its nonce after seeing the other's.
 
 **With the recovery key.** The new device derives the recovery key pair,
 retrieves and decrypts the recovery backup, checks that its contents match the

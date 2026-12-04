@@ -3,10 +3,13 @@
 
 use zeroize::Zeroizing;
 
+use super::log::AccountLog;
 use crate::suite::{KemSuite, SignatureSuite, kem, signature};
 use crate::wire::label::hpke as hpke_label;
 use crate::wire::ops::{open, seal};
-use crate::wire::{Decode, Encode, Error, HpkeCiphertext, Id, Reader, Writer, decode, encode};
+use crate::wire::{
+    Decode, Encode, Error, HpkeCiphertext, Id, Reader, SignaturePublicKey, Writer, decode, encode,
+};
 
 /// `AccountSecrets`: the seeds of the device certification key and the account
 /// encryption key, with their generations.
@@ -72,19 +75,36 @@ impl AccountSecrets {
         )
     }
 
-    /// Opens secrets sealed to this device. `context` states the generations
-    /// that the receiving device expects from the account log.
+    /// Opens secrets sealed to device `device` of the account of `log`, and
+    /// accepts them only if the keys generated from their seeds are the
+    /// current device certification key and account encryption key of the
+    /// verified log, with their generations. HPKE base mode does not
+    /// authenticate the sender, so this check is what rejects secrets of
+    /// anyone else's choosing.
     pub fn open(
-        context: &AccountSecretsContext,
+        device: Id,
         key: &kem::DecapsulationKey,
         ciphertext: &HpkeCiphertext,
+        log: &AccountLog,
     ) -> Result<Self, Error> {
-        let plaintext = open(key, hpke_label::ACCOUNT_SECRETS, context, ciphertext)?;
+        let encryption = log.encryption_key().ok_or(Error::InvalidValue)?;
+        let context = AccountSecretsContext {
+            account: log.account(),
+            device,
+            authority_generation: log.authority_generation(),
+            encryption_generation: encryption.generation,
+        };
+        let plaintext = open(key, hpke_label::ACCOUNT_SECRETS, &context, ciphertext)?;
         let secrets: Self = decode(&plaintext)?;
-        if secrets.context(context.account, context.device) != *context {
-            return Err(Error::InvalidValue);
+        let matches = secrets.context(context.account, device) == context
+            && SignaturePublicKey(secrets.certification_key()?.verifying_key())
+                == *log.certification_key()
+            && secrets.encryption_key()?.encapsulation_key() == encryption.key.0;
+        if matches {
+            Ok(secrets)
+        } else {
+            Err(Error::InvalidValue)
         }
-        Ok(secrets)
     }
 
     fn context(&self, account: Id, device: Id) -> AccountSecretsContext {

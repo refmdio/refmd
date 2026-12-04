@@ -311,7 +311,11 @@ struct {
 ```
 
 Account secrets are transferred as *Seal(device encryption key,
-`refmd.v1.account-secrets`, `AccountSecretsContext`, `AccountSecrets`)*.
+`refmd.v1.account-secrets`, `AccountSecretsContext`, `AccountSecrets`)*. The
+receiving device accepts them only if the public keys generated from the seeds
+equal the current device certification key and account encryption key in its
+verified account log, and the generations equal theirs, because HPKE base mode
+does not authenticate the sender.
 
 ### 5.3 Recovery
 
