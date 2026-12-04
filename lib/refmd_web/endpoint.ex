@@ -4,13 +4,13 @@ defmodule RefmdWeb.Endpoint do
   # `mix phx.digest` writes, to meet the download size of the requirements.
   plug Plug.Static, at: "/rekindle", from: {Rekindle.Phoenix, :public_root, [:refmd]}, gzip: true
 
-  # The session will be stored in the cookie and signed,
-  # this means its contents can be read but not tampered with.
-  # Set :encryption_salt if you would also like to encrypt it.
+  # The session is stored in the cookie, signed and encrypted, so that
+  # nothing in it, such as a flash message, can be read from the cookie.
   @session_options [
     store: :cookie,
     key: "_refmd_key",
     signing_salt: "Tvf3/7Iz",
+    encryption_salt: "q9vN2xUe",
     same_site: "Lax",
     # Production sends the cookie over HTTPS only.
     secure: Application.compile_env(:refmd, :secure_cookies, false)

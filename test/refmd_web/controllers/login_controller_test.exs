@@ -110,6 +110,31 @@ defmodule RefmdWeb.LoginControllerTest do
     assert redirected_to(squatter) == "/login"
   end
 
+  test "a failed registration never carries the password back", %{conn: conn} do
+    password = "a password nobody else knows"
+
+    conn =
+      post(conn, ~p"/register", %{
+        "email" => "echo@example.com",
+        "password" => password,
+        "password_confirmation" => password <> " but different"
+      })
+
+    message = Phoenix.Flash.get(conn.assigns.flash, :error)
+    assert message =~ "do not match"
+    refute message =~ password
+
+    # The session cookie that carries the flash is encrypted.
+    %{value: cookie} = conn.resp_cookies["_refmd_key"]
+    refute cookie =~ "match"
+
+    for part <- String.split(cookie, "."),
+        {:ok, decoded} <- [Base.url_decode64(part, padding: false)] do
+      refute decoded =~ "do not match"
+      refute decoded =~ password
+    end
+  end
+
   test "refuses passwords that are too short", %{conn: conn} do
     conn =
       post(conn, ~p"/register", %{
