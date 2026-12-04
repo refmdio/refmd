@@ -236,7 +236,8 @@ is recorded only in its encrypted metadata.
 Each new version of a resource key carries the previous version encrypted under
 the new version, so a holder of the current key can read the resource's
 history. Each record also carries a hash of the key, against which guests and
-restricted devices check the keys delivered to them.
+restricted devices check the keys delivered to them. Records created together,
+such as those of a key replacement, are signed once as a batch.
 
 The **current version** of a resource in an authorization state is the highest
 version whose record refers to that state or an earlier one. The referenced

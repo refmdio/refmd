@@ -528,17 +528,34 @@ In `ReplaceWorkspaceKey`, `previous_key` is *Encrypt(new workspace key,
 
 ```
 struct {
-    Id workspace;
     Id resource;
     uint64 version;
-    uint64 epoch;
-    Signer signer;
     Hash key_check;                     /* resource key check of version */
     AeadCiphertext wrapped;
     optional<AeadCiphertext> previous;
-} ResourceKeyContent;
+} ResourceKeyItem;
 
-Signed ResourceKeyContent ResourceKey;
+struct {
+    Id workspace;
+    uint64 epoch;
+    Signer signer;
+    uint32 item_count;
+    Hash items;                         /* Merkle tree hash of the items */
+} ResourceKeyBatchContent;
+
+Signed ResourceKeyBatchContent ResourceKeyBatch;
+
+struct {
+    ResourceKeyBatch batch;
+    ResourceKeyItem items<1..2^32-1>;
+} ResourceKeys;
+
+struct {
+    ResourceKeyBatch batch;
+    uint32 index;
+    ResourceKeyItem item;
+    Hash path<0..2^16-1>;               /* inclusion proof of item */
+} ResourceKeyExcerpt;
 ```
 
 - `wrapped` is *Encrypt(workspace key of `epoch`, `refmd.v1.resource-key`,
@@ -546,23 +563,36 @@ Signed ResourceKeyContent ResourceKey;
 - `previous`, present for every version after the first, is *Encrypt(resource
   key of `version`, `refmd.v1.key-chain`, `ResourceVersion`, previous resource
   key)*.
-- The record is signed with label `refmd.v1.resource-key`. `epoch` is the
-  current epoch in the referenced authorization state.
+- The batch is signed with label `refmd.v1.resource-key`. `epoch` is the
+  current epoch in the referenced authorization state. A batch names each
+  resource at most once.
+- `items` is the Merkle tree hash of RFC 9162, section 2.1.1, over the items in
+  order, where the hash of a leaf is *Hash(`refmd.v1.resource-key-leaf`,
+  `ResourceKeyItem`)* and the hash of an interior node is
+  *Hash(`refmd.v1.resource-key-node`, `MerkleNode`)*, with `struct { Hash
+  left; Hash right; } MerkleNode`. `item_count` is the number of items.
+- `ResourceKeys` carries a batch with all its items. `ResourceKeyExcerpt`
+  carries one item with its inclusion proof, as in RFC 9162, section 2.1.3, for
+  recipients that receive only some items, such as guests.
 
 ### 7.3 Share links and guests
 
 ```
 struct {
-    Id workspace;
-    Id link;
     Id resource;
     uint64 version;
-    Signer signer;
     AeadCiphertext wrapped;   /* Encrypt(link wrapping key, refmd.v1.link-key,
                                  ResourceVersion, resource key) */
-} LinkKeyContent;
+} LinkKeyItem;
 
-Signed LinkKeyContent LinkKey;           /* label refmd.v1.link-key */
+struct {
+    Id workspace;
+    Id link;
+    Signer signer;
+    LinkKeyItem items<1..2^32-1>;
+} LinkKeysContent;
+
+Signed LinkKeysContent LinkKeys;         /* label refmd.v1.link-key */
 
 struct {
     Id workspace;
@@ -594,23 +624,26 @@ struct {
     Id workspace;
     Id link;
     Hash guest_certificate;
-    Id resource;
-    uint64 version;
 } GuestKeyContext;
+
+struct { Id resource; uint64 version; opaque key[32]; } GuestKeyItem;
+
+struct { GuestKeyItem items<1..2^32-1>; } GuestKeys;
 
 struct {
     GuestKeyContext context;
     Signer signer;
     HpkeCiphertext sealed;    /* Seal(guest encryption key, refmd.v1.guest-key,
-                                 context, resource key) */
+                                 context, GuestKeys) */
 } GuestKeyDeliveryContent;
 
 Signed GuestKeyDeliveryContent GuestKeyDelivery;  /* label refmd.v1.guest-key */
 ```
 
-- `LinkKey` and `GuestKeyDelivery` are signed by the device of a member. A key
-  they carry is accepted only if its resource key check equals the `key_check`
-  of the corresponding resource key record.
+- `LinkKeys` and `GuestKeyDelivery` are signed by the device of a member. A
+  `LinkKeys` structure names each resource version at most once. A key they
+  carry is accepted only if its resource key check equals the `key_check` of
+  the resource key item of that version.
 - A guest may publish a display name in a `GuestProfile`. The name of the
   guest of a guest invitation is set by the inviting member in
   `invitee_name`.
@@ -916,6 +949,8 @@ only where this table says so.
 | `refmd.v1.attachment-chunks` | Hash |
 | `refmd.v1.workspace-key-check` | Hash |
 | `refmd.v1.resource-key-check` | Hash |
+| `refmd.v1.resource-key-leaf` | Hash |
+| `refmd.v1.resource-key-node` | Hash |
 
 ## 11. Rationale
 
@@ -944,3 +979,9 @@ the same decision.
 signature alone, because a former member can still sign deliveries. Comparing
 the key with a hash recorded by an authorized principal rejects keys of the
 sender's own choosing. The check reveals nothing about a 256-bit random key.
+
+**Batched key records.** An ML-DSA-87 signature is 4,627 bytes and takes about
+a millisecond to produce. Replacing the keys of 10,000 resources with one
+signature each would take seconds and tens of megabytes, so the keys replaced
+together are signed once. The Merkle tree lets a guest verify the items of the
+resources it can access without receiving the others.

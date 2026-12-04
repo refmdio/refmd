@@ -133,7 +133,7 @@ has one permission level:
 Guests never hold `delete`, `purge`, `share`, or any management permission. A
 guest acts at the link's level, and only on resources whose keys are wrapped
 for the link: a guest's change to a resource under a key version is within the
-link's scope only if a valid link key record of the link exists for that
+link's scope only if a valid link key item of the link exists for that
 resource and version.
 
 A link accepts guests until it is revoked; anyone who holds it can join. The
@@ -234,11 +234,11 @@ structures depend on them.
 
 | Structure | Conditions |
 | --- | --- |
-| Resource key record | The principal holds `edit`, or is a member while the resource needs a new key version (section 8); the epoch is the current epoch |
-| Link key record | The principal is a member; the link is not revoked; the wrapped key matches the resource key record |
+| Resource key item, in a batch | The principal holds `edit` for the resource, or is a member while the resource needs a new key version (section 8); the batch's epoch is the current epoch; the version follows the resource's previous accepted version |
+| Link key items | The principal is a member; the link is not revoked; each wrapped key matches its resource key item |
 | Workspace key delivery | The sender and the recipient are members; the epoch exists; the key matches the epoch's key check |
-| Guest key delivery | The sender is a member; the link is not revoked; the key matches the resource key record |
-| Restricted device delivery | Signed by a full device of the same account; every key matches its key check or resource key record |
+| Guest key delivery | The sender is a member; the link is not revoked; each key matches its resource key item |
+| Restricted device delivery | Signed by a full device of the same account; every key matches its workspace key check or resource key item |
 | Audit key delivery | The sender and the recipient hold `view_audit`; the seed generates the recorded key of its generation |
 | Audit entry | The principal is a member or a guest; the generation is current |
 | Notification | The sender's principal and the recipient are principals of the workspace |
@@ -264,7 +264,7 @@ deliver them:
 - **A resource needs a new key version** if the record of its current version
   refers to a state earlier than the latest removal of a member, the latest
   workspace key replacement with the reason `device_revoked`, or the latest
-  revocation of a share link whose link key records cover the resource.
+  revocation of a share link whose link key items cover the resource.
 - **The audit key** is pending replacement after a principal holding
   `view_audit` loses it or is removed, and after a workspace key replacement
   with the reason `device_revoked` by a member holding `view_audit`. A member
