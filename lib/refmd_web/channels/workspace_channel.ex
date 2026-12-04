@@ -37,6 +37,8 @@ defmodule RefmdWeb.WorkspaceChannel do
         |> assign(:record_counts, %{})
         |> follow_accounts(principals(workspace))
 
+      Phoenix.PubSub.subscribe(Refmd.PubSub, trash_topic(workspace))
+      send(self(), :trash_state)
       {:ok, socket}
     else
       _ -> {:error, %{reason: "forbidden"}}
@@ -122,15 +124,57 @@ defmodule RefmdWeb.WorkspaceChannel do
     {:workspace, workspace} = socket.assigns.scope
     bit = if event == "purge", do: 2, else: 1
 
-    if permitted?(workspace, socket.assigns.account, bit) do
-      apply_trash(event, workspace, resource)
-      {:reply, {:ok, %{}}, socket}
-    else
-      {:reply, {:error, %{reason: "forbidden"}}, socket}
+    cond do
+      not permitted?(workspace, socket.assigns.account, bit) ->
+        {:reply, {:error, %{reason: "forbidden"}}, socket}
+
+      not resource?(workspace, resource) ->
+        {:reply, {:error, %{reason: "invalid"}}, socket}
+
+      true ->
+        apply_trash(event, workspace, resource, socket.assigns.account)
+        Phoenix.PubSub.broadcast(Refmd.PubSub, trash_topic(workspace), :trash_state)
+        {:reply, {:ok, %{}}, socket}
     end
   end
 
   def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
+
+  defp trash_topic(workspace), do: "trash:" <> Base.url_encode64(workspace, padding: false)
+
+  # Only resources that have stored objects can be marked.
+  defp resource?(workspace, resource) do
+    from(o in "objects",
+      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
+      where: fragment("? = ANY(?)", ^resource, o.resource_ids)
+    )
+    |> Repo.exists?()
+  end
+
+  # Members see every trash marker, with the account that set it, so that
+  # their clients restore resources whose signed metadata is not in the
+  # trash (docs/sync.md, section 8.4).
+  defp push_trash_state(socket) do
+    {:workspace, workspace} = socket.assigns.scope
+    encode = &Base.url_encode64(&1, padding: false)
+
+    trashed =
+      from(t in "trashed_resources",
+        where: t.workspace == ^workspace,
+        order_by: t.trashed_at,
+        select: {t.resource, t.trashed_at, t.trashed_by}
+      )
+      |> Repo.all()
+      |> Enum.map(fn {resource, since, by} ->
+        %{
+          resource: encode.(resource),
+          since: since |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:millisecond),
+          by: by && encode.(by)
+        }
+      end)
+
+    push(socket, "trash_state", %{trashed: trashed})
+  end
 
   defp permitted?(workspace, account, bit) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
@@ -144,18 +188,22 @@ defmodule RefmdWeb.WorkspaceChannel do
     end
   end
 
-  defp apply_trash("trash", workspace, resource) do
+  defp apply_trash("trash", workspace, resource, account) do
     Refmd.Sync.TrashedResource
-    |> Ash.Changeset.for_create(:trash, %{workspace: workspace, resource: resource})
+    |> Ash.Changeset.for_create(:trash, %{
+      workspace: workspace,
+      resource: resource,
+      trashed_by: account
+    })
     |> Ash.create!(authorize?: false)
   end
 
-  defp apply_trash("restore", workspace, resource) do
+  defp apply_trash("restore", workspace, resource, _account) do
     from(t in "trashed_resources", where: t.workspace == ^workspace and t.resource == ^resource)
     |> Repo.delete_all()
   end
 
-  defp apply_trash("purge", workspace, resource) do
+  defp apply_trash("purge", workspace, resource, _account) do
     trashed? =
       from(t in "trashed_resources", where: t.workspace == ^workspace and t.resource == ^resource)
       |> Repo.exists?()
@@ -224,6 +272,11 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   @impl true
   def handle_info(:catch_up, socket), do: {:noreply, ScopeStream.catch_up(socket)}
+
+  def handle_info(:trash_state, socket) do
+    push_trash_state(socket)
+    {:noreply, socket}
+  end
 
   def handle_info({:account_updated, account}, socket) do
     case socket.assigns.record_counts do

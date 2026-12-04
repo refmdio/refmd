@@ -18,7 +18,7 @@ defmodule Refmd.Sync.TrashedResource do
 
     create :trash do
       primary? true
-      accept [:workspace, :resource]
+      accept [:workspace, :resource, :trashed_by]
       upsert? true
       upsert_identity :unique_resource
       upsert_fields []
@@ -29,6 +29,8 @@ defmodule Refmd.Sync.TrashedResource do
     uuid_primary_key :id
     attribute :workspace, :binary, allow_nil?: false, public?: true
     attribute :resource, :binary, allow_nil?: false, public?: true
+    # The account that moved the resource to the trash.
+    attribute :trashed_by, :binary, public?: true
     create_timestamp :trashed_at
   end
 

@@ -367,6 +367,15 @@ and are accepted from members holding `delete` in the server's latest state.
 The `purge` event, with the same payload, deletes a resource in the trash at
 once and is accepted from members holding `purge`. Each reply is `{}`.
 
+The server pushes the workspace's trash markers to every member as a
+`trash_state` event when it joins and whenever they change:
+`{"trashed": [{"resource", "since", "by"}]}`, with identifiers in base64url,
+`since` in milliseconds since the epoch, and `by` the account that set the
+marker. A marker is not signed, so a client holding `delete` restores a resource
+the server marks as trashed whose signed metadata does not say it is in the
+trash, and warns about the account that set the marker. Only resources with
+stored objects can be marked.
+
 Publication is an explicit upload of a document's Markdown text as plaintext
 over HTTPS, by a member holding `publish`:
 

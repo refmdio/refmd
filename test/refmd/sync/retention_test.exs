@@ -80,6 +80,27 @@ defmodule Refmd.Sync.RetentionTest do
     assert owner
   end
 
+  test "members see the trash state with the account that set it", context do
+    %{member: member, owner: owner, workspace: workspace, resource: resource} = context
+    owner_channel = join!(owner, workspace)
+    assert_push "trash_state", %{trashed: []}
+
+    channel = join!(member, workspace)
+    assert_push "trash_state", %{trashed: []}
+    ref = push(channel, "trash", {:binary, resource})
+    assert_reply ref, :ok, %{}
+
+    encoded = Base.url_encode64(resource, padding: false)
+    by = Base.url_encode64(member, padding: false)
+    assert_push "trash_state", %{trashed: [%{resource: ^encoded, by: ^by, since: since}]}
+    assert is_integer(since)
+    _ = owner_channel
+
+    # Only resources the workspace holds can be marked.
+    ref = push(channel, "trash", {:binary, :crypto.strong_rand_bytes(16)})
+    assert_reply ref, :error, %{reason: "invalid"}
+  end
+
   test "owners purge resources in the trash at once", context do
     %{owner: owner, workspace: workspace, resource: resource} = context
     channel = join!(owner, workspace)
