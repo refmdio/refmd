@@ -73,11 +73,37 @@ terminates the virtual machine.
 | Device key storage | Platform credential store on native targets; non-extractable WebCrypto keys in the browser |
 | Server connection | Phoenix Channels through Phoenix Channel Runtime |
 | Localization | rust-i18n |
+| Plugins | WebAssembly modules, run by Wasmtime on desktop and by the browser's WebAssembly engine in a worker on the web |
+| Mermaid rendering | Merman, in an official plugin |
 | Build and packaging | Rekindle, from the Mix project, building GPUI Kit with the stable toolchain |
 | Development tooling | GPUI DevTools, in development builds only |
 
 The local database is encrypted as a whole, including search indexes, with a
 key held in the device key storage.
+
+In the web client, the accessibility tree that GPUI builds for platform
+accessibility adapters is mirrored into hidden DOM elements that carry ARIA
+roles, names, and states, and actions that assistive technology performs on
+those elements are returned to GPUI. This requires changes to GPUI Fast, which
+RefMD contributes upstream and carries as a patch until they are released.
+
+### 3.1 Plugins
+
+A plugin is one WebAssembly module, which runs unchanged on every platform.
+Each plugin instance has its own memory and reaches the client only through
+host functions, and each host function checks the grant of the plugin that
+calls it. The checks are implemented once in the client engine, independently
+of the WebAssembly engine.
+
+| Resource | Desktop | Web |
+| --- | --- | --- |
+| CPU time | Fuel or epoch interruption in Wasmtime | Termination of the plugin's worker |
+| Memory | Store limits in Wasmtime | An imported memory with a maximum size |
+
+Plugins do not draw. A plugin view is a description that the client renders
+with GPUI Kit components, and a renderer returns SVG, which the client draws
+without scripts or external references and within size limits. Compiled
+plugins are cached on desktop, so that a plugin is compiled once per version.
 
 ## 4. Rust Core
 
@@ -163,9 +189,9 @@ completed before RefMD makes public security claims.
 
 | Topic | Options |
 | --- | --- |
-| Plugin runtime | WebAssembly, or a JavaScript runtime such as GPUI Kit's shell |
-| Mobile clients | GPUI web client in the mobile browser, or GPUI's experimental mobile platform |
-| Screen reader support in the web client | Own implementation, an existing library, or a contribution to GPUI |
+| Mobile clients | GPUI web client in the mobile browser, or GPUI's experimental mobile platform. A native mobile client runs plugins with an interpreter where just-in-time compilation is unavailable: Wasmtime's interpreter or Wasmi |
+| Math rendering | RaTeX, or katex-rs |
+| Plugin views that need HTML rendering, such as slides | GPUI Kit's WebView component, or conversion to SVG |
 
 ## 8. Rationale
 
@@ -177,4 +203,16 @@ that connects MLS groups to devices, resource keys, and authorization logs, and
 would require every device to process group changes in order, with separate
 groups for each sharing scope. The amount of RefMD-specific design would not
 decrease, while its complexity would.
+
+**WebAssembly for plugins.** A JavaScript runtime embedded in the client, such
+as GPUI Kit's shell, does not isolate plugins from each other or from the
+application: its separate runtimes share one process with the host, and its
+design states that untrusted code needs a process boundary. WebAssembly isolates
+each instance by construction and runs in every client.
+
+**A WebAssembly engine per platform.** One interpreter on every platform would
+run plugins inside the web client's own WebAssembly. Rendering a 1 MiB Markdown
+document with the same plugin took about 2.3 seconds that way, against about
+45 milliseconds in the browser's WebAssembly engine and 29 milliseconds in
+Wasmtime.
 

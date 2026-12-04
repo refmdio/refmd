@@ -23,6 +23,9 @@ product does and the qualities it must have.
   shortcuts.
 - **F-EDIT-5** Editors see the cursors and selections of other people editing
   the same document. Presence information is encrypted like content.
+- **F-EDIT-6** Mermaid diagrams and mathematical formulas are rendered in
+  rendered-editing and preview modes. Rendering is provided by official plugins
+  that are installed and enabled by default.
 
 ### 1.2 Organization
 
@@ -64,16 +67,29 @@ product does and the qualities it must have.
 
 ### 1.5 Extensions
 
-- **F-EXT-1** Plugins extend the client with commands, views, and document
-  processing. Plugins run isolated from the application and from each other,
-  and receive only the capabilities a user grants them, such as reading the
-  current document, writing to it, or contacting a specific network origin.
+- **F-EXT-1** Plugins extend the client with:
+  - commands;
+  - renderers that turn embedded notations, such as fenced code blocks, into
+    images;
+  - document types with their own views;
+  - editor extensions, such as panes, decorations, and text insertion;
+  - document processing, such as conversion, formatting, and import and export
+    formats;
+  - plugin data;
+  - background tasks.
+
+  Documents of plugin-defined types and plugin data are encrypted and
+  synchronized like documents. Plugins run isolated from the application and
+  from each other, and receive only the capabilities a user grants them, such as
+  reading or changing documents, storing credentials, or contacting a specific
+  network origin.
 - **F-EXT-2** A plugin's network access is an explicit transfer of plaintext
   outside end-to-end encryption and requires the user's grant for each origin.
 - **F-EXT-3** Synchronization with Git repositories is provided as an official
   plugin.
-- **F-EXT-4** Integration with AI tools through the Model Context Protocol is
-  provided as an official plugin.
+- **F-EXT-4** AI tools integrate through the Model Context Protocol with the
+  command-line client, which acts as a server for them as a device with
+  restricted permissions (F-EXT-5).
 - **F-EXT-5** Automation clients without a user interface, such as command-line
   tools, participate as devices with restricted permissions.
 
