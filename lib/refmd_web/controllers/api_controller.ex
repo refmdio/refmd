@@ -25,11 +25,13 @@ defmodule RefmdWeb.ApiController do
     })
   end
 
-  def lookup_account(conn, %{"email" => email}) do
-    with %{account_id: <<_::128>>} <- conn.assigns.current_user,
-         {:ok, %{account_id: <<_::128>> = account}} <- Accounts.get_user_by_email(email) do
+  def lookup_account(conn, %{"email" => email, "workspace" => workspace}) do
+    with {:ok, _workspace} <- manager(conn, workspace),
+         {:ok, %{account_id: <<_::128>> = account, confirmed_at: %DateTime{}}} <-
+           Accounts.get_user_by_email(email) do
       json(conn, %{account: encode_id(account), log: Base.encode64(account_log(account))})
     else
+      {:error, :forbidden} -> forbidden(conn)
       _ -> not_found(conn)
     end
   end
@@ -37,18 +39,49 @@ defmodule RefmdWeb.ApiController do
   def lookup_account(conn, _params), do: bad_request(conn)
 
   def invite(conn, %{"email" => email, "workspace" => workspace}) do
-    with %{account_id: <<_::128>> = inviter} <- conn.assigns.current_user,
-         {:ok, <<_::128>> = workspace} <- Base.url_decode64(workspace, padding: false),
+    with {:ok, workspace} <- manager(conn, workspace),
+         inviter = conn.assigns.current_user.account_id,
          {:ok, _invitation} <- Invitations.invite(email, inviter, workspace) do
       url = url(~p"/login")
       Accounts.Email.invitation(email, url) |> Refmd.Mailer.deliver()
       conn |> put_status(202) |> json(%{})
     else
+      {:error, :forbidden} -> forbidden(conn)
       _ -> bad_request(conn)
     end
   end
 
   def invite(conn, _params), do: bad_request(conn)
+
+  # Lookups and invitations are for members who may add members to the
+  # workspace (docs/sync.md, section 11.3).
+  @manage_members 9
+
+  defp manager(conn, encoded) do
+    account = conn.assigns.current_user.account_id
+
+    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
+         true <- is_binary(account) and permitted?(workspace, account) do
+      {:ok, workspace}
+    else
+      false -> {:error, :forbidden}
+      _ -> {:error, :invalid}
+    end
+  end
+
+  defp permitted?(workspace, account) do
+    with {:ok, view} when view != nil <- Refmd.Sync.Scopes.view(:workspace, workspace),
+         {_, _, permissions} <-
+           Enum.find(Refmd.Protocol.workspace_view_state(view).members, fn {member, _, _} ->
+             member == account
+           end) do
+      Bitwise.band(permissions, Bitwise.bsl(1, @manage_members)) != 0
+    else
+      _ -> false
+    end
+  end
+
+  defp forbidden(conn), do: conn |> put_status(403) |> json(%{error: "forbidden"})
 
   defp account_log(account) do
     from(o in "objects",

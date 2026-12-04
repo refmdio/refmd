@@ -108,11 +108,17 @@ impl Api {
         Ok(response)
     }
 
-    /// Looks up the account of an email address, verifies its log, and adds
-    /// it to the engine. Returns `None` if no account has the address.
-    pub async fn lookup_account(&self, email: &str) -> Result<Option<Id>, SessionError> {
+    /// Looks up the account of an email address for adding it to
+    /// `workspace`, verifies its log, and adds it to the engine. Returns
+    /// `None` if no account has the address.
+    pub async fn lookup_account(
+        &self,
+        email: &str,
+        workspace: Id,
+    ) -> Result<Option<Id>, SessionError> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("email", email.trim())
+            .append_pair("workspace", &encode_id(&workspace))
             .finish();
         let response = self
             .request("GET", &format!("/api/accounts?{query}"), None)
@@ -151,7 +157,7 @@ impl Api {
     /// Invites `email` to a workspace: looks up its account, or asks the
     /// server to email an invitation.
     pub async fn invite(&self, email: &str, workspace: Id) -> Result<Invited, SessionError> {
-        if let Some(account) = self.lookup_account(email).await? {
+        if let Some(account) = self.lookup_account(email, workspace).await? {
             return Ok(Invited::Account(account));
         }
         let body = serde_json::json!({

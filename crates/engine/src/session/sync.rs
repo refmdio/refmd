@@ -548,7 +548,7 @@ async fn accepted_invitation(
         context.credentials.clone(),
         context.engine.clone(),
     );
-    if api.lookup_account(email).await? != Some(account) {
+    if api.lookup_account(email, workspace).await? != Some(account) {
         return Ok(None);
     }
     let invitation = crate::AcceptedInvitation {

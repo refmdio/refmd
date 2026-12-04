@@ -28,42 +28,66 @@ defmodule RefmdWeb.ApiControllerTest do
            |> json_response(401)
   end
 
-  test "looks up bound accounts by email address" do
-    inviter = bound_user_fixture(:crypto.strong_rand_bytes(16))
+  # A workspace owned by the scenario's owner, with the member as an editor.
+  defp workspace_with_members do
+    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    owner = Base.decode64!(scenario["owner"])
+
+    for step <- Enum.take(scenario["steps"], 4) do
+      kind = String.to_existing_atom(step["scope"])
+      id = Base.decode64!(step["id"])
+      principal = if kind == :account, do: id, else: owner
+      {:ok, _} = Refmd.Sync.Scopes.submit(kind, id, Base.decode64!(step["submission"]), principal)
+    end
+
+    %{
+      owner: bound_user_fixture(owner),
+      member: bound_user_fixture(Base.decode64!(scenario["member"])),
+      workspace: scenario["workspace"] |> Base.decode64!() |> Base.url_encode64(padding: false)
+    }
+  end
+
+  test "members who manage members look up confirmed accounts by email address" do
+    %{owner: owner, member: member, workspace: workspace} = workspace_with_members()
     account = :crypto.strong_rand_bytes(16)
     invitee = bound_user_fixture(account)
+    query = %{email: to_string(invitee.email), workspace: workspace}
 
-    body =
-      signed_in(inviter)
-      |> get(~p"/api/accounts?#{%{email: to_string(invitee.email)}}")
-      |> json_response(200)
-
+    body = signed_in(owner) |> get(~p"/api/accounts?#{query}") |> json_response(200)
     assert body["account"] == Base.url_encode64(account, padding: false)
     assert <<0, 0, 0, 0, 1>> = Base.decode64!(body["log"])
 
-    assert signed_in(inviter)
-           |> get(~p"/api/accounts?email=none@example.com")
+    assert signed_in(owner)
+           |> get(~p"/api/accounts?#{%{query | email: "none@example.com"}}")
            |> json_response(404)
 
-    unbound = user_fixture()
+    # The editor role does not hold manage_members.
+    assert signed_in(member) |> get(~p"/api/accounts?#{query}") |> json_response(403)
+    assert signed_in(user_fixture()) |> get(~p"/api/accounts?#{query}") |> json_response(403)
 
-    assert signed_in(unbound)
-           |> get(~p"/api/accounts?#{%{email: to_string(invitee.email)}}")
-           |> json_response(404)
+    assert signed_in(owner)
+           |> get(~p"/api/accounts?#{%{email: "x@example.com"}}")
+           |> json_response(400)
   end
 
   test "holds invitations for addresses without an account and emails them" do
-    inviter = bound_user_fixture(:crypto.strong_rand_bytes(16))
-    workspace = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+    %{owner: owner, member: member, workspace: workspace} = workspace_with_members()
 
-    assert signed_in(inviter)
+    assert signed_in(owner)
            |> post(~p"/api/invitations", %{"email" => "new@example.com", "workspace" => workspace})
            |> json_response(202)
 
     assert_email_sent(to: "new@example.com")
     assert Refmd.Accounts.Invitations.pending?("new@example.com")
 
-    assert signed_in(inviter)
+    assert signed_in(member)
+           |> post(~p"/api/invitations", %{
+             "email" => "other@example.com",
+             "workspace" => workspace
+           })
+           |> json_response(403)
+
+    assert signed_in(owner)
            |> post(~p"/api/invitations", %{"email" => "new@example.com", "workspace" => "x"})
            |> json_response(400)
   end

@@ -496,10 +496,12 @@ of the account log.
 
 ### 11.3 Inviting a member
 
-A member looks up an account by email address with
-`GET /api/accounts?email=...`, which returns `{"account": ..., "log": ...}`,
-where `log` is an `ObjectBatch` of the account's log records encoded as
-base64, or 404 if no user with that address is bound to an account. The client
+A member holding `manage_members` in a workspace looks up an account by email
+address with `GET /api/accounts?email=...&workspace=...`, which returns
+`{"account": ..., "log": ...}`, where `log` is an `ObjectBatch` of the
+account's log records encoded as base64, or 404 if no confirmed user with that
+address is bound to an account, and 403 if the caller may not add members to
+the workspace. The client
 verifies the log and shows the identity verification code for the user to
 confirm when needed. It then submits the
 entry that adds the member, together with the delivery of the current workspace
