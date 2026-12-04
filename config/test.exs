@@ -1,5 +1,10 @@
 import Config
 
+config :ash,
+  policies: [show_policy_breakdowns?: true],
+  keyset_signing_secret: "RsoOnBVq+k58r2OSOM8n4LGnPrtb8xiJYo7Fb3m1Ny0",
+  disable_async?: true
+
 # Configure your database
 #
 # The MIX_TEST_PARTITION environment variable can be used

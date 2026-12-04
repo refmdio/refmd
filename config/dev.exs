@@ -1,5 +1,9 @@
 import Config
 
+config :ash,
+  policies: [show_policy_breakdowns?: true],
+  keyset_signing_secret: "p6FY2OhnWXHCYOyf0FDf+GZqsqaUW57iK2ZC1BZd+lo"
+
 # Configure your database
 config :refmd, Refmd.Repo,
   username: "postgres",
