@@ -31,7 +31,8 @@ defmodule RefmdWeb.LinkChannel do
          {:ok, workspace} <- ScopeStream.decode_id(workspace64),
          {:ok, link} <- ScopeStream.decode_id(link64),
          true <- workspace == guest.workspace and link == guest.link,
-         :ok <- active(workspace, link) do
+         :ok <- active(workspace, link),
+         :ok <- RefmdWeb.ChannelLimits.admit(socket, :joined) do
       socket =
         socket
         |> assign(:coverage, coverage(workspace, link))

@@ -25,7 +25,8 @@ defmodule RefmdWeb.AccountChannel do
   @impl true
   def join("account:" <> encoded, params, socket) do
     with {:ok, account} <- ScopeStream.decode_id(encoded),
-         {:ok, claiming?} <- authorize(account, params, socket) do
+         {:ok, claiming?} <- authorize(account, params, socket),
+         :ok <- RefmdWeb.ChannelLimits.admit(socket, if(claiming?, do: :creating, else: :joined)) do
       if not claiming?, do: watch_account(account)
 
       socket =

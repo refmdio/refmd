@@ -29,7 +29,8 @@ defmodule RefmdWeb.ResourceChannel do
     with [workspace64, resource64] <- String.split(encoded, ":"),
          {:ok, workspace} <- ScopeStream.decode_id(workspace64),
          {:ok, resource} <- ScopeStream.decode_id(resource64),
-         true <- entitled?(socket, workspace, resource) do
+         true <- entitled?(socket, workspace, resource),
+         :ok <- RefmdWeb.ChannelLimits.admit(socket, :joined) do
       Phoenix.PubSub.subscribe(Refmd.PubSub, Scopes.topic(:workspace, workspace))
 
       socket =

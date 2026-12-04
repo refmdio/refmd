@@ -206,7 +206,9 @@ depends on that workspace's authorization log.
 Identifiers in topics are encoded as base64url without padding. The server
 admits a join only for principals entitled to the topic in its latest
 authorization state, and closes the channels of a principal that loses that
-entitlement.
+entitlement. One connection holds at most 256 channels, of which at most 4
+are joined to accounts or workspaces that do not exist yet, which clients join
+only to create them.
 
 ### 4.1 Joining and catching up
 

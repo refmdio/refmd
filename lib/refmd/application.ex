@@ -15,6 +15,7 @@ defmodule Refmd.Application do
       {DNSCluster, query: Application.get_env(:refmd, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Refmd.PubSub},
       Refmd.Sync.Scopes,
+      RefmdWeb.ChannelLimits,
       {Refmd.RateLimit, clean_period: :timer.minutes(10)},
       {Oban, Application.fetch_env!(:refmd, Oban)},
       {AshAuthentication.Supervisor, otp_app: :refmd},

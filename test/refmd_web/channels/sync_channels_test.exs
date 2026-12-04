@@ -195,4 +195,16 @@ defmodule RefmdWeb.SyncChannelsTest do
     assert_reply ref, :ok, {:binary, rest}
     assert {^positions, true} = {[first | elem(batch_positions(rest), 0)], true}
   end
+
+  test "a connection may hold only a few joins to workspaces that do not exist", %{owner: owner} do
+    socket = connect!(owner)
+
+    results =
+      for _ <- 1..5 do
+        topic = "workspace:" <> id64(:crypto.strong_rand_bytes(16))
+        elem(subscribe_and_join(socket, topic, %{}), 0)
+      end
+
+    assert results == [:ok, :ok, :ok, :ok, :error]
+  end
 end

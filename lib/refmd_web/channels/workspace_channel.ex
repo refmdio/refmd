@@ -26,7 +26,8 @@ defmodule RefmdWeb.WorkspaceChannel do
     account = socket.assigns.account
 
     with {:ok, workspace} <- ScopeStream.decode_id(encoded),
-         :ok <- authorize(workspace, account) do
+         {:ok, kind} <- authorize(workspace, account),
+         :ok <- RefmdWeb.ChannelLimits.admit(socket, kind) do
       visible? = fn object ->
         object.recipient_guest == nil and object.recipient_account in [nil, account]
       end
@@ -47,11 +48,19 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   # Members join; anyone may join a workspace that does not exist yet, to
   # submit its creation entry.
+  # A workspace that does not exist yet may be joined to create it; its scope
+  # server starts with the first submission.
   defp authorize(workspace, account) do
-    case Scopes.view(:workspace, workspace) do
-      {:ok, nil} -> if exists?(workspace), do: :error, else: :ok
-      {:ok, view} -> if member?(view, account), do: :ok, else: :error
-      _ -> :error
+    if exists?(workspace) do
+      case Scopes.view(:workspace, workspace) do
+        {:ok, view} when view != nil ->
+          if member?(view, account), do: {:ok, :joined}, else: :error
+
+        _ ->
+          :error
+      end
+    else
+      {:ok, :creating}
     end
   end
 
