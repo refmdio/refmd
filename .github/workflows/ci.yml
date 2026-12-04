@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-wasip1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --exclude app --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --exclude app --locked
+
+      - name: Test the core on WebAssembly
+        run: |
+          curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz \
+            | tar xJ -C "$RUNNER_TEMP" --strip-components=1
+          manifest="$GITHUB_WORKSPACE/crates/protocol"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER="$RUNNER_TEMP/wasmtime run --dir=$manifest::$manifest" \
+            cargo test -p refmd-protocol --target wasm32-wasip1 --locked
+
+      - name: Build the core for browsers
+        run: cargo build -p refmd-protocol --target wasm32-unknown-unknown --locked
+
+      - name: Check dependencies
+        run: |
+          curl -sSfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
+            | tar xz -C "$RUNNER_TEMP" --strip-components=1
+          "$RUNNER_TEMP/cargo-deny" check
+
+  elixir:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install native build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes \
+            build-essential clang cmake libasound2-dev libfontconfig-dev libfreetype-dev \
+            libgl1-mesa-dev libglib2.0-dev libssl-dev libvulkan1 libwayland-dev libx11-dev \
+            libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+            ~/.cache/rekindle/tools
+          key: mix-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock') }}
+          restore-keys: mix-${{ runner.os }}-otp-29-elixir-1.20-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Install dependencies
+        run: |
+          mix deps.get
+          mix rekindle.setup
+
+      - name: Check dependencies
+        run: |
+          mix hex.audit
+          mix deps.audit
+          elixir .github/scripts/hex_licenses.exs
+
+      - name: Format
+        run: mix format --check-formatted
+
+      - name: Compile
+        run: mix compile --warnings-as-errors
+
+      - name: Test
+        run: mix test
+
+      - name: Lint the client
+        run: mix rekindle.check
