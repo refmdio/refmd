@@ -30,6 +30,9 @@ defmodule RefmdWeb.Router do
     pipe_through :browser
 
     get "/", PageController, :home
+    # Share links open the web client, which reads the link secret from the
+    # URL fragment that browsers never send (wire format, section 7.3).
+    get "/s/:workspace/:link", PageController, :home
   end
 
   scope "/", RefmdWeb do

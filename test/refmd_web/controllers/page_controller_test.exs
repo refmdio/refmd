@@ -7,4 +7,9 @@ defmodule RefmdWeb.PageControllerTest do
 
     assert response =~ ~s(data-rust-ui="gpui")
   end
+
+  test "share links open the web client", %{conn: conn} do
+    page = conn |> get("/s/AAAAAAAAAAAAAAAAAAAAAA/AQEBAQEBAQEBAQEBAQEBAQ") |> html_response(200)
+    assert page =~ ~s(data-rust-ui="gpui")
+  end
 end
