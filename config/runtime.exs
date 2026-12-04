@@ -210,6 +210,11 @@ if config_env() == :prod do
     config :refmd, :publication_url, publication_url
   end
 
+  # The sender of login codes and invitations.
+  if sender = System.get_env("REFMD_MAIL_FROM") do
+    config :refmd, :mail_sender, {"RefMD", sender}
+  end
+
   # Mail: SMTP when a relay is configured.
   if relay = System.get_env("REFMD_SMTP_RELAY") do
     config :refmd, Refmd.Mailer,

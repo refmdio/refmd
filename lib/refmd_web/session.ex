@@ -3,6 +3,8 @@ defmodule RefmdWeb.Session do
   Browser sessions of signed-in users, and the page to return to after login.
   """
 
+  use Gettext, backend: RefmdWeb.Gettext
+
   import Plug.Conn
 
   alias AshAuthentication.Plug.Helpers
@@ -12,7 +14,7 @@ defmodule RefmdWeb.Session do
   disabled user is not signed in, whichever method it used.
   """
   def sign_in(conn, %{disabled_at: %DateTime{}}) do
-    Phoenix.Controller.put_flash(conn, :error, "This account is disabled.")
+    Phoenix.Controller.put_flash(conn, :error, gettext("This account is disabled."))
   end
 
   def sign_in(conn, user) do

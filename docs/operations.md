@@ -33,6 +33,7 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_REGISTRATION` | `open`, or `invite_only` to admit only invited addresses |
 | `REFMD_OIDC_BASE_URL`, `REFMD_OIDC_CLIENT_ID`, `REFMD_OIDC_CLIENT_SECRET`, `REFMD_OIDC_REDIRECT_URI` | An OpenID Connect provider, when `oidc` is enabled |
 | `REFMD_SMTP_RELAY`, `REFMD_SMTP_PORT`, `REFMD_SMTP_USERNAME`, `REFMD_SMTP_PASSWORD` | The SMTP relay |
+| `REFMD_MAIL_FROM` | The sender address of login codes and invitations |
 | `REFMD_STORAGE_DIR` | The attachment directory, `/var/lib/refmd/storage` by default |
 | `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory |
 | `REFMD_PUBLICATION_URL` | A separate origin, such as `https://pages.example.com`, from which published pages are served; it must reach the same server |

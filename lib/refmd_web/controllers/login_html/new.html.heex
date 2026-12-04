@@ -1,28 +1,45 @@
 <Layouts.app flash={@flash}>
   <div class="mx-auto max-w-sm space-y-8">
-    <.header>Sign in to RefMD</.header>
+    <.header>{gettext("Sign in to RefMD")}</.header>
+    <nav aria-label={gettext("Language")} class="flex gap-3 text-sm">
+      <a href="?locale=en" lang="en" aria-current={@locale == "en" && "true"}>English</a>
+      <a href="?locale=ja" lang="ja" aria-current={@locale == "ja" && "true"}>日本語</a>
+    </nav>
 
     <.form :if={:password in @methods} for={%{}} as={:login} action={~p"/login/password"}>
-      <.input name="email" type="email" label="Email" value="" autocomplete="username" required />
+      <.input
+        name="email"
+        type="email"
+        label={gettext("Email")}
+        value=""
+        autocomplete="username"
+        required
+      />
       <.input
         name="password"
         type="password"
-        label="Password"
+        label={gettext("Password")}
         value=""
         autocomplete="current-password"
         required
       />
-      <.button class="btn btn-primary w-full">Sign in</.button>
+      <.button class="btn btn-primary w-full">{gettext("Sign in")}</.button>
     </.form>
 
     <.form :if={:email_code in @methods} for={%{}} action={~p"/login/code/request"}>
-      <.input name="email" type="email" label="Email a one-time code" value="" required />
-      <.button class="btn w-full">Send a code</.button>
+      <.input
+        name="email"
+        type="email"
+        label={gettext("Email a one-time code")}
+        value=""
+        required
+      />
+      <.button class="btn w-full">{gettext("Send a code")}</.button>
     </.form>
 
     <div :if={:passkey in @methods}>
       <button id="passkey-sign-in" type="button" class="btn w-full">
-        Sign in with a passkey
+        {gettext("Sign in with a passkey")}
       </button>
       <script>
         // Signs in with a discoverable passkey (WebAuthn).
@@ -58,7 +75,7 @@
     </div>
 
     <div :if={:oidc in @methods}>
-      <a class="btn w-full" href="/auth/user/oidc">Sign in with your organization</a>
+      <a class="btn w-full" href="/auth/user/oidc">{gettext("Sign in with your organization")}</a>
     </div>
 
     <.form
@@ -66,12 +83,19 @@
       for={%{}}
       action={~p"/register"}
     >
-      <.header>Create an account</.header>
-      <.input name="email" type="email" label="Email" value="" autocomplete="username" required />
+      <.header>{gettext("Create an account")}</.header>
+      <.input
+        name="email"
+        type="email"
+        label={gettext("Email")}
+        value=""
+        autocomplete="username"
+        required
+      />
       <.input
         name="password"
         type="password"
-        label="Password"
+        label={gettext("Password")}
         value=""
         autocomplete="new-password"
         required
@@ -79,12 +103,12 @@
       <.input
         name="password_confirmation"
         type="password"
-        label="Confirm password"
+        label={gettext("Confirm password")}
         value=""
         autocomplete="new-password"
         required
       />
-      <.button class="btn w-full">Create account</.button>
+      <.button class="btn w-full">{gettext("Create account")}</.button>
     </.form>
   </div>
 </Layouts.app>

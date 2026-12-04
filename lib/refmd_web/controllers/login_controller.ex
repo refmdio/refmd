@@ -21,7 +21,7 @@ defmodule RefmdWeb.LoginController do
          {:ok, user} <- sign_in_with_password(email, password) do
       signed_in(conn, user)
     else
-      _ -> failed(conn, "The email address or password is not correct.")
+      _ -> failed(conn, gettext("The email address or password is not correct."))
     end
   end
 
@@ -38,7 +38,7 @@ defmodule RefmdWeb.LoginController do
       signed_in(conn, user)
     else
       {:error, error} -> failed(conn, registration_error(error))
-      _ -> failed(conn, "Registration with a password is not available.")
+      _ -> failed(conn, gettext("Registration with a password is not available."))
     end
   end
 
@@ -46,7 +46,7 @@ defmodule RefmdWeb.LoginController do
     LoginCodes.deliver(email)
 
     conn
-    |> put_flash(:info, "If the address can sign in, a code is on its way.")
+    |> put_flash(:info, gettext("If the address can sign in, a code is on its way."))
     |> redirect(to: ~p"/login/code?#{%{email: email}}")
   end
 
@@ -62,7 +62,7 @@ defmodule RefmdWeb.LoginController do
       :error ->
         failed(
           conn,
-          "The code is not correct or has expired.",
+          gettext("The code is not correct or has expired."),
           ~p"/login/code?#{%{email: email}}"
         )
     end
@@ -98,7 +98,7 @@ defmodule RefmdWeb.LoginController do
     |> Map.get(:errors, [])
     |> Enum.map_join(" ", fn error -> Exception.message(error) end)
     |> case do
-      "" -> "Registration failed."
+      "" -> gettext("Registration failed.")
       message -> message
     end
   end

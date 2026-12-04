@@ -18,7 +18,7 @@ defmodule RefmdWeb.AuthController do
   @impl true
   def failure(conn, _activity, _reason) do
     conn
-    |> put_flash(:error, "Sign-in with your organization failed.")
+    |> put_flash(:error, gettext("Sign-in with your organization failed."))
     |> redirect(to: ~p"/login")
   end
 

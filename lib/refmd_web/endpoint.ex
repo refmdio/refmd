@@ -67,6 +67,7 @@ defmodule RefmdWeb.Endpoint do
     # Lets the OAuth endpoints reject repeated parameters.
     body_reader: {AttestoPhoenix.DuplicateParameterGuard, :read_body, []}
 
+  plug RefmdWeb.Plugs.Locale
   plug RefmdWeb.Plugs.RateLimit
   plug Plug.MethodOverride
   plug Plug.Head
