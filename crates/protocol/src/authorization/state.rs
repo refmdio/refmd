@@ -1,7 +1,7 @@
 //! The authorization state of a workspace and the evaluation of entries
-//! (authorization, sections 3 to 7).
+//! (authorization, sections 3 to 8).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use core::fmt;
 
@@ -49,7 +49,7 @@ pub enum EntryError {
     AccountStateDecreased,
     InvalidSignature,
     NotMember,
-    /// The author lacks a permission the operation requires.
+    /// The author lacks a permission or device kind the operation requires.
     Forbidden,
     /// The operation names something that does not exist, or already exists.
     InvalidTarget,
@@ -66,12 +66,6 @@ impl fmt::Display for EntryError {
 }
 
 impl core::error::Error for EntryError {}
-
-impl From<wire::Error> for EntryError {
-    fn from(_: wire::Error) -> Self {
-        Self::InvalidSignature
-    }
-}
 
 /// A member of the workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,8 +92,15 @@ pub struct ShareLink {
     pub grant_key: SignaturePublicKey,
     pub access_token: Hash,
     pub invitee_name: Option<EncryptedMetadata>,
-    pub revoked: bool,
-    pub revoked_guests: BTreeSet<Hash>,
+    /// The sequence number of the entry that revoked the link.
+    pub revoked_at: Option<u64>,
+}
+
+impl ShareLink {
+    /// Whether the link is revoked.
+    pub fn revoked(&self) -> bool {
+        self.revoked_at.is_some()
+    }
 }
 
 /// The authorization state after an entry.
@@ -112,8 +113,12 @@ pub struct WorkspaceState {
     roles: BTreeMap<Id, Role>,
     links: BTreeMap<Id, ShareLink>,
     epoch: u64,
+    epoch_checks: BTreeMap<u64, Hash>,
     removal_pending: bool,
+    last_removal: Option<u64>,
+    last_device_revoked_replacement: Option<u64>,
     audit_key: Option<(u32, KemPublicKey)>,
+    audit_pending: bool,
     settings: WorkspaceSettings,
     account_sequences: BTreeMap<Id, u64>,
     deleted: bool,
@@ -173,8 +178,6 @@ impl WorkspaceState {
                 role: Id::OWNER_ROLE,
             },
         );
-        let mut account_sequences = BTreeMap::new();
-        account_sequences.insert(content.author_account, content.author_account_sequence);
         Ok(Self {
             workspace: content.workspace,
             sequence: 0,
@@ -183,10 +186,17 @@ impl WorkspaceState {
             roles,
             links: BTreeMap::new(),
             epoch: 0,
+            epoch_checks: BTreeMap::from([(0, creation.key_check)]),
             removal_pending: false,
+            last_removal: None,
+            last_device_revoked_replacement: None,
             audit_key: None,
+            audit_pending: false,
             settings: creation.settings.clone(),
-            account_sequences,
+            account_sequences: BTreeMap::from([(
+                content.author_account,
+                content.author_account_sequence,
+            )]),
             deleted: false,
         })
     }
@@ -224,10 +234,9 @@ impl WorkspaceState {
         if member.fingerprint != author.log.fingerprint() {
             return Err(EntryError::FingerprintMismatch);
         }
-        if self
-            .account_sequences
-            .get(&author.account)
-            .is_some_and(|previous| content.author_account_sequence < *previous)
+        let previous_account_sequence = self.account_sequences.get(&author.account).copied();
+        if previous_account_sequence
+            .is_some_and(|previous| content.author_account_sequence < previous)
         {
             return Err(EntryError::AccountStateDecreased);
         }
@@ -238,8 +247,8 @@ impl WorkspaceState {
         next.account_sequences
             .insert(author.account, content.author_account_sequence);
         let permissions = self.author_permissions(&author, member.role);
-        let owner =
-            member.role == Id::OWNER_ROLE && matches!(author.certificate.kind, DeviceKind::Full);
+        let full_device = matches!(author.certificate.kind, DeviceKind::Full);
+        let owner = member.role == Id::OWNER_ROLE && full_device;
         let require = |permission: Permission| {
             if permissions.contains(permission) {
                 Ok(())
@@ -247,6 +256,7 @@ impl WorkspaceState {
                 Err(EntryError::Forbidden)
             }
         };
+        let holds_audit = |role: Id| self.role_permissions(role).contains(Permission::ViewAudit);
 
         match &content.operation {
             Operation::CreateWorkspace(_) => return Err(EntryError::InvalidCreation),
@@ -272,6 +282,9 @@ impl WorkspaceState {
                     .ok_or(EntryError::InvalidTarget)?;
                 self.check_actionable(target, permissions, owner)?;
                 self.check_assignable(change.role, permissions, owner)?;
+                if holds_audit(target.role) && !holds_audit(change.role) {
+                    next.audit_pending = true;
+                }
                 next.members.get_mut(&change.account).expect("member").role = change.role;
             }
             Operation::RemoveMember(remove) => {
@@ -283,8 +296,12 @@ impl WorkspaceState {
                     require(Permission::ManageMembers)?;
                     self.check_actionable(target, permissions, owner)?;
                 }
+                if holds_audit(target.role) {
+                    next.audit_pending = true;
+                }
                 next.members.remove(&remove.account);
                 next.removal_pending = true;
+                next.last_removal = Some(content.sequence);
             }
             Operation::DefineRole(definition) => {
                 require(Permission::ManageRoles)?;
@@ -310,6 +327,16 @@ impl WorkspaceState {
                     .ok_or(EntryError::InvalidTarget)?;
                 if !permissions.includes(current.permissions.union(definition.permissions)) {
                     return Err(EntryError::Forbidden);
+                }
+                let loses_audit = current.permissions.contains(Permission::ViewAudit)
+                    && !definition.permissions.contains(Permission::ViewAudit);
+                if loses_audit
+                    && self
+                        .members
+                        .values()
+                        .any(|member| member.role == definition.role)
+                {
+                    next.audit_pending = true;
                 }
                 next.roles.insert(
                     definition.role,
@@ -355,27 +382,32 @@ impl WorkspaceState {
                         grant_key: create.grant_key.clone(),
                         access_token: create.access_token,
                         invitee_name: create.invitee_name.clone(),
-                        revoked: false,
-                        revoked_guests: BTreeSet::new(),
+                        revoked_at: None,
                     },
                 );
             }
             Operation::ChangeShareLink(change) => {
-                self.check_link_manager(&change.link, author.account, permissions, false)?;
+                self.check_link_manager(&change.link, author.account, permissions)?;
                 let link = next.links.get_mut(&change.link).expect("link");
                 link.expires = change.expires;
                 link.guest_limit = change.guest_limit;
             }
             Operation::RevokeShareLink(revoke) => {
-                self.check_link_manager(&revoke.link, author.account, permissions, false)?;
-                next.links.get_mut(&revoke.link).expect("link").revoked = true;
-            }
-            Operation::RevokeGuest(revoke) => {
-                self.check_link_manager(&revoke.link, author.account, permissions, true)?;
-                let link = next.links.get_mut(&revoke.link).expect("link");
-                if !link.revoked_guests.insert(revoke.guest_certificate) {
+                let link = self
+                    .links
+                    .get(&revoke.link)
+                    .ok_or(EntryError::InvalidTarget)?;
+                if link.revoked() {
                     return Err(EntryError::InvalidTarget);
                 }
+                // Rule 5: any member may revoke a link once it has expired.
+                let expired = link
+                    .expires
+                    .is_some_and(|expires| content.created >= expires);
+                if !expired {
+                    self.check_link_manager(&revoke.link, author.account, permissions)?;
+                }
+                next.links.get_mut(&revoke.link).expect("link").revoked_at = Some(content.sequence);
             }
             Operation::ReplaceWorkspaceKey(replace) => {
                 if replace.epoch != self.epoch + 1 {
@@ -384,18 +416,29 @@ impl WorkspaceState {
                 let allowed = match replace.reason {
                     KeyReplacementReason::Manual => permissions.contains(Permission::ManageMembers),
                     KeyReplacementReason::MemberRemoved => self.removal_pending,
-                    KeyReplacementReason::DeviceRevoked => author
-                        .log
-                        .revoked_any_device_by(content.author_account_sequence),
+                    KeyReplacementReason::DeviceRevoked => author.log.revoked_device_between(
+                        previous_account_sequence.unwrap_or(0),
+                        content.author_account_sequence,
+                    ),
                 };
-                if !allowed {
+                if !allowed || !full_device {
                     return Err(EntryError::Forbidden);
                 }
+                if replace.reason == KeyReplacementReason::DeviceRevoked {
+                    next.last_device_revoked_replacement = Some(content.sequence);
+                    if holds_audit(member.role) {
+                        next.audit_pending = true;
+                    }
+                }
                 next.epoch = replace.epoch;
+                next.epoch_checks.insert(replace.epoch, replace.key_check);
                 next.removal_pending = false;
             }
             Operation::SetAuditKey(set) => {
                 require(Permission::ViewAudit)?;
+                if !full_device {
+                    return Err(EntryError::Forbidden);
+                }
                 let expected = match &self.audit_key {
                     None => 0,
                     Some((generation, _)) => generation
@@ -406,6 +449,7 @@ impl WorkspaceState {
                     return Err(EntryError::WrongGeneration);
                 }
                 next.audit_key = Some((set.generation, set.key.clone()));
+                next.audit_pending = false;
             }
             Operation::ChangeSettings(settings) => {
                 require(Permission::ManageWorkspace)?;
@@ -519,10 +563,9 @@ impl WorkspaceState {
         link: &Id,
         author: Id,
         permissions: Permissions,
-        allow_revoked: bool,
     ) -> Result<(), EntryError> {
         let link = self.links.get(link).ok_or(EntryError::InvalidTarget)?;
-        if link.revoked && !allow_revoked {
+        if link.revoked() {
             return Err(EntryError::InvalidTarget);
         }
         let creator = link.creator == author && permissions.contains(Permission::Share);
@@ -563,14 +606,41 @@ impl WorkspaceState {
         self.epoch
     }
 
-    /// Whether a member was removed since the current epoch began. Clients
-    /// replace the workspace key before encrypting new content.
+    /// The workspace key check recorded for `epoch`.
+    pub fn epoch_key_check(&self, epoch: u64) -> Option<&Hash> {
+        self.epoch_checks.get(&epoch)
+    }
+
+    /// Whether the workspace keys are pending replacement after a removal;
+    /// clients encrypt no new content meanwhile (authorization, section 8).
     pub fn needs_key_replacement(&self) -> bool {
         self.removal_pending
     }
 
+    /// The sequence number of the entry of the latest member removal.
+    pub fn last_removal(&self) -> Option<u64> {
+        self.last_removal
+    }
+
+    /// The sequence number of the latest workspace key replacement with the
+    /// reason `device_revoked`.
+    pub fn last_device_revoked_replacement(&self) -> Option<u64> {
+        self.last_device_revoked_replacement
+    }
+
     pub fn audit_key(&self) -> Option<&(u32, KemPublicKey)> {
         self.audit_key.as_ref()
+    }
+
+    /// Whether the audit key is pending replacement; clients write no audit
+    /// entries meanwhile (authorization, section 8).
+    pub fn audit_key_pending(&self) -> bool {
+        self.audit_pending
+    }
+
+    /// The account log sequence referred to by the latest entry of `account`.
+    pub fn account_sequence(&self, account: &Id) -> Option<u64> {
+        self.account_sequences.get(account).copied()
     }
 
     pub fn settings(&self) -> &WorkspaceSettings {
@@ -617,4 +687,10 @@ fn verify_author<'a>(
         certificate,
         log,
     })
+}
+
+impl From<wire::Error> for EntryError {
+    fn from(_: wire::Error) -> Self {
+        Self::InvalidSignature
+    }
 }

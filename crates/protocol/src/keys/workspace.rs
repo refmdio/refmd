@@ -1,14 +1,14 @@
 //! Workspace key deliveries and the workspace key chain (key hierarchy,
 //! section 5.1; wire format, section 7.1).
 
-use super::derived::WorkspaceEpoch;
+use super::derived::{WorkspaceEpoch, workspace_key_check};
 use super::{SymmetricKey, to_key};
 use crate::suite::{kem, signature};
 use crate::wire::label::{aead, hpke as hpke_label, signature as label};
 use crate::wire::ops::{decrypt, encrypt, open, seal, signed, verify_signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
-    SignaturePublicKey, Signed, Writer,
+    SignaturePublicKey, Signed, Signer, Writer,
 };
 
 /// `WorkspaceKeyContext`.
@@ -24,7 +24,7 @@ pub struct WorkspaceKeyContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceKeyDeliveryContent {
     pub context: WorkspaceKeyContext,
-    pub sender_certificate: Hash,
+    pub signer: Signer,
     pub sealed: HpkeCiphertext,
 }
 
@@ -37,7 +37,7 @@ pub fn deliver_workspace_key(
     context: WorkspaceKeyContext,
     workspace_key: &[u8; 32],
     recipient: &KemPublicKey,
-    sender_certificate: Hash,
+    signer: Signer,
     sender_key: &signature::SigningKey,
 ) -> Result<WorkspaceKeyDelivery, Error> {
     let sealed = seal(
@@ -51,18 +51,20 @@ pub fn deliver_workspace_key(
         label::WORKSPACE_KEY,
         WorkspaceKeyDeliveryContent {
             context,
-            sender_certificate,
+            signer,
             sealed,
         },
     )
 }
 
-/// Verifies a delivery under the sender's device signing key and opens it with
-/// the recipient's account encryption key. `expected` is the context the
-/// recipient expects from its account log and the workspace.
+/// Verifies a delivery under the sender's device signing key, opens it with
+/// the recipient's account encryption key, and checks the key against the
+/// `key_check` recorded for the epoch. `expected` is the context the recipient
+/// expects from its account log and the workspace.
 pub fn open_workspace_key(
     delivery: &WorkspaceKeyDelivery,
     expected: &WorkspaceKeyContext,
+    key_check: &Hash,
     sender_signing_key: &SignaturePublicKey,
     account_encryption_key: &kem::DecapsulationKey,
 ) -> Result<SymmetricKey, Error> {
@@ -76,7 +78,15 @@ pub fn open_workspace_key(
         expected,
         &delivery.tbs.sealed,
     )?;
-    to_key(&plaintext)
+    let key = to_key(&plaintext)?;
+    let epoch = WorkspaceEpoch {
+        workspace: expected.workspace,
+        epoch: expected.epoch,
+    };
+    if workspace_key_check(&epoch, &key) != *key_check {
+        return Err(Error::InvalidValue);
+    }
+    Ok(key)
 }
 
 /// `previous_key` of `ReplaceWorkspaceKey`: *Encrypt(new workspace key,
@@ -130,7 +140,7 @@ impl Decode for WorkspaceKeyContext {
 impl Encode for WorkspaceKeyDeliveryContent {
     fn encode(&self, writer: &mut Writer) {
         self.context.encode(writer);
-        self.sender_certificate.encode(writer);
+        self.signer.encode(writer);
         self.sealed.encode(writer);
     }
 }
@@ -139,7 +149,7 @@ impl Decode for WorkspaceKeyDeliveryContent {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
             context: WorkspaceKeyContext::decode(reader)?,
-            sender_certificate: Hash::decode(reader)?,
+            signer: Signer::decode(reader)?,
             sealed: HpkeCiphertext::decode(reader)?,
         })
     }

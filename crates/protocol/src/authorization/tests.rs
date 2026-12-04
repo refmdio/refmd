@@ -105,6 +105,25 @@ impl TestAccount {
     }
 
     fn revoke(&mut self, device: &TestDevice) {
+        // A full device is revoked after a new authority record.
+        self.certification = signing_key();
+        let generation = self
+            .records
+            .iter()
+            .filter_map(|record| match &record.tbs.body {
+                AccountRecordBody::Authority(authority) => Some(authority.generation),
+                _ => None,
+            })
+            .max()
+            .unwrap()
+            + 1;
+        let body = AccountRecordBody::Authority(AuthorityRecord {
+            generation,
+            identity_key: public(&self.identity),
+            certification_key: public(&self.certification),
+        });
+        let identity = self.identity.clone_key();
+        self.push(&identity, label::AUTHORITY_RECORD, body);
         let certification = self.certification.clone_key();
         self.push(
             &certification,
@@ -200,6 +219,7 @@ impl Workspace {
                 history_retention_days: 365,
                 private_settings: metadata(),
             },
+            key_check: Hash([0xee; 48]),
         });
         let entry = workspace.entry(owner, device, operation);
         let log = AuthorizationLog::create(&entry, &workspace.accounts).unwrap();
@@ -532,25 +552,98 @@ fn share_links_require_the_level_and_are_managed_by_creators_or_managers() {
     let entry = workspace.entry(
         &owner,
         &owner_device,
-        Operation::RevokeGuest(RevokeGuest {
-            link: view_id,
-            guest_certificate: Hash([9; 48]),
-        }),
+        Operation::RevokeShareLink(RevokeShareLink { link: view_id }),
     );
     workspace.apply(&mut log, entry).unwrap();
+    assert!(log.current().links()[&view_id].revoked());
     let entry = workspace.entry(
         &owner,
         &owner_device,
         Operation::RevokeShareLink(RevokeShareLink { link: view_id }),
     );
+    assert_eq!(
+        workspace.apply(&mut log, entry),
+        Err(EntryError::InvalidTarget)
+    );
+}
+
+#[test]
+fn any_member_revokes_an_expired_link() {
+    let (owner, owner_device) = person();
+    let (mut workspace, mut log) = Workspace::create(&owner, &owner_device);
+    let (viewer, viewer_device) = person();
+    workspace
+        .add(&mut log, &owner, &owner_device, &viewer, workspace.viewer)
+        .unwrap();
+    let created = link(ShareLevel::View);
+    let id = created.link;
+    let entry = workspace.entry(&owner, &owner_device, Operation::CreateShareLink(created));
     workspace.apply(&mut log, entry).unwrap();
-    assert!(log.current().links()[&view_id].revoked);
+
+    // The link expires at 1,000; an entry created earlier needs share rights.
+    let entry = workspace.entry(
+        &viewer,
+        &viewer_device,
+        Operation::RevokeShareLink(RevokeShareLink { link: id }),
+    );
+    assert_eq!(workspace.apply(&mut log, entry), Err(EntryError::Forbidden));
+    let mut entry = workspace.entry(
+        &viewer,
+        &viewer_device,
+        Operation::RevokeShareLink(RevokeShareLink { link: id }),
+    );
+    entry.tbs.created = 1_000;
+    let entry = crate::wire::ops::signed(&viewer_device.key, label::AUTHORIZATION_ENTRY, entry.tbs)
+        .unwrap();
+    workspace.apply(&mut log, entry).unwrap();
+    assert!(log.current().links()[&id].revoked());
+}
+
+#[test]
+fn removing_an_audit_holder_makes_the_audit_key_pending() {
+    let (owner, owner_device) = person();
+    let (mut workspace, mut log) = Workspace::create(&owner, &owner_device);
+    let (auditor, _) = person();
+    workspace
+        .add(&mut log, &owner, &owner_device, &auditor, workspace.admin)
+        .unwrap();
+    let entry = workspace.entry(
+        &owner,
+        &owner_device,
+        Operation::SetAuditKey(SetAuditKey {
+            generation: 0,
+            key: kem_public(),
+        }),
+    );
+    workspace.apply(&mut log, entry).unwrap();
+    assert!(!log.current().audit_key_pending());
+    let entry = workspace.entry(
+        &owner,
+        &owner_device,
+        Operation::RemoveMember(RemoveMember {
+            account: auditor.account,
+        }),
+    );
+    workspace.apply(&mut log, entry).unwrap();
+    assert!(log.current().audit_key_pending());
+    assert_eq!(log.current().last_removal(), Some(log.current().sequence()));
+    let entry = workspace.entry(
+        &owner,
+        &owner_device,
+        Operation::SetAuditKey(SetAuditKey {
+            generation: 1,
+            key: kem_public(),
+        }),
+    );
+    workspace.apply(&mut log, entry).unwrap();
+    assert!(!log.current().audit_key_pending());
 }
 
 fn replace(epoch: u64, reason: KeyReplacementReason) -> Operation {
     Operation::ReplaceWorkspaceKey(ReplaceWorkspaceKey {
         epoch,
         reason,
+        key_check: Hash([epoch as u8; 48]),
         previous_key: metadata().ciphertext,
     })
 }

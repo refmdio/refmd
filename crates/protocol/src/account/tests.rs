@@ -378,6 +378,7 @@ fn generations_increase_by_one() {
 fn revocation_names_the_current_certificate_and_is_final() {
     let mut builder = Builder::new();
     let (device, first_hash) = builder.add_device(DeviceKind::Full);
+    let first_sequence = builder.records.len() as u64 - 1;
     let (certificate, _) = builder.certificate(device, DeviceKind::Full);
     let record = builder.certified(
         label::DEVICE_CERTIFICATE,
@@ -386,10 +387,28 @@ fn revocation_names_the_current_certificate_and_is_final() {
     let second_hash = builder.push(record);
     let mut log = builder.log().unwrap();
     assert!(
-        log.valid_certificate(&first_hash).is_some(),
-        "earlier certificates stay valid"
+        log.valid_certificate(&first_hash).is_none(),
+        "a newer certificate supersedes the earlier one"
+    );
+    assert!(
+        log.certificate_at(&first_hash, first_sequence).is_some(),
+        "it was valid before"
+    );
+    assert!(log.valid_certificate(&second_hash).is_some());
+
+    let revocation = AccountRecordBody::DeviceRevocation(DeviceRevocation {
+        device,
+        certificate: second_hash,
+    });
+    let unrotated = builder.certified(label::DEVICE_REVOCATION, revocation.clone());
+    assert_eq!(
+        log.apply(&unrotated),
+        Err(LogError::RevocationWithoutRotation)
     );
 
+    builder.rotate();
+    let rotation = builder.records.last().unwrap().clone();
+    log.apply(&rotation).unwrap();
     let stale = builder.certified(
         label::DEVICE_REVOCATION,
         AccountRecordBody::DeviceRevocation(DeviceRevocation {
@@ -398,24 +417,60 @@ fn revocation_names_the_current_certificate_and_is_final() {
         }),
     );
     assert_eq!(log.apply(&stale), Err(LogError::UnknownCertificate));
-
-    let revocation = builder.certified(
-        label::DEVICE_REVOCATION,
-        AccountRecordBody::DeviceRevocation(DeviceRevocation {
-            device,
-            certificate: second_hash,
-        }),
-    );
+    let revocation = builder.certified(label::DEVICE_REVOCATION, revocation);
     builder.push(revocation.clone());
     log.apply(&revocation).unwrap();
-    assert!(log.valid_certificate(&first_hash).is_none());
     assert!(log.valid_certificate(&second_hash).is_none());
+    assert!(
+        log.certificate_at(&second_hash, log.sequence() - 1)
+            .is_some(),
+        "valid before the revocation"
+    );
+    assert!(log.revoked_device_between(log.sequence() - 1, log.sequence()));
 
     let again = builder.certified(
         label::DEVICE_CERTIFICATE,
         AccountRecordBody::DeviceCertificate(certificate),
     );
     assert_eq!(log.apply(&again), Err(LogError::RevokedDevice(device)));
+}
+
+#[test]
+fn restricted_devices_are_revoked_without_rotation_and_keys_need_renewal() {
+    let mut builder = Builder::new();
+    let (restricted, restricted_hash) = builder.add_device(DeviceKind::Restricted(Vec::new()));
+    let (full, full_hash) = builder.add_device(DeviceKind::Full);
+    builder.key_record(false, 0, &kem_key());
+    let revocation = builder.certified(
+        label::DEVICE_REVOCATION,
+        AccountRecordBody::DeviceRevocation(DeviceRevocation {
+            device: restricted,
+            certificate: restricted_hash,
+        }),
+    );
+    builder.push(revocation);
+    let log = builder.log().unwrap();
+    assert!(
+        log.usable_encryption_key().is_some(),
+        "revoking a restricted device keeps the key usable"
+    );
+
+    builder.rotate();
+    let revocation = builder.certified(
+        label::DEVICE_REVOCATION,
+        AccountRecordBody::DeviceRevocation(DeviceRevocation {
+            device: full,
+            certificate: full_hash,
+        }),
+    );
+    builder.push(revocation);
+    let log = builder.log().unwrap();
+    assert!(
+        log.usable_encryption_key().is_none(),
+        "a key recorded before a full revocation is not usable"
+    );
+    builder.key_record(false, 1, &kem_key());
+    assert!(builder.log().unwrap().usable_encryption_key().is_some());
 }
 
 #[test]

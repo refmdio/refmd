@@ -5,7 +5,9 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::authorization::ShareLevel;
 use crate::suite::{KemSuite, SignatureSuite, kem, signature};
-use crate::wire::{AuthorizationRef, Hash, Id, KemPublicKey, SignaturePublicKey, decode, encode};
+use crate::wire::{
+    AuthorizationRef, Hash, Id, KemPublicKey, SignaturePublicKey, Signer, decode, encode,
+};
 
 fn signing_key() -> signature::SigningKey {
     signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap()
@@ -17,6 +19,17 @@ fn kem_key() -> kem::DecapsulationKey {
 
 fn key(byte: u8) -> [u8; 32] {
     [byte; 32]
+}
+
+fn signer_ref() -> Signer {
+    Signer {
+        certificate: Hash([6; 48]),
+        account_sequence: 3,
+        authorization: AuthorizationRef {
+            sequence: 4,
+            entry: Hash([4; 48]),
+        },
+    }
 }
 
 fn version(resource: Id, version: u64) -> ResourceVersion {
@@ -55,9 +68,18 @@ fn derived_keys_are_independent_by_kind_and_version() {
         workspace: Id([1; 16]),
         epoch: 4,
     };
+    let next = WorkspaceEpoch { epoch: 5, ..epoch };
     assert_ne!(
         *workspace_metadata_key(&key(4), &epoch).unwrap(),
-        *workspace_metadata_key(&key(4), &WorkspaceEpoch { epoch: 5, ..epoch }).unwrap()
+        *workspace_metadata_key(&key(4), &next).unwrap()
+    );
+    assert_ne!(
+        workspace_key_check(&epoch, &key(4)),
+        workspace_key_check(&next, &key(4))
+    );
+    assert_ne!(
+        resource_key_check(&first, &key(4)),
+        resource_key_check(&first, &key(5))
     );
 }
 
@@ -99,27 +121,29 @@ fn crdt_peers_differ_by_resource_and_certificate() {
 }
 
 #[test]
-fn workspace_key_deliveries_open_only_for_the_expected_context_and_sender() {
+fn workspace_key_deliveries_open_only_for_the_expected_context_sender_and_key() {
     let sender = signing_key();
     let recipient = kem_key();
+    let recipient_public = KemPublicKey(recipient.encapsulation_key());
     let context = WorkspaceKeyContext {
         workspace: Id([1; 16]),
         epoch: 2,
         recipient_account: Id([5; 16]),
         encryption_generation: 1,
     };
-    let delivery = deliver_workspace_key(
-        context,
+    let check = workspace_key_check(
+        &WorkspaceEpoch {
+            workspace: Id([1; 16]),
+            epoch: 2,
+        },
         &key(7),
-        &KemPublicKey(recipient.encapsulation_key()),
-        Hash([6; 48]),
-        &sender,
-    )
-    .unwrap();
+    );
+    let delivery =
+        deliver_workspace_key(context, &key(7), &recipient_public, signer_ref(), &sender).unwrap();
     let delivery: WorkspaceKeyDelivery = decode(&encode(&delivery)).unwrap();
     let sender_public = SignaturePublicKey(sender.verifying_key());
     assert_eq!(
-        *open_workspace_key(&delivery, &context, &sender_public, &recipient).unwrap(),
+        *open_workspace_key(&delivery, &context, &check, &sender_public, &recipient).unwrap(),
         key(7)
     );
 
@@ -127,10 +151,16 @@ fn workspace_key_deliveries_open_only_for_the_expected_context_and_sender() {
         encryption_generation: 0,
         ..context
     };
-    assert!(open_workspace_key(&delivery, &stale, &sender_public, &recipient).is_err());
+    assert!(open_workspace_key(&delivery, &stale, &check, &sender_public, &recipient).is_err());
     let impostor = SignaturePublicKey(signing_key().verifying_key());
-    assert!(open_workspace_key(&delivery, &context, &impostor, &recipient).is_err());
-    assert!(open_workspace_key(&delivery, &context, &sender_public, &kem_key()).is_err());
+    assert!(open_workspace_key(&delivery, &context, &check, &impostor, &recipient).is_err());
+    assert!(open_workspace_key(&delivery, &context, &check, &sender_public, &kem_key()).is_err());
+
+    // A former member can still sign a delivery of a key of its own choosing;
+    // the key check rejects it.
+    let forged =
+        deliver_workspace_key(context, &key(8), &recipient_public, signer_ref(), &sender).unwrap();
+    assert!(open_workspace_key(&forged, &context, &check, &sender_public, &recipient).is_err());
 }
 
 #[test]
@@ -149,35 +179,31 @@ fn workspace_keys_chain_to_their_previous_epoch() {
     );
 }
 
-fn resource_key(
+fn new_resource_key<'a>(
     version_number: u64,
-    previous: Option<&[u8; 32]>,
-    sender: &signature::SigningKey,
-) -> ResourceKey {
+    resource_key: &'a [u8; 32],
+    previous: Option<&'a [u8; 32]>,
+) -> NewResourceKey<'a> {
     NewResourceKey {
         version: version(Id([2; 16]), version_number),
         epoch: 1,
-        workspace_key: &key(1),
-        resource_key: &key(10 + version_number as u8),
+        workspace_key: &[1; 32],
+        resource_key,
         previous_key: previous,
-        authorization: AuthorizationRef {
-            sequence: 4,
-            entry: Hash([4; 48]),
-        },
-        sender_certificate: Hash([6; 48]),
+        signer: signer_ref(),
         wrap_generation: 0,
         chain_generation: 0,
     }
-    .sign(sender)
-    .unwrap()
 }
 
 #[test]
-fn resource_keys_unwrap_and_chain_to_earlier_versions() {
+fn resource_keys_unwrap_check_and_chain_to_earlier_versions() {
     let sender = signing_key();
     let public = SignaturePublicKey(sender.verifying_key());
-    let first = resource_key(0, None, &sender);
-    let second = resource_key(1, Some(&key(10)), &sender);
+    let first = new_resource_key(0, &[10; 32], None).sign(&sender).unwrap();
+    let second = new_resource_key(1, &[11; 32], Some(&[10; 32]))
+        .sign(&sender)
+        .unwrap();
     for record in [&first, &second] {
         let decoded: ResourceKey = decode(&encode(record)).unwrap();
         verify_resource_key(&decoded, &public).unwrap();
@@ -189,6 +215,8 @@ fn resource_keys_unwrap_and_chain_to_earlier_versions() {
     );
     assert!(first.tbs.previous_key(&key(10)).unwrap().is_none());
     assert!(second.tbs.unwrap_key(&key(2)).is_err());
+    assert!(second.tbs.matches(&key(11)));
+    assert!(!second.tbs.matches(&key(12)));
     assert!(
         verify_resource_key(&second, &SignaturePublicKey(signing_key().verifying_key())).is_err()
     );
@@ -196,25 +224,11 @@ fn resource_keys_unwrap_and_chain_to_earlier_versions() {
     let mut malformed = second.clone();
     malformed.tbs.previous = None;
     assert!(verify_resource_key(&malformed, &public).is_err());
-    let missing = NewResourceKey {
-        version: version(Id([2; 16]), 1),
-        epoch: 1,
-        workspace_key: &key(1),
-        resource_key: &key(11),
-        previous_key: None,
-        authorization: AuthorizationRef {
-            sequence: 4,
-            entry: Hash([4; 48]),
-        },
-        sender_certificate: Hash([6; 48]),
-        wrap_generation: 0,
-        chain_generation: 0,
-    };
-    assert!(missing.sign(&sender).is_err());
+    assert!(new_resource_key(1, &[11; 32], None).sign(&sender).is_err());
 }
 
 #[test]
-fn guests_join_through_the_link_and_receive_keys() {
+fn guests_join_through_the_link_and_receive_checked_keys() {
     let link = LinkId {
         workspace: Id([1; 16]),
         link: Id([2; 16]),
@@ -223,21 +237,41 @@ fn guests_join_through_the_link_and_receive_keys() {
     let member = signing_key();
     let member_public = SignaturePublicKey(member.verifying_key());
     let shared = version(Id([3; 16]), 0);
+    let shared_check = resource_key_check(&shared, &key(20));
 
     let wrapped = wrap_link_key(
         link.link,
         &shared,
         &key(20),
         &secrets.wrapping_key,
-        Hash([6; 48]),
+        signer_ref(),
         0,
         &member,
     )
     .unwrap();
     verify_link_key(&wrapped, &member_public).unwrap();
     assert_eq!(
-        *wrapped.tbs.unwrap_key(&secrets.wrapping_key).unwrap(),
+        *wrapped
+            .tbs
+            .unwrap_key(&secrets.wrapping_key, &shared_check)
+            .unwrap(),
         key(20)
+    );
+    let forged = wrap_link_key(
+        link.link,
+        &shared,
+        &key(21),
+        &secrets.wrapping_key,
+        signer_ref(),
+        0,
+        &member,
+    )
+    .unwrap();
+    assert!(
+        forged
+            .tbs
+            .unwrap_key(&secrets.wrapping_key, &shared_check)
+            .is_err()
     );
 
     let guest_signing = signing_key();
@@ -255,13 +289,6 @@ fn guests_join_through_the_link_and_receive_keys() {
     .unwrap();
     let grant_public = SignaturePublicKey(secrets.grant_key.verifying_key());
     verify_guest_certificate(&certificate, &grant_public).unwrap();
-    assert!(
-        certificate
-            .tbs
-            .matches_link(ShareLevel::Comment, Some(1_000))
-    );
-    assert!(!certificate.tbs.matches_link(ShareLevel::Comment, Some(800)));
-    assert!(!certificate.tbs.matches_link(ShareLevel::Edit, None));
 
     let metadata = derived_key(&key(20), DerivedKey::Metadata, &shared).unwrap();
     let profile =
@@ -271,6 +298,8 @@ fn guests_join_through_the_link_and_receive_keys() {
         "Ada"
     );
 
+    let next = version(shared.resource, 1);
+    let next_check = resource_key_check(&next, &key(21));
     let context = GuestKeyContext {
         workspace: link.workspace,
         link: link.link,
@@ -279,13 +308,14 @@ fn guests_join_through_the_link_and_receive_keys() {
         version: 1,
     };
     let delivery =
-        deliver_guest_key(context, &key(21), &certificate, Hash([6; 48]), &member).unwrap();
+        deliver_guest_key(context, &key(21), &certificate, signer_ref(), &member).unwrap();
     let delivery: GuestKeyDelivery = decode(&encode(&delivery)).unwrap();
     assert_eq!(
-        *open_guest_key(&delivery, &member_public, &guest_encryption).unwrap(),
+        *open_guest_key(&delivery, &next_check, &member_public, &guest_encryption).unwrap(),
         key(21)
     );
-    assert!(open_guest_key(&delivery, &grant_public, &guest_encryption).is_err());
+    assert!(open_guest_key(&delivery, &next_check, &grant_public, &guest_encryption).is_err());
+    assert!(open_guest_key(&delivery, &shared_check, &member_public, &guest_encryption).is_err());
 }
 
 #[test]
@@ -336,43 +366,50 @@ fn restricted_devices_and_audit_holders_receive_sealed_keys() {
         &keys,
         &KemPublicKey(device.encapsulation_key()),
         Hash([8; 48]),
+        2,
         &sender,
     )
     .unwrap();
     let delivery: ScopedKeysDelivery = decode(&encode(&delivery)).unwrap();
+    assert_eq!(delivery.tbs.sender_account_sequence, 2);
     assert_eq!(
         open_scoped_keys(&delivery, &context, &sender_public, &device).unwrap(),
         keys
     );
-    assert!(
-        open_scoped_keys(
-            &delivery,
-            &ScopedKeysContext {
-                device_certificate: Hash([9; 48]),
-                ..context
-            },
-            &sender_public,
-            &device
-        )
-        .is_err()
-    );
+    let other = ScopedKeysContext {
+        device_certificate: Hash([9; 48]),
+        ..context
+    };
+    assert!(open_scoped_keys(&delivery, &other, &sender_public, &device).is_err());
 
     let account = kem_key();
     let audit = kem_key();
+    let recorded = KemPublicKey(audit.encapsulation_key());
     let context = AuditKeyContext {
         workspace: Id([1; 16]),
         audit_generation: 0,
         recipient_account: Id([2; 16]),
         encryption_generation: 3,
     };
+    let account_public = KemPublicKey(account.encapsulation_key());
     let delivery = deliver_audit_key(
         context,
         audit.seed(),
-        &KemPublicKey(account.encapsulation_key()),
-        Hash([8; 48]),
+        &account_public,
+        signer_ref(),
         &sender,
     )
     .unwrap();
-    let opened = open_audit_key(&delivery, &context, &sender_public, &account).unwrap();
+    let opened = open_audit_key(&delivery, &context, &recorded, &sender_public, &account).unwrap();
     assert_eq!(opened.encapsulation_key(), audit.encapsulation_key());
+
+    let forged = deliver_audit_key(
+        context,
+        kem_key().seed(),
+        &account_public,
+        signer_ref(),
+        &sender,
+    )
+    .unwrap();
+    assert!(open_audit_key(&forged, &context, &recorded, &sender_public, &account).is_err());
 }

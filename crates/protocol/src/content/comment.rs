@@ -73,7 +73,7 @@ pub fn seal_comment_event(
         aead::COMMENT_EVENT,
         &header,
         &plaintext,
-        &header.sender_certificate,
+        &header.signer.certificate,
         generation,
     )?;
     signed(

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::suite::{KemSuite, SignatureSuite, kem, signature};
-use crate::wire::{AuthorizationRef, Hash, Id, KemPublicKey, SignaturePublicKey, decode, encode};
+use crate::wire::{
+    AuthorizationRef, Hash, Id, KemPublicKey, SignaturePublicKey, Signer, decode, encode,
+};
 
 fn signer() -> (signature::SigningKey, SignaturePublicKey) {
     let key = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
@@ -15,16 +17,23 @@ fn header(sequence: u64) -> ContentHeader {
         workspace: Id([1; 16]),
         resource: Id([2; 16]),
         key_version: 3,
-        sender_certificate: Hash([4; 48]),
+        signer: signer_ref(),
         sequence,
+    }
+}
+
+const KEY: [u8; 32] = [7; 32];
+
+fn signer_ref() -> Signer {
+    Signer {
+        certificate: Hash([4; 48]),
+        account_sequence: 2,
         authorization: AuthorizationRef {
             sequence: 5,
             entry: Hash([6; 48]),
         },
     }
 }
-
-const KEY: [u8; 32] = [7; 32];
 
 #[test]
 fn update_batches_bind_their_header_and_signer() {
@@ -192,7 +201,7 @@ fn audit_entries_and_notifications_open_for_their_recipients() {
     let context = AuditContext {
         workspace: Id([1; 16]),
         audit_generation: 0,
-        sender_certificate: Hash([4; 48]),
+        signer: signer_ref(),
     };
     let record = AuditRecord {
         operation: AuditOperation::Trash,
@@ -212,9 +221,10 @@ fn audit_entries_and_notifications_open_for_their_recipients() {
 
     let recipient = kem_key();
     let context = NotificationContext {
+        workspace: Id([1; 16]),
         recipient_account: Id([5; 16]),
         encryption_generation: 2,
-        sender_certificate: Hash([4; 48]),
+        signer: signer_ref(),
     };
     let body = NotificationBody {
         kind: NotificationType::Mention,

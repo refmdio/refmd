@@ -235,6 +235,36 @@ impl Decode for AuthorizationRef {
     }
 }
 
+/// `Signer`: who signed a structure and which states the signer had verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signer {
+    /// The signer's device or guest certificate hash.
+    pub certificate: Hash,
+    /// The latest record of the signer's account log verified by the signer;
+    /// 0 for guests.
+    pub account_sequence: u64,
+    /// The latest authorization state verified by the signer.
+    pub authorization: AuthorizationRef,
+}
+
+impl Encode for Signer {
+    fn encode(&self, writer: &mut Writer) {
+        self.certificate.encode(writer);
+        writer.u64(self.account_sequence);
+        self.authorization.encode(writer);
+    }
+}
+
+impl Decode for Signer {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            certificate: Hash::decode(reader)?,
+            account_sequence: reader.u64()?,
+            authorization: AuthorizationRef::decode(reader)?,
+        })
+    }
+}
+
 /// `Signed T`: a structure followed by a signature over its encoding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signed<T> {

@@ -93,7 +93,7 @@ pub fn seal_attachment(
             aead::ATTACHMENT_CHUNK,
             &context,
             piece,
-            &header.sender_certificate,
+            &header.signer.certificate,
             generation,
         )?);
     }

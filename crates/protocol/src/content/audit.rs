@@ -4,8 +4,8 @@ use crate::suite::{kem, signature};
 use crate::wire::label::{hpke as hpke_label, signature as label};
 use crate::wire::ops::{open, seal, signed, verify_signed};
 use crate::wire::{
-    Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey,
-    Signed, Timestamp, Writer, decode, encode,
+    Decode, Encode, Error, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey, Signed,
+    Signer, Timestamp, Writer, decode, encode,
 };
 
 /// `AuditOperation`.
@@ -33,7 +33,7 @@ pub struct AuditRecord {
 pub struct AuditContext {
     pub workspace: Id,
     pub audit_generation: u32,
-    pub sender_certificate: Hash,
+    pub signer: Signer,
 }
 
 /// `AuditEntryContent`.
@@ -133,7 +133,7 @@ impl Encode for AuditContext {
     fn encode(&self, writer: &mut Writer) {
         self.workspace.encode(writer);
         writer.u32(self.audit_generation);
-        self.sender_certificate.encode(writer);
+        self.signer.encode(writer);
     }
 }
 
@@ -142,7 +142,7 @@ impl Decode for AuditContext {
         Ok(Self {
             workspace: Id::decode(reader)?,
             audit_generation: reader.u32()?,
-            sender_certificate: Hash::decode(reader)?,
+            signer: Signer::decode(reader)?,
         })
     }
 }

@@ -4,8 +4,8 @@ use crate::suite::{kem, signature};
 use crate::wire::label::{hpke as hpke_label, signature as label};
 use crate::wire::ops::{open, seal, signed, verify_signed};
 use crate::wire::{
-    Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey,
-    Signed, Writer, decode, encode,
+    Decode, Encode, Error, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey, Signed,
+    Signer, Writer, decode, encode,
 };
 
 /// `NotificationType`.
@@ -29,9 +29,10 @@ pub struct NotificationBody {
 /// `NotificationContext`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotificationContext {
+    pub workspace: Id,
     pub recipient_account: Id,
     pub encryption_generation: u32,
-    pub sender_certificate: Hash,
+    pub signer: Signer,
 }
 
 /// `NotificationContent`.
@@ -129,18 +130,20 @@ impl Decode for NotificationBody {
 
 impl Encode for NotificationContext {
     fn encode(&self, writer: &mut Writer) {
+        self.workspace.encode(writer);
         self.recipient_account.encode(writer);
         writer.u32(self.encryption_generation);
-        self.sender_certificate.encode(writer);
+        self.signer.encode(writer);
     }
 }
 
 impl Decode for NotificationContext {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
+            workspace: Id::decode(reader)?,
             recipient_account: Id::decode(reader)?,
             encryption_generation: reader.u32()?,
-            sender_certificate: Hash::decode(reader)?,
+            signer: Signer::decode(reader)?,
         })
     }
 }

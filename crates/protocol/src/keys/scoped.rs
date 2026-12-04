@@ -8,7 +8,7 @@ use crate::wire::label::{hpke as hpke_label, signature as label};
 use crate::wire::ops::{open, seal, signed, verify_signed};
 use crate::wire::{
     Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey,
-    Signed, Writer, decode, encode,
+    Signed, Signer, Writer, decode, encode,
 };
 
 /// `KeyItemType`.
@@ -57,6 +57,7 @@ pub struct ScopedKeysContext {
 pub struct ScopedKeysDeliveryContent {
     pub context: ScopedKeysContext,
     pub sender_certificate: Hash,
+    pub sender_account_sequence: u64,
     pub sealed: HpkeCiphertext,
 }
 
@@ -76,7 +77,7 @@ pub struct AuditKeyContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditKeyDeliveryContent {
     pub context: AuditKeyContext,
-    pub sender_certificate: Hash,
+    pub signer: Signer,
     pub sealed: HpkeCiphertext,
 }
 
@@ -89,6 +90,7 @@ pub fn deliver_scoped_keys(
     keys: &ScopedKeys,
     device_encryption_key: &KemPublicKey,
     sender_certificate: Hash,
+    sender_account_sequence: u64,
     sender_key: &signature::SigningKey,
 ) -> Result<ScopedKeysDelivery, Error> {
     let plaintext = Zeroizing::new(encode(keys));
@@ -98,15 +100,13 @@ pub fn deliver_scoped_keys(
         &context,
         &plaintext,
     )?;
-    signed(
-        sender_key,
-        label::SCOPED_KEYS,
-        ScopedKeysDeliveryContent {
-            context,
-            sender_certificate,
-            sealed,
-        },
-    )
+    let content = ScopedKeysDeliveryContent {
+        context,
+        sender_certificate,
+        sender_account_sequence,
+        sealed,
+    };
+    signed(sender_key, label::SCOPED_KEYS, content)
 }
 
 /// Verifies and opens a delivery to this restricted device.
@@ -135,7 +135,7 @@ pub fn deliver_audit_key(
     context: AuditKeyContext,
     audit_seed: &[u8; kem::SEED_LEN],
     account_encryption_key: &KemPublicKey,
-    sender_certificate: Hash,
+    signer: Signer,
     sender_key: &signature::SigningKey,
 ) -> Result<AuditKeyDelivery, Error> {
     let sealed = seal(
@@ -149,16 +149,18 @@ pub fn deliver_audit_key(
         label::AUDIT_KEY,
         AuditKeyDeliveryContent {
             context,
-            sender_certificate,
+            signer,
             sealed,
         },
     )
 }
 
-/// Verifies and opens an audit key delivery, returning the audit key pair.
+/// Verifies and opens an audit key delivery, and returns the audit key pair if
+/// it generates `recorded`, the key recorded for its generation.
 pub fn open_audit_key(
     delivery: &AuditKeyDelivery,
     expected: &AuditKeyContext,
+    recorded: &KemPublicKey,
     sender_signing_key: &SignaturePublicKey,
     account_encryption_key: &kem::DecapsulationKey,
 ) -> Result<kem::DecapsulationKey, Error> {
@@ -172,10 +174,12 @@ pub fn open_audit_key(
         expected,
         &delivery.tbs.sealed,
     )?;
-    Ok(kem::DecapsulationKey::from_seed(
-        KemSuite::MlKem1024HkdfSha384Aes256Gcm,
-        &seed,
-    )?)
+    let key = kem::DecapsulationKey::from_seed(KemSuite::MlKem1024HkdfSha384Aes256Gcm, &seed)?;
+    if key.encapsulation_key() == recorded.0 {
+        Ok(key)
+    } else {
+        Err(Error::InvalidValue)
+    }
 }
 
 impl Encode for KeyItemType {
@@ -253,6 +257,7 @@ impl Encode for ScopedKeysDeliveryContent {
     fn encode(&self, writer: &mut Writer) {
         self.context.encode(writer);
         self.sender_certificate.encode(writer);
+        writer.u64(self.sender_account_sequence);
         self.sealed.encode(writer);
     }
 }
@@ -262,6 +267,7 @@ impl Decode for ScopedKeysDeliveryContent {
         Ok(Self {
             context: ScopedKeysContext::decode(reader)?,
             sender_certificate: Hash::decode(reader)?,
+            sender_account_sequence: reader.u64()?,
             sealed: HpkeCiphertext::decode(reader)?,
         })
     }
@@ -290,7 +296,7 @@ impl Decode for AuditKeyContext {
 impl Encode for AuditKeyDeliveryContent {
     fn encode(&self, writer: &mut Writer) {
         self.context.encode(writer);
-        self.sender_certificate.encode(writer);
+        self.signer.encode(writer);
         self.sealed.encode(writer);
     }
 }
@@ -299,7 +305,7 @@ impl Decode for AuditKeyDeliveryContent {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
             context: AuditKeyContext::decode(reader)?,
-            sender_certificate: Hash::decode(reader)?,
+            signer: Signer::decode(reader)?,
             sealed: HpkeCiphertext::decode(reader)?,
         })
     }

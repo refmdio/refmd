@@ -111,6 +111,42 @@ pub fn access_token_hash(token: &[u8; 32]) -> Hash {
     hash(hash_label::LINK_ACCESS_TOKEN_HASH, &AccessToken(token))
 }
 
+struct KeyCheck<'a, T> {
+    context: &'a T,
+    key: &'a [u8; 32],
+}
+
+impl<T: Encode> Encode for KeyCheck<'_, T> {
+    fn encode(&self, writer: &mut Writer) {
+        self.context.encode(writer);
+        writer.fixed(self.key);
+    }
+}
+
+/// The workspace key check, *Hash(`refmd.v1.workspace-key-check`,
+/// `WorkspaceKeyCheck`)*.
+pub fn workspace_key_check(epoch: &WorkspaceEpoch, key: &[u8; 32]) -> Hash {
+    hash(
+        hash_label::WORKSPACE_KEY_CHECK,
+        &KeyCheck {
+            context: epoch,
+            key,
+        },
+    )
+}
+
+/// The resource key check, *Hash(`refmd.v1.resource-key-check`,
+/// `ResourceKeyCheck`)*.
+pub fn resource_key_check(version: &ResourceVersion, key: &[u8; 32]) -> Hash {
+    hash(
+        hash_label::RESOURCE_KEY_CHECK,
+        &KeyCheck {
+            context: version,
+            key,
+        },
+    )
+}
+
 struct PeerContext<'a> {
     resource: Id,
     certificate: &'a Hash,

@@ -58,7 +58,7 @@ pub fn seal_update_batch(
         aead::UPDATE_BATCH,
         &header,
         update,
-        &header.sender_certificate,
+        &header.signer.certificate,
         generation,
     )?;
     signed(
@@ -116,7 +116,7 @@ pub fn seal_snapshot(
         aead::SNAPSHOT,
         &header,
         state,
-        &header.sender_certificate,
+        &header.signer.certificate,
         generation,
     )?;
     signed(
@@ -158,7 +158,7 @@ pub(super) fn check_sender(
     header: &ContentHeader,
     ciphertext: &AeadCiphertext,
 ) -> Result<(), Error> {
-    if ciphertext.sender_certificate == header.sender_certificate {
+    if ciphertext.sender_certificate == header.signer.certificate {
         Ok(())
     } else {
         Err(Error::InvalidValue)

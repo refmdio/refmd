@@ -31,6 +31,9 @@ pub enum LogError {
     RevokedDevice(Id),
     /// A revocation names a device or certificate that is not current.
     UnknownCertificate,
+    /// A full device is revoked without a new authority record after its
+    /// latest certificate.
+    RevocationWithoutRotation,
     /// A structure failed to decode or verify.
     Wire(wire::Error),
 }
@@ -55,6 +58,9 @@ impl fmt::Display for LogError {
             Self::UnknownCertificate => {
                 formatter.write_str("revocation of a certificate that is not current")
             }
+            Self::RevocationWithoutRotation => {
+                formatter.write_str("full device revoked without a new authority record")
+            }
             Self::Wire(error) => write!(formatter, "{error}"),
         }
     }
@@ -74,6 +80,9 @@ pub struct Device {
     pub certificate: DeviceCertificate,
     /// The device certificate hash of the latest certificate of the device.
     pub certificate_hash: Hash,
+    /// The sequence number of the record that contains the latest
+    /// certificate.
+    pub certified_at: u64,
     /// The sequence number of the record that revoked the device.
     pub revoked_at: Option<u64>,
 }
@@ -114,7 +123,11 @@ pub struct AccountLog {
     devices: BTreeMap<Id, Device>,
     certificates: BTreeMap<Hash, Certified>,
     encryption_key: Option<GenerationKey>,
+    encryption_key_at: u64,
     recovery_key: Option<GenerationKey>,
+    authority_at: u64,
+    /// Sequence numbers of records that revoked full devices.
+    full_revocations: Vec<u64>,
 }
 
 impl AccountLog {
@@ -147,7 +160,10 @@ impl AccountLog {
             devices: BTreeMap::new(),
             certificates: BTreeMap::new(),
             encryption_key: None,
+            encryption_key_at: 0,
             recovery_key: None,
+            authority_at: 0,
+            full_revocations: Vec::new(),
         })
     }
 
@@ -198,6 +214,7 @@ impl AccountLog {
                 check_signature(&self.identity_key, label::AUTHORITY_RECORD, record)?;
                 self.authority_generation = authority.generation;
                 self.certification_key = authority.certification_key.clone();
+                self.authority_at = content.sequence;
             }
             AccountRecordBody::DeviceCertificate(certificate) => {
                 self.verify_certified(label::DEVICE_CERTIFICATE, record)?;
@@ -220,6 +237,7 @@ impl AccountLog {
                     Device {
                         certificate: certificate.clone(),
                         certificate_hash: hash,
+                        certified_at: content.sequence,
                         revoked_at: None,
                     },
                 );
@@ -232,6 +250,12 @@ impl AccountLog {
                     .ok_or(LogError::UnknownCertificate)?;
                 if device.revoked() || device.certificate_hash != revocation.certificate {
                     return Err(LogError::UnknownCertificate);
+                }
+                if matches!(device.certificate.kind, DeviceKind::Full) {
+                    if self.authority_at <= device.certified_at {
+                        return Err(LogError::RevocationWithoutRotation);
+                    }
+                    self.full_revocations.push(content.sequence);
                 }
                 device.revoked_at = Some(content.sequence);
             }
@@ -247,6 +271,7 @@ impl AccountLog {
                     generation: key.generation,
                     key: key.key.clone(),
                 });
+                self.encryption_key_at = content.sequence;
             }
             AccountRecordBody::RecoveryKey(key) => {
                 self.verify_certified(label::RECOVERY_KEY, record)?;
@@ -336,23 +361,49 @@ impl AccountLog {
         self.certificate_at(hash, self.sequence)
     }
 
-    /// The certificate whose device certificate hash is `hash`, if it was
-    /// certified and its device was not revoked in the state after the record
-    /// with sequence number `sequence`.
+    /// The certificate whose device certificate hash is `hash`, if it is the
+    /// valid certificate of its device in the state after the record with
+    /// sequence number `sequence`: the device's latest certificate in that
+    /// state, with the device not revoked in it.
     pub fn certificate_at(&self, hash: &Hash, sequence: u64) -> Option<&DeviceCertificate> {
+        if sequence > self.sequence {
+            return None;
+        }
         let certified = self.certificates.get(hash)?;
-        let device = self.devices.get(&certified.certificate.device)?;
-        let revoked = device.revoked_at.is_some_and(|revoked| revoked <= sequence);
-        (certified.sequence <= sequence && sequence <= self.sequence && !revoked)
-            .then_some(&certified.certificate)
+        if certified.sequence > sequence {
+            return None;
+        }
+        let device = certified.certificate.device;
+        let superseded = self.certificates.values().any(|other| {
+            other.certificate.device == device
+                && other.sequence > certified.sequence
+                && other.sequence <= sequence
+        });
+        let revoked = self
+            .devices
+            .get(&device)?
+            .revoked_at
+            .is_some_and(|revoked| revoked <= sequence);
+        (!superseded && !revoked).then_some(&certified.certificate)
     }
 
-    /// Whether any device of the account was revoked at or before the record
-    /// with sequence number `sequence`.
-    pub fn revoked_any_device_by(&self, sequence: u64) -> bool {
-        self.devices
-            .values()
-            .any(|device| device.revoked_at.is_some_and(|revoked| revoked <= sequence))
+    /// The current account encryption key, if it is usable for deliveries: it
+    /// was recorded after the account's latest revocation of a full device.
+    pub fn usable_encryption_key(&self) -> Option<&GenerationKey> {
+        let latest_revocation = self.full_revocations.last().copied();
+        self.encryption_key
+            .as_ref()
+            .filter(|_| latest_revocation.is_none_or(|revoked| self.encryption_key_at > revoked))
+    }
+
+    /// Whether a device of the account was revoked by a record with a sequence
+    /// number greater than `after` and at most `up_to`.
+    pub fn revoked_device_between(&self, after: u64, up_to: u64) -> bool {
+        self.devices.values().any(|device| {
+            device
+                .revoked_at
+                .is_some_and(|revoked| after < revoked && revoked <= up_to)
+        })
     }
 }
 

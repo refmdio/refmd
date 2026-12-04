@@ -50,7 +50,6 @@ pub enum Operation {
     CreateShareLink(CreateShareLink),
     ChangeShareLink(ChangeShareLink),
     RevokeShareLink(RevokeShareLink),
-    RevokeGuest(RevokeGuest),
     ReplaceWorkspaceKey(ReplaceWorkspaceKey),
     SetAuditKey(SetAuditKey),
     ChangeSettings(WorkspaceSettings),
@@ -93,6 +92,8 @@ pub struct CreateWorkspace {
     pub owner_fingerprint: Hash,
     pub roles: Vec<RoleDefinition>,
     pub settings: WorkspaceSettings,
+    /// The workspace key check of epoch 0.
+    pub key_check: Hash,
 }
 
 /// `AddMember`.
@@ -157,13 +158,6 @@ pub struct RevokeShareLink {
     pub link: Id,
 }
 
-/// `RevokeGuest`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RevokeGuest {
-    pub link: Id,
-    pub guest_certificate: Hash,
-}
-
 /// `KeyReplacementReason`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyReplacementReason {
@@ -177,6 +171,8 @@ pub enum KeyReplacementReason {
 pub struct ReplaceWorkspaceKey {
     pub epoch: u64,
     pub reason: KeyReplacementReason,
+    /// The workspace key check of `epoch`.
+    pub key_check: Hash,
     pub previous_key: AeadCiphertext,
 }
 
@@ -208,11 +204,10 @@ impl Encode for AuthorizationEntryContent {
             Operation::CreateShareLink(operation) => tagged(writer, 8, operation),
             Operation::ChangeShareLink(operation) => tagged(writer, 9, operation),
             Operation::RevokeShareLink(operation) => tagged(writer, 10, operation),
-            Operation::RevokeGuest(operation) => tagged(writer, 11, operation),
-            Operation::ReplaceWorkspaceKey(operation) => tagged(writer, 12, operation),
-            Operation::SetAuditKey(operation) => tagged(writer, 13, operation),
-            Operation::ChangeSettings(operation) => tagged(writer, 14, operation),
-            Operation::DeleteWorkspace => writer.u16(15),
+            Operation::ReplaceWorkspaceKey(operation) => tagged(writer, 11, operation),
+            Operation::SetAuditKey(operation) => tagged(writer, 12, operation),
+            Operation::ChangeSettings(operation) => tagged(writer, 13, operation),
+            Operation::DeleteWorkspace => writer.u16(14),
         }
     }
 }
@@ -245,11 +240,10 @@ impl Decode for AuthorizationEntryContent {
             8 => Operation::CreateShareLink(Decode::decode(reader)?),
             9 => Operation::ChangeShareLink(Decode::decode(reader)?),
             10 => Operation::RevokeShareLink(Decode::decode(reader)?),
-            11 => Operation::RevokeGuest(Decode::decode(reader)?),
-            12 => Operation::ReplaceWorkspaceKey(Decode::decode(reader)?),
-            13 => Operation::SetAuditKey(Decode::decode(reader)?),
-            14 => Operation::ChangeSettings(Decode::decode(reader)?),
-            15 => Operation::DeleteWorkspace,
+            11 => Operation::ReplaceWorkspaceKey(Decode::decode(reader)?),
+            12 => Operation::SetAuditKey(Decode::decode(reader)?),
+            13 => Operation::ChangeSettings(Decode::decode(reader)?),
+            14 => Operation::DeleteWorkspace,
             other => return Err(Error::InvalidEnumeration(other)),
         };
         Ok(Self {
@@ -336,6 +330,7 @@ impl Encode for CreateWorkspace {
         self.owner_fingerprint.encode(writer);
         writer.vector(U16_MAX, &self.roles);
         self.settings.encode(writer);
+        self.key_check.encode(writer);
     }
 }
 
@@ -345,6 +340,7 @@ impl Decode for CreateWorkspace {
             owner_fingerprint: Hash::decode(reader)?,
             roles: reader.vector(0, U16_MAX)?,
             settings: WorkspaceSettings::decode(reader)?,
+            key_check: Hash::decode(reader)?,
         })
     }
 }
@@ -474,22 +470,6 @@ impl Decode for ChangeShareLink {
     }
 }
 
-impl Encode for RevokeGuest {
-    fn encode(&self, writer: &mut Writer) {
-        self.link.encode(writer);
-        self.guest_certificate.encode(writer);
-    }
-}
-
-impl Decode for RevokeGuest {
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            link: Id::decode(reader)?,
-            guest_certificate: Hash::decode(reader)?,
-        })
-    }
-}
-
 impl Encode for KeyReplacementReason {
     fn encode(&self, writer: &mut Writer) {
         writer.u16(match self {
@@ -515,6 +495,7 @@ impl Encode for ReplaceWorkspaceKey {
     fn encode(&self, writer: &mut Writer) {
         writer.u64(self.epoch);
         self.reason.encode(writer);
+        self.key_check.encode(writer);
         self.previous_key.encode(writer);
     }
 }
@@ -524,6 +505,7 @@ impl Decode for ReplaceWorkspaceKey {
         Ok(Self {
             epoch: reader.u64()?,
             reason: KeyReplacementReason::decode(reader)?,
+            key_check: Hash::decode(reader)?,
             previous_key: AeadCiphertext::decode(reader)?,
         })
     }

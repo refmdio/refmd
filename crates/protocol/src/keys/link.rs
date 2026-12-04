@@ -2,7 +2,7 @@
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 
-use super::derived::ResourceVersion;
+use super::derived::{ResourceVersion, resource_key_check};
 use super::{SymmetricKey, to_key};
 use crate::authorization::ShareLevel;
 use crate::suite::{kem, signature};
@@ -10,7 +10,7 @@ use crate::wire::label::{aead, hash as hash_label, hpke as hpke_label, signature
 use crate::wire::ops::{decrypt, encrypt, hash, open, seal, signed, verify_signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
-    SignaturePublicKey, Signed, Timestamp, Writer,
+    SignaturePublicKey, Signed, Signer, Timestamp, Writer,
 };
 
 /// `LinkKeyContent`: a resource key wrapped under a link wrapping key.
@@ -20,7 +20,7 @@ pub struct LinkKeyContent {
     pub link: Id,
     pub resource: Id,
     pub version: u64,
-    pub sender_certificate: Hash,
+    pub signer: Signer,
     pub wrapped: AeadCiphertext,
 }
 
@@ -69,7 +69,7 @@ pub struct GuestKeyContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestKeyDeliveryContent {
     pub context: GuestKeyContext,
-    pub sender_certificate: Hash,
+    pub signer: Signer,
     pub sealed: HpkeCiphertext,
 }
 
@@ -88,7 +88,7 @@ pub fn wrap_link_key(
     version: &ResourceVersion,
     resource_key: &[u8; 32],
     wrapping_key: &[u8; 32],
-    sender_certificate: Hash,
+    signer: Signer,
     generation: u32,
     sender_key: &signature::SigningKey,
 ) -> Result<LinkKey, Error> {
@@ -97,7 +97,7 @@ pub fn wrap_link_key(
         aead::LINK_KEY,
         version,
         resource_key,
-        &sender_certificate,
+        &signer.certificate,
         generation,
     )?;
     let content = LinkKeyContent {
@@ -105,7 +105,7 @@ pub fn wrap_link_key(
         link,
         resource: version.resource,
         version: version.version,
-        sender_certificate,
+        signer,
         wrapped,
     };
     signed(sender_key, label::LINK_KEY, content)
@@ -121,17 +121,27 @@ impl LinkKeyContent {
         }
     }
 
-    /// Unwraps the resource key with the link wrapping key.
-    pub fn unwrap_key(&self, wrapping_key: &[u8; 32]) -> Result<SymmetricKey, Error> {
-        if self.wrapped.sender_certificate != self.sender_certificate {
+    /// Unwraps the resource key with the link wrapping key and checks it
+    /// against the `key_check` of the resource key record of its version.
+    pub fn unwrap_key(
+        &self,
+        wrapping_key: &[u8; 32],
+        key_check: &Hash,
+    ) -> Result<SymmetricKey, Error> {
+        if self.wrapped.sender_certificate != self.signer.certificate {
             return Err(Error::InvalidValue);
         }
-        to_key(&decrypt(
+        let key = to_key(&decrypt(
             wrapping_key,
             aead::LINK_KEY,
             &self.resource_version(),
             &self.wrapped,
-        )?)
+        )?)?;
+        if resource_key_check(&self.resource_version(), &key) == *key_check {
+            Ok(key)
+        } else {
+            Err(Error::InvalidValue)
+        }
     }
 }
 
@@ -232,7 +242,7 @@ pub fn deliver_guest_key(
     context: GuestKeyContext,
     resource_key: &[u8; 32],
     guest: &GuestCertificate,
-    sender_certificate: Hash,
+    signer: Signer,
     sender_key: &signature::SigningKey,
 ) -> Result<GuestKeyDelivery, Error> {
     if context.guest_certificate != guest_certificate_hash(guest) {
@@ -249,26 +259,39 @@ pub fn deliver_guest_key(
         label::GUEST_KEY,
         GuestKeyDeliveryContent {
             context,
-            sender_certificate,
+            signer,
             sealed,
         },
     )
 }
 
-/// Verifies a guest key delivery under its sender's device signing key and
-/// opens it with the guest's encryption key.
+/// Verifies a guest key delivery under its sender's device signing key, opens
+/// it with the guest's encryption key, and checks the key against the
+/// `key_check` of the resource key record of its version.
 pub fn open_guest_key(
     delivery: &GuestKeyDelivery,
+    key_check: &Hash,
     sender_signing_key: &SignaturePublicKey,
     guest_encryption_key: &kem::DecapsulationKey,
 ) -> Result<SymmetricKey, Error> {
     verify_signed(sender_signing_key, label::GUEST_KEY, delivery)?;
-    to_key(&open(
+    let context = &delivery.tbs.context;
+    let key = to_key(&open(
         guest_encryption_key,
         hpke_label::GUEST_KEY,
-        &delivery.tbs.context,
+        context,
         &delivery.tbs.sealed,
-    )?)
+    )?)?;
+    let version = ResourceVersion {
+        workspace: context.workspace,
+        resource: context.resource,
+        version: context.version,
+    };
+    if resource_key_check(&version, &key) == *key_check {
+        Ok(key)
+    } else {
+        Err(Error::InvalidValue)
+    }
 }
 
 /// A share link: `https://{host}/s/{workspace}/{link}#{secret}`.
@@ -357,7 +380,7 @@ codec!(LinkKeyContent {
     link: value,
     resource: value,
     version: u64,
-    sender_certificate: value,
+    signer: value,
     wrapped: value
 });
 codec!(GuestCertificateContent {
@@ -385,6 +408,6 @@ codec!(GuestKeyContext {
 });
 codec!(GuestKeyDeliveryContent {
     context: value,
-    sender_certificate: value,
+    signer: value,
     sealed: value
 });

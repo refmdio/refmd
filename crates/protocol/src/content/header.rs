@@ -1,7 +1,7 @@
 //! The content header (wire format, section 8.1).
 
 use crate::keys::ResourceVersion;
-use crate::wire::{AuthorizationRef, Decode, Encode, Error, Hash, Id, Reader, Writer};
+use crate::wire::{Decode, Encode, Error, Id, Reader, Signer, Writer};
 
 /// `ContentHeader`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,11 +9,10 @@ pub struct ContentHeader {
     pub workspace: Id,
     pub resource: Id,
     pub key_version: u64,
-    pub sender_certificate: Hash,
+    pub signer: Signer,
     /// Per sender and resource, starting at 0, shared by all structures with a
     /// content header.
     pub sequence: u64,
-    pub authorization: AuthorizationRef,
 }
 
 impl ContentHeader {
@@ -32,9 +31,8 @@ impl Encode for ContentHeader {
         self.workspace.encode(writer);
         self.resource.encode(writer);
         writer.u64(self.key_version);
-        self.sender_certificate.encode(writer);
+        self.signer.encode(writer);
         writer.u64(self.sequence);
-        self.authorization.encode(writer);
     }
 }
 
@@ -44,9 +42,8 @@ impl Decode for ContentHeader {
             workspace: Id::decode(reader)?,
             resource: Id::decode(reader)?,
             key_version: reader.u64()?,
-            sender_certificate: Hash::decode(reader)?,
+            signer: Signer::decode(reader)?,
             sequence: reader.u64()?,
-            authorization: AuthorizationRef::decode(reader)?,
         })
     }
 }
