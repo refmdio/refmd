@@ -37,6 +37,9 @@ const refmd__content_suite: bitstring.
 (* The derivation label of sender keys, `refmd.v1.sender-key`. *)
 const refmd__sender_key_label: bitstring.
 
+(* The derivation label of recovery key pairs, `refmd.v1.recovery-seed`. *)
+const refmd__recovery_seed_label: bitstring.
+
 (* Identities in the model: `Zeroizing::new` only erases memory on drop, and
    viewing an array as a slice does not change its bytes. *)
 letfun zeroize__Impl_22__new_kw(x: bitstring) = x.

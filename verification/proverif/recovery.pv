@@ -1,0 +1,82 @@
+(*****************************************************************)
+(* Recovery with the recovery key (key hierarchy, section 2.7;     *)
+(* wire format, section 5.3).                                       *)
+(*                                                                 *)
+(* A device of account A seals the recovery backup to the recovery *)
+(* encapsulation key recorded in A's account log. A new device of   *)
+(* the user derives the recovery key pair from the recovery key,    *)
+(* which the user enters, and opens the backup. The attacker        *)
+(* controls the network and the server, which stores the backup,    *)
+(* and can seal backups of its own to the public recovery key: a    *)
+(* backup is not signed.                                            *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false true true true true true *)
+
+free ACCOUNT, GENERATION, RECOVERY_GENERATION, BACKUP_SEQUENCE: bitstring.
+free SEQUENCE, LAST, DEVICES, CERTIFICATES, ENCRYPTION_KEY_AT, AUTHORITY_AT, REVOCATIONS: bitstring.
+
+(* The recovery key, shown once and entered by the user. *)
+free RK: bitstring [private].
+(* The seeds the backup protects. *)
+free ID_SEED: bitstring [private].
+free CERT_SEED: bitstring [private].
+free ENC_SEED: bitstring [private].
+
+event BackedUp(bitstring, bitstring, bitstring).
+event Recovered(bitstring, bitstring, bitstring).
+
+letfun recoveryPair() = refmd_protocol__account__recovery__Impl_2__key_pair(RK, ACCOUNT).
+
+(* A's account log, as the new device verifies it before recovering. *)
+letfun accountLog() =
+  refmd_protocol__account__log__AccountLog__AccountLog(
+    ACCOUNT,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(ID_SEED)),
+    SEQUENCE, LAST, GENERATION,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(CERT_SEED)),
+    DEVICES, CERTIFICATES,
+    Some(refmd_protocol__account__log__GenerationKey__GenerationKey(
+      GENERATION, refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENC_SEED)))),
+    ENCRYPTION_KEY_AT,
+    Some(refmd_protocol__account__log__GenerationKey__GenerationKey(
+      RECOVERY_GENERATION,
+      refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(recoveryPair())))),
+    AUTHORITY_AT, REVOCATIONS).
+
+(* Reachability: the new device recovers the account. *)
+query a: bitstring, b: bitstring, d: bitstring; event(Recovered(a, b, d)).
+
+(* The new device accepts only the backup that a device of the account
+   sealed, although anyone can seal a backup to the recovery key. *)
+query a: bitstring, b: bitstring, d: bitstring;
+  event(Recovered(a, b, d)) ==> event(BackedUp(a, b, d)).
+
+(* The recovery key and the seeds stay secret. *)
+query attacker(RK).
+query attacker(ID_SEED).
+query attacker(CERT_SEED).
+query attacker(ENC_SEED).
+
+let Device() =
+  event BackedUp(ID_SEED, CERT_SEED, ENC_SEED);
+  let content = refmd_protocol__account__recovery__RecoveryBackupContent__RecoveryBackupContent(
+    ID_SEED,
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets(GENERATION, CERT_SEED, GENERATION, ENC_SEED)) in
+  let context = refmd_protocol__account__recovery__RecoveryBackupContext__RecoveryBackupContext(
+    ACCOUNT, RECOVERY_GENERATION, BACKUP_SEQUENCE) in
+  out(c, refmd_protocol__account__recovery__Impl_3__seal(content, context, crypto__kem_pk(recoveryPair()))).
+
+let NewDevice() =
+  in(c, backup: bitstring);
+  let content = refmd_protocol__account__recovery__Impl_4__open(backup, recoveryPair(), accountLog()) in
+  let secrets = refmd_protocol__account__recovery__RecoveryBackupContent__RecoveryBackupContent__secrets(content) in
+  event Recovered(
+    refmd_protocol__account__recovery__RecoveryBackupContent__RecoveryBackupContent__identity_seed(content),
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets),
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets)).
+
+process
+  out(c, crypto__kem_pk(recoveryPair()));
+  ( Device() | !NewDevice() )

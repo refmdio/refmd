@@ -41,6 +41,10 @@ select-clauses = [
   "+refmd_protocol::keys::link::deliver_guest_keys",
   "+refmd_protocol::keys::link::open_guest_delivery",
   "+refmd_protocol::keys::link::*::matches",
+  # Recovery.
+  "+refmd_protocol::account::recovery::*::key_pair",
+  "+refmd_protocol::account::recovery::*::seal",
+  "+refmd_protocol::account::recovery::*::open",
   # Update batches and snapshots.
   "+refmd_protocol::content::batch::seal_update_batch",
   "+refmd_protocol::content::batch::open_update_batch",

@@ -47,6 +47,14 @@ impl RecoveryKey {
 
     /// The recovery key pair of `account`: *Derive(recovery key,
     /// `refmd.v1.recovery-seed`, `AccountId`, 64)* as an ML-KEM-1024 seed.
+    // The model of the key pair is the key derivation of its seed; a
+    // decapsulation key is modelled by its seed.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body(
+            "crypto__kdf(self, refmd__labeled(refmd__recovery_seed_label, account))"
+        )
+    )]
     pub fn key_pair(&self, account: Id) -> Result<kem::DecapsulationKey, Error> {
         let mut seed = Zeroizing::new([0; kem::SEED_LEN]);
         derive(

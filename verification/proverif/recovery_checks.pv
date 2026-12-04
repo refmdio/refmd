@@ -1,0 +1,52 @@
+(*****************************************************************)
+(* The comparison of a recovered backup with the account log is    *)
+(* necessary: the analysis of recovery.pv repeated with a new       *)
+(* device that accepts whatever opens under the recovery key pair.  *)
+(* Backups are not signed, so the server seals one of its own and   *)
+(* ProVerif finds the attack.                                       *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false *)
+
+free ACCOUNT, GENERATION, RECOVERY_GENERATION, BACKUP_SEQUENCE: bitstring.
+
+free RK: bitstring [private].
+free ID_SEED: bitstring [private].
+free CERT_SEED: bitstring [private].
+free ENC_SEED: bitstring [private].
+
+event BackedUp(bitstring, bitstring, bitstring).
+event Recovered(bitstring, bitstring, bitstring).
+
+letfun recoveryPair() = refmd_protocol__account__recovery__Impl_2__key_pair(RK, ACCOUNT).
+
+query a: bitstring, b: bitstring, d: bitstring;
+  event(Recovered(a, b, d)) ==> event(BackedUp(a, b, d)).
+
+let Device() =
+  event BackedUp(ID_SEED, CERT_SEED, ENC_SEED);
+  out(c, refmd_protocol__account__recovery__Impl_3__seal(
+    refmd_protocol__account__recovery__RecoveryBackupContent__RecoveryBackupContent(
+      ID_SEED,
+      refmd_protocol__account__secrets__AccountSecrets__AccountSecrets(GENERATION, CERT_SEED, GENERATION, ENC_SEED)),
+    refmd_protocol__account__recovery__RecoveryBackupContext__RecoveryBackupContext(
+      ACCOUNT, RECOVERY_GENERATION, BACKUP_SEQUENCE),
+    crypto__kem_pk(recoveryPair()))).
+
+(* Opens and decodes the backup without comparing it with the account log. *)
+let NewDevice() =
+  in(c, backup: bitstring);
+  let content = refmd_protocol__wire__codec__decode(refmd_protocol__wire__ops__open(
+    recoveryPair(), refmd_protocol__wire__label__hpke__RECOVERY_BACKUP(),
+    refmd_protocol__account__recovery__RecoveryBackup__RecoveryBackup__context(backup),
+    refmd_protocol__account__recovery__RecoveryBackup__RecoveryBackup__ciphertext(backup))) in
+  let secrets = refmd_protocol__account__recovery__RecoveryBackupContent__RecoveryBackupContent__secrets(content) in
+  event Recovered(
+    refmd_protocol__account__recovery__RecoveryBackupContent__RecoveryBackupContent__identity_seed(content),
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets),
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets)).
+
+process
+  out(c, crypto__kem_pk(recoveryPair()));
+  ( Device() | !NewDevice() )
