@@ -4,8 +4,89 @@ defmodule Refmd.Protocol do
 
   Functions in this module are implemented in Rust by the `refmd_nif` NIF in
   `native/refmd_nif`, which exposes the `refmd-protocol` crate shared with the
-  clients.
+  clients. They evaluate encoded submissions (see `docs/sync.md`) against the
+  verified state of an account or a workspace.
+
+  A submission is admitted with `{:ok, admitted}`, a list with one map per
+  object, or rejected with `{:error, {reason, index, sequence}}`, where
+  `reason` is one of `:conflict`, `:duplicate`, `:pending`, `:forbidden`, and
+  `:invalid`, `index` is the index of the first rejected object, and
+  `sequence` is the current last sequence number for a conflict.
   """
 
   use Rustler, otp_app: :refmd, crate: "refmd_nif"
+
+  @typedoc "A 16-byte identifier."
+  @type id :: <<_::128>>
+
+  @typedoc "A 48-byte hash."
+  @type hash :: <<_::384>>
+
+  @type admitted :: %{
+          object_type: non_neg_integer(),
+          resources: [id()],
+          signer_certificate: hash() | nil,
+          header_sequence: non_neg_integer() | nil,
+          recipient_account: id() | nil,
+          recipient_guest: hash() | nil,
+          link: id() | nil,
+          existing: boolean()
+        }
+
+  @type rejection ::
+          {:conflict | :duplicate | :pending | :forbidden | :invalid, non_neg_integer(),
+           non_neg_integer() | nil}
+
+  @type result :: {:ok, [admitted()]} | {:error, rejection()}
+
+  @opaque account_view :: reference()
+  @opaque workspace_view :: reference()
+
+  @doc "Creates the view of an account without records."
+  @spec account_view_new(id()) :: account_view()
+  def account_view_new(_account), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Admits an encoded submission to an account view and applies it."
+  @spec account_view_apply(account_view(), binary()) :: result()
+  def account_view_apply(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Evaluates an encoded submission against an account view without applying it."
+  @spec account_view_evaluate(account_view(), binary()) :: result()
+  def account_view_evaluate(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "The sequence number of the account's latest record, or `nil`."
+  @spec account_view_sequence(account_view()) :: non_neg_integer() | nil
+  def account_view_sequence(_view), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Creates the view of a workspace from the encoded object of its creation entry
+  and the account views of its principals.
+  """
+  @spec workspace_view_create(binary(), [account_view()]) ::
+          {:ok, workspace_view()} | {:error, rejection()}
+  def workspace_view_create(_entry, _accounts), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Admits an encoded submission to a workspace view and applies it."
+  @spec workspace_view_apply(workspace_view(), binary()) :: result()
+  def workspace_view_apply(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Evaluates an encoded submission against a workspace view without applying it."
+  @spec workspace_view_evaluate(workspace_view(), binary()) :: result()
+  def workspace_view_evaluate(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Copies the verified log of an account view into a workspace view."
+  @spec workspace_view_update_account(workspace_view(), account_view()) :: boolean()
+  def workspace_view_update_account(_view, _account), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  The latest authorization state of a workspace view: its sequence number,
+  epoch, deletion, pending key replacement, members as
+  `{account, role, permission_bits}`, and share links.
+  """
+  @spec workspace_view_state(workspace_view()) :: map()
+  def workspace_view_state(_view), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Every object type as `{value, account_scope?}`."
+  @spec object_types() :: [{non_neg_integer(), boolean()}]
+  def object_types, do: :erlang.nif_error(:nif_not_loaded)
 end

@@ -6599,6 +6599,7 @@ dependencies = [
 name = "refmd_nif"
 version = "0.0.0"
 dependencies = [
+ "refmd-protocol",
  "rustler",
 ]
 

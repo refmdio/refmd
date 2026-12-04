@@ -77,7 +77,7 @@ impl DecapsulationKey {
         EncapsulationKey {
             suite: self.suite,
             encoded: inner.to_bytes().to_vec(),
-            inner,
+            inner: Box::new(inner),
         }
     }
 
@@ -111,7 +111,7 @@ impl DecapsulationKey {
 #[derive(Clone)]
 pub struct EncapsulationKey {
     suite: KemSuite,
-    inner: PublicKey,
+    inner: Box<PublicKey>,
     encoded: Vec<u8>,
 }
 
@@ -127,7 +127,7 @@ impl EncapsulationKey {
                 let inner = PublicKey::from_bytes(bytes).map_err(|_| Error::InvalidKey)?;
                 Ok(Self {
                     suite,
-                    inner,
+                    inner: Box::new(inner),
                     encoded: bytes.to_vec(),
                 })
             }
