@@ -10,6 +10,7 @@ pub mod counters;
 pub mod document;
 pub mod engine;
 pub mod keystore;
+pub mod members;
 pub mod outbox;
 #[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
 pub mod platform_keys;
@@ -22,6 +23,7 @@ pub mod store;
 pub mod testing;
 
 pub use engine::{Changes, Engine};
+pub use members::{Intent, MemberSummary, Rebuilt};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
 pub use refmd_protocol::wire::Id;
 
@@ -56,6 +58,9 @@ pub enum Error {
     Suite(refmd_protocol::suite::Error),
     /// A structure this client built failed its own checks.
     Internal(&'static str),
+    /// The latest verified state does not permit the change, for this
+    /// reason (sync, section 6).
+    Refused(&'static str),
 }
 
 impl core::fmt::Display for Error {
@@ -70,6 +75,7 @@ impl core::fmt::Display for Error {
             Self::Protocol(error) => write!(formatter, "{error}"),
             Self::Suite(error) => write!(formatter, "{error}"),
             Self::Internal(what) => write!(formatter, "internal error: {what}"),
+            Self::Refused(reason) => write!(formatter, "the change is not permitted ({reason})"),
         }
     }
 }

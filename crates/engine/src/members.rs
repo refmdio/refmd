@@ -1,0 +1,665 @@
+//! Changes to a workspace's members and keys, which are authorization log
+//! entries (key hierarchy, sections 4 and 5.4), and their reconstruction when
+//! another entry takes their place in the log.
+//!
+//! The server accepts an entry only if it follows the current last entry
+//! (sync, section 6). Each change is queued with its *intent*, the operation
+//! the user asked for, so that after a `conflict` the engine catches up and
+//! builds the change again on the new last entry, checking again that it is
+//! still permitted, instead of dropping it.
+
+use std::collections::BTreeSet;
+
+use refmd_protocol::account::AccountLog;
+use refmd_protocol::authorization::{
+    AddMember, AuthorizationEntry, AuthorizationEntryContent, ChangeMemberRole,
+    KeyReplacementReason, Operation, Permissions, RemoveMember, ReplaceWorkspaceKey,
+    authorization_entry_hash,
+};
+use refmd_protocol::keys::{
+    NewResourceKey, NewResourceKeys, WorkspaceEpoch, WorkspaceKeyContext, chain_workspace_key,
+    deliver_workspace_key, random_key, workspace_key_check,
+};
+use refmd_protocol::sync::{AnyObject, Submission};
+use refmd_protocol::wire::label::{aead, signature as label};
+use refmd_protocol::wire::ops::signed;
+use refmd_protocol::wire::{AuthorizationRef, Id, Signer, Timestamp};
+use rusqlite::params;
+use zeroize::Zeroizing;
+
+use crate::{Engine, Error, Scope, counters, document, outbox};
+
+/// A change of the authorization log, as the user asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// Adds an account with a role and delivers the workspace key to it.
+    AddMember {
+        account: Id,
+        role: Id,
+    },
+    ChangeMemberRole {
+        account: Id,
+        role: Id,
+    },
+    /// Removes a member and replaces the keys it held.
+    RemoveMember {
+        account: Id,
+    },
+    /// Replaces the workspace key and every resource key.
+    ReplaceKeys {
+        reason: KeyReplacementReason,
+    },
+}
+
+impl Intent {
+    /// The stored form: a tag and the fields.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(33);
+        match self {
+            Self::AddMember { account, role } => {
+                bytes.push(1);
+                bytes.extend_from_slice(&account.0);
+                bytes.extend_from_slice(&role.0);
+            }
+            Self::ChangeMemberRole { account, role } => {
+                bytes.push(2);
+                bytes.extend_from_slice(&account.0);
+                bytes.extend_from_slice(&role.0);
+            }
+            Self::RemoveMember { account } => {
+                bytes.push(3);
+                bytes.extend_from_slice(&account.0);
+            }
+            Self::ReplaceKeys { reason } => {
+                bytes.push(4);
+                bytes.push(match reason {
+                    KeyReplacementReason::MemberRemoved => 0,
+                    KeyReplacementReason::DeviceRevoked => 1,
+                    KeyReplacementReason::Manual => 2,
+                });
+            }
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let id = |range: std::ops::Range<usize>| -> Option<Id> {
+            Some(Id(bytes.get(range)?.try_into().ok()?))
+        };
+        match (bytes.first()?, bytes.len()) {
+            (1, 33) => Some(Self::AddMember {
+                account: id(1..17)?,
+                role: id(17..33)?,
+            }),
+            (2, 33) => Some(Self::ChangeMemberRole {
+                account: id(1..17)?,
+                role: id(17..33)?,
+            }),
+            (3, 17) => Some(Self::RemoveMember {
+                account: id(1..17)?,
+            }),
+            (4, 2) => Some(Self::ReplaceKeys {
+                reason: match bytes[1] {
+                    0 => KeyReplacementReason::MemberRemoved,
+                    1 => KeyReplacementReason::DeviceRevoked,
+                    2 => KeyReplacementReason::Manual,
+                    _ => return None,
+                },
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A member of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberSummary {
+    pub account: Id,
+    pub role: Id,
+    /// The role's name, or `Owner`.
+    pub role_name: String,
+    pub owner: bool,
+    /// Whether this is the account of this device.
+    pub you: bool,
+}
+
+/// What happened to a queued change whose place in the log was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rebuilt {
+    /// Built again on the new last entry.
+    Rebuilt,
+    /// The server had stored it after all; its reply was lost.
+    AlreadyStored,
+    /// It is no longer permitted or possible, for this reason.
+    Dropped(String),
+}
+
+/// A resource key version held on this device: resource, version, key.
+type KeyedVersion = (Id, u64, Zeroizing<[u8; 32]>);
+
+/// A built change: the submission and the resource keys it creates.
+struct Built {
+    submission: Submission,
+    keys: Vec<KeyedVersion>,
+}
+
+impl Engine {
+    /// The members of a workspace, owners first, then by role name.
+    pub fn members(&self, workspace: Id) -> Result<Vec<MemberSummary>, Error> {
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let own = self.account()?;
+        let names: std::collections::BTreeMap<Id, String> = self
+            .roles(workspace)?
+            .into_iter()
+            .map(|(id, name, _)| (id, name))
+            .collect();
+        let mut members: Vec<MemberSummary> = view
+            .log()
+            .current()
+            .members()
+            .iter()
+            .map(|(account, member)| {
+                let owner = member.role == Id::OWNER_ROLE;
+                MemberSummary {
+                    account: *account,
+                    role: member.role,
+                    role_name: if owner {
+                        "Owner".to_owned()
+                    } else {
+                        names.get(&member.role).cloned().unwrap_or_default()
+                    },
+                    owner,
+                    you: Some(*account) == own,
+                }
+            })
+            .collect();
+        members.sort_by(|a, b| {
+            b.owner
+                .cmp(&a.owner)
+                .then(a.role_name.cmp(&b.role_name))
+                .then(a.account.cmp(&b.account))
+        });
+        Ok(members)
+    }
+
+    /// The permissions of this device's account in a workspace.
+    pub fn permissions(&self, workspace: Id) -> Option<Permissions> {
+        let account = self.account().ok()??;
+        self.workspace(&workspace)?
+            .log()
+            .current()
+            .member_permissions(&account)
+    }
+
+    /// Adds the account of `member_log`, a verified account log, to a
+    /// workspace with `role`, and delivers the current workspace key to it,
+    /// in one submission.
+    pub fn add_member(
+        &mut self,
+        workspace: Id,
+        member_log: &AccountLog,
+        role: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        if self.account_log(&member_log.account()).is_none() {
+            return Err(Error::NoAccount);
+        }
+        self.change_members(
+            workspace,
+            Intent::AddMember {
+                account: member_log.account(),
+                role,
+            },
+            created,
+        )
+    }
+
+    /// Queues a change of the authorization log, after checking that the
+    /// latest verified state permits it.
+    pub fn change_members(
+        &mut self,
+        workspace: Id,
+        intent: Intent,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let built = self.build_intent(workspace, intent, created)?;
+        let encoded = intent.to_bytes();
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                outbox::queue_with_intent(
+                    transaction,
+                    Scope::Workspace(workspace),
+                    &built.submission,
+                    Some(&encoded),
+                    created,
+                )?;
+                for (resource, version, key) in &built.keys {
+                    document::store_resource_key(transaction, workspace, *resource, *version, key)?;
+                }
+                Ok(())
+            })
+    }
+
+    /// Builds the queued changes of a workspace again whose place in the log
+    /// another entry has taken, now that the engine has caught up with it.
+    pub fn rebuild_stale(
+        &mut self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<Vec<Rebuilt>, Error> {
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(Vec::new());
+        };
+        let head = view.log().current().sequence();
+        let queued = outbox::pending(self.store().connection(), Scope::Workspace(workspace))?;
+        let mut results = Vec::new();
+        for item in queued {
+            let Some(intent) = item.intent.as_deref().and_then(Intent::from_bytes) else {
+                continue;
+            };
+            let Some(Ok(AnyObject::AuthorizationEntry(entry))) =
+                item.submission.objects.first().map(|object| object.parse())
+            else {
+                continue;
+            };
+            if entry.tbs.sequence > head {
+                continue;
+            }
+            let reference = AuthorizationRef {
+                sequence: entry.tbs.sequence,
+                entry: authorization_entry_hash(&entry),
+            };
+            let stored = self
+                .workspace(&workspace)
+                .is_some_and(|view| view.log().state(&reference).is_ok());
+            if stored {
+                outbox::remove(self.store().connection(), item.id)?;
+                results.push(Rebuilt::AlreadyStored);
+                continue;
+            }
+            match self.build_intent(workspace, intent, created) {
+                Ok(built) => {
+                    self.store_mut()
+                        .transaction(|transaction| -> Result<(), Error> {
+                            outbox::replace(transaction, item.id, &built.submission)?;
+                            for (resource, version, key) in &built.keys {
+                                document::store_resource_key(
+                                    transaction,
+                                    workspace,
+                                    *resource,
+                                    *version,
+                                    key,
+                                )?;
+                            }
+                            Ok(())
+                        })?;
+                    results.push(Rebuilt::Rebuilt);
+                }
+                Err(error) => {
+                    outbox::remove(self.store().connection(), item.id)?;
+                    results.push(Rebuilt::Dropped(error.to_string()));
+                }
+            }
+            // Later changes follow this one; they are built again after it
+            // is stored.
+            break;
+        }
+        Ok(results)
+    }
+
+    /// Builds the entries of an intent on the latest verified state, with the
+    /// key deliveries and resource keys they need, and checks the result
+    /// against that state.
+    fn build_intent(
+        &self,
+        workspace: Id,
+        intent: Intent,
+        created: Timestamp,
+    ) -> Result<Built, Error> {
+        let (device, certificate, account, log) = self.identity()?;
+        let account_sequence = log.sequence();
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let state = view.log().current();
+        let member_log = |member: &Id| -> Result<AccountLog, Error> {
+            view.directory()
+                .accounts
+                .get(member)
+                .or_else(|| self.account_log(member))
+                .cloned()
+                .ok_or(Error::NoAccount)
+        };
+
+        let mut members: BTreeSet<Id> = state.members().keys().copied().collect();
+        let mut operations = Vec::new();
+        let mut replace = state
+            .needs_key_replacement()
+            .then_some(KeyReplacementReason::MemberRemoved);
+        let mut added = None;
+        match intent {
+            Intent::AddMember { account, role } => {
+                let log = member_log(&account)?;
+                operations.push(Operation::AddMember(AddMember {
+                    account,
+                    identity_fingerprint: log.fingerprint(),
+                    role,
+                }));
+                members.insert(account);
+                added = Some(account);
+            }
+            Intent::ChangeMemberRole { account, role } => {
+                operations.push(Operation::ChangeMemberRole(ChangeMemberRole {
+                    account,
+                    role,
+                }));
+            }
+            Intent::RemoveMember { account } => {
+                operations.push(Operation::RemoveMember(RemoveMember { account }));
+                members.remove(&account);
+                replace = Some(KeyReplacementReason::MemberRemoved);
+            }
+            Intent::ReplaceKeys { reason } => replace = Some(reason),
+        }
+
+        let old_epoch = state.epoch();
+        let mut new_key = None;
+        if let Some(reason) = replace {
+            let key = random_key()?;
+            let epoch = WorkspaceEpoch {
+                workspace,
+                epoch: old_epoch + 1,
+            };
+            let old_key = self
+                .workspace_key(workspace, old_epoch)?
+                .ok_or(Error::NoWorkspace)?;
+            operations.push(Operation::ReplaceWorkspaceKey(ReplaceWorkspaceKey {
+                epoch: epoch.epoch,
+                reason,
+                key_check: workspace_key_check(&epoch, &key),
+                previous_key: chain_workspace_key(&key, &epoch, &old_key, &certificate, 0)?,
+            }));
+            new_key = Some(key);
+        }
+
+        let mut objects = Vec::new();
+        let mut sequence = state.sequence();
+        let mut previous = state.last_hash();
+        for operation in operations {
+            sequence += 1;
+            let content = AuthorizationEntryContent {
+                workspace,
+                sequence,
+                previous,
+                created,
+                author_account: account,
+                author_certificate: certificate,
+                author_account_sequence: account_sequence,
+                operation,
+            };
+            let entry: AuthorizationEntry =
+                signed(&device.signing, label::AUTHORIZATION_ENTRY, content)?;
+            previous = authorization_entry_hash(&entry);
+            objects.push(AnyObject::AuthorizationEntry(entry).to_object());
+        }
+        let signer = Signer {
+            certificate,
+            account_sequence,
+            authorization: AuthorizationRef {
+                sequence,
+                entry: previous,
+            },
+        };
+
+        // The new key goes to every remaining member; otherwise an added
+        // member receives the current key.
+        let (epoch, key, recipients): (u64, [u8; 32], Vec<Id>) = match &new_key {
+            Some(key) => (old_epoch + 1, **key, members.iter().copied().collect()),
+            None => {
+                let key = self
+                    .workspace_key(workspace, old_epoch)?
+                    .ok_or(Error::NoWorkspace)?;
+                (old_epoch, key, added.into_iter().collect())
+            }
+        };
+        for recipient in recipients {
+            let log = member_log(&recipient)?;
+            let encryption = log.usable_encryption_key().ok_or(Error::NoAccount)?.clone();
+            let context = WorkspaceKeyContext {
+                workspace,
+                epoch,
+                recipient_account: recipient,
+                encryption_generation: encryption.generation,
+            };
+            let delivery =
+                deliver_workspace_key(context, &key, &encryption.key, signer, &device.signing)?;
+            objects.push(AnyObject::WorkspaceKeyDelivery(delivery).to_object());
+        }
+
+        // A new version of every resource key, wrapped under the new epoch.
+        let mut keys = Vec::new();
+        if let Some(workspace_key) = &new_key {
+            let current = self.resource_key_heads(workspace)?;
+            let mut fresh = Vec::new();
+            for (resource, version, old) in current {
+                fresh.push((resource, version + 1, random_key()?, old));
+            }
+            if !fresh.is_empty() {
+                let wrap_generation = counters::reserve(
+                    self.store().connection(),
+                    &document::key_base(b"workspace", workspace, old_epoch + 1),
+                    aead::RESOURCE_KEY.as_str(),
+                    fresh.len() as u32,
+                )?;
+                let batch = NewResourceKeys {
+                    workspace,
+                    epoch: old_epoch + 1,
+                    workspace_key,
+                    signer,
+                    keys: fresh
+                        .iter()
+                        .map(|(resource, version, key, old)| NewResourceKey {
+                            resource: *resource,
+                            version: *version,
+                            key,
+                            previous: Some(old),
+                        })
+                        .collect(),
+                    wrap_generation,
+                    chain_generation: 0,
+                }
+                .sign(&device.signing)?;
+                objects.push(AnyObject::ResourceKeys(batch).to_object());
+                keys = fresh
+                    .into_iter()
+                    .map(|(resource, version, key, _)| (resource, version, Zeroizing::new(*key)))
+                    .collect();
+            }
+        }
+
+        let submission = Submission { objects };
+        // Every client evaluates the entries against the same rules; a change
+        // the state does not permit is refused here rather than by them.
+        if let Err((_, rejection)) = view.clone().apply(&submission) {
+            return Err(Error::Refused(rejection.reason()));
+        }
+        Ok(Built { submission, keys })
+    }
+
+    /// Reads again the accepted resource key batches and updates of a
+    /// workspace after a new workspace key arrived, for those that arrived
+    /// before it.
+    pub(crate) fn reread_with_new_key(
+        &mut self,
+        workspace: Id,
+        changes: &mut crate::Changes,
+    ) -> Result<(), Error> {
+        let mut objects = Vec::new();
+        {
+            let mut statement = self.store().connection().prepare(
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 AND object_type IN (19, 25) AND status = ?2 ORDER BY position",
+            )?;
+            let rows = statement.query_map(
+                params![workspace.0.to_vec(), crate::engine::Status::Accepted as i64],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
+            for row in rows {
+                if let Ok(object) =
+                    refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)
+                {
+                    objects.push(object);
+                }
+            }
+        }
+        let mut keyed = BTreeSet::new();
+        for object in objects {
+            match object.parse() {
+                Ok(AnyObject::ResourceKeys(keys)) => {
+                    for resource in self.receive_resource_keys(workspace, &keys)? {
+                        keyed.insert(resource);
+                    }
+                }
+                Ok(AnyObject::UpdateBatch(batch)) if keyed.contains(&batch.tbs.header.resource) => {
+                    let imported = self.receive_update_batch(workspace, &batch)?;
+                    if imported {
+                        changes
+                            .documents
+                            .insert((workspace, batch.tbs.header.resource));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Recovers the keys of the epochs before `epoch` from the chain that each
+    /// key replacement carries (key hierarchy, section 5.1), so that a member
+    /// added after a replacement reads what earlier epochs protect.
+    pub(crate) fn recover_earlier_epochs(
+        &self,
+        workspace: Id,
+        epoch: u64,
+        key: &[u8; 32],
+    ) -> Result<(), Error> {
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(());
+        };
+        let mut chained = std::collections::BTreeMap::new();
+        let connection = self.store().connection();
+        let mut statement = connection.prepare(
+            "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = 16",
+        )?;
+        let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
+        for row in rows {
+            let Ok(object) = refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)
+            else {
+                continue;
+            };
+            if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse()
+                && let Operation::ReplaceWorkspaceKey(replacement) = &entry.tbs.operation
+            {
+                chained.insert(replacement.epoch, replacement.previous_key.clone());
+            }
+        }
+        let mut current = Zeroizing::new(*key);
+        let mut epoch = epoch;
+        while epoch > 0 {
+            let Some(previous) = chained.get(&epoch) else {
+                break;
+            };
+            let context = WorkspaceEpoch { workspace, epoch };
+            let Ok(earlier) =
+                refmd_protocol::keys::unchain_workspace_key(&current, &context, previous)
+            else {
+                break;
+            };
+            let earlier: [u8; 32] = *earlier;
+            let check = view.log().current().epoch_key_check(epoch - 1);
+            let expected = workspace_key_check(
+                &WorkspaceEpoch {
+                    workspace,
+                    epoch: epoch - 1,
+                },
+                &earlier,
+            );
+            if check != Some(&expected) {
+                break;
+            }
+            connection.execute(
+                "INSERT OR IGNORE INTO workspace_keys (workspace, epoch, key) VALUES (?1, ?2, ?3)",
+                params![workspace.0.to_vec(), (epoch - 1) as i64, earlier.to_vec()],
+            )?;
+            current = Zeroizing::new(earlier);
+            epoch -= 1;
+        }
+        Ok(())
+    }
+
+    /// The latest version of every resource key of a workspace held on this
+    /// device: the verified version, or for a resource whose keys the server
+    /// has not returned yet, the version created here.
+    fn resource_key_heads(&self, workspace: Id) -> Result<Vec<KeyedVersion>, Error> {
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let mut statement = self.store().connection().prepare(
+            "SELECT resource, max(version) FROM resource_keys WHERE workspace = ?1 GROUP BY resource",
+        )?;
+        let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut heads = Vec::new();
+        for row in rows {
+            let (resource, local) = row?;
+            let Ok(resource) = resource.try_into().map(Id) else {
+                continue;
+            };
+            let version = match view.resource_keys(&resource) {
+                Some(versions) => match versions.versions.iter().map(|v| v.version).max() {
+                    Some(version) => version,
+                    None => continue,
+                },
+                None => local as u64,
+            };
+            if let Some(key) =
+                document::resource_key(self.store().connection(), workspace, resource, version)?
+            {
+                heads.push((resource, version, Zeroizing::new(key)));
+            }
+        }
+        Ok(heads)
+    }
+}
+
+#[cfg(test)]
+#[path = "members_tests.rs"]
+mod scenario_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intents_round_trip() {
+        for intent in [
+            Intent::AddMember {
+                account: Id([1; 16]),
+                role: Id([2; 16]),
+            },
+            Intent::ChangeMemberRole {
+                account: Id([3; 16]),
+                role: Id([4; 16]),
+            },
+            Intent::RemoveMember {
+                account: Id([5; 16]),
+            },
+            Intent::ReplaceKeys {
+                reason: KeyReplacementReason::DeviceRevoked,
+            },
+        ] {
+            assert_eq!(Intent::from_bytes(&intent.to_bytes()), Some(intent));
+        }
+        assert_eq!(Intent::from_bytes(&[9]), None);
+        assert_eq!(Intent::from_bytes(&[]), None);
+    }
+}

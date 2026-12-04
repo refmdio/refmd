@@ -30,6 +30,17 @@ const RETRY_DELAYS: [Duration; 6] = [
 /// is freed.
 const RETRYABLE: [&str; 2] = ["pending", "quota"];
 
+/// The rejection of an authorization entry that no longer follows the last
+/// entry: the change is built again once the engine has caught up.
+const CONFLICT: &str = "conflict";
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub(super) struct Context {
     pub engine: Arc<Mutex<Engine>>,
     pub server: Server,
@@ -281,8 +292,20 @@ async fn flush_scope(
     let Some(channel) = joined.get(&scope) else {
         return Ok(());
     };
+    if let Scope::Workspace(workspace) = scope {
+        let rebuilt = context.engine()?.rebuild_stale(workspace, now())?;
+        for result in rebuilt {
+            if let crate::Rebuilt::Dropped(reason) = result {
+                context.emit(SessionEvent::Rejected(reason));
+            }
+        }
+    }
     let sent = client.flush(channel).await.map_err(connection_error)?;
     if let Some(Sent::Rejected(reason)) = sent.last() {
+        if reason == CONFLICT {
+            // Kept; built again after the entries that took its place arrive.
+            return Ok(());
+        }
         if !RETRYABLE.contains(&reason.as_str()) {
             // A change the server will never accept would block every later
             // one; it is dropped and reported.
@@ -308,6 +331,10 @@ async fn handle(
         ScopeEvent::Ingested(mut changes) => {
             if let Scope::Workspace(workspace) = scope {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
+                // A change refused for a conflict can be built again now.
+                if context.engine()?.has_outbox(scope)? {
+                    flush_scope(context, client, joined, scope).await?;
+                }
             }
             context.changed(changes);
         }

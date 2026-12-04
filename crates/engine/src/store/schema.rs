@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// The schema version that this client writes.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 const VERSION_1: &str = "
 CREATE TABLE settings (
@@ -126,6 +126,12 @@ CREATE TABLE attachment_chunks (
 ) STRICT;
 ";
 
+/// Version 2: the intent of queued authorization changes, which are built
+/// again after a conflict.
+const VERSION_2: &str = "
+ALTER TABLE outbox ADD COLUMN intent BLOB;
+";
+
 /// Brings the schema to [`SCHEMA_VERSION`].
 pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
     let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -136,6 +142,12 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
         let transaction = connection.transaction()?;
         transaction.execute_batch(VERSION_1)?;
         transaction.pragma_update(None, "user_version", 1)?;
+        transaction.commit()?;
+    }
+    if version < 2 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(VERSION_2)?;
+        transaction.pragma_update(None, "user_version", 2)?;
         transaction.commit()?;
     }
     Ok(())

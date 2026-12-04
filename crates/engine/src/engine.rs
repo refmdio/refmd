@@ -208,7 +208,7 @@ impl Engine {
     }
 
     /// This device's keys, signer certificate, and account.
-    fn identity(&self) -> Result<(DeviceKeys, Hash, Id, &AccountLog), Error> {
+    pub(crate) fn identity(&self) -> Result<(DeviceKeys, Hash, Id, &AccountLog), Error> {
         let keys = account::device_keys(&self.store)?.ok_or(Error::NoAccount)?;
         let certificate =
             secrets::get_fixed::<48>(self.store.connection(), name::DEVICE_CERTIFICATE)?
@@ -488,6 +488,9 @@ impl Engine {
                 let received = self.receive_workspace_key(workspace, &delivery)?;
                 if received {
                     changes.workspaces.insert(workspace);
+                    // Keys and changes that arrived before the key are read
+                    // now.
+                    self.reread_with_new_key(workspace, changes)?;
                 }
             }
             Ok(AnyObject::ResourceKeys(keys)) => {
@@ -561,6 +564,9 @@ impl Engine {
                     workspace_key.to_vec()
                 ],
             )?;
+            if inserted > 0 {
+                self.recover_earlier_epochs(workspace, context.epoch, &workspace_key)?;
+            }
             return Ok(inserted > 0);
         }
         Ok(false)
@@ -726,7 +732,7 @@ impl Engine {
 
     /// Unwraps the resource keys of an admitted batch with the workspace keys
     /// this device holds.
-    fn receive_resource_keys(
+    pub(crate) fn receive_resource_keys(
         &mut self,
         workspace: Id,
         keys: &refmd_protocol::keys::ResourceKeys,
@@ -752,7 +758,7 @@ impl Engine {
     }
 
     /// Imports an admitted update batch of another sender.
-    fn receive_update_batch(
+    pub(crate) fn receive_update_batch(
         &mut self,
         workspace: Id,
         batch: &refmd_protocol::content::UpdateBatch,
@@ -834,77 +840,6 @@ impl Engine {
             &metadata.ciphertext,
         )?
         .to_vec())
-    }
-
-    /// Adds the account of `member_log`, a verified account log, to a
-    /// workspace with `role`, and delivers the current workspace key to it,
-    /// in one submission.
-    pub fn add_member(
-        &mut self,
-        workspace: Id,
-        member_log: &AccountLog,
-        role: Id,
-        created: Timestamp,
-    ) -> Result<(), Error> {
-        let (device, certificate, account, log) = self.identity()?;
-        let account_sequence = log.sequence();
-        let view = self.workspaces.get(&workspace).ok_or(Error::NoWorkspace)?;
-        let state = view.log().current();
-        let epoch = state.epoch();
-        let key = self
-            .workspace_key(workspace, epoch)?
-            .ok_or(Error::NoWorkspace)?;
-        let encryption = member_log
-            .usable_encryption_key()
-            .ok_or(Error::NoAccount)?
-            .clone();
-        let content = AuthorizationEntryContent {
-            workspace,
-            sequence: state.sequence() + 1,
-            previous: state.last_hash(),
-            created,
-            author_account: account,
-            author_certificate: certificate,
-            author_account_sequence: account_sequence,
-            operation: Operation::AddMember(refmd_protocol::authorization::AddMember {
-                account: member_log.account(),
-                identity_fingerprint: member_log.fingerprint(),
-                role,
-            }),
-        };
-        let entry: AuthorizationEntry =
-            signed(&device.signing, label::AUTHORIZATION_ENTRY, content)?;
-        let signer = Signer {
-            certificate,
-            account_sequence,
-            authorization: AuthorizationRef {
-                sequence: state.sequence() + 1,
-                entry: authorization_entry_hash(&entry),
-            },
-        };
-        let context = WorkspaceKeyContext {
-            workspace,
-            epoch,
-            recipient_account: member_log.account(),
-            encryption_generation: encryption.generation,
-        };
-        let delivery =
-            deliver_workspace_key(context, &key, &encryption.key, signer, &device.signing)?;
-        let submission = Submission {
-            objects: vec![
-                AnyObject::AuthorizationEntry(entry).to_object(),
-                AnyObject::WorkspaceKeyDelivery(delivery).to_object(),
-            ],
-        };
-        self.store.transaction(|transaction| -> Result<(), Error> {
-            outbox::queue(
-                transaction,
-                Scope::Workspace(workspace),
-                &submission,
-                created,
-            )?;
-            Ok(())
-        })
     }
 }
 

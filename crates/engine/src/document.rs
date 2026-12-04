@@ -433,8 +433,16 @@ pub(crate) fn store_resource_key(
     key: &[u8; 32],
 ) -> rusqlite::Result<()> {
     connection.execute(
-        "INSERT OR IGNORE INTO resource_keys (workspace, resource, version, key) VALUES (?1, ?2, ?3, ?4)",
-        params![workspace.0.to_vec(), resource.0.to_vec(), version as i64, key.to_vec()],
+        // A verified key replaces one this device created for a change that
+        // the server did not store.
+        "INSERT INTO resource_keys (workspace, resource, version, key) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (workspace, resource, version) DO UPDATE SET key = excluded.key",
+        params![
+            workspace.0.to_vec(),
+            resource.0.to_vec(),
+            version as i64,
+            key.to_vec()
+        ],
     )?;
     Ok(())
 }
@@ -455,7 +463,7 @@ pub(crate) fn resource_key(
     Ok(key.and_then(|key| key.try_into().ok()))
 }
 
-fn key_base(kind: &[u8], workspace: Id, version: u64) -> Vec<u8> {
+pub(crate) fn key_base(kind: &[u8], workspace: Id, version: u64) -> Vec<u8> {
     let mut base = kind.to_vec();
     base.extend_from_slice(&workspace.0);
     base.extend_from_slice(&version.to_be_bytes());
