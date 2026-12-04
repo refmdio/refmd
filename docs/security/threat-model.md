@@ -52,7 +52,8 @@ this document lists as not protected.
 ### 1.3 Protected Content
 
 - Document bodies, titles, and tags.
-- Folder names and the folder hierarchy.
+- Folder names and the folder hierarchy, except that the server learns which
+  resources each share link covers.
 - Workspace names, role names, and workspace settings that the server does not
   need to read.
 - Attachments and comments.
