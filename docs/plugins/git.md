@@ -16,10 +16,11 @@ granted the plugin access to the documents and to the repository's server.
 | `notifications` | Reporting conflicts, documents deleted in the repository, and failures |
 | `network:{origin}` | Talking to the repository's server, such as `network:https://github.com` |
 
-The network origin is the scheme and host of the repository URL, which the
-user chooses, so it is granted for the configured repository rather than
-declared in the manifest. Granting it together with `documents:read` sends
-document plaintext to that server (threat model, N13).
+The manifest declares `network:user`, because the repository's server is the
+user's choice. The user grants the origin of the repository URL, its scheme,
+host, and port, which the configuration dialog shows ([Plugins](../plugins.md),
+section 3). Granting it together with `documents:read` sends document
+plaintext to that server (threat model, N13).
 
 ## 2. Configuration
 
@@ -103,7 +104,7 @@ files, and everything outside the folder, are kept as they are.
 | Change | Result |
 | --- | --- |
 | A document is created in RefMD | Its file is added |
-| A Markdown file is added in the repository | A document is created with the file name's title, at the top of the workspace, and keeps the file's path in the repository |
+| A Markdown file is added in the repository | A document is created with the file name's title, in folders with the titles of the file's folders, which are created as needed |
 | A document is renamed or moved in RefMD | Its file is moved to the new path |
 | A file is moved in the repository without changes | The document follows it |
 | A file is moved and changed in the repository | It is treated as a deletion and an addition |
@@ -112,9 +113,10 @@ files, and everything outside the folder, are kept as they are.
 | A document deleted in RefMD whose file was changed in the repository | The changed file is kept and becomes a new document |
 | A document and a file added on both sides at the same path | Linked if their contents are equal; otherwise the document is exported under a numbered name |
 
-The plugin cannot move documents into folders or to the trash, because no host
-function does so. This is why new files become documents at the top of the
-workspace and deleted files leave their documents in place.
+The plugin cannot move documents to the trash, because no host function does
+so, which is why deleted files leave their documents in place. On a client
+that does not provide folders (`folders.list`), new files become documents at
+the top of the workspace and keep their paths in the repository.
 
 ### 3.2 State
 
@@ -162,13 +164,14 @@ without the extension, with `%` escapes decoded.
   of the pointer files.
 - Line endings, file modes, symbolic links, and submodule entries are kept as
   they are.
-- Commits are dated with the time in the server's `Date` header, because
-  plugins have no clock.
+- Commits are dated with the client's clock (`time.now`), or, on a client
+  without one, with the time in the server's `Date` header.
 
 ## 6. Limits
 
-Plugins run within the limits of [Plugins](../plugins.md), section 6. A
-synchronization holds the fetched objects in memory, so repositories whose
+Plugins run within the limits of [Plugins](../plugins.md), section 6. Waiting
+for the server does not count against the CPU time limit. A synchronization
+holds the fetched objects in memory, so repositories whose
 history since the last synchronization exceeds about 50 MB may exceed the
 memory limit, and a workspace synchronizes at most about 9,000 documents within
 the limit of host calls per request.

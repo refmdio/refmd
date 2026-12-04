@@ -82,22 +82,51 @@ and keeps stable.
 ### 2.4 Host functions
 
 A plugin calls these through `call`. The client checks each against the
-plugin's capabilities (section 3) before performing it.
+plugin's capabilities (section 3) before performing it. A client that does not
+provide a function answers `not_found`.
 
 | Method | Parameters | Result | Capability |
 | --- | --- | --- | --- |
-| `documents.list` | `workspace`, optional | `[{"workspace", "document", "path", "title", "type"}]`, where `path` is the folder titles and title joined by `/` | `documents:read` |
+| `documents.list` | `workspace`, optional | `[{"workspace", "document", "parent", "path", "title", "type"}]`, where `parent` is the identifier of the document's folder, or `null` at the top of the workspace, and `path` is the folder titles and title joined by `/` | `documents:read` |
+| `folders.list` | `workspace`, optional | `[{"workspace", "folder", "parent", "path", "title"}]`, with `parent` and `path` as for documents | `documents:read` |
 | `document.get` | `document` | `{"workspace", "document", "title", "type", "text"}` | `documents:read`, or the document is given in the request |
-| `document.create` | `workspace`, `parent` (optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write` |
-| `document.edit` | `document`, and either `text` (the whole new text) or `start`, `end`, and `insert` | `null` | `documents:write` |
+| `document.create` | `workspace`, `parent` (a folder identifier, optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write` |
+| `folder.create` | `workspace`, `parent` (optional), `title` | `{"folder"}` | `documents:write` |
+| `document.edit` | `document`, and either `text` (the whole new text) or `start`, `end` (UTF-8 byte offsets), and `insert` | `null` | `documents:write` |
 | `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 5.6) | The stored JSON value, or `null` | None |
 | `data.set` | `place`, `value` | `null` | None, beyond permission to edit the resource |
-| `network.fetch` | `url` (HTTPS), `method`, `headers`, `body` (base64, optional) | `{"status", "headers", "body"}` (base64); redirects to other origins are not followed | `network:{origin}` of the URL |
+| `network.fetch` | See section 2.5 | See section 2.5 | `network:{origin}` of the URL |
 | `credentials.get` | `name` | The stored string, or `null` | `credentials` |
 | `credentials.set` | `name`, `value` (a string, or `null` to delete) | `null` | `credentials` |
 | `notify` | `title`, `body` | `null` | `notifications` |
+| `time.now` | None | The current time in milliseconds since 1970-01-01T00:00:00Z | None |
 
-### 2.5 Lifecycle
+### 2.5 Network requests
+
+`network.fetch` performs one HTTPS request:
+
+| Parameter | Content |
+| --- | --- |
+| `url` | An absolute `https://` URL without user information |
+| `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, or `DELETE` |
+| `headers` | An object of header names and string values, optional |
+| `body` | The request body in base64, optional |
+
+The result is an object:
+
+| Field | Content |
+| --- | --- |
+| `status` | The HTTP status code |
+| `headers` | An object of the response's header names, in lower case, and values; repeated headers are joined with `, ` |
+| `body` | The response body in base64 |
+
+The client sends no cookies and no credentials of its own, and sets `Host`,
+`Content-Length`, `Connection`, and `Cookie` itself, ignoring them in
+`headers`. It follows redirects to the same origin, and returns a redirect to
+another origin as its response. Request and response bodies are limited to
+64 MiB each. A failure to connect is the error `failed`.
+
+### 2.6 Lifecycle
 
 The client starts one instance of each enabled plugin when it is first needed,
 and sends `plugin.activate` with the plugin's granted capabilities and the
@@ -114,13 +143,20 @@ in the engine, independently of the WebAssembly engine.
 | --- | --- |
 | `documents:read` | Reading the documents of the workspaces the user chooses for the plugin |
 | `documents:write` | Changing those documents, within the user's own permissions |
-| `network:{origin}` | HTTPS requests to one origin, such as `https://api.github.com` |
+| `network:{origin}` | HTTPS requests to one origin, such as `https://api.github.com`; an origin is `https://` followed by a host name and an optional port |
 | `credentials` | Storing and reading the plugin's own secrets on the device |
 | `notifications` | Showing notifications |
 
-A plugin always has access to its own plugin data (section 5.6) and to the
-documents and selections it is given in a request, such as the source of a code
-block it renders. A plugin never receives private keys or symmetric keys.
+A plugin always has access to its own plugin data (section 5.6), to the
+current time, and to the documents and selections it is given in a request,
+such as the source of a code block it renders. A plugin never receives private
+keys or symmetric keys.
+
+A plugin whose servers the user chooses, such as a client for a self-hosted
+service, declares `network:user` in its manifest instead of fixed origins. The
+client then lets the user add origins to the plugin's grants, entered as an
+origin or as any URL of it, and records each as `network:{origin}`. A plugin
+can show the origin it needs in its own views, but cannot grant it.
 
 Granting both `documents:read` and a network origin lets a plugin send
 document plaintext to that origin. The client says so when the user grants the
@@ -141,7 +177,8 @@ second of the two (threat model, N13).
 ```
 
 `id` is a reverse domain name, `version` follows Semantic Versioning, and
-`capabilities` lists the capabilities the plugin may ask for. `contributes`
+`capabilities` lists the capabilities the plugin may ask for, where
+`network:user` stands for origins the user chooses (section 3). `contributes`
 declares the contributions of section 5. Text shown to users may be given as an
 object keyed by language tag, such as `{"en": "Board", "ja": "ボード"}`.
 
@@ -228,20 +265,38 @@ least one minute, within the limits of section 6.
 
 Panes, documents of plugin-defined types, and dialogs are views. A plugin
 returns a view as a tree of components that the client renders with its own
-user interface components:
+user interface components. Each component is a JSON object with a `type`:
 
-| Component | Content |
+| `type` | Fields |
 | --- | --- |
-| `column`, `row` | Children, with spacing from a fixed scale |
-| `heading`, `text` | Text, with emphasis from a fixed set |
-| `markdown` | Markdown rendered by the client |
-| `image` | SVG, sanitized as for renderers |
-| `button`, `checkbox`, `input`, `select` | A control with an identifier and a label |
-| `list`, `table` | Rows of components |
-| `divider` | — |
+| `column`, `row` | `children`, an array of components; `spacing`, optional: `small`, `medium` (default), or `large` |
+| `heading` | `text` |
+| `text` | `text`; `emphasis`, optional: `strong`, `muted`, `warning`, or `error` |
+| `markdown` | `text`, Markdown rendered by the client |
+| `image` | `svg`, sanitized as for renderers; `label`, the text alternative |
+| `button` | `id`, `label`; `primary`, optional, a boolean |
+| `checkbox` | `id`, `label`, `checked` |
+| `input` | `id`, `label`, `value`; `placeholder`, optional; `secret`, optional, a boolean for fields whose value is hidden as it is typed and never shown again; `multiline`, optional, a boolean |
+| `select` | `id`, `label`, `value`, and `options`, an array of `{"value", "label"}` |
+| `list` | `items`, an array of components |
+| `table` | `columns`, an array of header texts, and `rows`, arrays of components |
+| `divider` | None |
 
-User actions on controls are sent to the plugin as `view.event` with the
-control's identifier and value, and the plugin returns the updated view. Plugins
+Text may be given as an object keyed by language tag. Unknown fields are
+ignored, and a component of an unknown type is shown as nothing.
+
+User actions on controls are sent to the plugin as `view.event`:
+
+| Control | `value` |
+| --- | --- |
+| `button` | `null` |
+| `checkbox` | The new state, a boolean |
+| `input` | The current text, sent when the field loses focus or when a button of the same view is pressed, before that button's event |
+| `select` | The chosen option's `value` |
+
+`view` is the identifier given in `view.open`, or, for a dialog returned by
+`command.run`, the command's identifier. The plugin returns the updated view,
+which replaces the shown one. Plugins
 do not draw, run scripts, or style the client, so views follow the client's
 theme, keyboard operation, and accessibility.
 
@@ -250,7 +305,7 @@ theme, keyboard operation, and accessibility.
 | Resource | Limit | Desktop | Web |
 | --- | --- | --- | --- |
 | Memory | 256 MiB per instance | Store limits in Wasmtime | An imported memory with a maximum size |
-| CPU time | 2 s per request, 10 s per background task | Epoch interruption in Wasmtime | Termination of the plugin's worker |
+| CPU time | 2 s per request, 10 s per background task, not counting time spent in host functions | Epoch interruption in Wasmtime, with the deadline restored after each host function | Termination of the plugin's worker, with the timer paused during host functions |
 | Renderer output | 4 MiB of SVG | Checked by the client | Checked by the client |
 | Host calls | 10,000 per request | Counted by the client | Counted by the client |
 

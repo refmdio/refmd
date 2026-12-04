@@ -54,6 +54,8 @@ fn forwarding_plugin(body: &str) -> Vec<u8> {
 #[derive(Default)]
 struct Recorder {
     notifications: Vec<Value>,
+    /// How long each notification takes, standing for a slow host function.
+    delay: Duration,
 }
 
 impl Services for Recorder {
@@ -85,6 +87,7 @@ impl Services for Recorder {
         Ok(Value::Null)
     }
     fn notify(&mut self, _: &str, message: &Value) -> Result<Value, PluginError> {
+        std::thread::sleep(self.delay);
         self.notifications.push(message.clone());
         Ok(json!("shown"))
     }
@@ -186,4 +189,91 @@ fn modules_without_a_valid_manifest_are_refused() {
     let runtime = Runtime::new().unwrap();
     let bare = wat::parse_str("(module)").unwrap();
     assert_eq!(runtime.load(&bare).err().unwrap().message, "no manifest");
+}
+
+#[test]
+fn time_in_host_functions_does_not_count_against_the_limit() {
+    let runtime = Runtime::new().unwrap();
+    let call = "local.get $pointer\n local.get $length\n call $call\n";
+    let plugin = runtime
+        .load(&forwarding_plugin(&format!(
+            "{call} drop\n{call} drop\n{call}"
+        )))
+        .unwrap();
+    let grants = Grants([Capability::Notifications].into());
+    let slow = Recorder {
+        delay: Duration::from_millis(120),
+        ..Recorder::default()
+    };
+    let mut instance = Instance::new(&runtime, &plugin, grants.clone(), slow).unwrap();
+    let started = std::time::Instant::now();
+    let shown = instance.request(
+        "notify",
+        json!({ "text": "slow" }),
+        vec![],
+        Duration::from_millis(100),
+    );
+    assert_eq!(shown.unwrap(), json!("shown"));
+    assert!(started.elapsed() >= Duration::from_millis(360));
+    assert_eq!(instance.services().notifications.len(), 3);
+
+    // Running after a host function still counts.
+    let busy = runtime
+        .load(&forwarding_plugin(&format!(
+            "{call} drop\n (loop br 0) unreachable"
+        )))
+        .unwrap();
+    let slow = Recorder {
+        delay: Duration::from_millis(300),
+        ..Recorder::default()
+    };
+    let mut instance = Instance::new(&runtime, &busy, grants, slow).unwrap();
+    let started = std::time::Instant::now();
+    let error = instance
+        .request(
+            "notify",
+            json!({ "text": "then spin" }),
+            vec![],
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "limit");
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn the_time_and_folders_are_available_to_plugins() {
+    let runtime = Runtime::new().unwrap();
+    let plugin = runtime.load(&forwarding_plugin(forward())).unwrap();
+    let mut instance =
+        Instance::new(&runtime, &plugin, Grants::default(), Recorder::default()).unwrap();
+    let now = instance
+        .request("time.now", Value::Null, vec![], Duration::from_secs(2))
+        .unwrap();
+    let expected = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(now.as_u64().unwrap().abs_diff(expected) < 10_000);
+
+    let denied = instance
+        .request("folders.list", json!({}), vec![], Duration::from_secs(2))
+        .unwrap_err();
+    assert!(denied.message.contains("documents:read is not granted"));
+    let grants = Grants([Capability::ReadDocuments, Capability::WriteDocuments].into());
+    let mut instance = Instance::new(&runtime, &plugin, grants, Recorder::default()).unwrap();
+    let missing = instance
+        .request("folders.list", json!({}), vec![], Duration::from_secs(2))
+        .unwrap_err();
+    assert!(missing.message.contains("does not list folders"));
+    let invalid = instance
+        .request(
+            "folder.create",
+            json!({ "workspace": "w" }),
+            vec![],
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+    assert!(invalid.message.contains("no title"));
 }

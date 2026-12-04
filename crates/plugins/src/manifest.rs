@@ -84,6 +84,14 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// Whether a user may grant `capability` to the plugin: it is declared,
+    /// or it is a network origin and the plugin declares `network:user`.
+    pub fn permits(&self, capability: &Capability) -> bool {
+        self.capabilities.contains(capability)
+            || matches!(capability, Capability::Network(_))
+                && self.capabilities.contains(&Capability::UserNetwork)
+    }
+
     fn check(&self) -> Result<(), PluginError> {
         let reverse_domain = self.id.split('.').count() >= 2
             && self.id.split('.').all(|part| {
@@ -116,5 +124,31 @@ impl Manifest {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(capabilities: &str) -> Manifest {
+        serde_json::from_str(&format!(
+            r#"{{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example","capabilities":{capabilities}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn user_chosen_origins_are_permitted_only_when_declared() {
+        let fixed = manifest(r#"["network:https://api.example.com","credentials"]"#);
+        assert!(fixed.permits(&Capability::Network("https://api.example.com".into())));
+        assert!(!fixed.permits(&Capability::Network("https://git.example.com".into())));
+        assert!(fixed.permits(&Capability::Credentials));
+        assert!(!fixed.permits(&Capability::Notifications));
+
+        let chosen = manifest(r#"["network:user"]"#);
+        assert!(chosen.permits(&Capability::Network("https://git.example.com".into())));
+        assert!(!chosen.permits(&Capability::Credentials));
+        assert!(chosen.check().is_ok());
     }
 }

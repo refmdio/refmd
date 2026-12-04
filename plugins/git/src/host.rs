@@ -13,11 +13,23 @@ use crate::GitError;
 pub struct DocumentInfo {
     pub workspace: String,
     pub document: String,
+    /// The document's folder, if the client reports folders.
+    #[serde(default)]
+    pub parent: Option<String>,
     /// The folder titles and the title, joined by `/`.
     pub path: String,
     pub title: String,
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+}
+
+/// A folder as `folders.list` describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FolderInfo {
+    pub workspace: String,
+    pub folder: String,
+    /// The folder titles, joined by `/`.
+    pub path: String,
 }
 
 /// An HTTP request through `network.fetch`.
@@ -51,11 +63,23 @@ impl HttpResponse {
 pub trait Host {
     fn documents(&mut self, workspace: Option<&str>) -> Result<Vec<DocumentInfo>, GitError>;
     fn document_text(&mut self, document: &str) -> Result<String, GitError>;
-    /// Creates a document at the top of the workspace and returns its
-    /// identifier.
+    /// The folders of a workspace, or `None` if the client does not provide
+    /// folders.
+    fn folders(&mut self, workspace: &str) -> Result<Option<Vec<FolderInfo>>, GitError>;
+    /// Creates a folder in `parent`, or at the top of the workspace, and
+    /// returns its identifier.
+    fn create_folder(
+        &mut self,
+        workspace: &str,
+        parent: Option<&str>,
+        title: &str,
+    ) -> Result<String, GitError>;
+    /// Creates a document in `parent`, or at the top of the workspace, and
+    /// returns its identifier.
     fn create_document(
         &mut self,
         workspace: &str,
+        parent: Option<&str>,
         title: &str,
         text: &str,
     ) -> Result<String, GitError>;
@@ -73,6 +97,9 @@ pub trait Host {
     fn credential(&mut self, name: &str) -> Result<Option<String>, GitError>;
     fn set_credential(&mut self, name: &str, value: Option<&str>) -> Result<(), GitError>;
     fn notify(&mut self, title: &str, body: &str) -> Result<(), GitError>;
+    /// The current time in seconds since the Unix epoch, if the client
+    /// provides a clock.
+    fn now(&mut self) -> Option<i64>;
 }
 
 /// The client's host functions, called through the SDK.
@@ -90,6 +117,11 @@ struct Fetched {
 #[derive(Deserialize)]
 struct Created {
     document: String,
+}
+
+#[derive(Deserialize)]
+struct CreatedFolder {
+    folder: String,
 }
 
 #[derive(Deserialize)]
@@ -111,16 +143,39 @@ impl Host for ClientHost {
         Ok(got.text)
     }
 
+    fn folders(&mut self, workspace: &str) -> Result<Option<Vec<FolderInfo>>, GitError> {
+        match refmd_plugin_sdk::call("folders.list", &json!({ "workspace": workspace })) {
+            Ok(folders) => Ok(Some(folders)),
+            Err(error) if error.code == "not_found" => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn create_folder(
+        &mut self,
+        workspace: &str,
+        parent: Option<&str>,
+        title: &str,
+    ) -> Result<String, GitError> {
+        let created: CreatedFolder = refmd_plugin_sdk::call(
+            "folder.create",
+            &json!({ "workspace": workspace, "parent": parent, "title": title }),
+        )?;
+        Ok(created.folder)
+    }
+
     fn create_document(
         &mut self,
         workspace: &str,
+        parent: Option<&str>,
         title: &str,
         text: &str,
     ) -> Result<String, GitError> {
-        let created: Created = refmd_plugin_sdk::call(
-            "document.create",
-            &json!({ "workspace": workspace, "title": title, "text": text }),
-        )?;
+        let mut params = json!({ "workspace": workspace, "title": title, "text": text });
+        if let Some(parent) = parent {
+            params["parent"] = Value::String(parent.to_owned());
+        }
+        let created: Created = refmd_plugin_sdk::call("document.create", &params)?;
         Ok(created.document)
     }
 
@@ -184,6 +239,10 @@ impl Host for ClientHost {
     fn notify(&mut self, title: &str, body: &str) -> Result<(), GitError> {
         let _: Value = refmd_plugin_sdk::call("notify", &json!({ "title": title, "body": body }))?;
         Ok(())
+    }
+    fn now(&mut self) -> Option<i64> {
+        let milliseconds: i64 = refmd_plugin_sdk::call("time.now", &Value::Null).ok()?;
+        Some(milliseconds / 1000)
     }
 }
 

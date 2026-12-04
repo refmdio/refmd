@@ -104,10 +104,25 @@ struct Local {
 /// What becomes of one document file.
 struct Planned {
     document: Option<String>,
-    /// The title of a document to create.
+    /// The folder titles and title of a document to create.
+    folders: Vec<String>,
     title: String,
     location: String,
     text: String,
+}
+
+/// The decoded folder titles of a file path.
+fn folder_titles(path: &str) -> Vec<String> {
+    let mut parts: Vec<String> = path.split('/').map(crate::paths::decode).collect();
+    parts.pop();
+    parts
+}
+
+/// The workspace location of a document created from a file path.
+fn location(path: &str) -> String {
+    let mut parts = folder_titles(path);
+    parts.push(document_title(path).unwrap_or_default());
+    parts.join("/")
 }
 
 fn blob_id(text: &str) -> ObjectId {
@@ -221,7 +236,11 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         let root = tree::write(&store, head_tree, &config.folder, &files, &mut created)?;
         if Some(root) != head_tree {
             let (name, email) = settings.author();
-            let time = remote.server_time.unwrap_or(head_time + 1).max(head_time);
+            let time = host
+                .now()
+                .or(remote.server_time)
+                .unwrap_or(head_time + 1)
+                .max(head_time);
             let parents: Vec<ObjectId> = head.into_iter().collect();
             let message = "Synchronize from RefMD\n";
             let commit = Object::new(
@@ -248,6 +267,7 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
     // that records them is on the server.
     let mut new_files = BTreeMap::new();
     let mut created_documents = Vec::new();
+    let mut folders = Folders::default();
     for (path, planned) in plan.files {
         let document = match planned.document {
             Some(document) => {
@@ -259,7 +279,13 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
                 document
             }
             None => {
-                let document = host.create_document(workspace, &planned.title, &planned.text)?;
+                let parent = folders.parent(host, workspace, &planned.folders)?;
+                let document = host.create_document(
+                    workspace,
+                    parent.as_deref(),
+                    &planned.title,
+                    &planned.text,
+                )?;
                 outcome.created += 1;
                 created_documents.push(document.clone());
                 document
@@ -320,6 +346,62 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         host.notify("Documents removed from Git", &body)?;
     }
     Ok(outcome)
+}
+
+/// The workspace's folders by path, read when a document is first created in
+/// one.
+#[derive(Default)]
+struct Folders {
+    /// `None` until read; an empty map with `supported` false when the client
+    /// does not provide folders.
+    paths: Option<BTreeMap<String, String>>,
+    supported: bool,
+}
+
+impl Folders {
+    /// The folder for `titles`, created as needed, or `None` for the top of
+    /// the workspace, which is also used when the client has no folders.
+    fn parent(
+        &mut self,
+        host: &mut dyn Host,
+        workspace: &str,
+        titles: &[String],
+    ) -> Result<Option<String>, GitError> {
+        if titles.is_empty() {
+            return Ok(None);
+        }
+        if self.paths.is_none() {
+            let listed = host.folders(workspace)?;
+            self.supported = listed.is_some();
+            self.paths = Some(
+                listed
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|folder| folder.workspace == workspace)
+                    .map(|folder| (folder.path, folder.folder))
+                    .collect(),
+            );
+        }
+        if !self.supported {
+            return Ok(None);
+        }
+        let paths = self.paths.as_mut().expect("read");
+        let mut parent: Option<String> = None;
+        for depth in 1..=titles.len() {
+            let path = titles[..depth].join("/");
+            let id = match paths.get(&path) {
+                Some(id) => id.clone(),
+                None => {
+                    let id =
+                        host.create_folder(workspace, parent.as_deref(), &titles[depth - 1])?;
+                    paths.insert(path, id.clone());
+                    id
+                }
+            };
+            parent = Some(id);
+        }
+        Ok(parent)
+    }
 }
 
 /// Whether the documents differ from the last synchronization.
@@ -484,6 +566,7 @@ fn plan(
                 files.insert(
                     path,
                     Planned {
+                        folders: Vec::new(),
                         document: Some(local.info.document.clone()),
                         title: local.info.title.clone(),
                         location: local.info.path.clone(),
@@ -501,6 +584,7 @@ fn plan(
                     files.insert(
                         path,
                         Planned {
+                            folders: Vec::new(),
                             document: Some(local.info.document.clone()),
                             title: local.info.title.clone(),
                             location: local.info.path.clone(),
@@ -518,8 +602,9 @@ fn plan(
                         remote_path.clone(),
                         Planned {
                             document: None,
+                            folders: folder_titles(&remote_path),
                             title: title.clone(),
-                            location: title,
+                            location: location(&remote_path),
                             text: remote_text(store, remote_blob)?,
                         },
                     );
@@ -553,6 +638,7 @@ fn plan(
             files.insert(
                 wanted,
                 Planned {
+                    folders: Vec::new(),
                     document: Some(local.info.document.clone()),
                     title: local.info.title.clone(),
                     location: local.info.path.clone(),
@@ -565,6 +651,7 @@ fn plan(
         files.insert(
             path,
             Planned {
+                folders: Vec::new(),
                 document: Some(local.info.document.clone()),
                 title: local.info.title.clone(),
                 location: local.info.path.clone(),
@@ -589,8 +676,9 @@ fn plan(
             (*path).clone(),
             Planned {
                 document: None,
+                folders: folder_titles(path),
                 title: title.clone(),
-                location: title,
+                location: location(path),
                 text,
             },
         );

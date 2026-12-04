@@ -36,6 +36,40 @@ pub trait Services {
         value: Option<&str>,
     ) -> Result<Value, PluginError>;
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError>;
+
+    /// The folders of a workspace, or of every workspace the plugin may read.
+    /// Clients that do not provide folders keep this default.
+    fn folders_list(&mut self, _workspace: Option<&str>) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client does not list folders",
+        ))
+    }
+
+    /// Creates a folder and returns `{"folder"}`.
+    fn folder_create(&mut self, _request: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client does not create folders",
+        ))
+    }
+
+    /// The current time in milliseconds since the Unix epoch. The default
+    /// reads the system clock on native targets; the web client, which has no
+    /// such clock in Rust, provides its own.
+    fn time_now(&mut self) -> Result<Value, PluginError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| PluginError::failed("the clock is before 1970"))?;
+            Ok(Value::from(now.as_millis() as u64))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(PluginError::new("not_found", "this client has no clock"))
+        }
+    }
 }
 
 /// The checks of one plugin instance.
@@ -103,6 +137,17 @@ impl Dispatcher {
                 self.require(&Capability::ReadDocuments)?;
                 services.documents_list(params.get("workspace").and_then(Value::as_str))
             }
+            "folders.list" => {
+                self.require(&Capability::ReadDocuments)?;
+                services.folders_list(params.get("workspace").and_then(Value::as_str))
+            }
+            "folder.create" => {
+                self.require(&Capability::WriteDocuments)?;
+                text("workspace")?;
+                text("title")?;
+                services.folder_create(&params)
+            }
+            "time.now" => services.time_now(),
             "document.create" => {
                 self.require(&Capability::WriteDocuments)?;
                 text("workspace")?;

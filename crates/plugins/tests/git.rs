@@ -241,6 +241,8 @@ struct Client {
     next: u32,
     /// Whether a protocol version 2 fetch command was sent.
     version_two_fetch: bool,
+    /// Folders by identifier, as their paths.
+    folders: BTreeMap<String, String>,
 }
 
 impl Client {
@@ -304,11 +306,33 @@ impl Services for Client {
     }
 
     fn document_create(&mut self, request: &Value) -> Result<Value, PluginError> {
-        let id = self.add(
-            request["title"].as_str().unwrap(),
-            request["text"].as_str().unwrap_or_default(),
-        );
+        let title = request["title"].as_str().unwrap();
+        let location = match request["parent"].as_str() {
+            Some(parent) => format!("{}/{title}", self.folders[parent]),
+            None => title.to_owned(),
+        };
+        let id = self.add(&location, request["text"].as_str().unwrap_or_default());
         Ok(json!({ "document": id }))
+    }
+
+    fn folders_list(&mut self, _workspace: Option<&str>) -> Result<Value, PluginError> {
+        Ok(Value::Array(
+            self.folders
+                .iter()
+                .map(|(id, path)| json!({ "workspace": WORKSPACE, "folder": id, "path": path, "title": path.rsplit('/').next().unwrap() }))
+                .collect(),
+        ))
+    }
+
+    fn folder_create(&mut self, request: &Value) -> Result<Value, PluginError> {
+        let title = request["title"].as_str().unwrap();
+        let path = match request["parent"].as_str() {
+            Some(parent) => format!("{}/{title}", self.folders[parent]),
+            None => title.to_owned(),
+        };
+        let id = format!("folder-{}", self.folders.len() + 1);
+        self.folders.insert(id.clone(), path);
+        Ok(json!({ "folder": id }))
     }
 
     fn document_edit(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
@@ -592,12 +616,14 @@ fn the_git_plugin_synchronizes_a_workspace_with_a_repository() {
     )
     .unwrap();
     std::fs::write(work.join("New note.md"), "Created in Git.\n").unwrap();
+    std::fs::create_dir_all(work.join("Ideas/Later")).unwrap();
+    std::fs::write(work.join("Ideas/Later/Q%3F.md"), "In a folder.\n").unwrap();
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "Remote edit"]);
     git(&work, &["push", "-q"]);
     let message = synchronize(&mut instance);
     assert!(
-        message.contains("2 documents updated from Git"),
+        message.contains("3 documents updated from Git"),
         "{message}"
     );
     assert!(
@@ -608,6 +634,19 @@ fn the_git_plugin_synchronizes_a_workspace_with_a_repository() {
     );
     assert_eq!(instance.services().text("New note"), "Created in Git.\n");
     assert!(instance.services().version_two_fetch);
+    // A file in folders becomes a document in folders of the same titles.
+    let (_, idea) = instance.services().find("Q?").unwrap();
+    assert_eq!(idea.location, "Ideas/Later/Q?");
+    assert_eq!(
+        instance
+            .services()
+            .folders
+            .values()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["Ideas", "Ideas/Later"]
+    );
+    assert_eq!(synchronize(&mut instance), "Already up to date.");
 
     // Concurrent changes to different lines are merged, and the merge is
     // pushed.

@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use wasmtime::{
-    Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
-    TypedFunc,
+    AsContextMut, Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits,
+    StoreLimitsBuilder, TypedFunc,
 };
 
 use crate::PluginError;
@@ -91,6 +91,15 @@ struct State<S> {
     services: S,
     dispatcher: Dispatcher,
     limits: StoreLimits,
+    /// The CPU time left for the current request, as of `resumed`.
+    budget: Duration,
+    /// When the plugin last started or resumed running.
+    resumed: Instant,
+}
+
+/// The epoch ticks that cover `time`, at least one.
+fn ticks(time: Duration) -> u64 {
+    (time.as_millis().div_ceil(TICK.as_millis()) as u64).max(1)
 }
 
 /// A running instance of a plugin.
@@ -120,6 +129,8 @@ impl<S: Services + 'static> Instance<S> {
             services,
             dispatcher: Dispatcher::new(plugin.manifest.id.clone(), grants),
             limits,
+            budget: Duration::MAX,
+            resumed: Instant::now(),
         };
         let mut store = Store::new(&runtime.engine, state);
         store.limiter(|state| &mut state.limits);
@@ -135,6 +146,12 @@ impl<S: Services + 'static> Instance<S> {
                  pointer: i32,
                  length: i32|
                  -> wasmtime::Result<i64> {
+                    // Time spent in host functions does not count against the
+                    // CPU time limit (docs/plugins.md, section 6).
+                    let remaining = {
+                        let state = caller.data();
+                        state.budget.saturating_sub(state.resumed.elapsed())
+                    };
                     let request = read(&mut caller, pointer, length)?;
                     let State {
                         services,
@@ -142,6 +159,14 @@ impl<S: Services + 'static> Instance<S> {
                         ..
                     } = caller.data_mut();
                     let response = dispatcher.handle(services, &request);
+                    // Restore the deadline before writing the response, which
+                    // runs the plugin's allocator.
+                    let state = caller.data_mut();
+                    state.budget = remaining;
+                    state.resumed = Instant::now();
+                    if remaining < Duration::MAX / 2 {
+                        caller.as_context_mut().set_epoch_deadline(ticks(remaining));
+                    }
                     write(&mut caller, &response)
                 },
             )
@@ -183,9 +208,13 @@ impl<S: Services + 'static> Instance<S> {
         self.store.data_mut().dispatcher.begin(documents);
         let request =
             serde_json::to_vec(&json!({ "method": method, "params": params })).expect("JSON");
-        let ticks = (time_limit.as_millis() / TICK.as_millis()).max(1) as u64;
-        self.store.set_epoch_deadline(ticks);
+        let state = self.store.data_mut();
+        state.budget = time_limit;
+        state.resumed = Instant::now();
+        self.store.set_epoch_deadline(ticks(time_limit));
         let result = self.call(&request);
+        let state = self.store.data_mut();
+        state.budget = Duration::MAX;
         self.store.set_epoch_deadline(u64::MAX / 2);
         let response = result?;
         let response: Value = serde_json::from_slice(&response)

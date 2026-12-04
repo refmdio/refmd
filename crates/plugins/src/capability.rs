@@ -12,6 +12,9 @@ pub enum Capability {
     WriteDocuments,
     /// HTTPS requests to one origin, such as `https://api.github.com`.
     Network(String),
+    /// In a manifest, `network:user`: origins that the user chooses when
+    /// granting, each recorded as [`Capability::Network`].
+    UserNetwork,
     Credentials,
     Notifications,
 }
@@ -29,6 +32,30 @@ impl Capability {
             host.to_ascii_lowercase()
         )))
     }
+
+    /// The network capability for an origin that a user entered, as an
+    /// origin or as any URL of it, such as `https://git.example.com/team/x`.
+    pub fn user_origin(input: &str) -> Option<Self> {
+        let input = input.trim();
+        let capability = Self::network_for(input)?;
+        let Self::Network(origin) = &capability else {
+            return None;
+        };
+        let host = origin.strip_prefix("https://")?;
+        let (name, port) = match host.rsplit_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host, None),
+        };
+        let valid_name = !name.is_empty()
+            && name.split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        let valid_port = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0));
+        (valid_name && valid_port).then_some(capability)
+    }
 }
 
 impl From<Capability> for String {
@@ -37,6 +64,7 @@ impl From<Capability> for String {
             Capability::ReadDocuments => "documents:read".into(),
             Capability::WriteDocuments => "documents:write".into(),
             Capability::Network(origin) => format!("network:{origin}"),
+            Capability::UserNetwork => "network:user".into(),
             Capability::Credentials => "credentials".into(),
             Capability::Notifications => "notifications".into(),
         }
@@ -52,6 +80,7 @@ impl TryFrom<String> for Capability {
             "documents:write" => Ok(Self::WriteDocuments),
             "credentials" => Ok(Self::Credentials),
             "notifications" => Ok(Self::Notifications),
+            "network:user" => Ok(Self::UserNetwork),
             other => match other.strip_prefix("network:") {
                 Some(origin) => match Self::network_for(origin) {
                     Some(capability)
@@ -112,6 +141,25 @@ mod tests {
             Some(Capability::Network("https://api.github.com".into()))
         );
         assert_eq!(Capability::network_for("https://user@example.com/"), None);
+        assert_eq!(
+            Capability::try_from("network:user".to_owned()),
+            Ok(Capability::UserNetwork)
+        );
+        assert_eq!(String::from(Capability::UserNetwork), "network:user");
+        assert_eq!(
+            Capability::user_origin(" https://Git.Example.com:8443/team/notes.git "),
+            Some(Capability::Network("https://git.example.com:8443".into()))
+        );
+        for invalid in [
+            "http://example.com",
+            "https://",
+            "https://exa mple.com",
+            "https://example.com:99999",
+            "https://user@example.com",
+            "example.com",
+        ] {
+            assert_eq!(Capability::user_origin(invalid), None, "{invalid}");
+        }
 
         let grants = Grants([Capability::ReadDocuments].into());
         assert!(grants.exposes_documents_with(&Capability::Network("https://example.com".into())));
