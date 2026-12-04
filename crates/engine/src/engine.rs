@@ -592,6 +592,11 @@ impl Engine {
         Ok(false)
     }
 
+    /// The verified account logs this device holds.
+    pub(crate) fn accounts_view(&self) -> &BTreeMap<Id, AccountLog> {
+        &self.accounts
+    }
+
     /// The key of a workspace epoch held by this device.
     pub fn workspace_key(&self, workspace: Id, epoch: u64) -> Result<Option<[u8; 32]>, Error> {
         let key: Option<Vec<u8>> = self

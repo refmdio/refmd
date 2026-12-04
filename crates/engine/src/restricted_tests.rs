@@ -1,0 +1,124 @@
+//! Tests of restricted devices.
+
+use refmd_protocol::account::ScopeEntry;
+use refmd_protocol::authorization::{KeyReplacementReason, Permission, Permissions};
+
+use crate::document::KIND_MARKDOWN;
+use crate::enrollment::{AddingDevice, Enrolling};
+use crate::store::{DatabaseKey, Store};
+use crate::testing::LocalServer;
+use crate::{Changes, Engine, Error, Intent};
+
+fn engine() -> Engine {
+    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
+}
+
+#[test]
+fn a_restricted_device_reads_and_edits_only_its_scope() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let notes = alice.create_workspace("Notes", 2).unwrap();
+    let private = alice.create_workspace("Private", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(notes, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice.set_document_text(notes, plan, "Goals", 3).unwrap();
+    let diary = alice
+        .create_document(private, "Diary", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(private, diary, "Secret", 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // An automation client is added by comparing codes, like any device.
+    let mut bot = engine();
+    bot.prepare_device(account).unwrap();
+    server.sync(&mut bot).unwrap();
+    alice.start_adding_device(100).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bot).unwrap();
+    bot.enrollment_progress(100).unwrap();
+    server.sync(&mut bot).unwrap();
+    server.sync(&mut alice).unwrap();
+    let AddingDevice::Confirm { .. } = alice.adding_device_progress(100).unwrap() else {
+        panic!("no request");
+    };
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bot).unwrap();
+    assert!(matches!(
+        bot.enrollment_progress(100).unwrap(),
+        Enrolling::Compare { .. }
+    ));
+    let scope = vec![ScopeEntry {
+        workspace: notes,
+        resource: None,
+        permissions: Permissions::of(&[Permission::Edit, Permission::Comment]),
+    }];
+    assert!(matches!(
+        alice.approve_restricted_device(Vec::new(), 101),
+        Err(Error::Refused(_))
+    ));
+    alice.approve_restricted_device(scope, 101).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bot).unwrap();
+    assert_eq!(bot.enrollment_progress(102).unwrap(), Enrolling::Enrolled);
+    assert!(bot.is_restricted_device().unwrap());
+    assert!(!bot.is_full_device().unwrap());
+    assert_eq!(bot.scope_workspaces(), Some(vec![notes]));
+    let devices = alice.devices().unwrap();
+    assert!(
+        devices
+            .iter()
+            .any(|device| !device.full && !device.this_device)
+    );
+
+    // It reads the workspace in its scope, and nothing else.
+    server.sync(&mut bot).unwrap();
+    let mut changes = Changes::default();
+    assert!(bot.receive_scoped_keys(&mut changes).unwrap());
+    assert_eq!(bot.document_text(notes, plan).unwrap(), "Goals");
+    assert_eq!(bot.workspace_key(private, 0).unwrap(), None);
+    assert_ne!(
+        bot.document_text(private, diary).unwrap_or_default(),
+        "Secret"
+    );
+    let permissions = bot.permissions(notes).unwrap();
+    assert!(permissions.contains(Permission::Edit));
+    assert!(!permissions.contains(Permission::ManageMembers));
+    assert_eq!(bot.permissions(private), None);
+
+    // Its edits are accepted by the server and read by the full device.
+    bot.set_document_text(notes, plan, "Goals: ship", 103)
+        .unwrap();
+    server.sync(&mut bot).unwrap();
+    assert!(bot.scopes_with_outbox().unwrap().is_empty(), "accepted");
+    server.sync(&mut alice).unwrap();
+    assert_eq!(alice.document_text(notes, plan).unwrap(), "Goals: ship");
+
+    // After a key replacement, the full device delivers the new keys.
+    alice
+        .change_members(
+            notes,
+            Intent::ReplaceKeys {
+                reason: KeyReplacementReason::Manual,
+            },
+            104,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    assert!(alice.deliver_scoped_keys(105).unwrap());
+    assert!(!alice.deliver_scoped_keys(105).unwrap(), "sent once");
+    alice
+        .set_document_text(notes, plan, "Goals: ship 1.0", 106)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bot).unwrap();
+    bot.receive_scoped_keys(&mut Changes::default()).unwrap();
+    server.sync(&mut bot).unwrap();
+    assert!(bot.workspace_key(notes, 1).unwrap().is_some());
+    assert_eq!(bot.document_text(notes, plan).unwrap(), "Goals: ship 1.0");
+}

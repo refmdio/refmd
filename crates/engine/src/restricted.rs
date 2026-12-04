@@ -1,0 +1,433 @@
+//! Restricted devices (key hierarchy, section 2.4; requirement F-EXT-5):
+//! automation clients certified by a full device for some workspaces or
+//! resources and permissions. They hold no account secrets; a full device
+//! of the account delivers them only the keys within their scope, sealed to
+//! their device encryption key, and delivers again after keys are replaced.
+
+use std::collections::BTreeSet;
+
+use refmd_protocol::acceptance::accept_scoped_keys_delivery;
+use refmd_protocol::account::{AccountRecordBody, DeviceCertificate, DeviceKind, ScopeEntry};
+use refmd_protocol::keys::{
+    KeyItem, KeyItemType, ResourceVersion, ScopedKeys, ScopedKeysContext, WorkspaceEpoch,
+    deliver_scoped_keys, open_scoped_keys, resource_key_check, workspace_key_check,
+};
+use refmd_protocol::sync::{AnyObject, Submission};
+use refmd_protocol::wire::label::signature as label;
+use refmd_protocol::wire::ops::signed;
+use refmd_protocol::wire::{Hash, Id, Timestamp};
+use rusqlite::params;
+use zeroize::Zeroizing;
+
+use crate::enrollment::{AddingDevice, secret};
+use crate::secrets::{self, name};
+use crate::{Changes, Engine, Error, Scope, outbox};
+
+fn delivered_setting(device: Id) -> String {
+    let hex: String = device.0.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("scoped-keys.{hex}")
+}
+
+/// A key item's identity, without the key.
+type ItemName = (u8, Id, u64);
+
+fn item_name(item: &KeyItem) -> ItemName {
+    let kind = match item.kind {
+        KeyItemType::WorkspaceKey => 1,
+        KeyItemType::ResourceKey => 2,
+    };
+    (kind, item.id, item.version)
+}
+
+impl Engine {
+    /// The scope of this device, if it is a restricted device.
+    pub fn device_scope(&self) -> Option<Vec<ScopeEntry>> {
+        let account = self.account().ok()??;
+        let device = self.device_keys_only().ok()?.device;
+        match &self
+            .account_log(&account)?
+            .device(&device)?
+            .certificate
+            .kind
+        {
+            DeviceKind::Restricted(scope) => Some(scope.clone()),
+            DeviceKind::Full => None,
+        }
+    }
+
+    /// Whether this device is a certified restricted device.
+    pub fn is_restricted_device(&self) -> Result<bool, Error> {
+        Ok(self.device_scope().is_some()
+            && secrets::get(self.store().connection(), name::DEVICE_CERTIFICATE)?.is_some())
+    }
+
+    /// The workspaces a restricted device works in.
+    pub fn scope_workspaces(&self) -> Option<Vec<Id>> {
+        let scope = self.device_scope()?;
+        let workspaces: BTreeSet<Id> = scope.iter().map(|entry| entry.workspace).collect();
+        Some(workspaces.into_iter().collect())
+    }
+
+    /// On a new device: becomes a restricted device once a full device has
+    /// certified it as one. Returns whether it is one.
+    pub(crate) fn complete_restricted_enrollment(&mut self) -> Result<bool, Error> {
+        let Some(account) = self.account()? else {
+            return Ok(false);
+        };
+        let Ok(keys) = self.device_keys_only() else {
+            return Ok(false);
+        };
+        let Some(entry) = self
+            .account_log(&account)
+            .and_then(|log| log.device(&keys.device))
+            .filter(|entry| entry.revoked_at.is_none())
+        else {
+            return Ok(false);
+        };
+        if !matches!(entry.certificate.kind, DeviceKind::Restricted(_)) {
+            return Ok(false);
+        }
+        let certificate = entry.certificate_hash;
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                secrets::put(transaction, name::DEVICE_CERTIFICATE, &certificate.0)?;
+                transaction.execute("DELETE FROM secrets WHERE name = ?1", [secret::REQUEST])?;
+                Ok(())
+            })?;
+        Ok(true)
+    }
+
+    /// Certifies the device being added as a restricted device with `scope`,
+    /// after the user confirmed that both devices show the same code, and
+    /// delivers it the keys within its scope.
+    pub fn approve_restricted_device(
+        &mut self,
+        scope: Vec<ScopeEntry>,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        if scope.is_empty() {
+            return Err(Error::Refused("empty scope"));
+        }
+        let AddingDevice::Confirm { device, .. } = self.adding_device_progress(created)? else {
+            return Err(Error::Refused("no device to approve"));
+        };
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let request = self
+            .account_objects(account)?
+            .into_iter()
+            .find_map(|stored| match stored.object {
+                AnyObject::EnrollmentRequest(request) if request.device == device => Some(request),
+                _ => None,
+            })
+            .ok_or(Error::Internal("request"))?;
+        let log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
+        let certification = self.account_secrets()?.certification_key()?;
+        let record = signed(
+            &certification,
+            label::DEVICE_CERTIFICATE,
+            log.next_content(
+                created,
+                AccountRecordBody::DeviceCertificate(DeviceCertificate {
+                    device,
+                    signing_key: request.signing_key.clone(),
+                    encryption_key: request.encryption_key.clone(),
+                    kind: DeviceKind::Restricted(scope),
+                }),
+            ),
+        )?;
+        self.add_account_record(account, &record)?;
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                outbox::queue(
+                    transaction,
+                    Scope::Account(account),
+                    &Submission {
+                        objects: vec![AnyObject::AccountRecord(record).to_object()],
+                    },
+                    created,
+                )?;
+                transaction.execute(
+                    "DELETE FROM secrets WHERE name IN (?1, ?2)",
+                    [secret::SESSION, secret::TARGET],
+                )?;
+                Ok(())
+            })?;
+        self.deliver_scoped_keys(created)?;
+        Ok(())
+    }
+
+    /// The keys within a restricted device's scope that this device holds.
+    fn keys_in_scope(&self, scope: &[ScopeEntry]) -> Result<Vec<KeyItem>, Error> {
+        let connection = self.store().connection();
+        let mut items = Vec::new();
+        for entry in scope {
+            match entry.resource {
+                None => {
+                    let mut statement = connection
+                        .prepare("SELECT epoch, key FROM workspace_keys WHERE workspace = ?1")?;
+                    let rows = statement.query_map(params![entry.workspace.0.to_vec()], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+                    })?;
+                    for row in rows {
+                        let (epoch, key) = row?;
+                        if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {
+                            items.push(KeyItem {
+                                kind: KeyItemType::WorkspaceKey,
+                                id: entry.workspace,
+                                version: epoch as u64,
+                                key: Zeroizing::new(key),
+                            });
+                        }
+                    }
+                }
+                Some(resource) => {
+                    // The resource and what this device knows beneath it.
+                    let documents = self.all_documents(entry.workspace)?;
+                    let mut covered = vec![resource];
+                    let mut index = 0;
+                    while index < covered.len() {
+                        let parent = covered[index];
+                        for document in &documents {
+                            if document.parent == Some(parent)
+                                && !covered.contains(&document.resource)
+                            {
+                                covered.push(document.resource);
+                            }
+                        }
+                        index += 1;
+                    }
+                    let mut statement = connection.prepare(
+                        "SELECT version, key FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
+                    )?;
+                    for resource in covered {
+                        let rows = statement.query_map(
+                            params![entry.workspace.0.to_vec(), resource.0.to_vec()],
+                            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                        )?;
+                        for row in rows {
+                            let (version, key) = row?;
+                            if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {
+                                items.push(KeyItem {
+                                    kind: KeyItemType::ResourceKey,
+                                    id: resource,
+                                    version: version as u64,
+                                    key: Zeroizing::new(key),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    /// On a full device: delivers to each restricted device of the account
+    /// the keys within its scope that it has not been sent yet, such as the
+    /// keys of a new epoch after a replacement. Returns whether it queued a
+    /// delivery.
+    pub fn deliver_scoped_keys(&mut self, created: Timestamp) -> Result<bool, Error> {
+        if !self.is_full_device()? {
+            return Ok(false);
+        }
+        let (keys, certificate, account, log) = self.identity()?;
+        let log = log.clone();
+        let mut queued = false;
+        let restricted: Vec<(DeviceCertificate, Hash)> = log
+            .devices()
+            .filter(|entry| entry.revoked_at.is_none())
+            .filter(|entry| matches!(entry.certificate.kind, DeviceKind::Restricted(_)))
+            .map(|entry| (entry.certificate.clone(), entry.certificate_hash))
+            .collect();
+        for (recipient, recipient_certificate) in restricted {
+            let DeviceKind::Restricted(scope) = &recipient.kind else {
+                continue;
+            };
+            let setting = delivered_setting(recipient.device);
+            let mut delivered: BTreeSet<ItemName> = self
+                .device_setting(&setting)?
+                .map(|bytes| {
+                    let (chunks, _) = bytes.as_chunks::<25>();
+                    chunks
+                        .iter()
+                        .map(|chunk| {
+                            let mut id = [0; 16];
+                            id.copy_from_slice(&chunk[1..17]);
+                            let mut version = [0; 8];
+                            version.copy_from_slice(&chunk[17..25]);
+                            (chunk[0], Id(id), u64::from_be_bytes(version))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let items: Vec<KeyItem> = self
+                .keys_in_scope(scope)?
+                .into_iter()
+                .filter(|item| !delivered.contains(&item_name(item)))
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            let context = ScopedKeysContext {
+                account,
+                device: recipient.device,
+                device_certificate: recipient_certificate,
+            };
+            for item in &items {
+                delivered.insert(item_name(item));
+            }
+            let delivery = deliver_scoped_keys(
+                context,
+                &ScopedKeys { items },
+                &recipient.encryption_key,
+                certificate,
+                log.sequence(),
+                &keys.signing,
+            )?;
+            let mut bytes = Vec::with_capacity(delivered.len() * 25);
+            for (kind, id, version) in &delivered {
+                bytes.push(*kind);
+                bytes.extend_from_slice(&id.0);
+                bytes.extend_from_slice(&version.to_be_bytes());
+            }
+            self.store_mut()
+                .transaction(|transaction| -> Result<(), Error> {
+                    outbox::queue(
+                        transaction,
+                        Scope::Account(account),
+                        &Submission {
+                            objects: vec![AnyObject::ScopedKeysDelivery(delivery).to_object()],
+                        },
+                        created,
+                    )?;
+                    Ok(())
+                })?;
+            self.set_device_setting(&setting, Some(&bytes))?;
+            queued = true;
+        }
+        Ok(queued)
+    }
+
+    /// On a restricted device: takes the keys delivered to it that check
+    /// against the workspaces' records, and reads what they open. Keys of
+    /// workspaces this device has not loaded yet are taken later.
+    pub fn receive_scoped_keys(&mut self, changes: &mut Changes) -> Result<bool, Error> {
+        if !self.is_restricted_device()? {
+            return Ok(false);
+        }
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let keys = self.device_keys_only()?;
+        let certificate = Hash(
+            *secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+                .ok_or(Error::NoAccount)?,
+        );
+        let expected = ScopedKeysContext {
+            account,
+            device: keys.device,
+            device_certificate: certificate,
+        };
+        let mut received_in: BTreeSet<Id> = BTreeSet::new();
+        for stored in self.account_objects(account)? {
+            let AnyObject::ScopedKeysDelivery(delivery) = &stored.object else {
+                continue;
+            };
+            if delivery.tbs.context != expected
+                || accept_scoped_keys_delivery(self.accounts_view(), delivery).is_err()
+            {
+                continue;
+            }
+            let Some(sender) = self.account_log(&account).and_then(|log| {
+                log.certificate_at(
+                    &delivery.tbs.sender_certificate,
+                    delivery.tbs.sender_account_sequence,
+                )
+                .cloned()
+            }) else {
+                continue;
+            };
+            let Ok(scoped) =
+                open_scoped_keys(delivery, &expected, &sender.signing_key, &keys.encryption)
+            else {
+                continue;
+            };
+            for item in scoped.items {
+                if let Some(workspace) = self.store_scoped_key(&item)? {
+                    received_in.insert(workspace);
+                }
+            }
+        }
+        for workspace in &received_in {
+            changes.workspaces.insert(*workspace);
+            self.reread_with_new_key(*workspace, changes)?;
+        }
+        Ok(!received_in.is_empty())
+    }
+
+    /// Stores a delivered key if it checks against its record and is new.
+    /// Returns the workspace it belongs to.
+    fn store_scoped_key(&self, item: &KeyItem) -> Result<Option<Id>, Error> {
+        let connection = self.store().connection();
+        match item.kind {
+            KeyItemType::WorkspaceKey => {
+                let workspace = item.id;
+                let Some(view) = self.workspace(&workspace) else {
+                    return Ok(None);
+                };
+                let epoch = WorkspaceEpoch {
+                    workspace,
+                    epoch: item.version,
+                };
+                if view.log().current().epoch_key_check(item.version)
+                    != Some(&workspace_key_check(&epoch, &item.key))
+                {
+                    return Ok(None);
+                }
+                let inserted = connection.execute(
+                    "INSERT OR IGNORE INTO workspace_keys (workspace, epoch, key) VALUES (?1, ?2, ?3)",
+                    params![workspace.0.to_vec(), item.version as i64, item.key.to_vec()],
+                )?;
+                Ok((inserted > 0).then_some(workspace))
+            }
+            KeyItemType::ResourceKey => {
+                let resource = item.id;
+                for workspace in self.workspace_ids() {
+                    let Some(check) = self
+                        .workspace(&workspace)
+                        .and_then(|view| view.resource_keys(&resource))
+                        .and_then(|versions| versions.version(item.version))
+                        .map(|version| version.key_check)
+                    else {
+                        continue;
+                    };
+                    let version = ResourceVersion {
+                        workspace,
+                        resource,
+                        version: item.version,
+                    };
+                    if check != resource_key_check(&version, &item.key) {
+                        return Ok(None);
+                    }
+                    if crate::document::resource_key(connection, workspace, resource, item.version)?
+                        .as_ref()
+                        == Some(&*item.key)
+                    {
+                        return Ok(None);
+                    }
+                    crate::document::store_resource_key(
+                        connection,
+                        workspace,
+                        resource,
+                        item.version,
+                        &item.key,
+                    )?;
+                    return Ok(Some(workspace));
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "restricted_tests.rs"]
+mod tests;

@@ -198,12 +198,21 @@ async fn joined_loop(
         };
     }
     context.status(SyncStatus::Online);
-    if !context.engine()?.is_full_device()? {
+    let enrolled = {
+        let engine = context.engine()?;
+        engine.is_full_device()? || engine.is_restricted_device()?
+    };
+    if !enrolled {
         return enroll(context, client, &joined, &mut events).await;
     }
 
+    // A restricted device works only in the workspaces of its scope.
+    let scope = context.engine()?.scope_workspaces();
     let mut workspaces: BTreeSet<Id> = listed.into_iter().collect();
     workspaces.extend(context.engine()?.known_workspaces()?);
+    if let Some(scope) = scope {
+        workspaces.retain(|workspace| scope.contains(workspace));
+    }
     for workspace in workspaces {
         join_workspace(context, client, &mut joined, &sender, workspace).await;
     }
@@ -450,6 +459,12 @@ async fn handle(
             {
                 changes.accounts.insert(context.account);
             }
+            // Keys for this account's restricted devices, delivered by a full
+            // device and taken by the restricted device; a restricted device
+            // can check them only once it has the workspace's records.
+            if context.engine()?.receive_scoped_keys(&mut changes)? {
+                changes.accounts.insert(context.account);
+            }
             if let Scope::Workspace(workspace) = scope {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
                 // A member's departure leaves a key replacement to the
@@ -462,6 +477,10 @@ async fn handle(
                 if context.engine()?.has_outbox(scope)? {
                     flush_scope(context, client, joined, scope).await?;
                 }
+            }
+            // New keys, or a restricted device another device certified.
+            if context.engine()?.deliver_scoped_keys(now())? {
+                flush_scope(context, client, joined, Scope::Account(context.account)).await?;
             }
             context.changed(changes);
         }

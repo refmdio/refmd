@@ -26,6 +26,7 @@ pub mod presence;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod publication;
 pub mod queries;
+pub mod restricted;
 pub mod revocation;
 pub mod secrets;
 #[cfg(not(target_arch = "wasm32"))]

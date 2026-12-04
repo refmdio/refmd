@@ -225,10 +225,22 @@ impl Engine {
     /// The permissions of this device's account in a workspace.
     pub fn permissions(&self, workspace: Id) -> Option<Permissions> {
         let account = self.account().ok()??;
-        self.workspace(&workspace)?
+        let permissions = self
+            .workspace(&workspace)?
             .log()
             .current()
-            .member_permissions(&account)
+            .member_permissions(&account)?;
+        // A restricted device holds only what its certificate grants in the
+        // whole workspace.
+        match self.device_scope() {
+            Some(scope) => scope
+                .iter()
+                .find(|entry| entry.workspace == workspace && entry.resource.is_none())
+                .and_then(|entry| {
+                    Permissions::from_bits(permissions.bits() & entry.permissions.bits()).ok()
+                }),
+            None => Some(permissions),
+        }
     }
 
     /// Queues the key replacement that a member's departure left pending, if

@@ -34,7 +34,7 @@ use crate::{Engine, Error, Scope, outbox};
 pub const ENROLLMENT_WINDOW: u64 = 15 * 60 * 1000;
 
 /// The names of enrollment secrets.
-mod secret {
+pub(crate) mod secret {
     /// On the new device: the session it answered and its encoded request.
     pub const REQUEST: &str = "enrollment.request";
     /// On the existing device: the session and its encoded reveal.
@@ -156,7 +156,7 @@ impl Engine {
     /// once the reveal arrives, and becomes a full device once the account
     /// secrets arrive. `now` is the current time.
     pub fn enrollment_progress(&mut self, now: Timestamp) -> Result<Enrolling, Error> {
-        if self.is_full_device()? {
+        if self.is_full_device()? || self.complete_restricted_enrollment()? {
             return Ok(Enrolling::Enrolled);
         }
         let account = self.account()?.ok_or(Error::NoAccount)?;
@@ -548,7 +548,7 @@ impl Engine {
     pub(crate) fn account_objects(&self, account: Id) -> Result<Vec<StoredAccountObject>, Error> {
         let mut statement = self.store().connection().prepare(
             "SELECT position, stored_at, object FROM objects
-             WHERE scope_kind = 0 AND scope_id = ?1 AND object_type BETWEEN 2 AND 6
+             WHERE scope_kind = 0 AND scope_id = ?1 AND object_type BETWEEN 2 AND 7
              ORDER BY position",
         )?;
         let rows = statement.query_map(params![account.0.to_vec()], |row| {

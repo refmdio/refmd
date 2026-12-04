@@ -486,6 +486,16 @@ impl Session {
 
     /// Whether this device holds the account secrets; until then it waits to
     /// be added to the account.
+    /// Whether this device is a restricted device, such as an automation
+    /// client, which works only within the scope its certificate grants.
+    pub fn is_restricted_device(&self) -> bool {
+        self.engine
+            .lock()
+            .ok()
+            .and_then(|engine| engine.is_restricted_device().ok())
+            .unwrap_or(false)
+    }
+
     pub fn is_full_device(&self) -> bool {
         self.engine
             .lock()
