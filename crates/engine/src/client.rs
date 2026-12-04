@@ -351,6 +351,21 @@ impl Client {
         Ok(add_records(&self.engine, &batch)?)
     }
 
+    /// Sends a request about a resource on a joined workspace, such as
+    /// `trash` (sync, section 8.4); returns whether the server accepted it.
+    pub async fn resource_request(
+        &self,
+        joined: &JoinedScope,
+        event: &str,
+        resource: Id,
+    ) -> Result<bool, ClientError> {
+        let reply = joined
+            .channel
+            .call(event, Payload::Binary(resource.0.to_vec()))
+            .await?;
+        Ok(reply.status == ReplyStatus::Ok)
+    }
+
     /// Stops the server from repeating an accepted invitation, on the account
     /// channel.
     pub async fn dismiss_invitation(

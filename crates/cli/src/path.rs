@@ -332,12 +332,14 @@ mod tests {
             title: "A/B".into(),
             kind: KIND_FOLDER.into(),
             parent: None,
+            trashed: None,
         };
         let document = DocumentSummary {
             resource: Id([2; 16]),
             title: "Plan".into(),
             kind: "markdown".into(),
             parent: Some(folder.resource),
+            trashed: None,
         };
         let documents = vec![folder, document.clone()];
         assert_eq!(

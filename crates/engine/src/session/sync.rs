@@ -330,6 +330,37 @@ async fn flush_all(
         }
         flush_scope(context, client, joined, scope).await?;
     }
+    // Requests about resources follow the changes they describe.
+    let requests = context.engine()?.pending_requests()?;
+    for request in requests {
+        let scope = Scope::Workspace(request.workspace);
+        if context.engine()?.has_outbox(scope)? {
+            continue;
+        }
+        let Some(channel) = joined.get(&scope) else {
+            continue;
+        };
+        let accepted = client
+            .resource_request(channel, &request.event, request.resource)
+            .await
+            .map_err(connection_error)?;
+        let mut engine = context.engine()?;
+        engine.remove_request(request.id)?;
+        if !accepted {
+            drop(engine);
+            context.emit(SessionEvent::Rejected(format!(
+                "the server refused to {} a document",
+                request.event
+            )));
+        } else if request.event == "purge" {
+            engine.forget_document(request.workspace, request.resource)?;
+            drop(engine);
+            context.changed(Changes {
+                workspaces: BTreeSet::from([request.workspace]),
+                ..Changes::default()
+            });
+        }
+    }
     Ok(())
 }
 

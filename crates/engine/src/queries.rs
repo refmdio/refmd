@@ -28,6 +28,8 @@ pub struct DocumentSummary {
     pub title: String,
     pub kind: String,
     pub parent: Option<Id>,
+    /// When it was moved to the trash, if it is there.
+    pub trashed: Option<u64>,
 }
 
 /// A search hit.
@@ -120,9 +122,44 @@ impl Engine {
     /// The documents and folders of a workspace stored on this device, by
     /// title.
     pub fn documents(&self, workspace: Id) -> Result<Vec<DocumentSummary>, Error> {
+        // Resources beneath a folder in the trash are in the trash with it.
+        let all = self.all_documents(workspace)?;
+        let trashed: BTreeSet<Id> = all
+            .iter()
+            .filter(|document| document.trashed.is_some())
+            .map(|document| document.resource)
+            .collect();
+        let in_trash = |document: &DocumentSummary| {
+            let mut current = Some(document.resource);
+            let mut steps = 0;
+            while let Some(id) = current {
+                if trashed.contains(&id) {
+                    return true;
+                }
+                steps += 1;
+                if steps > 1024 {
+                    return false;
+                }
+                current = all
+                    .iter()
+                    .find(|other| other.resource == id)
+                    .and_then(|other| other.parent);
+            }
+            false
+        };
+        Ok(all
+            .iter()
+            .filter(|document| !in_trash(document))
+            .cloned()
+            .collect())
+    }
+
+    /// Every document and folder of a workspace stored on this device,
+    /// including those in the trash.
+    pub fn all_documents(&self, workspace: Id) -> Result<Vec<DocumentSummary>, Error> {
         let mut statement = self.store().connection().prepare(
-            "SELECT resource, title, kind, parent FROM documents
-             WHERE workspace = ?1 AND trashed_at IS NULL
+            "SELECT resource, title, kind, parent, trashed_at FROM documents
+             WHERE workspace = ?1
              ORDER BY title COLLATE NOCASE, resource",
         )?;
         let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
@@ -131,11 +168,12 @@ impl Engine {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
             ))
         })?;
         let mut documents = Vec::new();
         for row in rows {
-            let (resource, title, kind, parent) = row?;
+            let (resource, title, kind, parent, trashed) = row?;
             let Ok(resource) = resource.try_into() else {
                 continue;
             };
@@ -144,6 +182,7 @@ impl Engine {
                 title,
                 kind,
                 parent: parent.and_then(|parent| parent.try_into().ok()).map(Id),
+                trashed: trashed.map(|time| time as u64),
             });
         }
         Ok(documents)
@@ -151,17 +190,35 @@ impl Engine {
 
     /// Searches the titles and bodies of every document on this device.
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
-        if query.chars().count() < 3 {
+        let hits = if query.chars().count() < 3 {
             // The trigram index matches substrings of three or more
             // characters; shorter queries match titles only.
-            return self.search_titles(query);
-        }
-        Ok(crate::document::search(self.store().connection(), query)?
+            self.search_titles(query)?
+        } else {
+            crate::document::search(self.store().connection(), query)?
+                .into_iter()
+                .map(|(workspace, resource, title)| SearchHit {
+                    workspace,
+                    resource,
+                    title,
+                })
+                .collect()
+        };
+        // Documents in the trash, or beneath a folder there, are not found.
+        let mut visible = std::collections::BTreeMap::new();
+        Ok(hits
             .into_iter()
-            .map(|(workspace, resource, title)| SearchHit {
-                workspace,
-                resource,
-                title,
+            .filter(|hit| {
+                visible
+                    .entry(hit.workspace)
+                    .or_insert_with(|| {
+                        self.documents(hit.workspace)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|document| document.resource)
+                            .collect::<BTreeSet<Id>>()
+                    })
+                    .contains(&hit.resource)
             })
             .collect())
     }
@@ -201,12 +258,12 @@ impl Engine {
         &self,
         account: Id,
     ) -> Result<Vec<refmd_protocol::account::AccountRecord>, Error> {
-        let mut statement = self.store().connection().prepare(
-            "SELECT record FROM account_records WHERE account = ?1 ORDER BY sequence",
-        )?;
-        let rows = statement.query_map(params![account.0.to_vec()], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })?;
+        let mut statement = self
+            .store()
+            .connection()
+            .prepare("SELECT record FROM account_records WHERE account = ?1 ORDER BY sequence")?;
+        let rows =
+            statement.query_map(params![account.0.to_vec()], |row| row.get::<_, Vec<u8>>(0))?;
         let mut records = Vec::new();
         for row in rows {
             records.push(decode(&row?)?);

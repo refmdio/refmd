@@ -22,6 +22,7 @@ pub mod session;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod tree;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
@@ -31,6 +32,7 @@ pub use members::{Intent, MemberSummary, Rebuilt};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
 pub use refmd_protocol::authorization::{Permission, Permissions};
 pub use refmd_protocol::wire::Id;
+pub use tree::ServerRequest;
 
 /// An account or a workspace (sync, section 3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

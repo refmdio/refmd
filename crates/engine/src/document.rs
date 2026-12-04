@@ -141,6 +141,39 @@ impl Document {
             .map_err(|_| Error::Internal("title"))
     }
 
+    /// Moves the resource into `parent`, or to the top level.
+    pub fn set_parent(&self, parent: Option<Id>) -> Result<(), Error> {
+        match parent {
+            Some(parent) => self.set_meta("parent", parent.0.to_vec()),
+            None => self
+                .doc
+                .get_map(META)
+                .delete("parent")
+                .map_err(|_| Error::Internal("metadata")),
+        }
+    }
+
+    /// When the resource was moved to the trash, if it is there
+    /// (sync, section 8.4).
+    pub fn trashed(&self) -> Option<u64> {
+        match self.doc.get_map(META).get("trashed") {
+            Some(loro::ValueOrContainer::Value(LoroValue::I64(time))) => Some(time as u64),
+            _ => None,
+        }
+    }
+
+    /// Moves the resource to the trash at `time`, or restores it.
+    pub fn set_trashed(&self, time: Option<u64>) -> Result<(), Error> {
+        match time {
+            Some(time) => self.set_meta("trashed", time as i64),
+            None => self
+                .doc
+                .get_map(META)
+                .delete("trashed")
+                .map_err(|_| Error::Internal("metadata")),
+        }
+    }
+
     fn set_meta(&self, key: &str, value: impl Into<LoroValue>) -> Result<(), Error> {
         self.doc
             .get_map(META)
@@ -402,16 +435,19 @@ fn save(
     let title = document.title();
     let body = document.body().to_string();
     connection.execute(
-        "INSERT INTO documents (workspace, resource, state, title, kind, parent) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO documents (workspace, resource, state, title, kind, parent, trashed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (workspace, resource) DO UPDATE SET
-           state = excluded.state, title = excluded.title, kind = excluded.kind, parent = excluded.parent",
+           state = excluded.state, title = excluded.title, kind = excluded.kind,
+           parent = excluded.parent, trashed_at = excluded.trashed_at",
         params![
             workspace.0.to_vec(),
             resource.0.to_vec(),
             document.snapshot()?,
             title,
             document.kind(),
-            document.parent().map(|parent| parent.0.to_vec())
+            document.parent().map(|parent| parent.0.to_vec()),
+            document.trashed().map(|time| time as i64)
         ],
     )?;
     connection.execute(

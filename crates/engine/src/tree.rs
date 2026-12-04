@@ -1,0 +1,191 @@
+//! Moving documents and folders, the trash, and permanent deletion
+//! (sync, section 8.4; key hierarchy, section 5.5).
+
+use refmd_protocol::authorization::Permission;
+use refmd_protocol::wire::{Id, Timestamp};
+use rusqlite::params;
+
+use crate::document::KIND_FOLDER;
+use crate::{DocumentSummary, Engine, Error};
+
+/// A request about a resource that the server must receive on the workspace
+/// channel: `trash`, `restore`, or `purge`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerRequest {
+    pub id: i64,
+    pub workspace: Id,
+    pub event: String,
+    pub resource: Id,
+}
+
+impl Engine {
+    /// Moves a document or folder into the folder `parent`, or to the top
+    /// level. A folder cannot move into itself or a folder beneath it.
+    pub fn move_document(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        parent: Option<Id>,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.require(workspace, Permission::Edit)?;
+        let documents = self.all_documents(workspace)?;
+        if let Some(parent) = parent {
+            let folder = documents
+                .iter()
+                .find(|document| document.resource == parent)
+                .ok_or(Error::NoWorkspace)?;
+            if folder.kind != KIND_FOLDER {
+                return Err(Error::Refused("not a folder"));
+            }
+            // Walk up from the new parent; meeting the resource means a cycle.
+            let mut current = Some(parent);
+            let mut steps = 0;
+            while let Some(id) = current {
+                if id == resource {
+                    return Err(Error::Refused("a folder cannot move into itself"));
+                }
+                steps += 1;
+                if steps > 1024 {
+                    break;
+                }
+                current = documents
+                    .iter()
+                    .find(|document| document.resource == id)
+                    .and_then(|document| document.parent);
+            }
+        }
+        // Without share links, every resource has the same readers, so a
+        // move replaces no keys (key hierarchy, section 5.4).
+        self.edit_document(workspace, resource, created, |document| {
+            document.set_parent(parent)
+        })
+    }
+
+    /// Moves a document or folder to the trash, with everything beneath it.
+    pub fn trash_document(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.require(workspace, Permission::Delete)?;
+        self.edit_document(workspace, resource, created, |document| {
+            document.set_trashed(Some(created))
+        })?;
+        self.queue_request(workspace, "trash", resource)
+    }
+
+    /// Restores a document or folder from the trash.
+    pub fn restore_document(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.require(workspace, Permission::Delete)?;
+        self.edit_document(workspace, resource, created, |document| {
+            document.set_trashed(None)
+        })?;
+        self.queue_request(workspace, "restore", resource)
+    }
+
+    /// Asks the server to delete a document or folder in the trash now. The
+    /// server deletes it for members holding `purge`.
+    pub fn purge_document(&mut self, workspace: Id, resource: Id) -> Result<(), Error> {
+        self.require(workspace, Permission::Purge)?;
+        let trashed = self
+            .trashed_documents(workspace)?
+            .iter()
+            .any(|document| document.resource == resource);
+        if !trashed {
+            return Err(Error::Refused("not in the trash"));
+        }
+        self.queue_request(workspace, "purge", resource)
+    }
+
+    /// The documents and folders in the trash.
+    pub fn trashed_documents(&self, workspace: Id) -> Result<Vec<DocumentSummary>, Error> {
+        Ok(self
+            .all_documents(workspace)?
+            .into_iter()
+            .filter(|document| document.trashed.is_some())
+            .collect())
+    }
+
+    /// Forgets a purged resource on this device.
+    pub fn forget_document(&mut self, workspace: Id, resource: Id) -> Result<(), Error> {
+        let connection = self.store().connection();
+        for table in ["documents", "resource_keys"] {
+            connection.execute(
+                &format!("DELETE FROM {table} WHERE workspace = ?1 AND resource = ?2"),
+                params![workspace.0.to_vec(), resource.0.to_vec()],
+            )?;
+        }
+        connection.execute(
+            "DELETE FROM search WHERE workspace = ?1 AND resource = ?2",
+            params![workspace.0.to_vec(), resource.0.to_vec()],
+        )?;
+        Ok(())
+    }
+
+    /// The requests that wait to be sent to the server, oldest first.
+    pub fn pending_requests(&self) -> Result<Vec<ServerRequest>, Error> {
+        let mut statement = self
+            .store()
+            .connection()
+            .prepare("SELECT id, workspace, event, resource FROM requests ORDER BY id")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        let mut requests = Vec::new();
+        for row in rows {
+            let (id, workspace, event, resource) = row?;
+            if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
+                requests.push(ServerRequest {
+                    id,
+                    workspace: Id(workspace),
+                    event,
+                    resource: Id(resource),
+                });
+            }
+        }
+        Ok(requests)
+    }
+
+    /// Removes a request the server has replied to.
+    pub fn remove_request(&mut self, id: i64) -> Result<(), Error> {
+        self.store()
+            .connection()
+            .execute("DELETE FROM requests WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    fn queue_request(&mut self, workspace: Id, event: &str, resource: Id) -> Result<(), Error> {
+        self.store().connection().execute(
+            "INSERT INTO requests (workspace, event, resource) VALUES (?1, ?2, ?3)",
+            params![workspace.0.to_vec(), event, resource.0.to_vec()],
+        )?;
+        Ok(())
+    }
+
+    fn require(&self, workspace: Id, permission: Permission) -> Result<(), Error> {
+        let permitted = self
+            .permissions(workspace)
+            .is_some_and(|permissions| permissions.contains(permission));
+        if permitted {
+            Ok(())
+        } else {
+            Err(Error::Refused("permission"))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tree_tests.rs"]
+mod tests;
