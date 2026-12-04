@@ -17,6 +17,10 @@ defmodule RefmdWeb.Session do
     Phoenix.Controller.put_flash(conn, :error, gettext("This account is disabled."))
   end
 
+  def sign_in(conn, %{confirmed_at: nil}) do
+    Phoenix.Controller.put_flash(conn, :error, gettext("Confirm your email address first."))
+  end
+
   def sign_in(conn, user) do
     user =
       case user.__metadata__[:token] do

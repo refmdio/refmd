@@ -17,7 +17,7 @@ defmodule Refmd.Accounts.LoginCodes do
   Creates a code for `email` with `purpose` `:email` or `:operator`, replacing
   earlier codes of the same purpose, and returns it.
   """
-  @spec issue(String.t(), :email | :operator) :: {:ok, String.t()} | {:error, term()}
+  @spec issue(String.t(), :email | :operator | :confirm) :: {:ok, String.t()} | {:error, term()}
   def issue(email, purpose) do
     code = :crypto.strong_rand_bytes(5) |> :binary.decode_unsigned() |> rem(100_000_000)
     code = code |> Integer.to_string() |> String.pad_leading(8, "0")
@@ -60,37 +60,66 @@ defmodule Refmd.Accounts.LoginCodes do
   """
   @spec verify(String.t(), String.t()) :: {:ok, User.t()} | :error
   def verify(email, code) when is_binary(email) and is_binary(code) do
-    now = DateTime.utc_now()
-
-    candidates =
-      LoginCode
-      |> Ash.Query.filter(email == ^email and expires_at > ^now and attempts < @max_attempts)
-      |> Ash.read!()
-
     expected = digest(email, String.trim(code))
 
-    case Enum.find(candidates, &Plug.Crypto.secure_compare(&1.code_hash, expected)) do
+    # Each guess first consumes an attempt of every live code of the address
+    # in one statement, so concurrent guesses cannot exceed the limit.
+    %{rows: rows} =
+      Refmd.Repo.query!(
+        """
+        UPDATE login_codes SET attempts = attempts + 1
+        WHERE lower(email::text) = lower($1) AND expires_at > now() AND attempts < $2
+        RETURNING id, code_hash, purpose
+        """,
+        [to_string(email), @max_attempts]
+      )
+
+    case Enum.find(rows, fn [_id, hash, _purpose] ->
+           Plug.Crypto.secure_compare(hash, expected)
+         end) do
       nil ->
-        Enum.each(candidates, &(&1 |> Ash.Changeset.for_update(:record_attempt) |> Ash.update!()))
         :error
 
-      found ->
-        Ash.destroy!(found)
-        user_for(email, found.purpose)
+      [id, _hash, purpose] ->
+        {deleted, _} =
+          Refmd.Repo.query!("DELETE FROM login_codes WHERE id = $1", [id])
+          |> then(&{&1.num_rows, &1})
+
+        if deleted == 1, do: user_for(email, String.to_existing_atom(purpose)), else: :error
     end
   end
 
   def verify(_email, _code), do: :error
 
   defp user_for(email, :operator) do
-    case Refmd.Accounts.get_user_by_email(email, authorize?: false) do
-      {:ok, user} -> {:ok, user}
+    with {:ok, user} <- Refmd.Accounts.get_user_by_email(email, authorize?: false) do
+      confirm(user, false)
+    else
+      _ -> :error
+    end
+  end
+
+  # The code proves the address of the registrant who chose the password.
+  defp user_for(email, :confirm) do
+    with {:ok, user} <- Refmd.Accounts.get_user_by_email(email, authorize?: false) do
+      confirm(user, true)
+    else
       _ -> :error
     end
   end
 
   defp user_for(email, :email) do
-    case Refmd.Accounts.register_without_password(email, authorize?: false) do
+    with {:ok, user} <- Refmd.Accounts.register_without_password(email, authorize?: false) do
+      confirm(user, false)
+    else
+      _ -> :error
+    end
+  end
+
+  defp confirm(%{confirmed_at: %DateTime{}} = user, _keep_password), do: {:ok, user}
+
+  defp confirm(user, keep_password) do
+    case Refmd.Accounts.confirm_user(user, keep_password, authorize?: false) do
       {:ok, user} -> {:ok, user}
       _ -> :error
     end

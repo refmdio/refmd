@@ -17,7 +17,19 @@ defmodule RefmdWeb.LoginControllerTest do
     refute html =~ "Sign in with your organization"
   end
 
-  test "registers with a password, signs out, and signs in again", %{conn: conn} do
+  defp sent_code do
+    assert_email_sent(fn email ->
+      [code] = Regex.run(~r/\b\d{8}\b/, email.text_body)
+      send(self(), {:code, code})
+      true
+    end)
+
+    assert_received {:code, code}
+    code
+  end
+
+  test "registers with a password after confirming the address, signs out, and signs in again",
+       %{conn: conn} do
     params = %{
       "email" => "ada@example.com",
       "password" => "correct horse battery",
@@ -25,6 +37,21 @@ defmodule RefmdWeb.LoginControllerTest do
     }
 
     conn = post(conn, ~p"/register", params)
+    assert redirected_to(conn) =~ "/login/code"
+    code = sent_code()
+
+    # The password does not sign in before the address is confirmed.
+    unconfirmed =
+      post(build_conn(), ~p"/login/password", %{
+        "email" => "ada@example.com",
+        "password" => "correct horse battery"
+      })
+
+    assert redirected_to(unconfirmed) == "/login"
+
+    conn =
+      post(conn |> recycle(), ~p"/login/code", %{"email" => "ada@example.com", "code" => code})
+
     assert redirected_to(conn) == "/"
     assert %{"token" => _, "account" => nil} = sign_in_session(conn)
 
@@ -48,6 +75,31 @@ defmodule RefmdWeb.LoginControllerTest do
       })
 
     assert redirected_to(conn) == "/oauth/authorize?client_id=x"
+  end
+
+  test "a password set by someone who never confirmed the address is discarded" do
+    params = %{
+      "email" => "owner@example.com",
+      "password" => "squatter password",
+      "password_confirmation" => "squatter password"
+    }
+
+    post(build_conn(), ~p"/register", params)
+    _squatter_code = sent_code()
+
+    # The owner of the address signs in with an email code.
+    post(build_conn(), ~p"/login/code/request", %{"email" => "owner@example.com"})
+    code = sent_code()
+    conn = post(build_conn(), ~p"/login/code", %{"email" => "owner@example.com", "code" => code})
+    assert redirected_to(conn) == "/"
+
+    squatter =
+      post(build_conn(), ~p"/login/password", %{
+        "email" => "owner@example.com",
+        "password" => "squatter password"
+      })
+
+    assert redirected_to(squatter) == "/login"
   end
 
   test "refuses passwords that are too short", %{conn: conn} do
@@ -139,7 +191,7 @@ defmodule RefmdWeb.LoginControllerTest do
         )
 
       conn = post(build_conn(), ~p"/register", Map.put(params, "email", "guest@example.com"))
-      assert redirected_to(conn) == "/"
+      assert redirected_to(conn) =~ "/login/code"
     end
   end
 end

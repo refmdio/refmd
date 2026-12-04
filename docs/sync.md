@@ -34,6 +34,15 @@ issue a one-time login code from the server's command line to a user who has
 lost every method. Login grants access to the service only, never the ability
 to decrypt protected content.
 
+A user's email address counts only once someone has proven that they receive
+mail there: a user who registers with a password confirms the address with a
+code sent to it before signing in, and email codes, OpenID Connect providers
+that verified the address, and operators confirm it too. Confirming an address
+discards a password that was set without that proof, so registering someone
+else's address gains nothing. Invitations, account lookup, and account binding
+apply only to confirmed users. Clients still verify the identity of a new
+member themselves (threat model, section 3).
+
 A client obtains a socket token with `POST /api/socket-token`, authenticated by
 the session cookie or by an `Authorization: Bearer` access token. The reply is
 `{"token": ..., "account": ...}`, where `account` is the identifier of the

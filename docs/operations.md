@@ -80,7 +80,8 @@ The application nodes form an Erlang cluster, through which they announce
 stored objects to each other's connections. Set `DNS_CLUSTER_QUERY` to a DNS
 name that resolves to the addresses of every node, such as a headless service,
 and `RELEASE_COOKIE` to the same random secret on every node. Each node names
-itself by its address, or by `REFMD_NODE_ADDRESS` when it has several. Allow
+itself by its address, or by `REFMD_NODE_ADDRESS` when it has several. Without
+`DNS_CLUSTER_QUERY`, Erlang distribution is turned off. Allow
 the Erlang distribution ports, 4369 and the dynamic range, only between the
 nodes. `deploy/compose.cluster.yaml` runs a cluster of nodes on one host as an
 example.

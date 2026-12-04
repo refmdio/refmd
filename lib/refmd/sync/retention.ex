@@ -61,6 +61,7 @@ defmodule Refmd.Sync.Retention do
     Enum.each(workspaces, &run_workspace(&1, now))
     delete_unreferenced_chunks(now)
     delete_messages(now)
+    delete_unconfirmed_users(now)
     Refmd.Sync.Quotas.recount()
     :ok
   end
@@ -154,6 +155,14 @@ defmodule Refmd.Sync.Retention do
     |> Repo.update_all(set: [bytes: <<>>, deleted_at: DateTime.utc_now()])
 
     :ok
+  end
+
+  # Registrations whose address was not confirmed within a day.
+  defp delete_unconfirmed_users(now) do
+    cutoff = DateTime.add(now, -@day_ms, :millisecond)
+
+    from(u in "users", where: is_nil(u.confirmed_at) and u.inserted_at < ^cutoff)
+    |> Repo.delete_all()
   end
 
   # Enrollment messages and notifications are deleted 30 days after they are

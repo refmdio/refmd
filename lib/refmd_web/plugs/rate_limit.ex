@@ -44,7 +44,11 @@ defmodule RefmdWeb.Plugs.RateLimit do
 
   @impl true
   def call(conn, _opts) do
-    case Map.fetch(@routes, {conn.method, conn.request_path}) do
+    # The router matches path segments, so `/login/code/` and `//login/code`
+    # reach the same action as `/login/code`; limits use the segments too.
+    path = "/" <> Enum.join(conn.path_info, "/")
+
+    case Map.fetch(@routes, {conn.method, path}) do
       {:ok, class} -> limit(conn, class)
       :error -> conn
     end

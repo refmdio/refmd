@@ -15,6 +15,7 @@ defmodule Refmd.Accounts do
       define :get_user, action: :read, get_by: [:id]
       define :get_active_user, action: :active, args: [:id]
       define :disable_user, action: :disable
+      define :confirm_user, action: :confirm, args: [{:optional, :keep_password}]
       define :enable_user, action: :enable
       define :get_user_by_email, action: :by_email, args: [:email]
       define :get_user_by_account, action: :by_account, args: [:account_id]

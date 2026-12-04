@@ -11,7 +11,7 @@ msgstr ""
 "Language: ja\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: lib/refmd/accounts/email.ex:31
+#: lib/refmd/accounts/email.ex:45
 #, elixir-autogen, elixir-format
 msgid "A member of a RefMD workspace invited you to join it.\n\nCreate your account at %{url}. Once you have an account, the member adds you to the workspace.\n"
 msgstr "RefMD のワークスペースのメンバーから招待が届きました。\n\n%{url} でアカウントを作成してください。アカウントを作成すると、メンバーがあなたをワークスペースに追加します。\n"
@@ -21,8 +21,8 @@ msgstr "RefMD のワークスペースのメンバーから招待が届きまし
 msgid "Actions"
 msgstr "操作"
 
-#: lib/refmd_web/components/layouts.ex:102
-#: lib/refmd_web/components/layouts.ex:117
+#: lib/refmd_web/components/layouts.ex:84
+#: lib/refmd_web/components/layouts.ex:99
 #, elixir-autogen, elixir-format
 msgid "Attempting to reconnect"
 msgstr "再接続しています"
@@ -64,7 +64,7 @@ msgstr "ワンタイムコードをメールで受け取る"
 msgid "Enter your login code"
 msgstr "ログインコードの入力"
 
-#: lib/refmd_web/controllers/login_controller.ex:49
+#: lib/refmd_web/controllers/login_controller.ex:55
 #, elixir-autogen, elixir-format
 msgid "If the address can sign in, a code is on its way."
 msgstr "このアドレスでサインインできる場合は、コードを送信しました。"
@@ -80,12 +80,12 @@ msgstr "言語"
 msgid "Password"
 msgstr "パスワード"
 
-#: lib/refmd_web/controllers/login_controller.ex:101
+#: lib/refmd_web/controllers/login_controller.ex:120
 #, elixir-autogen, elixir-format
 msgid "Registration failed."
 msgstr "登録できませんでした。"
 
-#: lib/refmd_web/controllers/login_controller.ex:41
+#: lib/refmd_web/controllers/login_controller.ex:47
 #, elixir-autogen, elixir-format
 msgid "Registration with a password is not available."
 msgstr "パスワードによる登録は利用できません。"
@@ -116,17 +116,17 @@ msgstr "パスキーでサインイン"
 msgid "Sign in with your organization"
 msgstr "組織のアカウントでサインイン"
 
-#: lib/refmd_web/controllers/auth_controller.ex:21
+#: lib/refmd_web/controllers/auth_controller.ex:27
 #, elixir-autogen, elixir-format
 msgid "Sign-in with your organization failed."
 msgstr "組織のアカウントでサインインできませんでした。"
 
-#: lib/refmd_web/components/layouts.ex:109
+#: lib/refmd_web/components/layouts.ex:91
 #, elixir-autogen, elixir-format
 msgid "Something went wrong!"
 msgstr "問題が発生しました。"
 
-#: lib/refmd_web/controllers/login_controller.ex:65
+#: lib/refmd_web/controllers/login_controller.ex:71
 #, elixir-autogen, elixir-format
 msgid "The code is not correct or has expired."
 msgstr "コードが正しくないか、有効期限が切れています。"
@@ -141,12 +141,12 @@ msgstr "メールアドレスまたはパスワードが正しくありません
 msgid "This account is disabled."
 msgstr "このアカウントは無効になっています。"
 
-#: lib/refmd_web/components/layouts.ex:94
+#: lib/refmd_web/components/layouts.ex:76
 #, elixir-autogen, elixir-format
 msgid "We can't find the internet"
 msgstr "インターネットに接続できません"
 
-#: lib/refmd/accounts/email.ex:29
+#: lib/refmd/accounts/email.ex:43
 #, elixir-autogen, elixir-format
 msgid "You are invited to a RefMD workspace"
 msgstr "RefMD のワークスペースへの招待"
@@ -165,3 +165,23 @@ msgstr "RefMD のログインコードは %{code} です。\n\n有効期限は 1
 #, elixir-autogen, elixir-format
 msgid "close"
 msgstr "閉じる"
+
+#: lib/refmd/accounts/email.ex:29
+#, elixir-autogen, elixir-format
+msgid "Confirm your RefMD email address"
+msgstr "RefMD のメールアドレスの確認"
+
+#: lib/refmd_web/session.ex:21
+#, elixir-autogen, elixir-format
+msgid "Confirm your email address first."
+msgstr "先にメールアドレスを確認してください。"
+
+#: lib/refmd_web/controllers/login_controller.ex:43
+#, elixir-autogen, elixir-format
+msgid "Enter the code we sent to confirm your email address."
+msgstr "メールアドレスを確認するため、送信したコードを入力してください。"
+
+#: lib/refmd/accounts/email.ex:31
+#, elixir-autogen, elixir-format
+msgid "Your RefMD confirmation code is %{code}.\n\nEnter it within 15 minutes to finish creating your account. If you did not create an account, you can ignore this email.\n"
+msgstr "RefMD の確認コードは %{code} です。\n\n15 分以内に入力して、アカウントの作成を完了してください。心当たりがない場合は、このメールを無視してください。\n"

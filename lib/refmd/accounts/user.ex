@@ -2,6 +2,12 @@ defmodule Refmd.Accounts.User do
   @moduledoc """
   A registered user. `account_id` is the identifier of the protocol account
   bound to the user (`docs/sync.md`, section 11.1).
+
+  A user's email address is confirmed once someone proves they receive mail
+  there: by a confirmation code after password registration, an email login
+  code, an OpenID Connect provider that verified it, or an operator. Until
+  then the user cannot sign in, and confirming the address another way
+  discards the password that was set without that proof.
   """
 
   use Ash.Resource,
@@ -51,7 +57,7 @@ defmodule Refmd.Accounts.User do
   end
 
   actions do
-    defaults [:read]
+    defaults [:read, :destroy]
 
     read :get_by_subject do
       description "Gets an enabled user by the subject claim of a token."
@@ -105,7 +111,7 @@ defmodule Refmd.Accounts.User do
       argument :email, :ci_string, allow_nil?: false
       argument :password, :string, allow_nil?: false, sensitive?: true
       get? true
-      filter expr(is_nil(disabled_at))
+      filter expr(is_nil(disabled_at) and not is_nil(confirmed_at))
       prepare AshAuthentication.Strategy.Password.SignInPreparation
 
       metadata :token, :string do
@@ -134,6 +140,7 @@ defmodule Refmd.Accounts.User do
       change AshAuthentication.GenerateTokenChange
       change AshAuthentication.Strategy.OAuth2.IdentityChange
       change Refmd.Accounts.Changes.EmailFromUserInfo
+      change set_attribute(:confirmed_at, &DateTime.utc_now/0)
       validate Refmd.Accounts.Validations.RegistrationAllowed
     end
 
@@ -144,7 +151,27 @@ defmodule Refmd.Accounts.User do
       upsert_identity :unique_email
       upsert_fields []
       change set_attribute(:email, arg(:email))
+      change set_attribute(:confirmed_at, &DateTime.utc_now/0)
       validate Refmd.Accounts.Validations.RegistrationAllowed
+    end
+
+    update :confirm do
+      description "Confirms the email address; without `keep_password`, discards an unproven password."
+      argument :keep_password, :boolean, default: false
+      require_atomic? false
+
+      change fn changeset, _context ->
+        if Ash.Changeset.get_data(changeset, :confirmed_at) do
+          changeset
+        else
+          changeset =
+            Ash.Changeset.force_change_attribute(changeset, :confirmed_at, DateTime.utc_now())
+
+          if Ash.Changeset.get_argument(changeset, :keep_password),
+            do: changeset,
+            else: Ash.Changeset.force_change_attribute(changeset, :hashed_password, nil)
+        end
+      end
     end
 
     update :disable do
@@ -181,6 +208,10 @@ defmodule Refmd.Accounts.User do
     end
 
     attribute :disabled_at, :utc_datetime_usec do
+      public? true
+    end
+
+    attribute :confirmed_at, :utc_datetime_usec do
       public? true
     end
 

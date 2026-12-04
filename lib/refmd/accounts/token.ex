@@ -13,4 +13,10 @@ defmodule Refmd.Accounts.Token do
     table "tokens"
     repo Refmd.Repo
   end
+
+  # Revoking every token of a user, when its password changes or is
+  # discarded, reads tokens through the primary read action.
+  actions do
+    defaults [:read]
+  end
 end

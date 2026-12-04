@@ -34,8 +34,14 @@ defmodule RefmdWeb.LoginController do
       })
 
     with true <- Methods.enabled?(:password),
-         {:ok, user} <- Ash.create(changeset) do
-      signed_in(conn, user)
+         :ok <- discard_unconfirmed(email),
+         {:ok, _user} <- Ash.create(changeset),
+         {:ok, code} <- LoginCodes.issue(email, :confirm) do
+      email |> Refmd.Accounts.Email.confirmation(code) |> Refmd.Mailer.deliver()
+
+      conn
+      |> put_flash(:info, gettext("Enter the code we sent to confirm your email address."))
+      |> redirect(to: ~p"/login/code?#{%{email: email}}")
     else
       {:error, error} -> failed(conn, registration_error(error))
       _ -> failed(conn, gettext("Registration with a password is not available."))
@@ -70,6 +76,19 @@ defmodule RefmdWeb.LoginController do
 
   def sign_out(conn, _params) do
     conn |> Session.sign_out() |> redirect(to: ~p"/login")
+  end
+
+  # A registration whose address was never confirmed may be replaced: nobody
+  # has proven that they own the address.
+  defp discard_unconfirmed(email) do
+    case Refmd.Accounts.get_user_by_email(email, authorize?: false) do
+      {:ok, %User{confirmed_at: nil} = user} ->
+        Ash.destroy!(user, authorize?: false)
+        :ok
+
+      _ ->
+        :ok
+    end
   end
 
   defp sign_in_with_password(email, password) do
