@@ -610,6 +610,33 @@ fn render_markdown(markdown: String) -> String {
     refmd_markdown::to_html(&markdown)
 }
 
+/// The kind and sequence number of an encoded account record:
+/// `{kind, sequence}` with `kind` one of `:authority`, `:device_certificate`,
+/// `:device_revocation`, `:account_encryption_key`, or `:recovery_key`, or
+/// `nil` if it does not decode.
+#[rustler::nif]
+fn account_record_kind<'a>(env: Env<'a>, record: Binary) -> Term<'a> {
+    use refmd_protocol::account::{AccountRecord, AccountRecordBody};
+
+    match wire::decode::<AccountRecord>(record.as_slice()) {
+        Ok(record) => {
+            let kind = match record.tbs.body {
+                AccountRecordBody::Authority(_) => "authority",
+                AccountRecordBody::DeviceCertificate(_) => "device_certificate",
+                AccountRecordBody::DeviceRevocation(_) => "device_revocation",
+                AccountRecordBody::AccountEncryptionKey(_) => "account_encryption_key",
+                AccountRecordBody::RecoveryKey(_) => "recovery_key",
+            };
+            (
+                rustler::Atom::from_str(env, kind).expect("atom"),
+                record.tbs.sequence,
+            )
+                .encode(env)
+        }
+        Err(_) => rustler::types::atom::nil().encode(env),
+    }
+}
+
 /// The access token hash of a share link's 32-byte access token.
 #[rustler::nif]
 fn access_token_hash<'a>(env: Env<'a>, token: Binary) -> NifResult<Term<'a>> {

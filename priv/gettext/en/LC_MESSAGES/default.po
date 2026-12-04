@@ -210,3 +210,28 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "It is waiting on local port %{port}."
 msgstr ""
+
+#: lib/refmd/accounts/security_notice.ex:50
+#, elixir-autogen, elixir-format
+msgid "A device was added to your RefMD account."
+msgstr ""
+
+#: lib/refmd/accounts/security_notice.ex:51
+#, elixir-autogen, elixir-format
+msgid "A device was removed from your RefMD account."
+msgstr ""
+
+#: lib/refmd/accounts/security_notice.ex:62
+#, elixir-autogen, elixir-format
+msgid "If you did not do this, sign in from a device you trust, remove the devices you do not recognize, and change how you sign in."
+msgstr ""
+
+#: lib/refmd/accounts/security_notice.ex:58
+#, elixir-autogen, elixir-format
+msgid "Security notice for your RefMD account"
+msgstr ""
+
+#: lib/refmd/accounts/security_notice.ex:52
+#, elixir-autogen, elixir-format
+msgid "The identity key of your RefMD account was replaced."
+msgstr ""

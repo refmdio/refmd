@@ -554,6 +554,18 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp track_accounts(state, _admitted), do: state
 
+  # Devices added or removed, and identity keys replaced, after the records
+  # that create the account (its first authority record and first device).
+  defp notify_security_changes(account, objects) do
+    kinds =
+      for {@account_record, bytes} <- objects,
+          {kind, sequence} <- [Protocol.account_record_kind(bytes)],
+          sequence > 1,
+          do: kind
+
+    Refmd.Accounts.SecurityNotice.schedule(account, kinds)
+  end
+
   defp broadcast(state, positions, objects, admitted) do
     stored_at = System.system_time(:millisecond)
 
@@ -572,6 +584,10 @@ defmodule Refmd.Sync.ScopeServer do
       |> Enum.flat_map(& &1.accounts)
       |> Enum.uniq()
       |> Refmd.Sync.Memberships.changed()
+    end
+
+    if state.kind == :account do
+      notify_security_changes(state.id, objects)
     end
 
     if state.kind == :account and Enum.any?(objects, fn {type, _} -> type == @account_record end) do

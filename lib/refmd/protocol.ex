@@ -129,6 +129,18 @@ defmodule Refmd.Protocol do
   @spec render_markdown(String.t()) :: String.t()
   def render_markdown(_markdown), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  The kind and sequence number of an encoded account record, or `nil`.
+  """
+  @spec account_record_kind(binary()) ::
+          {:authority
+           | :device_certificate
+           | :device_revocation
+           | :account_encryption_key
+           | :recovery_key, non_neg_integer()}
+          | nil
+  def account_record_kind(_record), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "The access token hash of a share link's 32-byte access token."
   @spec access_token_hash(<<_::256>>) :: hash()
   def access_token_hash(_token), do: :erlang.nif_error(:nif_not_loaded)
