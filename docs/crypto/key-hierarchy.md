@@ -387,6 +387,37 @@ device or guest signing key. Notifications about security events, such as a new
 device or a changed account identity key, are produced by the recipient's own
 client from the logs it has verified.
 
+Clients send these notifications:
+
+- **Mention.** A comment mentions a member when it contains `@` followed by
+  the member's email address, as the sender's device knows it, compared
+  without regard to case; trailing punctuation is not part of the address.
+  Each mentioned member is notified once per comment.
+- **Reply.** A comment in a thread notifies the other members who wrote in
+  that thread and were not mentioned in it.
+- **Share.** A member added to a workspace is notified by the device that
+  added it, once the addition is stored, because a notification is accepted
+  only for a member of the referenced authorization state. The resource of
+  the notification is the workspace itself.
+
+The excerpt is the comment's text, or for a share the workspace's name, cut
+to at most 1024 bytes at a character boundary. A client shows only the
+notifications it can open with its account encryption key, which restricted
+devices do not hold.
+
+A client derives security events from the account logs it has verified,
+starting at the record that certified the client's own device, so that a new
+device is not told about the account's earlier history:
+
+- a device certificate for a device the log did not know before, in the
+  user's own account;
+- a device revocation in the user's own account; and
+- an authority record after the first, in the user's own account or in
+  another member's, which replaces the account's certification key.
+
+Which notifications have been read is kept by each device and not
+synchronized.
+
 ### 6.8 Plugin data
 
 Plugins store data in three places, each protected like a document:
