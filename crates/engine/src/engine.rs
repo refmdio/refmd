@@ -494,6 +494,11 @@ impl Engine {
             Ok(AnyObject::AuthorizationEntry(_)) => {
                 changes.workspaces.insert(workspace);
             }
+            Ok(AnyObject::CommentEvent(event)) => {
+                changes
+                    .documents
+                    .insert((workspace, event.tbs.header.resource));
+            }
             Ok(AnyObject::WorkspaceKeyDelivery(delivery)) => {
                 let received = self.receive_workspace_key(workspace, &delivery)?;
                 if received {

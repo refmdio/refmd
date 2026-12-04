@@ -1,0 +1,383 @@
+//! Comments on documents (key hierarchy, section 6.4; wire format, section
+//! 8.4): signed comment events whose bodies are encrypted under the comment
+//! key of the document's key version. A thread starts with a comment
+//! anchored to a stable position in the document; later comments reply to
+//! it. Comments can be edited or deleted by their authors, deleted by
+//! members holding manage_comments, and threads resolved and reopened.
+
+use std::collections::BTreeMap;
+
+use refmd_protocol::acceptance::{Context, Principal};
+use refmd_protocol::content::{
+    CommentBody, CommentEvent, CommentEventType, ContentHeader, open_comment_event,
+    seal_comment_event,
+};
+use refmd_protocol::sync::{AnyObject, Object, Submission};
+use refmd_protocol::wire::label::aead;
+use refmd_protocol::wire::{Id, SignaturePublicKey, Timestamp, decode};
+use rusqlite::params;
+
+use crate::{Engine, Error, Scope, counters, document, outbox};
+
+/// A comment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub comment: Id,
+    /// The account that wrote it, or `None` for a guest.
+    pub author: Option<Id>,
+    pub text: String,
+    pub edited: bool,
+    pub deleted: bool,
+    /// Whether this account wrote it.
+    pub mine: bool,
+    /// Not yet stored by the server.
+    pub pending: bool,
+}
+
+/// A thread of comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentThread {
+    pub thread: Id,
+    pub comments: Vec<Comment>,
+    pub resolved: bool,
+    /// The character offset the thread is anchored to now, if it still
+    /// exists.
+    pub anchor: Option<usize>,
+}
+
+impl Engine {
+    /// The comment threads of a document, in the order they were started.
+    pub fn comments(&self, workspace: Id, resource: Id) -> Result<Vec<CommentThread>, Error> {
+        let own = self.account()?;
+        let (_, own_certificate, _, _) = self.identity()?;
+        let own_key = SignaturePublicKey(self.identity()?.0.signing.verifying_key());
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let context = Context::new(view.log(), view.directory());
+        let document = document::load(
+            self.store().connection(),
+            workspace,
+            resource,
+            &own_certificate,
+        )?;
+
+        let mut events: Vec<(CommentEvent, bool)> = Vec::new();
+        {
+            let mut statement = self.store().connection().prepare(
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 AND resource = ?2 AND object_type = 28 AND status = ?3 ORDER BY position",
+            )?;
+            let rows = statement.query_map(
+                params![
+                    workspace.0.to_vec(),
+                    resource.0.to_vec(),
+                    crate::engine::Status::Accepted as i64
+                ],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
+            for row in rows {
+                if let Ok(AnyObject::CommentEvent(event)) =
+                    decode::<Object>(&row?).and_then(|object| object.parse())
+                {
+                    events.push((event, false));
+                }
+            }
+        }
+        // Events of this device that the server has not stored yet.
+        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+            for object in &queued.submission.objects {
+                if let Ok(AnyObject::CommentEvent(event)) = object.parse()
+                    && event.tbs.header.resource == resource
+                    && !events.iter().any(|(stored, _)| stored == &event)
+                {
+                    events.push((event, true));
+                }
+            }
+        }
+
+        let mut threads: Vec<CommentThread> = Vec::new();
+        let mut index: BTreeMap<Id, (usize, usize)> = BTreeMap::new();
+        for (event, pending) in events {
+            let header = &event.tbs.header;
+            let Some(key) = document::resource_key(
+                self.store().connection(),
+                workspace,
+                resource,
+                header.key_version,
+            )?
+            else {
+                continue;
+            };
+            let (signing_key, author) = if header.signer.certificate == own_certificate {
+                (own_key.clone(), own)
+            } else {
+                match context.signer(&header.signer) {
+                    Ok(signer) => (
+                        signer.signing_key.clone(),
+                        match signer.principal {
+                            Principal::Account(account) => Some(account),
+                            Principal::Guest { .. } => None,
+                        },
+                    ),
+                    Err(_) => continue,
+                }
+            };
+            let Ok(body) = open_comment_event(&event, &signing_key, &key) else {
+                continue;
+            };
+            let comment = event.tbs.comment;
+            match (event.tbs.kind, body) {
+                (CommentEventType::Post, Some(body)) => {
+                    let text = String::from_utf8_lossy(&body.text).into_owned();
+                    let entry = Comment {
+                        comment,
+                        author,
+                        text,
+                        edited: false,
+                        deleted: false,
+                        mine: author.is_some() && author == own,
+                        pending,
+                    };
+                    if let Some((thread, _)) = index.get(&body.thread).copied() {
+                        index.insert(comment, (thread, threads[thread].comments.len()));
+                        threads[thread].comments.push(entry);
+                    } else {
+                        index.insert(comment, (threads.len(), 0));
+                        threads.push(CommentThread {
+                            thread: comment,
+                            comments: vec![entry],
+                            resolved: false,
+                            anchor: document.cursor_offset(&body.anchor),
+                        });
+                    }
+                }
+                (CommentEventType::Edit, Some(body)) => {
+                    if let Some((thread, position)) = index.get(&comment).copied() {
+                        let entry = &mut threads[thread].comments[position];
+                        entry.text = String::from_utf8_lossy(&body.text).into_owned();
+                        entry.edited = true;
+                    }
+                }
+                (CommentEventType::Delete, None) => {
+                    if let Some((thread, position)) = index.get(&comment).copied() {
+                        let entry = &mut threads[thread].comments[position];
+                        entry.deleted = true;
+                        entry.text.clear();
+                    }
+                }
+                (kind @ (CommentEventType::Resolve | CommentEventType::Reopen), None) => {
+                    if let Some((thread, _)) = index.get(&comment).copied() {
+                        threads[thread].resolved = kind == CommentEventType::Resolve;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(threads)
+    }
+
+    /// Posts a comment: a new thread anchored at a character offset of the
+    /// document, or a reply to `thread`. Returns the comment.
+    pub fn post_comment(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        thread: Option<Id>,
+        anchor: Option<usize>,
+        text: &str,
+        created: Timestamp,
+    ) -> Result<Id, Error> {
+        if text.trim().is_empty() {
+            return Err(Error::Refused("empty comment"));
+        }
+        let comment = Id::random()?;
+        let anchor = match (thread, anchor) {
+            (None, Some(offset)) => {
+                let (_, certificate, _, _) = self.identity()?;
+                document::load(self.store().connection(), workspace, resource, &certificate)?
+                    .cursor_at(offset)
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        let body = CommentBody {
+            thread: thread.unwrap_or(comment),
+            anchor,
+            text: text.as_bytes().to_vec(),
+        };
+        self.comment_event(
+            workspace,
+            resource,
+            CommentEventType::Post,
+            comment,
+            Some(&body),
+            created,
+        )?;
+        Ok(comment)
+    }
+
+    /// Replaces the text of one's own comment.
+    pub fn edit_comment(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        comment: Id,
+        text: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let thread = self
+            .comments(workspace, resource)?
+            .into_iter()
+            .find(|thread| thread.comments.iter().any(|entry| entry.comment == comment))
+            .ok_or(Error::Refused("no such comment"))?;
+        // Only the author edits a comment (key hierarchy, section 6.4).
+        let mine = thread
+            .comments
+            .iter()
+            .any(|entry| entry.comment == comment && entry.mine && !entry.deleted);
+        if !mine {
+            return Err(Error::Refused("forbidden"));
+        }
+        let body = CommentBody {
+            thread: thread.thread,
+            anchor: Vec::new(),
+            text: text.as_bytes().to_vec(),
+        };
+        self.comment_event(
+            workspace,
+            resource,
+            CommentEventType::Edit,
+            comment,
+            Some(&body),
+            created,
+        )
+    }
+
+    /// Deletes a comment: one's own, or anyone's with manage_comments.
+    pub fn delete_comment(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        comment: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let mine = self.comments(workspace, resource)?.iter().any(|thread| {
+            thread
+                .comments
+                .iter()
+                .any(|entry| entry.comment == comment && entry.mine)
+        });
+        let manages = self.permissions(workspace).is_some_and(|permissions| {
+            permissions.contains(refmd_protocol::authorization::Permission::ManageComments)
+        });
+        if !mine && !manages {
+            return Err(Error::Refused("forbidden"));
+        }
+        self.comment_event(
+            workspace,
+            resource,
+            CommentEventType::Delete,
+            comment,
+            None,
+            created,
+        )
+    }
+
+    /// Resolves a thread, or reopens it.
+    pub fn resolve_thread(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        thread: Id,
+        resolved: bool,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let kind = if resolved {
+            CommentEventType::Resolve
+        } else {
+            CommentEventType::Reopen
+        };
+        self.comment_event(workspace, resource, kind, thread, None, created)
+    }
+
+    fn comment_event(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        kind: CommentEventType,
+        comment: Id,
+        body: Option<&CommentBody>,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let version = match self
+            .workspace(&workspace)
+            .and_then(|view| view.resource_keys(&resource))
+            .and_then(|versions| versions.current_at(signer.authorization.sequence))
+        {
+            Some(current) => current.version,
+            None => self
+                .latest_local_key_version(workspace, resource)?
+                .ok_or(Error::NoWorkspace)?,
+        };
+        let key = document::resource_key(self.store().connection(), workspace, resource, version)?
+            .ok_or(Error::NoWorkspace)?;
+        let submission =
+            self.store_mut()
+                .transaction(|transaction| -> Result<Submission, Error> {
+                    let sequence =
+                        counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+                    let mut base = b"comment".to_vec();
+                    base.extend_from_slice(&workspace.0);
+                    base.extend_from_slice(&resource.0);
+                    base.extend_from_slice(&version.to_be_bytes());
+                    let generation =
+                        counters::reserve(transaction, &base, aead::COMMENT_EVENT.as_str(), 1)?;
+                    let header = ContentHeader {
+                        workspace,
+                        resource,
+                        key_version: version,
+                        signer,
+                        sequence,
+                    };
+                    let event = seal_comment_event(
+                        header,
+                        kind,
+                        comment,
+                        body,
+                        &key,
+                        generation,
+                        &keys.signing,
+                    )?;
+                    let submission = Submission {
+                        objects: vec![AnyObject::CommentEvent(event).to_object()],
+                    };
+                    outbox::queue(
+                        transaction,
+                        Scope::Workspace(workspace),
+                        &submission,
+                        created,
+                    )?;
+                    Ok(submission)
+                })?;
+        // The view checks authorship and permissions as other clients will.
+        if let Some(view) = self.workspace(&workspace)
+            && let Err((_, rejection)) = view.clone().apply(&submission)
+            && rejection.reason() != "pending"
+        {
+            let queued = outbox::pending(self.store().connection(), Scope::Workspace(workspace))?;
+            if let Some(item) = queued
+                .iter()
+                .rev()
+                .find(|item| item.submission == submission)
+            {
+                outbox::remove(self.store().connection(), item.id)?;
+            }
+            return Err(Error::Refused(rejection.reason()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "comments_tests.rs"]
+mod tests;

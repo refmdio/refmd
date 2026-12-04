@@ -6,6 +6,7 @@
 pub mod account;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
+pub mod comments;
 pub mod counters;
 pub mod document;
 pub mod engine;
@@ -30,6 +31,7 @@ pub mod tree;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+pub use comments::{Comment, CommentThread};
 pub use engine::{Changes, Engine};
 pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
 pub use invitations::AcceptedInvitation;

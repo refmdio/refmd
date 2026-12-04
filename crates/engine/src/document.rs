@@ -141,6 +141,24 @@ impl Document {
             .map_err(|_| Error::Internal("title"))
     }
 
+    /// A stable position in the body at a character offset, which follows
+    /// the text around it through later edits, encoded.
+    pub fn cursor_at(&self, offset: usize) -> Option<Vec<u8>> {
+        let body = self.body();
+        let offset = offset.min(body.len_unicode());
+        body.get_cursor(offset, loro::cursor::Side::Middle)
+            .map(|cursor| cursor.encode())
+    }
+
+    /// The character offset of an encoded stable position, now.
+    pub fn cursor_offset(&self, cursor: &[u8]) -> Option<usize> {
+        let cursor = loro::cursor::Cursor::decode(cursor).ok()?;
+        self.doc
+            .get_cursor_pos(&cursor)
+            .ok()
+            .map(|position| position.current.pos)
+    }
+
     /// Moves the resource into `parent`, or to the top level.
     pub fn set_parent(&self, parent: Option<Id>) -> Result<(), Error> {
         match parent {
