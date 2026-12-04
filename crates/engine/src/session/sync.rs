@@ -336,6 +336,7 @@ async fn flush_all(
         flush_scope(context, client, joined, scope).await?;
     }
     flush_dismissals(context, client, joined).await?;
+    upload_chunks(context, client, joined).await?;
     // Requests about resources follow the changes they describe.
     let requests = context.engine()?.pending_requests()?;
     for request in requests {
@@ -558,6 +559,36 @@ async fn accepted_invitation(
     };
     context.engine()?.record_accepted_invitation(&invitation)?;
     Ok(Some(invitation))
+}
+
+/// Uploads the chunks of new attachments, then sends their manifests.
+async fn upload_chunks(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+) -> Result<(), SessionError> {
+    let chunks = context.engine()?.pending_chunks()?;
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let api = super::api::Api::new(
+        context.server.clone(),
+        context.credentials.clone(),
+        context.engine.clone(),
+    );
+    let mut manifests = BTreeSet::new();
+    for chunk in chunks {
+        api.upload_chunk(chunk.workspace, chunk.attachment, chunk.index, &chunk.bytes)
+            .await?;
+        context
+            .engine()?
+            .chunk_uploaded(chunk.workspace, chunk.attachment, chunk.index, now())?;
+        manifests.insert(chunk.workspace);
+    }
+    for workspace in manifests {
+        flush_scope(context, client, joined, Scope::Workspace(workspace)).await?;
+    }
+    Ok(())
 }
 
 /// Sends the dismissals of settled invitations on the account channel.

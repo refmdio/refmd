@@ -51,6 +51,8 @@ impl From<std::io::Error> for HttpError {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The `Location` header of a redirect.
+    pub location: Option<String>,
 }
 
 impl Response {
@@ -197,11 +199,15 @@ fn parse(raw: &[u8]) -> Result<Option<Response>, HttpError> {
         .ok_or(HttpError::Response("status line"))?;
     let mut length = None;
     let mut chunked = false;
+    let mut location = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         let value = value.trim();
+        if name.eq_ignore_ascii_case("location") {
+            location = Some(value.to_owned());
+        }
         if name.eq_ignore_ascii_case("content-length") {
             length = Some(
                 value
@@ -215,19 +221,25 @@ fn parse(raw: &[u8]) -> Result<Option<Response>, HttpError> {
         }
     }
     if chunked {
-        return Ok(dechunk(body)?.map(|body| Response { status, body }));
+        return Ok(dechunk(body)?.map(|body| Response {
+            status,
+            body,
+            location,
+        }));
     }
     match length {
         Some(length) if length > MAX_RESPONSE => Err(HttpError::Response("too large")),
         Some(length) if body.len() >= length => Ok(Some(Response {
             status,
             body: body[..length].to_vec(),
+            location,
         })),
         Some(_) => Ok(None),
         // Without a length, the body ends when the connection closes.
         None if status == 204 || status == 304 => Ok(Some(Response {
             status,
             body: Vec::new(),
+            location,
         })),
         None => Ok(None),
     }
@@ -257,6 +269,7 @@ fn parse_final(raw: &[u8]) -> Result<Response, HttpError> {
     Ok(Response {
         status,
         body: raw[end + 4..].to_vec(),
+        location: None,
     })
 }
 

@@ -47,6 +47,14 @@ pub async fn server_retention(server: &Server) -> Result<crate::Retention, Sessi
     })
 }
 
+fn chunk_path(workspace: Id, attachment: Id, index: u32) -> String {
+    format!(
+        "/api/workspaces/{}/attachments/{}/chunks/{index}",
+        encode_id(&workspace),
+        encode_id(&attachment)
+    )
+}
+
 /// A handle for the server's HTTP API that can move to another thread.
 #[derive(Clone)]
 pub struct Api {
@@ -106,6 +114,99 @@ impl Api {
             return Err(SessionError::Auth(AuthError::SignedOut));
         }
         Ok(response)
+    }
+
+    /// Uploads one encrypted attachment chunk (sync, section 12).
+    pub async fn upload_chunk(
+        &self,
+        workspace: Id,
+        attachment: Id,
+        index: u32,
+        bytes: &[u8],
+    ) -> Result<(), SessionError> {
+        let token = self.credentials.access_token().await?;
+        let authorization = format!("Bearer {}", token.as_str());
+        let url = self
+            .server
+            .url()
+            .join(&chunk_path(workspace, attachment, index))
+            .map_err(|error| SessionError::Connection(error.to_string()))?;
+        let response = http::request(
+            "PUT",
+            &url,
+            &[("Authorization", &authorization)],
+            Some(("application/octet-stream", bytes)),
+        )
+        .await
+        .map_err(AuthError::from)?;
+        match response.status {
+            200..=299 => Ok(()),
+            401 => Err(SessionError::Auth(AuthError::SignedOut)),
+            status => Err(SessionError::Auth(AuthError::Server(status))),
+        }
+    }
+
+    /// Downloads one encrypted attachment chunk, following a redirect to
+    /// object storage without the credential.
+    pub async fn download_chunk(
+        &self,
+        workspace: Id,
+        attachment: Id,
+        index: u32,
+    ) -> Result<Vec<u8>, SessionError> {
+        let token = self.credentials.access_token().await?;
+        let authorization = format!("Bearer {}", token.as_str());
+        let url = self
+            .server
+            .url()
+            .join(&chunk_path(workspace, attachment, index))
+            .map_err(|error| SessionError::Connection(error.to_string()))?;
+        let mut response = http::request("GET", &url, &[("Authorization", &authorization)], None)
+            .await
+            .map_err(AuthError::from)?;
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = response.location.clone()
+        {
+            let target = url
+                .join(&location)
+                .map_err(|error| SessionError::Connection(error.to_string()))?;
+            if target.scheme() != "https" && url.scheme() == "https" {
+                return Err(SessionError::Connection("insecure redirect".into()));
+            }
+            response = http::request("GET", &target, &[], None)
+                .await
+                .map_err(AuthError::from)?;
+        }
+        match response.status {
+            200 => Ok(response.body),
+            401 => Err(SessionError::Auth(AuthError::SignedOut)),
+            status => Err(SessionError::Auth(AuthError::Server(status))),
+        }
+    }
+
+    /// Downloads the chunks of an attachment that the engine lacks.
+    pub async fn fetch_attachment(
+        &self,
+        workspace: Id,
+        attachment: Id,
+    ) -> Result<(), SessionError> {
+        let missing = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .missing_chunks(workspace, attachment)?;
+        for index in missing {
+            let bytes = self.download_chunk(workspace, attachment, index).await?;
+            let accessed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as u64)
+                .unwrap_or(0);
+            self.engine
+                .lock()
+                .map_err(|_| Error::Internal("engine lock"))?
+                .store_downloaded_chunk(workspace, attachment, index, &bytes, accessed)?;
+        }
+        Ok(())
     }
 
     /// Looks up the account of an email address for adding it to
@@ -210,6 +311,21 @@ mod tests {
                 )
             } else if request.starts_with("GET /api/accounts") {
                 ("404 Not Found", "{}".to_owned())
+            } else if request.starts_with("PUT /api/workspaces/") {
+                assert!(request.contains("Authorization: Bearer access-1"));
+                assert!(request.ends_with("chunk-bytes"));
+                ("204 No Content", String::new())
+            } else if request.starts_with("GET /api/workspaces/") {
+                let response =
+                    "HTTP/1.1 302 Found\r\nLocation: /storage/chunk\r\nContent-Length: 0\r\n\r\n";
+                socket.write_all(response.as_bytes()).await.unwrap();
+                continue;
+            } else if request.starts_with("GET /storage/chunk") {
+                assert!(
+                    !request.contains("Authorization"),
+                    "no credential to storage"
+                );
+                ("200 OK", "stored-bytes".to_owned())
             } else if request.starts_with("GET /api/server") {
                 (
                     "200 OK",
@@ -278,6 +394,13 @@ mod tests {
         assert_eq!(
             api.invite("new@example.com", workspace).await.unwrap(),
             Invited::Pending
+        );
+        api.upload_chunk(workspace, Id([1; 16]), 0, b"chunk-bytes")
+            .await
+            .unwrap();
+        assert_eq!(
+            api.download_chunk(workspace, Id([1; 16]), 0).await.unwrap(),
+            b"stored-bytes"
         );
         let retention = server_retention(&api.server).await.unwrap();
         assert_eq!(retention.trash_days.default, 10);

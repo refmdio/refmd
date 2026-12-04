@@ -1,0 +1,376 @@
+//! Attachments (sync, section 12): files embedded in documents, encrypted in
+//! chunks of at most 1 MiB under the attachment key of the document's key
+//! version. Chunks are uploaded over HTTPS before the signed manifest is
+//! submitted, and downloaded on demand into the local chunk cache
+//! (docs/storage.md, section 6).
+
+use refmd_protocol::acceptance::Context;
+use refmd_protocol::content::{
+    AttachmentChunks, AttachmentManifest, ContentHeader, SealedAttachment, open_attachment,
+    seal_attachment,
+};
+use refmd_protocol::sync::{AnyObject, Object, Submission};
+use refmd_protocol::wire::label::aead;
+use refmd_protocol::wire::{AeadCiphertext, Id, SignaturePublicKey, Timestamp, decode, encode};
+use rusqlite::{OptionalExtension, params};
+use zeroize::Zeroizing;
+
+use crate::{Engine, Error, Scope, counters, document, outbox};
+
+/// The largest attachment a client sends.
+pub const MAX_ATTACHMENT: usize = 100 * 1024 * 1024;
+
+/// A chunk that waits to be uploaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingChunk {
+    pub workspace: Id,
+    pub attachment: Id,
+    pub index: u32,
+    pub bytes: Vec<u8>,
+}
+
+impl Engine {
+    /// Encrypts a file for a document, keeps its chunks to upload, and
+    /// returns the attachment, which the document refers to as
+    /// `attachment:{id}`.
+    pub fn add_attachment(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        data: &[u8],
+        created: Timestamp,
+    ) -> Result<Id, Error> {
+        if data.len() > MAX_ATTACHMENT {
+            return Err(Error::Refused("too_large"));
+        }
+        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let version = match self
+            .workspace(&workspace)
+            .and_then(|view| view.resource_keys(&resource))
+            .and_then(|versions| versions.current_at(signer.authorization.sequence))
+        {
+            Some(current) => current.version,
+            None => self
+                .latest_local_key_version(workspace, resource)?
+                .ok_or(Error::NoWorkspace)?,
+        };
+        let key = document::resource_key(self.store().connection(), workspace, resource, version)?
+            .ok_or(Error::NoWorkspace)?;
+        let attachment = Id::random()?;
+        let count = data
+            .len()
+            .div_ceil(refmd_protocol::content::CHUNK_SIZE)
+            .max(1) as u32;
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                let sequence =
+                    counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+                let mut base = b"attachment".to_vec();
+                base.extend_from_slice(&workspace.0);
+                base.extend_from_slice(&resource.0);
+                base.extend_from_slice(&version.to_be_bytes());
+                let generation =
+                    counters::reserve(transaction, &base, aead::ATTACHMENT_CHUNK.as_str(), count)?;
+                let header = ContentHeader {
+                    workspace,
+                    resource,
+                    key_version: version,
+                    signer,
+                    sequence,
+                };
+                let sealed =
+                    seal_attachment(header, attachment, data, &key, generation, &keys.signing)?;
+                for (index, chunk) in sealed.chunks.chunks.iter().enumerate() {
+                    store_chunk(
+                        transaction,
+                        workspace,
+                        attachment,
+                        index as u32,
+                        chunk,
+                        false,
+                        created,
+                    )?;
+                }
+                transaction.execute(
+                    "INSERT INTO attachment_uploads (workspace, attachment, manifest, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        workspace.0.to_vec(),
+                        attachment.0.to_vec(),
+                        encode(&sealed.manifest),
+                        created as i64
+                    ],
+                )?;
+                Ok(())
+            })?;
+        Ok(attachment)
+    }
+
+    /// The chunks that wait to be uploaded, oldest attachment first.
+    pub fn pending_chunks(&self) -> Result<Vec<PendingChunk>, Error> {
+        let mut statement = self.store().connection().prepare(
+            "SELECT c.workspace, c.attachment, c.chunk, c.ciphertext FROM attachment_chunks c
+             JOIN attachment_uploads u ON u.workspace = c.workspace AND u.attachment = c.attachment
+             WHERE c.uploaded = 0 ORDER BY u.created_at, c.chunk",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        let mut chunks = Vec::new();
+        for row in rows {
+            let (workspace, attachment, index, bytes) = row?;
+            if let (Ok(workspace), Ok(attachment)) = (workspace.try_into(), attachment.try_into()) {
+                chunks.push(PendingChunk {
+                    workspace: Id(workspace),
+                    attachment: Id(attachment),
+                    index: index as u32,
+                    bytes,
+                });
+            }
+        }
+        Ok(chunks)
+    }
+
+    /// Records that the server stored a chunk; once every chunk of an
+    /// attachment is stored, queues its manifest.
+    pub fn chunk_uploaded(
+        &mut self,
+        workspace: Id,
+        attachment: Id,
+        index: u32,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let connection = self.store().connection();
+        connection.execute(
+            "UPDATE attachment_chunks SET uploaded = 1
+             WHERE workspace = ?1 AND attachment = ?2 AND chunk = ?3",
+            params![workspace.0.to_vec(), attachment.0.to_vec(), index as i64],
+        )?;
+        let remaining: i64 = connection.query_row(
+            "SELECT count(*) FROM attachment_chunks
+             WHERE workspace = ?1 AND attachment = ?2 AND uploaded = 0",
+            params![workspace.0.to_vec(), attachment.0.to_vec()],
+            |row| row.get(0),
+        )?;
+        if remaining > 0 {
+            return Ok(());
+        }
+        let manifest: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT manifest FROM attachment_uploads WHERE workspace = ?1 AND attachment = ?2",
+                params![workspace.0.to_vec(), attachment.0.to_vec()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(manifest) = manifest else {
+            return Ok(());
+        };
+        let manifest: AttachmentManifest = decode(&manifest)?;
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                outbox::queue(
+                    transaction,
+                    Scope::Workspace(workspace),
+                    &Submission {
+                        objects: vec![AnyObject::AttachmentManifest(manifest).to_object()],
+                    },
+                    created,
+                )?;
+                transaction.execute(
+                    "DELETE FROM attachment_uploads WHERE workspace = ?1 AND attachment = ?2",
+                    params![workspace.0.to_vec(), attachment.0.to_vec()],
+                )?;
+                Ok(())
+            })
+    }
+
+    /// The chunks of an attachment that this device lacks, by index.
+    pub fn missing_chunks(&self, workspace: Id, attachment: Id) -> Result<Vec<u32>, Error> {
+        let Some((manifest, _)) = self.manifest(workspace, attachment)? else {
+            return Ok(Vec::new());
+        };
+        let mut missing = Vec::new();
+        for index in 0..manifest.tbs.chunk_count {
+            if load_chunk(self.store().connection(), workspace, attachment, index)?.is_none() {
+                missing.push(index);
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Keeps a downloaded chunk.
+    pub fn store_downloaded_chunk(
+        &self,
+        workspace: Id,
+        attachment: Id,
+        index: u32,
+        bytes: &[u8],
+        accessed: Timestamp,
+    ) -> Result<(), Error> {
+        let chunk: AeadCiphertext = decode(bytes)?;
+        store_chunk(
+            self.store().connection(),
+            workspace,
+            attachment,
+            index,
+            &chunk,
+            true,
+            accessed,
+        )
+    }
+
+    /// The contents of an attachment, once its manifest and every chunk are
+    /// on this device; checked against the signed manifest.
+    pub fn attachment_data(
+        &self,
+        workspace: Id,
+        attachment: Id,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+        let Some((manifest, signing_key)) = self.manifest(workspace, attachment)? else {
+            return Ok(None);
+        };
+        let mut chunks = Vec::with_capacity(manifest.tbs.chunk_count as usize);
+        for index in 0..manifest.tbs.chunk_count {
+            match load_chunk(self.store().connection(), workspace, attachment, index)? {
+                Some(chunk) => chunks.push(chunk),
+                None => return Ok(None),
+            }
+        }
+        let header = &manifest.tbs.header;
+        let key = document::resource_key(
+            self.store().connection(),
+            workspace,
+            header.resource,
+            header.key_version,
+        )?
+        .ok_or(Error::NoWorkspace)?;
+        let sealed = SealedAttachment {
+            manifest,
+            chunks: AttachmentChunks { chunks },
+        };
+        Ok(Some(open_attachment(&sealed, &signing_key, &key)?))
+    }
+
+    /// The manifest of an attachment and its signer's key: accepted from the
+    /// server, or this device's own, uploaded or not.
+    fn manifest(
+        &self,
+        workspace: Id,
+        attachment: Id,
+    ) -> Result<Option<(AttachmentManifest, SignaturePublicKey)>, Error> {
+        let (keys, own_certificate, _, _) = self.identity()?;
+        let own = |manifest: AttachmentManifest| {
+            Some((manifest, SignaturePublicKey(keys.signing.verifying_key())))
+        };
+        let connection = self.store().connection();
+        let pending: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT manifest FROM attachment_uploads WHERE workspace = ?1 AND attachment = ?2",
+                params![workspace.0.to_vec(), attachment.0.to_vec()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(pending) = pending {
+            return Ok(own(decode(&pending)?));
+        }
+        let mut found = None;
+        {
+            let mut statement = connection.prepare(
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 AND object_type = 27 AND status = ?2 ORDER BY position",
+            )?;
+            let rows = statement.query_map(
+                params![workspace.0.to_vec(), crate::engine::Status::Accepted as i64],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
+            for row in rows {
+                if let Ok(AnyObject::AttachmentManifest(manifest)) =
+                    decode::<Object>(&row?).and_then(|object| object.parse())
+                    && manifest.tbs.attachment == attachment
+                {
+                    found = Some(manifest);
+                    break;
+                }
+            }
+        }
+        if found.is_none() {
+            for queued in outbox::pending(connection, Scope::Workspace(workspace))? {
+                for object in &queued.submission.objects {
+                    if let Ok(AnyObject::AttachmentManifest(manifest)) = object.parse()
+                        && manifest.tbs.attachment == attachment
+                    {
+                        found = Some(manifest);
+                    }
+                }
+            }
+        }
+        let Some(manifest) = found else {
+            return Ok(None);
+        };
+        if manifest.tbs.header.signer.certificate == own_certificate {
+            return Ok(own(manifest));
+        }
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(None);
+        };
+        let context = Context::new(view.log(), view.directory());
+        let key = match context.signer(&manifest.tbs.header.signer) {
+            Ok(signer) => signer.signing_key.clone(),
+            Err(_) => return Ok(None),
+        };
+        Ok(Some((manifest, key)))
+    }
+}
+
+fn store_chunk(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+    attachment: Id,
+    index: u32,
+    chunk: &AeadCiphertext,
+    uploaded: bool,
+    accessed: Timestamp,
+) -> Result<(), Error> {
+    connection.execute(
+        "INSERT INTO attachment_chunks (workspace, attachment, chunk, ciphertext, uploaded, accessed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (workspace, attachment, chunk) DO NOTHING",
+        params![
+            workspace.0.to_vec(),
+            attachment.0.to_vec(),
+            index as i64,
+            encode(chunk),
+            uploaded as i64,
+            accessed as i64
+        ],
+    )?;
+    Ok(())
+}
+
+fn load_chunk(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+    attachment: Id,
+    index: u32,
+) -> Result<Option<AeadCiphertext>, Error> {
+    let bytes: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT ciphertext FROM attachment_chunks WHERE workspace = ?1 AND attachment = ?2 AND chunk = ?3",
+            params![workspace.0.to_vec(), attachment.0.to_vec(), index as i64],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match bytes {
+        Some(bytes) => Some(decode(&bytes)?),
+        None => None,
+    })
+}
+
+#[cfg(test)]
+#[path = "attachments_tests.rs"]
+mod tests;
