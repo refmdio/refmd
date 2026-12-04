@@ -572,6 +572,7 @@ impl Workbench {
                     Input::new(&self.search)
                         .id("search")
                         .small()
+                        .cleanable(true)
                         .prefix(Icon::new(IconName::Search).small())
                         .aria_label("Search documents"),
                 ),
