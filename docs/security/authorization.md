@@ -31,7 +31,7 @@ of holding a share link. All other operations require the permissions below.
 | `comment` | Adding comments; editing and deleting one's own comments; resolving threads | Clients |
 | `manage_comments` | Deleting other principals' comments | Clients |
 | `share` | Creating share links and guest invitations within one's own permissions, and changing or revoking those one created | Clients |
-| `manage_sharing` | Revoking share links and guests created by others | Clients |
+| `manage_sharing` | Changing and revoking share links created by others | Clients |
 | `publish` | Publishing documents as plaintext web pages and withdrawing publications | Server |
 | `view_audit` | Reading the workspace audit log; recording a new audit key | Keys |
 | `manage_members` | Inviting and removing members; assigning roles within one's own permissions; replacing workspace keys at any time | Clients |
@@ -70,7 +70,8 @@ permission, and additionally allows:
 - deleting the workspace.
 
 A workspace always has at least one owner. An operation that would leave it
-without an owner is rejected.
+without an owner is rejected. The operations reserved to owners are performed
+from full devices.
 
 ### 3.2 Defined roles
 
@@ -105,14 +106,18 @@ authorization state, where owners hold every permission.
 4. **Role deletion.** A role can be deleted only while no member holds it.
 5. **Share link changes.** A share link can be changed or revoked by its
    creator while the creator holds `share`, and by any member holding
-   `manage_sharing`. The same applies to the guests of the link.
+   `manage_sharing`. Once a link has expired, any member can revoke it: an
+   entry revoking a link is accepted from any member if the entry's `created`
+   time is not earlier than the link's expiry in the state it follows.
 6. **Owner continuity.** No entry may leave the workspace without an owner.
 7. **Key replacement.** Replacing the workspace keys requires `manage_members`,
-   except that any member may replace them after a member has been removed
-   since the current keys were created, and a member may replace them after
-   revoking one of its own devices. After a removal, clients do not encrypt new
-   content until the keys are replaced. When a member leaves, a remaining member
-   replaces the keys, so the leaving member never receives them.
+   except in two cases. While a replacement is pending after a member's removal
+   (section 8), any member may perform it. A member whose account log, at the
+   sequence its entry refers to, records the revocation of one of its own
+   devices after the sequence its previous entry in the workspace referred to,
+   may perform it with the reason `device_revoked`. Replacements are performed
+   from full devices. When a member leaves, a remaining member replaces the
+   keys, so the leaving member never receives them.
 
 ## 5. Share Links and Guests
 
@@ -126,17 +131,35 @@ has one permission level:
 | Edit | Read, comment, and edit | `share`, `comment`, `edit` |
 
 Guests never hold `delete`, `purge`, `share`, or any management permission. A
-guest's certificate limits the guest to the link's resources and level, and
-expires no later than the link.
+guest acts at the link's level, and only on resources whose keys are wrapped
+for the link: a guest's change to a resource under a key version is within the
+link's scope only if a valid link key record of the link exists for that
+resource and version.
+
+A link accepts guests until it is revoked; anyone who holds it can join. The
+number of guests is limited by the server only. A guest is removed by revoking
+its link, after which the remaining guests of that link need a new link. A link
+expires when an entry revoking it is accepted (section 4, rule 5); clients
+never compare their own clock with a link's expiry to accept or reject a
+change.
 
 ## 6. Restricted Devices
 
 A restricted device's certificate lists the workspaces or resources and the
 permissions it is granted. Its effective permissions in a workspace are the
-intersection of that list with the permissions of its account's role. A full
-device of the account delivers to it only the keys within its scope.
+intersection of that list with the permissions of its account's role. An entry
+for a resource covers that resource only. A full device of the account delivers
+to it only the keys within its scope. Narrowing the scope by a new certificate
+does not replace keys already delivered. A restricted device cannot perform
+operations reserved to owners or replace keys.
 
 ## 7. Evaluation
+
+Whether a signed structure is accepted depends only on the structure, the other
+structures it relies on, and the logs that the verifying client has verified.
+It never depends on the order or time in which structures arrive. When a client
+verifies new log records, it re-evaluates the structures that depend on them,
+so every client that has verified the same logs reaches the same decision.
 
 **Authorization log entries.** An entry takes effect only if its author is
 permitted to perform its operation in the state produced by all previous
@@ -149,33 +172,76 @@ revocation are rejected. The operations are:
 
 - adding a member with a role; changing a member's role; removing a member;
 - defining, changing, and deleting a role;
-- creating, changing, and revoking a share link; revoking a guest;
+- creating, changing, and revoking a share link;
 - replacing workspace keys;
 - recording a new audit key;
 - changing workspace settings;
-- deleting the workspace.
+- deleting the workspace, after which no entry follows and nothing that refers
+  to a later state is accepted.
 
-**Content changes.** Update batches, snapshots, and comments are signed by the
-device or guest that sends them, and their headers refer to an authorization
-state (an entry's sequence number and hash). A client accepts a content change
-only if:
+**Signers.** Every other signed structure records its signer's certificate
+hash, the account log sequence and the authorization state that the signer had
+verified (wire format, `Signer`). The signer is valid if:
 
-1. the signer's principal holds the required permission in the referenced
-   state;
-2. the referenced state is the latest authorization state the sender had
-   verified when it sent the change; edits made offline are signed when they
-   are sent, not when they are made;
-3. along the sequence of changes to one resource, the referenced states never
-   decrease.
+1. for a device, its certificate is the device's valid certificate in the
+   signer's account log at the recorded sequence, and that sequence is not
+   lower than the one referred to by the latest entry of the same account at
+   or before the referenced authorization state;
+2. for a guest, its certificate is signed by the grant key of a link that is
+   not revoked in the referenced state.
 
-Rules 2 and 3 prevent a removed principal from continuing to submit changes
-by referring to a state from before its removal: once any change to a resource
-refers to a state after the removal, no later change to that resource can
-refer to an earlier state.
+A client that cannot obtain the referenced account log state or authorization
+state does not accept the structure until it can. A record inconsistent with
+one the client has verified at the same sequence is a conflict (threat model,
+C4).
 
-If a principal no longer holds the required permission when it sends pending
-edits, for example after losing `edit` while offline, the edits are not sent.
-They remain on the device, where the user can still read and copy them.
+The signer's **principal** is its account for a device, and its guest
+certificate for a guest.
+
+**Content changes.** Update batches, snapshots, attachments, and comment events
+are accepted only if:
+
+1. the signer is valid;
+2. the principal holds the required permission in the referenced state: `edit`
+   for update batches, snapshots, and attachments, and `comment` for comment
+   events, where editing or deleting a comment also requires being its author
+   or holding `manage_comments`;
+3. the key version is the current version of the resource in the referenced
+   state (key hierarchy, section 5.2); and
+4. unless the change is covered by the resource's base snapshot, the principal
+   still holds the permission in the latest state the client has verified.
+
+The **base snapshot** of a resource is the snapshot with the greatest referenced
+sequence among those whose signer holds `edit` both in the referenced state and
+in the latest verified state; ties are broken by the smaller signer certificate
+hash, then by the greater header sequence. A change that fails rule 4 is
+discarded. Edits that no snapshot covers when their author is removed, loses
+the permission, or loses its link are therefore discarded, while edits already
+included in a snapshot remain part of the document.
+
+A sender refers to the latest states it has verified. Edits made offline are
+signed when they are sent, not when they are made. If a principal no longer
+holds the required permission when it sends pending edits, for example after
+losing `edit` while offline, the edits are not sent. They remain on the device,
+where the user can still read and copy them.
+
+**Keys and other signed structures.** These are accepted if the signer is valid
+and the conditions below hold in the referenced state. Unlike content changes,
+they are not discarded when the signer later loses membership, because other
+structures depend on them.
+
+| Structure | Conditions |
+| --- | --- |
+| Resource key record | The principal holds `edit`, or is a member while the resource needs a new key version (section 8); the epoch is the current epoch |
+| Link key record | The principal is a member; the link is not revoked; the wrapped key matches the resource key record |
+| Workspace key delivery | The sender and the recipient are members; the epoch exists; the key matches the epoch's key check |
+| Guest key delivery | The sender is a member; the link is not revoked; the key matches the resource key record |
+| Restricted device delivery | Signed by a full device of the same account; every key matches its key check or resource key record |
+| Audit key delivery | The sender and the recipient hold `view_audit`; the seed generates the recorded key of its generation |
+| Audit entry | The principal is a member or a guest; the generation is current |
+| Notification | The sender's principal and the recipient are principals of the workspace |
+
+Presence messages are accepted only under the resource's current key version.
 
 **Server checks.** The server evaluates the same rules with the shared core
 before storing entries and changes, and refuses those that fail. Clients do not
@@ -184,10 +250,24 @@ rely on these checks.
 ## 8. Effect on Keys
 
 Changing a member's role or a role's permissions does not replace workspace or
-resource keys, because every member can read the whole workspace. Removing a
-member, revoking a device, and revoking a share link or guest replace keys as
-specified in the key hierarchy. Removing `view_audit` from a principal replaces
-the audit key.
+resource keys, because every member can read the whole workspace.
+
+Keys are replaced when a principal loses access. Until the replacement is
+recorded, clients do not encrypt new content under the affected keys and do not
+deliver them:
+
+- **Workspace keys** are pending replacement from a member's removal until a
+  replacement entry follows it. A member who revokes one of its devices replaces
+  them in every workspace of its account.
+- **A resource needs a new key version** if the record of its current version
+  refers to a state earlier than the latest removal of a member, the latest
+  workspace key replacement with the reason `device_revoked`, or the latest
+  revocation of a share link whose link key records cover the resource.
+- **The audit key** is pending replacement after a principal holding
+  `view_audit` loses it or is removed, and after a workspace key replacement
+  with the reason `device_revoked` by a member holding `view_audit`. A member
+  holding `view_audit` records the new key; the member whose device was revoked
+  does so itself. While it is pending, clients write no audit entries.
 
 ## 9. Rationale
 

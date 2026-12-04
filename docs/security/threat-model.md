@@ -81,7 +81,7 @@ this document lists as not protected.
 | A2 | Storage compromise | Obtains a copy of the database, object storage, or backups. |
 | A3 | Curious operator | Reads everything the server stores and receives while following the protocol. |
 | A4 | Malicious server | Deviates from the protocol: alters, injects, replays, withholds, reorders, or deletes data, and presents different views to different clients. |
-| A5 | Removed principal | A former member, a revoked device, or a guest whose link or certificate has been revoked or has expired. |
+| A5 | Removed principal | A former member, a revoked device, or a guest whose link has been revoked. |
 | A6 | Malicious authorized principal | A member, device, or guest acting against other principals within its own permissions. |
 | A7 | Compromised endpoint | Malware or an attacker with control of an unlocked client device. |
 | A8 | Future decryption adversary | Records ciphertext today to decrypt it later with a quantum computer or improved cryptanalysis. |
@@ -121,11 +121,11 @@ can substitute that account's identity key at first contact (N8).
 
 ### C4. Fork and rollback detection — detected
 
-Each client records the latest authorization state it has verified and binds
-a digest of that state into the changes it signs. A client that receives an
-authorization state older than one it has already verified, or a signed change
-that refers to a state inconsistent with its own, reports the conflict and
-stops sending keys to newly added principals until the conflict is resolved.
+Each client records the latest authorization state and account log states it
+has verified, and binds them into the changes it signs. A client that receives
+a state older than one it has already verified, or a signed change that refers
+to a state inconsistent with its own, reports the conflict and stops sending
+keys to newly added principals until the conflict is resolved.
 A malicious server that presents diverging views is detected once clients
 holding different views exchange signed changes. The protocol does not
 prevent such divergence, and does not guarantee freshness to a client that
@@ -133,10 +133,13 @@ has never verified any state of the workspace (N12).
 
 ### C5. Secrecy after removal — prevented
 
-Removing a member, revoking a device, or revoking or expiring a share link or
-guest moves every affected resource to new keys that are not made available to
-the removed principal. A removed principal cannot decrypt content written after
-this transition. Until the transition completes, the server stops serving the
+Removing a member, revoking a device, or revoking a share link moves every
+affected resource to new keys that are not made available to the removed
+principal. The expiry of a share link takes effect when a member records the
+link's revocation, and a guest is removed by revoking its link. A removed principal
+cannot decrypt content written after this transition by clients that have
+verified it. A malicious server that withholds the transition from a client is
+detected under C4. Until the transition completes, the server stops serving the
 removed principal, but that restriction is not a cryptographic guarantee.
 Content and keys obtained before removal remain exposed (N5).
 
@@ -144,8 +147,8 @@ Content and keys obtained before removal remain exposed (N5).
 
 The share link secret is placed in the URL fragment and is never sent to the
 server by conforming clients. The server cannot read the linked content. Anyone
-who holds the link is authorized by design (N9) and can become a guest within
-the link's limits. Revoking a link or an individual guest follows C5.
+who holds the link is authorized by design (N9) and can become a guest. The
+number of guests is limited by the server (N16). Revoking a link follows C5.
 
 ### C7. Long-term confidentiality and authenticity — prevented
 
@@ -205,7 +208,7 @@ both access to the content and access to a network origin (N13).
 - **N8. Unconfirmed identities.** Substitution of an account's identity key at
   first contact, for accounts whose identity a user has not confirmed.
 - **N9. Leaked share links.** Anyone who obtains a share link before it is
-  revoked or expires.
+  revoked.
 - **N10. Published and exported content.** Publication makes a document
   plaintext on the server by design. Export writes plaintext files outside the
   application.
@@ -222,6 +225,8 @@ both access to the content and access to a network origin (N13).
   principal of the same document.
 - **N15. Audit completeness.** Audit entries are written by the client that
   performs an operation, and a principal can omit them.
+- **N16. Guest limits.** The number of guests that join through a share link is
+  limited only by the server.
 
 ## 5. Assumptions
 

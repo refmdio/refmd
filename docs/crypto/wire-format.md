@@ -72,6 +72,16 @@ struct {
     uint64 sequence;
     Hash entry;
 } AuthorizationRef;
+
+struct {
+    Hash certificate;                   /* the signer's device or guest
+                                           certificate hash */
+    uint64 account_sequence;            /* latest record of the signer's account
+                                           log verified by the signer; 0 for
+                                           guests */
+    AuthorizationRef authorization;     /* latest authorization state verified
+                                           by the signer */
+} Signer;
 ```
 
 Sizes required by suite `0x0001` of each suite type:
@@ -167,6 +177,8 @@ struct { Id workspace; Id link; } LinkId;
 | Guest certificate hash | *Hash(`refmd.v1.guest-certificate-hash`, `GuestCertificate`)* |
 | Access token hash | *Hash(`refmd.v1.link-access-token-hash`, `AccessToken`)*, where `struct { opaque token[32]; } AccessToken` |
 | CRDT peer identifier | the first 8 bytes, as a big-endian integer, of *Hash(`refmd.v1.crdt-peer`, `PeerContext`)*, where `struct { Id resource; Hash certificate; } PeerContext` |
+| Workspace key check | *Hash(`refmd.v1.workspace-key-check`, `WorkspaceKeyCheck`)*, where `struct { WorkspaceEpoch epoch; opaque key[32]; } WorkspaceKeyCheck` |
+| Resource key check | *Hash(`refmd.v1.resource-key-check`, `ResourceKeyCheck`)*, where `struct { ResourceVersion version; opaque key[32]; } ResourceKeyCheck` |
 
 ## 5. Account Log
 
@@ -239,6 +251,14 @@ increase by one.
 
 The current device certification key is the one named by the latest preceding
 authority record.
+
+- In the state after a record, the valid certificate of a device is its latest
+  certificate in that state, provided the device is not revoked in that state.
+- A `device_revocation` of a full device is valid only if an authority record
+  follows the device's latest certificate and precedes the revocation. A
+  restricted device is revoked without a new authority record.
+- An account's encryption key is usable for deliveries only while its latest
+  account encryption key record follows its latest revocation of a full device.
 
 ### 5.1 Device enrollment
 
@@ -347,8 +367,8 @@ enum {
     create_workspace(1), add_member(2), change_member_role(3),
     remove_member(4), define_role(5), change_role(6), delete_role(7),
     create_share_link(8), change_share_link(9), revoke_share_link(10),
-    revoke_guest(11), replace_workspace_key(12), set_audit_key(13),
-    change_settings(14), delete_workspace(15)
+    replace_workspace_key(11), set_audit_key(12), change_settings(13),
+    delete_workspace(14)
 } OperationType;
 
 struct {
@@ -373,7 +393,6 @@ struct {
         case create_share_link:     CreateShareLink;
         case change_share_link:     ChangeShareLink;
         case revoke_share_link:     RevokeShareLink;
-        case revoke_guest:          RevokeGuest;
         case replace_workspace_key: ReplaceWorkspaceKey;
         case set_audit_key:         SetAuditKey;
         case change_settings:       WorkspaceSettings;
@@ -416,6 +435,7 @@ struct {
     Hash owner_fingerprint;
     RoleDefinition roles<0..2^16-1>;
     WorkspaceSettings settings;
+    Hash key_check;                     /* workspace key check of epoch 0 */
 } CreateWorkspace;
 
 struct { Id account; Hash identity_fingerprint; Id role; } AddMember;
@@ -443,13 +463,13 @@ struct {
 } ChangeShareLink;
 
 struct { Id link; } RevokeShareLink;
-struct { Id link; Hash guest_certificate; } RevokeGuest;
 
 enum { member_removed(1), device_revoked(2), manual(3) } KeyReplacementReason;
 
 struct {
     uint64 epoch;
     KeyReplacementReason reason;
+    Hash key_check;                     /* workspace key check of epoch */
     AeadCiphertext previous_key;        /* section 7.1 */
 } ReplaceWorkspaceKey;
 
@@ -488,7 +508,7 @@ struct {
 
 struct {
     WorkspaceKeyContext context;
-    Hash sender_certificate;
+    Signer signer;
     HpkeCiphertext sealed;              /* plaintext: the 32-byte key */
 } WorkspaceKeyDeliveryContent;
 
@@ -497,8 +517,9 @@ Signed WorkspaceKeyDeliveryContent WorkspaceKeyDelivery;
 
 `sealed` is *Seal(recipient's account encryption key,
 `refmd.v1.workspace-key`, `context`, key)*. The delivery is signed by the
-sender's device signing key with label `refmd.v1.workspace-key`, and the sender
-must be a member when it is sent.
+sender's device signing key with label `refmd.v1.workspace-key`. The recipient
+accepts the key only if its workspace key check equals the `key_check` recorded
+for the epoch.
 
 In `ReplaceWorkspaceKey`, `previous_key` is *Encrypt(new workspace key,
 `refmd.v1.key-chain`, `WorkspaceEpoch` of the new epoch, previous key)*.
@@ -511,8 +532,8 @@ struct {
     Id resource;
     uint64 version;
     uint64 epoch;
-    Hash sender_certificate;
-    AuthorizationRef authorization;
+    Signer signer;
+    Hash key_check;                     /* resource key check of version */
     AeadCiphertext wrapped;
     optional<AeadCiphertext> previous;
 } ResourceKeyContent;
@@ -525,8 +546,8 @@ Signed ResourceKeyContent ResourceKey;
 - `previous`, present for every version after the first, is *Encrypt(resource
   key of `version`, `refmd.v1.key-chain`, `ResourceVersion`, previous resource
   key)*.
-- The record is signed with label `refmd.v1.resource-key` by the device of a
-  member in the referenced authorization state.
+- The record is signed with label `refmd.v1.resource-key`. `epoch` is the
+  current epoch in the referenced authorization state.
 
 ### 7.3 Share links and guests
 
@@ -536,7 +557,7 @@ struct {
     Id link;
     Id resource;
     uint64 version;
-    Hash sender_certificate;
+    Signer signer;
     AeadCiphertext wrapped;   /* Encrypt(link wrapping key, refmd.v1.link-key,
                                  ResourceVersion, resource key) */
 } LinkKeyContent;
@@ -579,7 +600,7 @@ struct {
 
 struct {
     GuestKeyContext context;
-    Hash sender_certificate;
+    Signer signer;
     HpkeCiphertext sealed;    /* Seal(guest encryption key, refmd.v1.guest-key,
                                  context, resource key) */
 } GuestKeyDeliveryContent;
@@ -587,12 +608,14 @@ struct {
 Signed GuestKeyDeliveryContent GuestKeyDelivery;  /* label refmd.v1.guest-key */
 ```
 
-- `LinkKey` and `GuestKeyDelivery` are signed by the device of a member.
+- `LinkKey` and `GuestKeyDelivery` are signed by the device of a member. A key
+  they carry is accepted only if its resource key check equals the `key_check`
+  of the corresponding resource key record.
 - A guest may publish a display name in a `GuestProfile`. The name of the
   guest of a guest invitation is set by the inviting member in
   `invitee_name`.
-- `level` equals the link's level. `expires` is present if the link has an
-  expiry and is not later than it.
+- `level` equals the link's level. `expires` copies the link's expiry when the
+  certificate is created and is informational.
 
 A share link is the URL `https://{host}/s/{workspace}/{link}#{secret}`, where
 the identifiers and the 32-byte secret are encoded as base64url without
@@ -624,6 +647,7 @@ struct {
 struct {
     ScopedKeysContext context;
     Hash sender_certificate;
+    uint64 sender_account_sequence;
     HpkeCiphertext sealed;    /* Seal(device encryption key, refmd.v1.scoped-keys,
                                  context, ScopedKeys) */
 } ScopedKeysDeliveryContent;
@@ -634,7 +658,7 @@ Signed ScopedKeysDeliveryContent ScopedKeysDelivery;  /* label refmd.v1.scoped-k
 
 struct {
     AuditKeyContext context;
-    Hash sender_certificate;
+    Signer signer;
     HpkeCiphertext sealed;    /* Seal(account encryption key, refmd.v1.audit-key,
                                  context, 64-byte audit key pair seed) */
 } AuditKeyDeliveryContent;
@@ -643,6 +667,10 @@ Signed AuditKeyDeliveryContent AuditKeyDelivery;  /* label refmd.v1.audit-key,
                                                      signed by a member holding
                                                      view_audit */
 ```
+
+Each key in `ScopedKeys` is accepted only if its workspace or resource key
+check equals the recorded `key_check`, and a delivered audit seed only if it
+generates the encapsulation key recorded for its generation.
 
 ## 8. Content
 
@@ -653,10 +681,9 @@ struct {
     Id workspace;
     Id resource;
     uint64 key_version;
-    Hash sender_certificate;
+    Signer signer;
     uint64 sequence;          /* per sender and resource, starting at 0, shared by
                                  all structures with a content header */
-    AuthorizationRef authorization;
 } ContentHeader;
 ```
 
@@ -675,7 +702,7 @@ Signed UpdateBatchContent UpdateBatch;   /* label refmd.v1.update-batch */
 struct {
     Hash sender_certificate;
     uint64 last_sequence;
-} Coverage;
+} Coverage;               /* sender_certificate: a signer certificate hash */
 
 struct {
     ContentHeader header;
@@ -778,7 +805,7 @@ struct {
 struct {
     Id workspace;
     uint32 audit_generation;
-    Hash sender_certificate;
+    Signer signer;
 } AuditContext;
 
 struct {
@@ -804,9 +831,10 @@ struct {
 } NotificationBody;
 
 struct {
+    Id workspace;
     Id recipient_account;
     uint32 encryption_generation;
-    Hash sender_certificate;
+    Signer signer;
 } NotificationContext;
 
 struct {
@@ -821,9 +849,11 @@ Signed NotificationContent Notification;  /* label refmd.v1.notification */
 ## 9. Signers
 
 Unless stated otherwise, a structure is signed by the signing key of the device
-or guest whose certificate hash appears in it as `sender_certificate` or
-`author_certificate`, and the `sender_certificate` of every `AeadCiphertext`
-inside a signed structure equals that certificate hash.
+or guest whose certificate hash appears in it as `signer.certificate`,
+`sender_certificate`, or `author_certificate`, and the `sender_certificate` of
+every `AeadCiphertext` inside a signed structure equals that certificate hash.
+Whether a signed structure is accepted is specified in
+[Authorization](../security/authorization.md), section 7.
 
 ## 10. Labels
 
@@ -884,6 +914,8 @@ only where this table says so.
 | `refmd.v1.recovery-key-check` | Hash |
 | `refmd.v1.safety-number` | Hash |
 | `refmd.v1.attachment-chunks` | Hash |
+| `refmd.v1.workspace-key-check` | Hash |
+| `refmd.v1.resource-key-check` | Hash |
 
 ## 11. Rationale
 
@@ -901,3 +933,14 @@ accepted for another.
 **Signed key deliveries.** HPKE base mode does not authenticate the sender.
 Signing each delivery with the sender's device key prevents the server from
 delivering keys of its own choosing.
+
+**Signer references in every signed structure.** Each signed structure records
+the account log state and the authorization state its signer had verified.
+Whether it is accepted therefore depends only on the structure and the logs,
+not on when or in which order a client receives it, so every client reaches
+the same decision.
+
+**Key checks.** A delivered key cannot be authenticated by the delivery
+signature alone, because a former member can still sign deliveries. Comparing
+the key with a hash recorded by an authorized principal rejects keys of the
+sender's own choosing. The check reveals nothing about a 256-bit random key.

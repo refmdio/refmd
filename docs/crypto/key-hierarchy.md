@@ -106,8 +106,9 @@ account identity key seed.
 
 ### 2.6 Revoking a device
 
-Revoking a device requires the account identity key, and therefore the
-recovery key. The revoking client:
+Revoking a full device requires the account identity key, and therefore the
+recovery key, because the device holds the device certification key and the
+account encryption key. The revoking client:
 
 1. creates a new device certification key and signs a new authority record with
    the account identity key;
@@ -120,8 +121,15 @@ recovery key. The revoking client:
 6. replaces the workspace keys of every workspace the account belongs to
    (section 5.4).
 
-Content signed by a revoked device is no longer accepted. Content already
-included in a verified snapshot remains part of the document.
+A restricted device holds neither, and any full device of the account revokes
+it with a revocation record alone.
+
+Structures signed by a device remain valid if they refer to an account log
+state in which the device was not revoked, and the account's later entries
+refer to the revocation, so that structures signed with the device after the
+revocation are rejected (authorization, section 7). Edits of a revoked device
+that no snapshot covers are discarded under the same rules as edits of a removed
+member.
 
 ### 2.7 Recovery key and backup
 
@@ -140,8 +148,14 @@ replace the backup whenever a key changes without knowing the recovery key.
 
 The recovery key itself is never stored and never sent to the server. If it is
 lost, the account continues to work on its existing devices, but revoking a
-device or creating a new recovery key requires an account reset, which creates a
-new account identity key.
+full device or creating a new recovery key requires an account reset.
+
+An **account reset** creates a new account, with a new identifier, identity key,
+and account log. Its memberships are re-established by removing the old account
+from each workspace and adding the new one, which replaces keys. Clients show
+the warning of an identity change (threat model, C3) before delivering keys to
+the new account. A recovery key that may be compromised also requires an
+account reset, because old backups encrypted to it remain decryptable.
 
 ## 3. Identity Verification Between Accounts
 
@@ -190,8 +204,14 @@ the account's current account encryption key. The HPKE `info` value binds the
 purpose label, the workspace identifier, the epoch, the recipient account
 identifier, and the account encryption key generation. The delivery is signed by
 the sending member's device, because HPKE base mode does not authenticate the
-sender. Before delivering a key, the client verifies the recipient's account log
-against the account identity key fingerprint recorded in the authorization log.
+sender. The entry that creates each epoch records a hash of its key, and a
+recipient accepts a delivered key only if it matches.
+
+Before delivering a key, the client verifies the recipient's account log
+against the account identity key fingerprint recorded in the authorization log,
+at least up to the account log sequence referred to by the recipient's latest
+authorization entry. It delivers only to an account encryption key that is
+usable: one recorded after the account's latest revocation of a full device.
 
 Each new epoch of the workspace key carries the previous epoch's key encrypted
 under the new one, so a member holding the current epoch can read data
@@ -215,7 +235,14 @@ is recorded only in its encrypted metadata.
 
 Each new version of a resource key carries the previous version encrypted under
 the new version, so a holder of the current key can read the resource's
-history.
+history. Each record also carries a hash of the key, against which guests and
+restricted devices check the keys delivered to them.
+
+The **current version** of a resource in an authorization state is the highest
+version whose record refers to that state or an earlier one. The referenced
+states of a resource's records never decrease with the version, and each record
+wraps the key under the epoch current in its referenced state. Two different
+records for the same version of a resource are a conflict (threat model, C4).
 
 ### 5.3 Derived keys
 
@@ -238,17 +265,18 @@ metadata key is used in the same way.
 Keys are replaced at the moment of the triggering change, by the client that
 makes it, together with the corresponding authorization or account log entry.
 When a member leaves a workspace, a remaining member replaces the keys instead,
-so that the leaving member never receives them; until then, clients do not
-encrypt new content (authorization, section 4, rule 7).
+so that the leaving member never receives them. Until a replacement is
+recorded, clients do not encrypt new content under the affected keys
+(authorization, section 8).
 
 | Trigger | Replaced keys |
 | --- | --- |
 | A member is removed | A new workspace key epoch and a new version of every resource key |
 | A device of a member is revoked | The same as removing a member, for every workspace of that account |
-| A share link expires or is revoked, or a guest is revoked | A new version of the keys of the shared resource and every resource beneath it |
+| A share link is revoked, including when it expires (authorization, section 4, rule 5) or to remove one of its guests | A new version of the keys of the shared resource and every resource beneath it |
 | A resource moves to a folder with different share links or guests | A new version of the keys of the moved resource and every resource beneath it |
 | A sender approaches the encryption limit of a sender key | That sender's next generation of the sender key (section 5.3), with no coordination |
-| A principal loses `view_audit`, or a member holding it is removed | A new audit key pair (section 6.6) |
+| A principal loses `view_audit`, a member holding it is removed, or a member holding it revokes a device | A new audit key pair (section 6.6) |
 
 Replacing keys generates new random keys and re-encrypts them under the new
 parents. Existing ciphertext is not re-encrypted.
@@ -291,16 +319,16 @@ range of batches it covers. After a configured retention period, the server
 may discard the batches a verified snapshot covers. A client that holds the
 covered batches checks that the snapshot reproduces the state they produce. A
 client that does not hold them relies on the snapshot's signer, who holds edit
-permission, for the attribution of operations to peers.
+permission, for the attribution of operations to peers. Every client starts
+from the same base snapshot, chosen as specified in the authorization
+specification, section 7.
 
 ### 6.3 Verification
 
-Before applying a batch or a snapshot, a client verifies the signature, the
-signer's certificate chain, the signer's edit permission in the authorization
-state referenced by the header, and that the resource key version is current
-for that state. For a batch, it also verifies, before importing the
-operations, that every operation carries the sender's peer identifier. It
-rejects anything that fails these checks.
+Before applying a batch or a snapshot, a client evaluates it as specified in
+the authorization specification, section 7. For a batch, it also verifies,
+before importing the operations, that every operation carries the sender's
+peer identifier. It rejects anything that fails these checks.
 
 ### 6.4 Comments
 
@@ -309,9 +337,11 @@ The events are: posting a comment, which starts or extends a thread anchored to
 a position in the document; editing or deleting one's own comment; resolving or
 reopening a thread; and deleting another principal's comment. Each event has a
 header like that of an update batch, and its body is encrypted with the comment
-key. A client applies an event only if its signer holds `comment` in the
-referenced authorization state and, for editing or deleting a comment, is the
-comment's author or holds `manage_comments`.
+key. A client applies an event only if its signer's principal holds `comment`
+in the referenced authorization state and, for editing or deleting a comment,
+is the comment's author or holds `manage_comments`. The author of a comment is
+a principal: an account, whichever of its devices signed, or a guest
+certificate.
 
 ### 6.5 Presence
 
@@ -327,7 +357,9 @@ A member holding `view_audit` creates an **audit key pair** (ML-KEM-1024) and
 records its encapsulation key in the authorization log. The private seed is
 delivered by HPKE to the account encryption key of every member holding
 `view_audit`. A new audit key pair replaces the previous one whenever a
-principal loses `view_audit` or a member holding it is removed.
+principal loses `view_audit`, a member holding it is removed, or a member
+holding it revokes a device. If no remaining member holds `view_audit`, clients
+write no audit entries until a member granted it records a new key.
 
 When a client creates, moves to the trash, restores, permanently deletes,
 publishes, withdraws, or restores a past version of a resource, it sends an
@@ -380,9 +412,9 @@ it:
 When a browser opens a link, it derives these values, generates a guest signing
 key and a guest encryption key, and creates a **guest certificate** signed by
 the link grant key. The certificate binds the link, a guest identifier, both
-public keys, the link's permission, and an expiry no later than the link's. A guest may
+public keys, the link's permission, and the link's expiry for information. A guest may
 publish a display name in a separately signed profile. The server registers the guest only within the link's
-guest limit.
+guest limit, which clients cannot verify.
 
 The client that creates a link of a folder encrypts under the link wrapping key
 the keys of the folder and of every resource beneath it. A client that creates
@@ -402,10 +434,9 @@ display name, encrypted for members, chosen by the inviting member.
 Wrappings under link wrapping keys and key deliveries to guests are signed by
 the device of the member that creates them.
 
-Revoking a guest excludes it from later key versions only if its link no longer
-accepts new guests, because any holder of the link secret can otherwise join
-again. Revoking an individual guest of a link that still accepts guests
-therefore also revokes or replaces the link.
+Any holder of the link secret can join as a guest until the link is revoked, so
+a guest is removed by revoking its link. The link's remaining guests then need a
+new link.
 
 ## 8. Labels
 

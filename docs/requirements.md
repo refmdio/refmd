@@ -188,7 +188,8 @@ current browser on the same hardware, with a network round-trip time of at most
 - Operators can back up and restore the database and object storage, including
   restoration to a point in time. Backups contain ciphertext, account data,
   server-visible metadata, and published documents.
-- History and trash retention periods are configurable by the operator.
+- History and trash retention periods are configurable: the operator sets
+  bounds and defaults, and each workspace chooses within them.
 - Native client releases are signed.
 
 ### 2.8 Technology and Licensing
