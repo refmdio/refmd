@@ -49,13 +49,14 @@ enum {
     /* account scope */
     account_record(1), recovery_backup(2), enrollment_request(3),
     enrollment_commitment(4), enrollment_reveal(5), account_secrets(6),
-    scoped_keys_delivery(7), notification(8),
+    scoped_keys_delivery(7),
     /* workspace scope */
     authorization_entry(16), workspace_key_delivery(17),
     audit_key_delivery(18), resource_keys(19), resource_key_excerpt(20),
     link_keys(21), guest_certificate(22), guest_profile(23),
     guest_key_delivery(24), update_batch(25), snapshot(26),
-    attachment_manifest(27), comment_event(28), audit_entry(29)
+    attachment_manifest(27), comment_event(28), audit_entry(29),
+    notification(30)
 } ObjectType;
 
 struct {
@@ -109,13 +110,15 @@ acceptance.
 
 | Scope | Objects |
 | --- | --- |
-| Account | Account log records, the recovery backup, enrollment messages, account secrets transfers, deliveries to restricted devices, notifications |
-| Workspace | Authorization log entries, key deliveries, resource keys, link keys, guest certificates, profiles, and key deliveries, content changes, audit entries |
+| Account | Account log records, the recovery backup, enrollment messages, account secrets transfers, deliveries to restricted devices |
+| Workspace | Authorization log entries, key deliveries, resource keys, link keys, guest certificates, profiles, and key deliveries, content changes, audit entries, notifications |
 
 Objects are immutable. A recovery backup with a greater `backup_sequence`
 replaces the previous one, and enrollment messages, account secrets transfers,
 deliveries to restricted devices, and notifications are deleted once their
-recipient acknowledges them or after 30 days.
+recipient acknowledges them or after 30 days. A notification belongs to the
+workspace it describes, because its acceptance depends on that workspace's
+authorization log.
 
 ## 4. Channels
 
@@ -153,7 +156,7 @@ Clients push the following events and receive a reply to each.
 | Event | Payload | Reply |
 | --- | --- | --- |
 | `submit` | `Submission` | `{"positions": [...]}`, or an error (section 6) |
-| `account_records` | `struct { Id account; uint64 after; } AccountRecordsRequest` | An `ObjectBatch` of the account's records with greater sequence numbers |
+| `account_records` | `struct { Id account; uint64 from; } AccountRecordsRequest` | An `ObjectBatch` of the account's records from sequence number `from` on |
 | `resource` | `struct { Id resource; } ResourceRequest` | An `ObjectBatch` of every retained object of the resource |
 | `ack` | `struct { uint64 position; } Acknowledgment` | `{}` |
 

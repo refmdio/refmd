@@ -12,6 +12,10 @@ defmodule RefmdWeb.Endpoint do
     same_site: "Lax"
   ]
 
+  socket "/socket", RefmdWeb.UserSocket,
+    websocket: [max_frame_size: 16 * 1024 * 1024],
+    longpoll: false
+
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]

@@ -102,7 +102,6 @@ object_types! {
     EnrollmentReveal(EnrollmentRevealMessage) = 5, Account;
     AccountSecrets(AccountSecretsTransfer) = 6, Account;
     ScopedKeysDelivery(ScopedKeysDelivery) = 7, Account;
-    Notification(Notification) = 8, Account;
     AuthorizationEntry(AuthorizationEntry) = 16, Workspace;
     WorkspaceKeyDelivery(WorkspaceKeyDelivery) = 17, Workspace;
     AuditKeyDelivery(AuditKeyDelivery) = 18, Workspace;
@@ -117,6 +116,7 @@ object_types! {
     AttachmentManifest(AttachmentManifest) = 27, Workspace;
     CommentEvent(CommentEvent) = 28, Workspace;
     AuditEntry(AuditEntry) = 29, Workspace;
+    Notification(Notification) = 30, Workspace;
 }
 
 /// `Object`: an encoded structure with its type.
@@ -175,7 +175,8 @@ pub struct AccountSecretsTransfer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountRecordsRequest {
     pub account: Id,
-    pub after: u64,
+    /// The sequence number of the first record requested.
+    pub from: u64,
 }
 
 /// `ResourceRequest`.
@@ -326,7 +327,7 @@ impl Decode for AccountSecretsTransfer {
 impl Encode for AccountRecordsRequest {
     fn encode(&self, writer: &mut Writer) {
         self.account.encode(writer);
-        writer.u64(self.after);
+        writer.u64(self.from);
     }
 }
 
@@ -334,7 +335,7 @@ impl Decode for AccountRecordsRequest {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
             account: Id::decode(reader)?,
-            after: reader.u64()?,
+            from: reader.u64()?,
         })
     }
 }

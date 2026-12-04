@@ -117,7 +117,7 @@ fn messages_round_trip_and_reject_non_canonical_inputs() {
 
     let request = AccountRecordsRequest {
         account: Id([4; 16]),
-        after: 9,
+        from: 9,
     };
     assert_eq!(
         decode::<AccountRecordsRequest>(&encode(&request)).unwrap(),
