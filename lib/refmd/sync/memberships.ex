@@ -30,7 +30,9 @@ defmodule Refmd.Sync.Memberships do
     |> Enum.filter(&member?(&1, account))
   end
 
-  defp member?(workspace, account) do
+  @doc "Whether the latest state of `workspace` has `account` as a member."
+  @spec member?(binary(), binary()) :: boolean()
+  def member?(workspace, account) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
         view

@@ -47,7 +47,7 @@ defmodule RefmdWeb.AttachmentController do
   end
 
   defp member(%{account_id: <<_::128>> = account}, workspace) do
-    if workspace in Memberships.list(account), do: :ok, else: {:error, :forbidden}
+    if Memberships.member?(workspace, account), do: :ok, else: {:error, :forbidden}
   end
 
   defp member(_user, _workspace), do: {:error, :forbidden}

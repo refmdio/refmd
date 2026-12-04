@@ -3,7 +3,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
   Limits the rate of requests that guess secrets or send mail: sign-in,
   registration, login codes, token requests, and guest registration. Each is
   limited per client address and, where the request names one, per email
-  address. A request over a limit receives 429 with `retry-after`.
+  address. Account lookups by email address are limited per client address,
+  so that they cannot enumerate the users of a server quickly. A request over a limit receives 429 with `retry-after`.
 
   Behind a reverse proxy, set `config :refmd, :behind_proxy, true` so that
   the client address is the last entry of `x-forwarded-for`, which the proxy
@@ -25,7 +26,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/login/code/request"} => :mail,
     {"POST", "/api/invitations"} => :mail,
     {"POST", "/oauth/token"} => :token,
-    {"POST", "/api/guests"} => :guest
+    {"POST", "/api/guests"} => :guest,
+    {"GET", "/api/accounts"} => :lookup
   }
 
   # {scale in milliseconds, limit} per address, and per email address.
@@ -33,7 +35,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
     sign_in: {{@minute, 20}, {15 * @minute, 10}},
     mail: {{@minute, 10}, {60 * @minute, 5}},
     token: {{@minute, 60}, nil},
-    guest: {{@minute, 20}, nil}
+    guest: {{@minute, 20}, nil},
+    lookup: {{@minute, 30}, nil}
   }
 
   @impl true
