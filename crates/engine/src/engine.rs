@@ -232,6 +232,7 @@ impl Engine {
         workspace_name: &str,
         created: Timestamp,
     ) -> Result<Id, Error> {
+        let retention = self.retention();
         let (device, certificate, account, log) = self.identity()?;
         let encryption = log.usable_encryption_key().ok_or(Error::NoAccount)?.clone();
         let fingerprint = log.fingerprint();
@@ -306,8 +307,8 @@ impl Engine {
                         owner_fingerprint: fingerprint,
                         roles,
                         settings: WorkspaceSettings {
-                            trash_retention_days: 30,
-                            history_retention_days: 365,
+                            trash_retention_days: retention.trash_days.default,
+                            history_retention_days: retention.history_days.default,
                             private_settings,
                         },
                         key_check: workspace_key_check(&epoch, &key),

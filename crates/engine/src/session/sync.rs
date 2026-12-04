@@ -129,6 +129,11 @@ pub(super) async fn run(context: Context) {
 /// One connection: joins the account and its workspaces, then sends local
 /// changes and processes what the server pushes until the session stops.
 async fn connection(context: &Context) -> Result<Exit, SessionError> {
+    // The server's retention bounds, for new workspaces and settings; the
+    // last known ones serve while the server cannot be reached.
+    if let Ok(retention) = super::api::server_retention(&context.server).await {
+        context.engine()?.set_retention(&retention)?;
+    }
     let first = context.credentials.socket_token().await?;
     let bound = first.account;
     if bound.is_some_and(|account| account != context.account) {

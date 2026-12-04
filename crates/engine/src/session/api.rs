@@ -13,6 +13,40 @@ use super::auth::{AuthError, Credentials, Server, decode_id, encode_id};
 use super::http;
 use crate::{Engine, Error};
 
+/// The retention periods a server accepts, from `GET /api/server`
+/// (sync, section 2.2), which needs no authentication.
+pub async fn server_retention(server: &Server) -> Result<crate::Retention, SessionError> {
+    let url = server
+        .url()
+        .join("/api/server")
+        .map_err(|error| SessionError::Connection(error.to_string()))?;
+    let response = http::request("GET", &url, &[], None)
+        .await
+        .map_err(AuthError::from)?;
+    let json = response
+        .json()
+        .filter(|_| response.status == 200)
+        .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
+    let bounds = |value: &serde_json::Value, fallback: crate::DayBounds| {
+        let field = |name: &str, default: u32| {
+            value[name]
+                .as_u64()
+                .and_then(|days| u32::try_from(days).ok())
+                .unwrap_or(default)
+        };
+        crate::DayBounds {
+            min: field("min", fallback.min),
+            max: field("max", fallback.max),
+            default: field("default", fallback.default),
+        }
+    };
+    let fallback = crate::Retention::default();
+    Ok(crate::Retention {
+        trash_days: bounds(&json["retention"]["trash_days"], fallback.trash_days),
+        history_days: bounds(&json["retention"]["history_days"], fallback.history_days),
+    })
+}
+
 /// A handle for the server's HTTP API that can move to another thread.
 #[derive(Clone)]
 pub struct Api {
@@ -170,6 +204,12 @@ mod tests {
                 )
             } else if request.starts_with("GET /api/accounts") {
                 ("404 Not Found", "{}".to_owned())
+            } else if request.starts_with("GET /api/server") {
+                (
+                    "200 OK",
+                    r#"{"protocol":1,"retention":{"trash_days":{"min":2,"max":60,"default":10},"history_days":{"min":3,"max":400,"default":90}}}"#
+                        .to_owned(),
+                )
             } else if request.starts_with("POST /api/invitations") {
                 assert!(request.contains(r#""email":"new@example.com""#));
                 ("202 Accepted", "{}".to_owned())
@@ -233,5 +273,8 @@ mod tests {
             api.invite("new@example.com", workspace).await.unwrap(),
             Invited::Pending
         );
+        let retention = server_retention(&api.server).await.unwrap();
+        assert_eq!(retention.trash_days.default, 10);
+        assert_eq!(retention.history_days.max, 400);
     }
 }

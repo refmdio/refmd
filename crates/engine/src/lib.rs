@@ -22,6 +22,7 @@ pub mod revocation;
 pub mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
+pub mod settings;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
@@ -38,6 +39,7 @@ pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
 pub use refmd_protocol::authorization::ShareLevel;
 pub use refmd_protocol::authorization::{Permission, Permissions};
 pub use refmd_protocol::wire::Id;
+pub use settings::{DayBounds, Retention, WorkspaceSettingsSummary};
 pub use tree::ServerRequest;
 
 /// An account or a workspace (sync, section 3.2).

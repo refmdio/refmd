@@ -58,6 +58,8 @@ pub enum Intent {
     RevokeShareLink {
         link: Id,
     },
+    /// Changes the workspace's settings to those this device stored.
+    ChangeSettings,
 }
 
 impl Intent {
@@ -79,6 +81,7 @@ impl Intent {
                 bytes.push(3);
                 bytes.extend_from_slice(&account.0);
             }
+            Self::ChangeSettings => bytes.push(7),
             Self::CreateShareLink { link } => {
                 bytes.push(5);
                 bytes.extend_from_slice(&link.0);
@@ -115,6 +118,7 @@ impl Intent {
             (3, 17) => Some(Self::RemoveMember {
                 account: id(1..17)?,
             }),
+            (7, 1) => Some(Self::ChangeSettings),
             (5, 17) => Some(Self::CreateShareLink { link: id(1..17)? }),
             (6, 17) => Some(Self::RevokeShareLink { link: id(1..17)? }),
             (4, 2) => Some(Self::ReplaceKeys {
@@ -499,6 +503,11 @@ impl Engine {
             Intent::CreateShareLink { link } => {
                 operations.push(Operation::CreateShareLink(
                     self.link_operation(workspace, link)?,
+                ));
+            }
+            Intent::ChangeSettings => {
+                operations.push(Operation::ChangeSettings(
+                    self.settings_operation(workspace)?,
                 ));
             }
             Intent::RevokeShareLink { link } => {
@@ -889,6 +898,7 @@ mod tests {
             },
             Intent::CreateShareLink { link: Id([6; 16]) },
             Intent::RevokeShareLink { link: Id([7; 16]) },
+            Intent::ChangeSettings,
         ] {
             assert_eq!(Intent::from_bytes(&intent.to_bytes()), Some(intent));
         }
