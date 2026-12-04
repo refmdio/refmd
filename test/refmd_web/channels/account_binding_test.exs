@@ -13,6 +13,8 @@ defmodule RefmdWeb.AccountBindingTest do
     %{
       owner: Base.decode64!(scenario["owner"]),
       member: Base.decode64!(scenario["member"]),
+      workspace: Base.decode64!(scenario["workspace"]),
+      steps: scenario["steps"],
       owner_creation: Base.decode64!(owner_creation["submission"]),
       member_creation: Base.decode64!(member_creation["submission"])
     }
@@ -108,5 +110,43 @@ defmodule RefmdWeb.AccountBindingTest do
     }
 
     refute Accounts.Invitations.pending?("invitee@example.com")
+  end
+
+  test "lists the account's workspaces on join and when they change", context do
+    %{owner: owner, member: member, workspace: workspace, steps: steps} = context
+    [owner_creation, member_creation, creation, add | _] = steps
+    workspace64 = id64(workspace)
+
+    submit_step = fn channel, step ->
+      assert {:ok, _} = submit(channel, Base.decode64!(step["submission"]))
+    end
+
+    owner_user = bound_user_fixture(owner)
+    member_user = bound_user_fixture(member)
+
+    {:ok, reply, owner_channel} =
+      subscribe_and_join(connect!(owner_user), "account:" <> id64(owner), %{})
+
+    assert reply == %{workspaces: []}
+    submit_step.(owner_channel, owner_creation)
+
+    {:ok, %{workspaces: []}, member_channel} =
+      subscribe_and_join(connect!(member_user), "account:" <> id64(member), %{})
+
+    submit_step.(member_channel, member_creation)
+
+    {:ok, _, workspace_channel} =
+      subscribe_and_join(connect!(owner_user), "workspace:" <> workspace64, %{})
+
+    submit_step.(workspace_channel, creation)
+    assert_push "workspaces", %{workspaces: [^workspace64]}
+
+    submit_step.(workspace_channel, add)
+    assert_push "workspaces", %{workspaces: [^workspace64]}
+
+    {:ok, reply, _} =
+      subscribe_and_join(connect!(member_user), "account:" <> id64(member), %{})
+
+    assert reply == %{workspaces: [workspace64]}
   end
 end

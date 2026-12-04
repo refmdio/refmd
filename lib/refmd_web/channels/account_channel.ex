@@ -7,6 +7,9 @@ defmodule RefmdWeb.AccountChannel do
   scope of a new account identifier: one that has no stored objects and is
   bound to no user. The first submission that the server stores in that scope
   binds the user to it.
+
+  The reply to a join lists the workspaces the account is a member of, and a
+  `workspaces` event repeats the list whenever it changes (section 4.2).
   """
 
   use Phoenix.Channel
@@ -16,14 +19,14 @@ defmodule RefmdWeb.AccountChannel do
   alias Refmd.Accounts
   alias Refmd.Accounts.Invitations
   alias Refmd.Repo
-  alias Refmd.Sync.Scopes
+  alias Refmd.Sync.{Memberships, Scopes}
   alias RefmdWeb.ScopeStream
 
   @impl true
   def join("account:" <> encoded, params, socket) do
     with {:ok, account} <- ScopeStream.decode_id(encoded),
          {:ok, claiming?} <- authorize(account, params, socket) do
-      if not claiming?, do: watch_invitations(account)
+      if not claiming?, do: watch_account(account)
 
       socket =
         socket
@@ -32,7 +35,8 @@ defmodule RefmdWeb.AccountChannel do
           true
         end)
 
-      {:ok, socket}
+      workspaces = if claiming?, do: [], else: Memberships.list(account)
+      {:ok, workspaces_body(workspaces), socket}
     else
       _ -> {:error, %{reason: "forbidden"}}
     end
@@ -71,7 +75,7 @@ defmodule RefmdWeb.AccountChannel do
       {{:ok, _}, true} ->
         case bind(socket.assigns.user_id, account) do
           :ok ->
-            watch_invitations(account)
+            watch_account(account)
             socket = socket |> assign(:claiming, false) |> assign(:account, account)
             ScopeStream.reply_submission(socket, result)
 
@@ -110,9 +114,15 @@ defmodule RefmdWeb.AccountChannel do
     end
   end
 
-  defp watch_invitations(account) do
+  # Follows the account's memberships and accepted invitations.
+  defp watch_account(account) do
+    Phoenix.PubSub.subscribe(Refmd.PubSub, Memberships.topic(account))
     Phoenix.PubSub.subscribe(Refmd.PubSub, "invitations:" <> account)
     send(self(), :invitations)
+  end
+
+  defp workspaces_body(workspaces) do
+    %{workspaces: Enum.map(workspaces, &Base.url_encode64(&1, padding: false))}
   end
 
   @impl true
@@ -122,6 +132,12 @@ defmodule RefmdWeb.AccountChannel do
   def handle_info(:invitations, socket) do
     {:account, account} = socket.assigns.scope
     Enum.each(Invitations.accepted_by_inviter(account), &push_invitation(socket, &1))
+    {:noreply, socket}
+  end
+
+  def handle_info(:memberships_changed, socket) do
+    {:account, account} = socket.assigns.scope
+    push(socket, "workspaces", workspaces_body(Memberships.list(account)))
     {:noreply, socket}
   end
 
