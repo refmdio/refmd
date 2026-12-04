@@ -90,8 +90,17 @@ pub fn start() -> Result<(), JsValue> {
     Ok(())
 }
 
-fn engine_error(error: Error) -> String {
-    error.to_string()
+/// A message for the user about an engine failure, worded as the desktop
+/// client words it.
+pub(super) fn engine_error(error: Error) -> String {
+    match error {
+        Error::NoWorkspace => {
+            "This workspace isn't ready on this device yet. Wait for it to sync, then try again."
+                .to_owned()
+        }
+        Error::NoAccount => "Create your account first.".to_owned(),
+        other => format!("Something went wrong: {other}."),
+    }
 }
 
 fn id(text: &str) -> Result<Id, String> {
@@ -168,6 +177,7 @@ async fn answer(call: Call) -> Result<Reply, String> {
                             title: document.title,
                             kind: document.kind,
                             parent: document.parent.as_ref().map(encode_id),
+                            trashed: document.trashed,
                         })
                         .collect(),
                 })

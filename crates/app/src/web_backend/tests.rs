@@ -1,0 +1,365 @@
+//! The shared interface over the web backend, with an engine worker held in
+//! memory that answers each request later, through its JSON messages.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
+
+use futures::future::LocalBoxFuture;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AppContext as _, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
+use refmd_web_api::{
+    Call, Document, Hit, Invitation, Reply as Answer, Request, WorkerMessage, Workspace, decode_id,
+    encode_id,
+};
+
+use super::{Transport, WebBackend, event};
+use crate::shared::workbench::Workbench;
+use crate::shared::{BackendEvent, ItemId, Status};
+
+/// Pending once before it is ready, like a message to a worker and back.
+struct Later(bool);
+
+impl Future for Later {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
+#[derive(Default)]
+struct Worker {
+    workspaces: Vec<Workspace>,
+    documents: BTreeMap<String, Vec<Document>>,
+    texts: BTreeMap<(String, String), String>,
+    requests: Vec<Call>,
+    next: u8,
+}
+
+impl Worker {
+    fn id(&mut self) -> String {
+        self.next += 1;
+        encode_id(&[self.next; 16])
+    }
+
+    fn answer(&mut self, call: Call) -> Result<Answer, String> {
+        self.requests.push(call.clone());
+        Ok(match call {
+            Call::Workspaces => Answer::Workspaces {
+                workspaces: self.workspaces.clone(),
+            },
+            Call::Documents { workspace } => Answer::Documents {
+                documents: self.documents.get(&workspace).cloned().unwrap_or_default(),
+            },
+            Call::DocumentText {
+                workspace,
+                resource,
+            } => Answer::Text {
+                text: self
+                    .texts
+                    .get(&(workspace, resource))
+                    .cloned()
+                    .unwrap_or_default(),
+            },
+            Call::Search { query } => Answer::Hits {
+                hits: self
+                    .texts
+                    .iter()
+                    .filter(|(_, text)| text.contains(&query))
+                    .filter_map(|((workspace, resource), _)| {
+                        let title = self.documents[workspace]
+                            .iter()
+                            .find(|document| &document.id == resource)?
+                            .title
+                            .clone();
+                        Some(Hit {
+                            workspace: workspace.clone(),
+                            resource: resource.clone(),
+                            title,
+                        })
+                    })
+                    .collect(),
+            },
+            Call::CreateWorkspace { name } => {
+                let id = self.id();
+                self.workspaces.push(Workspace {
+                    id: id.clone(),
+                    name: Some(name),
+                    pending: true,
+                });
+                Answer::Created { id }
+            }
+            Call::CreateDocument {
+                workspace,
+                title,
+                kind,
+                parent,
+            } => {
+                let id = self.id();
+                self.documents.entry(workspace).or_default().push(Document {
+                    id: id.clone(),
+                    title,
+                    kind,
+                    parent,
+                    trashed: None,
+                });
+                Answer::Created { id }
+            }
+            Call::SetText {
+                workspace,
+                resource,
+                text,
+            } => {
+                self.texts.insert((workspace, resource), text);
+                Answer::Done
+            }
+            Call::Rename {
+                workspace,
+                resource,
+                title,
+            } => {
+                let document = self
+                    .documents
+                    .get_mut(&workspace)
+                    .and_then(|documents| documents.iter_mut().find(|d| d.id == resource))
+                    .ok_or("No such document.")?;
+                document.title = title;
+                Answer::Done
+            }
+            Call::TrashDocument { .. } => Answer::Done,
+            other => return Err(format!("unsupported request: {other:?}")),
+        })
+    }
+}
+
+/// Sends each request through its JSON form, as the page does.
+struct Memory(RefCell<Worker>);
+
+impl Transport for Memory {
+    fn call(&self, call: Call) -> LocalBoxFuture<'static, Result<Answer, String>> {
+        let text = serde_json::to_string(&Request { id: 1, call }).unwrap();
+        let request: Request = serde_json::from_str(&text).unwrap();
+        let answer = self.0.borrow_mut().answer(request.call);
+        let text = serde_json::to_string(&WorkerMessage::Response {
+            id: 1,
+            result: answer,
+        })
+        .unwrap();
+        Box::pin(async move {
+            Later(false).await;
+            match serde_json::from_str(&text).unwrap() {
+                WorkerMessage::Response { result, .. } => result,
+                _ => unreachable!(),
+            }
+        })
+    }
+}
+
+fn window_options() -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(1100.), px(760.)),
+        ))),
+        ..Default::default()
+    }
+}
+
+#[gpui_kit::test]
+fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Connecting,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+
+    // A workspace created through the dialog is listed once the worker
+    // answers, marked as waiting for the server.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-workspace", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("name-input", cx);
+        window.input("Team notes", cx);
+        window.click("create-named", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let workspace = cx.read(|cx| {
+        let workbench = workbench.read(cx);
+        assert_eq!(workbench.workspaces().len(), 1);
+        assert!(workbench.workspaces()[0].pending);
+        workbench.selected_workspace().unwrap()
+    });
+
+    // A new document is titled and written, and the edits reach the worker
+    // after a pause in typing.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Plan", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Hello", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let document = cx.read(|cx| workbench.read(cx).editor().unwrap().read(cx).resource());
+    let key = (workspace.encode(), document.encode());
+    {
+        let worker = worker.0.borrow();
+        assert_eq!(worker.texts[&key], "Hello");
+        assert_eq!(worker.documents[&key.0][0].title, "Plan");
+    }
+
+    // The worker's reports of a change from another member and of the
+    // connection reach the editor and the status bar.
+    worker
+        .0
+        .borrow_mut()
+        .texts
+        .insert(key.clone(), "Remote: Hello".to_owned());
+    backend.report(WorkerMessage::Changed {
+        workspaces: vec![key.0.clone()],
+        documents: vec![key.clone()],
+        accounts: Vec::new(),
+    });
+    backend.report(WorkerMessage::Status {
+        status: refmd_web_api::Status::Online,
+    });
+    cx.run_until_parked();
+    let shown = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert_eq!(shown, "Remote: Hello");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("sync-status").label(), Some("Synced"));
+    })
+    .unwrap();
+
+    // Search goes to the worker.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("search", cx);
+        window.input("Remote", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| workbench.read(cx).result_titles()),
+        vec!["Plan".to_owned()]
+    );
+}
+
+#[test]
+fn worker_reports_become_interface_events() {
+    let account = encode_id(&[3; 16]);
+    let workspace = encode_id(&[4; 16]);
+    assert_eq!(
+        event(WorkerMessage::InvitationAccepted {
+            invitation: Invitation {
+                email: "ada@example.com".into(),
+                account: account.clone(),
+                workspace: workspace.clone(),
+                safety_number: None,
+            },
+        }),
+        Some(BackendEvent::InvitationAccepted {
+            email: "ada@example.com".into(),
+            account: ItemId(decode_id(&account).unwrap()),
+            workspace: ItemId([4; 16]),
+        })
+    );
+    assert_eq!(
+        event(WorkerMessage::Changed {
+            workspaces: vec![workspace.clone(), "not an id".into()],
+            documents: Vec::new(),
+            accounts: vec![account],
+        }),
+        Some(BackendEvent::Changed {
+            workspaces: vec![ItemId([4; 16])],
+            documents: Vec::new(),
+            account: true,
+        })
+    );
+    assert_eq!(
+        event(WorkerMessage::Status {
+            status: refmd_web_api::Status::Offline {
+                reason: "no network".into()
+            },
+        }),
+        Some(BackendEvent::Status(Status::Offline("no network".into())))
+    );
+    assert_eq!(event(WorkerMessage::CaughtUp), None);
+    assert_eq!(event(WorkerMessage::Ready), None);
+}
+
+#[test]
+fn unexpected_and_failed_answers_are_errors() {
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    let renamed = futures::executor::block_on(crate::shared::Backend::rename(
+        &backend,
+        ItemId([1; 16]),
+        ItemId([2; 16]),
+        "Title".into(),
+    ));
+    assert_eq!(renamed, Err("No such document.".to_owned()));
+    let trashed = futures::executor::block_on(crate::shared::Backend::trash(
+        &backend,
+        ItemId([1; 16]),
+        ItemId([2; 16]),
+    ));
+    assert_eq!(trashed, Ok(()));
+    assert!(matches!(
+        worker.0.borrow().requests.last(),
+        Some(Call::TrashDocument { .. })
+    ));
+}

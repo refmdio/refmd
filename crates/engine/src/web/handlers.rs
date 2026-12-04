@@ -90,6 +90,7 @@ fn documents(list: Vec<crate::DocumentSummary>) -> Reply {
                 title: document.title,
                 kind: document.kind,
                 parent: document.parent.as_ref().map(encode_id),
+                trashed: document.trashed,
             })
             .collect(),
     }

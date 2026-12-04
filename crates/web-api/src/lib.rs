@@ -350,6 +350,10 @@ pub struct Document {
     pub title: String,
     pub kind: String,
     pub parent: Option<String>,
+    /// When it was moved to the trash, in milliseconds since the Unix epoch,
+    /// if it is there.
+    #[serde(default)]
+    pub trashed: Option<u64>,
 }
 
 /// A search result.

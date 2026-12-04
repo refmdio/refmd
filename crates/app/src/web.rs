@@ -6,9 +6,7 @@
 //! cookie; the worker obtains socket tokens with it.
 
 mod bridge;
-mod editor;
 mod enroll;
-mod workbench;
 
 use std::rc::Rc;
 
@@ -22,7 +20,17 @@ use refmd_web_api::{Call, Enrolling, Reply, Start, Status, WorkerMessage};
 
 use bridge::Bridge;
 use enroll::{EnrollEvent, EnrollView};
-use workbench::{WebWorkbench, WorkbenchEvent, failure};
+
+use crate::shared::workbench::{Workbench, WorkbenchEvent};
+use crate::web_backend::{self, WebBackend};
+
+/// The backend of the shared interface, over the engine worker.
+type Backend = WebBackend<Bridge>;
+
+/// A message for the user about a failed request.
+fn failure(error: &str) -> String {
+    format!("Something went wrong: {error}.")
+}
 
 enum Screen {
     Starting,
@@ -37,7 +45,7 @@ enum Screen {
     /// Another tab of this browser has the notes open.
     OpenElsewhere,
     Failed(SharedString),
-    Workbench(Entity<WebWorkbench>),
+    Workbench(Entity<Workbench<Backend>>, Rc<Backend>),
 }
 
 /// The root view of the web client.
@@ -204,18 +212,23 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
-        let status = self.status.clone();
-        let view = cx.new(|cx| {
-            let mut workbench = WebWorkbench::new(bridge, window, cx);
-            workbench.set_status(status, cx);
-            workbench
-        });
+        let backend = Rc::new(WebBackend::new(
+            bridge,
+            bridge::origin(),
+            web_backend::status(self.status.clone()),
+        ));
+        let view = cx.new(|cx| Workbench::new(backend.clone(), window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                WorkbenchEvent::SignOut => this.sign_out(window, cx),
+                WorkbenchEvent::SignedOut => this.sign_out(window, cx),
+                WorkbenchEvent::SignInAgain => {
+                    this._subscriptions.clear();
+                    this.screen = Screen::SignedOut;
+                    cx.notify();
+                }
             });
         self._subscriptions = vec![subscription];
-        self.screen = Screen::Workbench(view);
+        self.screen = Screen::Workbench(view, backend);
         cx.notify();
         self.keep_storage(window, cx);
     }
@@ -302,7 +315,8 @@ impl WebShell {
         }
         if let WorkerMessage::Status { status } = &message {
             self.status = status.clone();
-            if matches!(status, Status::SignedOut) && !matches!(self.screen, Screen::Workbench(_)) {
+            if matches!(status, Status::SignedOut) && !matches!(self.screen, Screen::Workbench(..))
+            {
                 return;
             }
         }
@@ -329,45 +343,9 @@ impl WebShell {
             }
             return;
         }
-        let Screen::Workbench(workbench) = &self.screen else {
-            return;
-        };
-        let workbench = workbench.clone();
-        match message {
-            WorkerMessage::Status {
-                status: Status::SignedOut,
-            } => {
-                self.screen = Screen::SignedOut;
-                self._subscriptions.clear();
-                cx.notify();
-            }
-            WorkerMessage::Status { status } => {
-                workbench.update(cx, |workbench, cx| workbench.set_status(status, cx));
-            }
-            WorkerMessage::Changed { documents, .. } => {
-                workbench.update(cx, |workbench, cx| {
-                    workbench.apply_changes(&documents, window, cx)
-                });
-            }
-            WorkerMessage::Rejected { reason } => {
-                window.push_notification(
-                    format!("The server didn't accept a change ({reason}). It was not saved."),
-                    cx,
-                );
-            }
-            WorkerMessage::Warning { message } => window.push_notification(message, cx),
-            WorkerMessage::InvitationAccepted { invitation } => window.push_notification(
-                format!(
-                    "{} created an account. Compare the safety number with them before adding them to the workspace.",
-                    invitation.email
-                ),
-                cx,
-            ),
-            WorkerMessage::Ready
-            | WorkerMessage::Response { .. }
-            | WorkerMessage::Released
-            | WorkerMessage::Enrollment { .. }
-            | WorkerMessage::CaughtUp => {}
+        // The shared workbench shows the rest, signing in again included.
+        if let Screen::Workbench(_, backend) = &self.screen {
+            backend.report(message);
         }
     }
 }
@@ -503,7 +481,7 @@ impl Render for WebShell {
                         .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
                 )
                 .into_any_element(),
-            Screen::Workbench(view) => view.clone().into_any_element(),
+            Screen::Workbench(view, _) => view.clone().into_any_element(),
         }
     }
 }

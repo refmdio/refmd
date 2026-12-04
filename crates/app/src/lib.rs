@@ -6,6 +6,9 @@ pub mod desktop;
 pub mod shared;
 #[cfg(target_arch = "wasm32")]
 mod web;
+// The web client's backend; tested on native targets.
+#[cfg(any(target_arch = "wasm32", test))]
+mod web_backend;
 
 use gpui_kit::*;
 

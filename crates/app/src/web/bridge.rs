@@ -135,6 +135,19 @@ impl Drop for Bridge {
     }
 }
 
+impl crate::web_backend::Transport for Bridge {
+    fn call(&self, call: Call) -> futures::future::LocalBoxFuture<'static, Result<Reply, String>> {
+        Box::pin(Bridge::call(self, call))
+    }
+}
+
+/// The page's origin, such as `https://refmd.example`.
+pub fn origin() -> String {
+    web_sys::window()
+        .and_then(|window| window.location().origin().ok())
+        .unwrap_or_default()
+}
+
 /// Asks the browser to keep this origin's storage, which holds the device's
 /// keys and unsent changes, when it runs low on space (docs/storage.md,
 /// section 3). Returns whether the storage is persistent, or `None` if the
