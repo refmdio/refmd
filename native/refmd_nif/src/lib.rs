@@ -387,6 +387,46 @@ fn guest_certificate_hash<'a>(env: Env<'a>, certificate: Binary) -> Term<'a> {
     }
 }
 
+/// The attachment, resource, and chunk count of an encoded attachment
+/// manifest, and whether `chunks`, the encoded chunk ciphertexts in order,
+/// are the chunks it names.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn attachment_manifest_check<'a>(
+    env: Env<'a>,
+    manifest: Binary,
+    chunks: Vec<Binary>,
+) -> NifResult<Term<'a>> {
+    use refmd_protocol::content::{AttachmentChunks, AttachmentManifest};
+    use refmd_protocol::wire::AeadCiphertext;
+
+    let Ok(manifest) = wire::decode::<AttachmentManifest>(manifest.as_slice()) else {
+        return Ok(invalid(env));
+    };
+    let content = &manifest.tbs;
+    let decoded: Result<Vec<AeadCiphertext>, _> = chunks
+        .iter()
+        .map(|chunk| wire::decode(chunk.as_slice()))
+        .collect();
+    let complete = match decoded {
+        Ok(chunks) => {
+            chunks.len() == content.chunk_count as usize
+                && refmd_protocol::wire::ops::hash(
+                    refmd_protocol::wire::label::hash::ATTACHMENT_CHUNKS,
+                    &AttachmentChunks { chunks },
+                ) == content.chunks
+        }
+        Err(_) => false,
+    };
+    Ok((
+        atoms::ok(),
+        binary(env, &content.attachment.0),
+        binary(env, &content.header.resource.0),
+        content.chunk_count,
+        complete,
+    )
+        .encode(env))
+}
+
 /// The access token hash of a share link's 32-byte access token.
 #[rustler::nif]
 fn access_token_hash<'a>(env: Env<'a>, token: Binary) -> NifResult<Term<'a>> {

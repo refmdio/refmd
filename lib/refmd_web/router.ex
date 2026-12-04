@@ -70,6 +70,15 @@ defmodule RefmdWeb.Router do
     pipe_through :api
 
     post "/socket-token", ApiController, :socket_token
+
+    put "/workspaces/:workspace/attachments/:attachment/chunks/:index",
+        AttachmentController,
+        :put_chunk
+
+    get "/workspaces/:workspace/attachments/:attachment/chunks/:index",
+        AttachmentController,
+        :get_chunk
+
     get "/accounts", ApiController, :lookup_account
     post "/invitations", ApiController, :invite
   end

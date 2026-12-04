@@ -113,7 +113,11 @@ defmodule Refmd.Sync.ScopeServer do
           broadcast(state, positions, objects, admitted)
           {{:ok, positions}, state}
 
-        {:error, {:rejected, %{reason: :pending}, state}} when attempts > 1 ->
+        {:error, {:missing_chunks, state}} ->
+          {{:error, rejection(:pending, 0, nil)}, state}
+
+        {:error, {:rejected, %{reason: :pending}, state}}
+        when attempts > 1 and state.view != nil ->
           # A principal's account log may have grown since the view was built.
           refresh_accounts(state)
           store(state, submission, objects, principal, attempts - 1)
@@ -139,6 +143,34 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp reset(state), do: %{state | view: nil, position: 0}
 
+  @attachment_manifest 27
+
+  # An attachment manifest is stored only once the server holds the chunks it
+  # names (docs/sync.md, section 12). The view has already admitted it, so it
+  # is reset if the check fails.
+  defp attachments_present?(%{kind: :workspace, id: workspace}, objects) do
+    Enum.all?(objects, fn
+      {@attachment_manifest, bytes} ->
+        Refmd.Sync.Attachments.check_manifest(workspace, bytes) == :ok
+
+      _ ->
+        true
+    end)
+  end
+
+  defp attachments_present?(_state, _objects), do: true
+
+  defp mark_attachments(%{kind: :workspace, id: workspace}, objects, positions) do
+    for {{@attachment_manifest, bytes}, position} <- Enum.zip(objects, positions),
+        {:ok, attachment, _, _, _} <- [Protocol.attachment_manifest_check(bytes, [])] do
+      Refmd.Sync.Attachments.mark_referenced(workspace, attachment, position)
+    end
+
+    :ok
+  end
+
+  defp mark_attachments(_state, _objects, _positions), do: :ok
+
   # The account view of the creator of a workspace that has no view yet.
   defp creator_view(%{kind: :workspace, view: nil}, principal),
     do: Scopes.view(:account, principal)
@@ -153,7 +185,11 @@ defmodule Refmd.Sync.ScopeServer do
 
       case evaluate(state, submission, creator) do
         {:ok, admitted, state} ->
+          unless attachments_present?(state, objects),
+            do: Repo.rollback({:missing_chunks, reset(state)})
+
           positions = insert(state, objects, admitted, last)
+          mark_attachments(state, objects, positions)
           {positions, %{state | position: last + length(objects)}, admitted}
 
         {:error, rejection, state} ->

@@ -126,6 +126,12 @@ config :phoenix_live_view,
 # at the `config/runtime.exs`.
 config :refmd, Refmd.Mailer, adapter: Swoosh.Adapters.Local
 
+# Attachment chunks are kept on the local file system by default; production
+# deployments configure S3-compatible storage in runtime.exs.
+config :refmd, Refmd.Storage,
+  adapter: Refmd.Storage.Local,
+  root: Path.expand("../priv/storage/#{config_env()}", __DIR__)
+
 # Configure esbuild (the version is required)
 config :esbuild,
   version: "0.25.4",

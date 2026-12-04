@@ -13,5 +13,6 @@ defmodule Refmd.Sync do
     resource Refmd.Sync.Scope
     resource Refmd.Sync.StoredObject
     resource Refmd.Sync.Guest
+    resource Refmd.Sync.AttachmentChunk
   end
 end

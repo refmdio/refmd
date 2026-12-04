@@ -42,3 +42,4 @@ npm-debug.log
 
 # Ignore NIF libraries built by Rustler.
 /priv/native/
+/priv/storage/

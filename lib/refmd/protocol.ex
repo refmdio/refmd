@@ -86,6 +86,15 @@ defmodule Refmd.Protocol do
   @spec workspace_view_state(workspace_view()) :: map()
   def workspace_view_state(_view), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  Reads an encoded attachment manifest and checks it against the encoded
+  chunk ciphertexts in order: `{:ok, attachment, resource, chunk_count,
+  complete?}`.
+  """
+  @spec attachment_manifest_check(binary(), [binary()]) ::
+          {:ok, id(), id(), non_neg_integer(), boolean()} | {:error, rejection()}
+  def attachment_manifest_check(_manifest, _chunks), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "The guest certificate hash of an encoded guest certificate, or `nil`."
   @spec guest_certificate_hash(binary()) :: hash() | nil
   def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)

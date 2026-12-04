@@ -750,6 +750,31 @@ mod scenario {
             "conflict",
         ));
 
+        // An attachment of the document, uploaded as chunks before its
+        // manifest is submitted.
+        let attachment_header = ContentHeader {
+            workspace: workspace.workspace,
+            resource,
+            key_version: 0,
+            signer: signer(&member.0, &member.1, &log),
+            sequence: 1,
+        };
+        let attachment_id = Id::random().unwrap();
+        let sealed = crate::content::seal_attachment(
+            attachment_header,
+            attachment_id,
+            &vec![9u8; 50_000],
+            &key,
+            0,
+            &member.1.key,
+        )
+        .unwrap();
+        let attachment = serde_json::json!({
+            "id": b64(&attachment_id.0),
+            "chunks": sealed.chunks.chunks.iter().map(|chunk| b64(&encode(chunk))).collect::<Vec<_>>(),
+            "submission": b64(&encode(&Submission { objects: vec![AnyObject::AttachmentManifest(sealed.manifest).to_object()] })),
+        });
+
         // A share link to the resource, with its link keys, and a guest
         // certificate issued under it.
         let link = Id::random().unwrap();
@@ -828,6 +853,7 @@ mod scenario {
             "workspace": b64(&workspace.workspace.0),
             "resource": b64(&resource.0),
             "link": b64(&link.0),
+            "attachment": attachment,
             "access_token": b64(secrets.access_token.as_slice()),
             "guest_certificate": b64(&encode(&guest_certificate)),
             "steps": steps,
