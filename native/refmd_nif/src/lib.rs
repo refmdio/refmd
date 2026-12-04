@@ -490,6 +490,12 @@ fn attachment_manifest_check<'a>(
         .encode(env))
 }
 
+/// Renders published Markdown to HTML without raw HTML (sync, section 8.4).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn render_markdown(markdown: String) -> String {
+    refmd_markdown::to_html(&markdown)
+}
+
 /// The access token hash of a share link's 32-byte access token.
 #[rustler::nif]
 fn access_token_hash<'a>(env: Env<'a>, token: Binary) -> NifResult<Term<'a>> {

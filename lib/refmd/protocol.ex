@@ -113,6 +113,10 @@ defmodule Refmd.Protocol do
   @spec guest_certificate_hash(binary()) :: hash() | nil
   def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "Renders published Markdown to HTML, omitting raw HTML."
+  @spec render_markdown(String.t()) :: String.t()
+  def render_markdown(_markdown), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "The access token hash of a share link's 32-byte access token."
   @spec access_token_hash(<<_::256>>) :: hash()
   def access_token_hash(_token), do: :erlang.nif_error(:nif_not_loaded)

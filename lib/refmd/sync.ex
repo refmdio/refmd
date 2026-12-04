@@ -15,5 +15,6 @@ defmodule Refmd.Sync do
     resource Refmd.Sync.Guest
     resource Refmd.Sync.AttachmentChunk
     resource Refmd.Sync.TrashedResource
+    resource Refmd.Sync.Publication
   end
 end

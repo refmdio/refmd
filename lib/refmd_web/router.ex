@@ -54,6 +54,12 @@ defmodule RefmdWeb.Router do
     )
   end
 
+  # Published pages: plaintext documents without scripts (docs/sync.md,
+  # section 8.4). Operators serve them from a separate origin.
+  scope "/p", RefmdWeb do
+    get "/:slug", PublicationController, :show
+  end
+
   # Guests have no account; they authenticate with the share link's access
   # token.
   pipeline :public_api do
@@ -70,6 +76,9 @@ defmodule RefmdWeb.Router do
     pipe_through :api
 
     post "/socket-token", ApiController, :socket_token
+
+    post "/publications", PublicationController, :publish
+    delete "/publications/:workspace/:resource", PublicationController, :withdraw
 
     put "/workspaces/:workspace/attachments/:attachment/chunks/:index",
         AttachmentController,

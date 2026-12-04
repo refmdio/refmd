@@ -332,10 +332,21 @@ and are accepted from members holding `delete` in the server's latest state.
 The `purge` event, with the same payload, deletes a resource in the trash at
 once and is accepted from members holding `purge`. Each reply is `{}`.
 
-Publication is an explicit upload of a document's Markdown text and embedded
-images as plaintext over HTTPS, by a member holding `publish`. The server
-renders the Markdown with the core, without raw HTML, and serves the result
-from a separate origin without scripts. Withdrawing a publication deletes it.
+Publication is an explicit upload of a document's Markdown text as plaintext
+over HTTPS, by a member holding `publish`:
+
+```
+POST /api/publications   { "workspace", "resource", "title", "markdown" }
+                         -> { "slug", "url" }
+DELETE /api/publications/{workspace}/{resource}
+```
+
+Embedded images are included in the Markdown as `data:` URLs. The server
+renders the Markdown with the core, without raw HTML, and serves the result at
+`/p/{slug}` without scripts, under a content security policy that allows no
+script, and from a separate origin when the operator configures one.
+Republishing a document keeps its address, and withdrawing a publication
+deletes it.
 
 ## 9. Share Links and Guests
 

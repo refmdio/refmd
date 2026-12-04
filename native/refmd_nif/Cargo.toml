@@ -10,6 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+refmd-markdown = { path = "../../crates/markdown" }
 refmd-protocol = { path = "../../crates/protocol" }
 rustler = "0.38.0"
 

@@ -1,0 +1,44 @@
+defmodule Refmd.Sync.Publication do
+  @moduledoc """
+  A document published as a public web page (`docs/sync.md`, section 8.4).
+  Publication stores the document's plaintext by design (threat model, N10).
+  """
+
+  use Ash.Resource,
+    otp_app: :refmd,
+    domain: Refmd.Sync,
+    data_layer: AshPostgres.DataLayer
+
+  postgres do
+    table "publications"
+    repo Refmd.Repo
+  end
+
+  actions do
+    defaults [:read, :destroy]
+
+    create :publish do
+      primary? true
+      accept [:slug, :workspace, :resource, :title, :html]
+      upsert? true
+      upsert_identity :unique_resource
+      upsert_fields [:title, :html, :updated_at]
+    end
+  end
+
+  attributes do
+    uuid_primary_key :id
+    attribute :slug, :string, allow_nil?: false, public?: true
+    attribute :workspace, :binary, allow_nil?: false, public?: true
+    attribute :resource, :binary, allow_nil?: false, public?: true
+    attribute :title, :string, allow_nil?: false, public?: true
+    attribute :html, :string, allow_nil?: false, public?: true
+    create_timestamp :inserted_at
+    update_timestamp :updated_at
+  end
+
+  identities do
+    identity :unique_resource, [:workspace, :resource]
+    identity :unique_slug, [:slug]
+  end
+end
