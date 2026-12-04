@@ -36,7 +36,7 @@ of holding a share link. All other operations require the permissions below.
 | `view_audit` | Reading the workspace audit log; recording a new audit key | Keys |
 | `manage_members` | Inviting and removing members; assigning roles within one's own permissions; replacing workspace keys | Clients |
 | `manage_roles` | Creating, changing, and deleting roles within one's own permissions | Clients |
-| `manage_workspace` | Changing workspace settings, such as its name and retention periods | Clients |
+| `manage_workspace` | Changing workspace settings, such as its name, retention periods, and recommended plugins | Clients |
 
 **Enforced by clients** means that the change is signed, and every client
 rejects it unless its signer holds the permission (section 7). A malicious

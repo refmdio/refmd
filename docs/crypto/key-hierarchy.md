@@ -203,7 +203,8 @@ workspace settings that the server does not need to read.
 
 ### 5.2 Resource keys
 
-Every folder and every document has a **resource key**: 32 random bytes
+Every folder, document, and plugin data resource (section 6.8) has a
+**resource key**: 32 random bytes
 identified by a version number. Each resource key is encrypted with AES-256-GCM
 under the current workspace key, in a record signed by the device of the member
 that creates the version. The associated data binds the purpose label,
@@ -343,6 +344,20 @@ device or guest signing key. Notifications about security events, such as a new
 device or a changed account identity key, are produced by the recipient's own
 client from the logs it has verified.
 
+### 6.8 Plugin data
+
+Plugins store data in three places, each protected like a document:
+
+- Data attached to a document is part of that document's collaborative state,
+  in a separate section for each plugin.
+- A document of a plugin-defined type is a document whose encrypted metadata
+  names its type. Its collaborative state holds the plugin's data.
+- Data shared across a workspace is held by a **plugin data resource**: one
+  resource for each plugin in a workspace, which does not appear in the folder
+  tree.
+
+Changing plugin data requires the permissions for editing the resource that
+holds it. The server cannot distinguish plugin data resources from documents.
 
 ## 7. Share Links and Guests
 

@@ -92,6 +92,10 @@ product does and the qualities it must have.
   restricted permissions (F-EXT-5).
 - **F-EXT-5** Automation clients without a user interface, such as command-line
   tools, participate as devices with restricted permissions.
+- **F-EXT-6** Each user installs plugins on their own devices and grants their
+  capabilities. A workspace can list recommended plugins, which its members are
+  offered to install. A document of a plugin-defined type opens only in clients
+  that have its plugin, and other clients show which plugin it needs.
 
 ### 1.6 Accounts and Administration
 
