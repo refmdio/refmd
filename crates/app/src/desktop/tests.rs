@@ -1356,3 +1356,131 @@ fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
     });
     assert_eq!(shown, "First draft");
 }
+
+#[gpui_kit::test]
+fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppContext) {
+    use refmd_engine::plugins::DataPlace;
+    use refmd_plugins::capability::Capability;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let manager = backend.plugins();
+    let Some(index) = manager
+        .plugins()
+        .iter()
+        .position(|plugin| plugin.manifest.id == "org.refmd.git")
+    else {
+        eprintln!("the Git plugin isn't built; build plugins/ to run this test");
+        return;
+    };
+    assert!(
+        !manager.plugins()[index].record.enabled,
+        "off until turned on"
+    );
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-plugins", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let click = |cx: &mut TestAppContext, id: String| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(gpui_kit::SharedString::from(id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click(cx, format!("plugin-enabled-{index}"));
+    // Reading and changing documents, secrets, and notifications.
+    for position in 0..4 {
+        click(cx, format!("grant-{index}-{position}"));
+    }
+    click(cx, format!("plugin-workspace-{index}-0"));
+    // The repository's server, which together with reading documents lets
+    // the plugin send their text there: the client asks first.
+    click(cx, format!("origin-input-{index}"));
+    cx.update_window(handle, |_, window, cx| {
+        window.input("https://git.example.com/team/notes.git", cx);
+    })
+    .unwrap();
+    click(cx, format!("add-origin-{index}"));
+    click(cx, "ok".to_owned());
+    let record = manager.plugin("org.refmd.git").unwrap().record;
+    assert!(record.enabled);
+    assert!(record.grants.allows(&Capability::ReadDocuments));
+    assert!(record.grants.allows(&Capability::Credentials));
+    assert!(
+        record
+            .grants
+            .allows(&Capability::Network("https://git.example.com".into()))
+    );
+
+    // Configuring opens the plugin's own dialog, drawn by the client.
+    let commands = manager.plugin("org.refmd.git").unwrap().commands();
+    let configure = commands
+        .iter()
+        .position(|(id, _)| id == "git.configure")
+        .unwrap();
+    click(cx, format!("plugin-command-{index}-{configure}"));
+    // The plugin runs on its own thread.
+    let settle = |cx: &mut TestAppContext, done: &dyn Fn(&mut TestAppContext) -> bool| {
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            cx.executor().advance_clock(Duration::from_millis(20));
+        }
+        panic!("the plugin did not answer");
+    };
+    settle(cx, &|cx| {
+        cx.read(|cx| workbench.read(cx).plugin_view().is_some())
+    });
+    let view = cx.read(|cx| workbench.read(cx).plugin_view().unwrap().clone());
+    click(cx, "plugin-url".to_owned());
+    cx.update_window(handle, |_, window, cx| {
+        window.input("https://git.example.com/team/notes.git", cx);
+    })
+    .unwrap();
+    click(cx, "plugin-secret".to_owned());
+    cx.update_window(handle, |_, window, cx| window.input("token-1", cx))
+        .unwrap();
+    click(cx, "plugin-save".to_owned());
+    settle(cx, &|cx| cx.read(|cx| !view.read(cx).busy()));
+    assert_eq!(cx.read(|cx| view.read(cx).error().map(str::to_owned)), None);
+    let data = engine
+        .lock()
+        .unwrap()
+        .plugin_data(workspace, DataPlace::Workspace, "org.refmd.git")
+        .unwrap()
+        .unwrap();
+    assert!(
+        data.contains("https://git.example.com/team/notes.git"),
+        "{data}"
+    );
+    let secret = engine
+        .lock()
+        .unwrap()
+        .plugin_secret(
+            "org.refmd.git",
+            &format!(
+                "workspace:{}",
+                refmd_engine::session::auth::encode_id(&workspace)
+            ),
+        )
+        .unwrap();
+    assert_eq!(secret.as_deref(), Some("token-1"));
+    // The plugin data resource stays out of the document tree.
+    assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
+}

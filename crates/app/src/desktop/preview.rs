@@ -48,7 +48,7 @@ fn plugin_of(language: &str) -> Option<&'static str> {
 
 /// The module of an official plugin: from `REFMD_PLUGIN_DIR`, embedded at
 /// build time, or for development builds from the plugins' build directory.
-fn module(name: &str) -> Option<Vec<u8>> {
+pub(crate) fn module(name: &str) -> Option<Vec<u8>> {
     if let Ok(directory) = std::env::var("REFMD_PLUGIN_DIR")
         && let Ok(bytes) =
             std::fs::read(std::path::Path::new(&directory).join(format!("{name}.wasm")))
@@ -89,6 +89,8 @@ pub struct Renderers {
     jobs: Sender<Key>,
     /// Increases whenever a rendering finishes.
     generation: Arc<AtomicU64>,
+    /// Languages whose renderer plugin is turned off.
+    disabled: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl Global for Renderers {}
@@ -122,7 +124,34 @@ impl Renderers {
             cache,
             jobs,
             generation,
+            disabled: Arc::default(),
         }
+    }
+
+    /// Turns the renderer of a language on or off, and draws its blocks
+    /// again.
+    pub fn set_enabled(&self, language: &str, enabled: bool) {
+        let aliases: Vec<String> = match plugin_of(language) {
+            Some(plugin) => ["mermaid", "math", "latex"]
+                .into_iter()
+                .filter(|other| plugin_of(other) == Some(plugin))
+                .map(str::to_owned)
+                .collect(),
+            None => vec![language.to_owned()],
+        };
+        if let Ok(mut disabled) = self.disabled.lock() {
+            for alias in &aliases {
+                if enabled {
+                    disabled.remove(alias);
+                } else {
+                    disabled.insert(alias.clone());
+                }
+            }
+        }
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.retain(|key, _| !aliases.contains(&key.language));
+        }
+        self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The renderers of the application, started on first use.
@@ -145,6 +174,13 @@ impl Renderers {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(rendered) = cache.get(key) {
             return rendered.clone();
+        }
+        if self
+            .disabled
+            .lock()
+            .is_ok_and(|disabled| disabled.contains(&key.language))
+        {
+            return Rendered::Failed("its renderer plugin is turned off in Plugins".into());
         }
         cache.insert(key.clone(), Rendered::Pending);
         let _ = self.jobs.send(key.clone());

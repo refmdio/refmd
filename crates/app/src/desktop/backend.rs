@@ -39,6 +39,7 @@ pub struct Backend {
     session: RefCell<Option<Session>>,
     events: RefCell<Option<UnboundedReceiver<SessionEvent>>>,
     directory: RefCell<BTreeMap<String, Id>>,
+    plugins: std::cell::OnceCell<std::rc::Rc<super::plugins::PluginManager>>,
     on_change: Box<dyn Fn()>,
     label: String,
 }
@@ -52,6 +53,7 @@ impl Backend {
             engine: session.engine().clone(),
             events: RefCell::new(events),
             directory: RefCell::new(BTreeMap::new()),
+            plugins: std::cell::OnceCell::new(),
             session: RefCell::new(Some(session)),
             on_change: Box::new(|| {}),
             label,
@@ -66,6 +68,7 @@ impl Backend {
             session: RefCell::new(None),
             events: RefCell::new(None),
             directory: RefCell::new(BTreeMap::new()),
+            plugins: std::cell::OnceCell::new(),
             on_change: Box::new(on_change),
             label: label.to_owned(),
         }
@@ -104,6 +107,15 @@ impl Backend {
         self.engine
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The plugins of this device, loaded on first use.
+    pub fn plugins(&self) -> std::rc::Rc<super::plugins::PluginManager> {
+        self.plugins
+            .get_or_init(|| {
+                std::rc::Rc::new(super::plugins::PluginManager::new(self.engine.clone()))
+            })
+            .clone()
     }
 
     pub fn shared_engine(&self) -> Arc<Mutex<Engine>> {

@@ -1,0 +1,636 @@
+//! The plugins sheet: the installed plugins, turning them on and off, the
+//! capabilities granted to each on this device, the workspaces whose
+//! documents they may use, the servers a plugin for self-hosted services may
+//! reach, their settings and commands, and installing plugins from files.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use refmd_engine::session::auth::encode_id;
+use refmd_plugins::capability::Capability;
+use serde_json::Value;
+
+use super::super::backend::Backend;
+use super::super::preview::Renderers;
+use super::{Candidate, Installed, PluginManager};
+
+pub enum PluginsEvent {
+    /// Run a plugin's command for the active workspace and document.
+    RunCommand { plugin: String, command: String },
+}
+
+pub struct PluginsPanel {
+    backend: Rc<Backend>,
+    manager: Rc<PluginManager>,
+    plugins: Vec<Installed>,
+    workspaces: Vec<(String, String)>,
+    settings: HashMap<String, Entity<TextareaState>>,
+    origins: HashMap<String, Entity<InputState>>,
+    message: Option<(SharedString, bool)>,
+}
+
+impl EventEmitter<PluginsEvent> for PluginsPanel {}
+
+/// What a capability lets a plugin do, for the user granting it.
+pub fn describe_capability(capability: &Capability) -> String {
+    match capability {
+        Capability::ReadDocuments => "Read documents in the chosen workspaces".into(),
+        Capability::WriteDocuments => "Change documents in the chosen workspaces".into(),
+        Capability::Credentials => "Keep its passwords and tokens on this device".into(),
+        Capability::Notifications => "Show notifications".into(),
+        Capability::Network(origin) => format!("Connect to {origin}"),
+        Capability::UserNetwork => "Connect to servers you choose".into(),
+    }
+}
+
+impl PluginsPanel {
+    pub fn new(
+        backend: Rc<Backend>,
+        manager: Rc<PluginManager>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self {
+            backend,
+            manager,
+            plugins: Vec::new(),
+            workspaces: Vec::new(),
+            settings: HashMap::new(),
+            origins: HashMap::new(),
+            message: None,
+        };
+        panel.refresh(window, cx);
+        panel
+    }
+
+    pub fn plugins(&self) -> &[Installed] {
+        &self.plugins
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(message, _)| message.as_ref())
+    }
+
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugins = self.manager.plugins();
+        self.workspaces = self
+            .backend
+            .engine()
+            .workspaces()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|workspace| {
+                (
+                    encode_id(&workspace.workspace),
+                    workspace
+                        .name
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "Unnamed workspace".into()),
+                )
+            })
+            .collect();
+        for plugin in &self.plugins {
+            let id = plugin.manifest.id.clone();
+            if !self.settings.contains_key(&id) {
+                let text = if plugin.record.settings.is_null() {
+                    String::new()
+                } else {
+                    serde_json::to_string_pretty(&plugin.record.settings).unwrap_or_default()
+                };
+                let state = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .placeholder("{ }")
+                        .default_value(text)
+                });
+                self.settings.insert(id.clone(), state);
+            }
+            if plugin
+                .manifest
+                .capabilities
+                .contains(&Capability::UserNetwork)
+                && !self.origins.contains_key(&id)
+            {
+                let state =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("https://git.example.com"));
+                self.origins.insert(id, state);
+            }
+        }
+        cx.notify();
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.plugins = self.manager.plugins();
+        cx.notify();
+    }
+
+    fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        self.manager.set_enabled(id, enabled);
+        // The renderers in the preview follow their plugin.
+        let renderers = Renderers::global(cx);
+        if let Some(plugin) = self.manager.plugin(id) {
+            for renderer in &plugin.manifest.contributes.renderers {
+                renderers.set_enabled(&renderer.language, enabled);
+            }
+        }
+        self.message = None;
+        self.reload(cx);
+    }
+
+    /// Grants a capability, first saying so when it would let the plugin
+    /// send document text to a server (threat model, N13).
+    fn grant(
+        &mut self,
+        plugin: &Installed,
+        capability: Capability,
+        granted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if granted && plugin.record.grants.exposes_documents_with(&capability) {
+            let mut grants = plugin.record.grants.clone();
+            grants.0.insert(capability.clone());
+            let origins: Vec<String> = grants
+                .0
+                .iter()
+                .filter_map(|capability| match capability {
+                    Capability::Network(origin) => Some(origin.clone()),
+                    _ => None,
+                })
+                .collect();
+            let name = plugin.name();
+            let id = plugin.manifest.id.clone();
+            let this = cx.entity().downgrade();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let this = this.clone();
+                let (id, capability) = (id.clone(), capability.clone());
+                alert
+                    .title(format!("Let {name} send document text?"))
+                    .description(format!(
+                        "With both, {name} can send the text of documents in the chosen workspaces to {}. Grant this only if you trust the plugin and the server.",
+                        origins.join(", ")
+                    ))
+                    .confirm()
+                    .ok_text("Grant")
+                    .ok_variant(ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.apply_grant(&id, capability.clone(), true, cx))
+                            .ok();
+                        true
+                    })
+            });
+            return;
+        }
+        self.apply_grant(&plugin.manifest.id, capability, granted, cx);
+    }
+
+    fn apply_grant(
+        &mut self,
+        id: &str,
+        capability: Capability,
+        granted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.manager.set_grant(id, capability, granted) {
+            self.message = Some((error.into(), true));
+        }
+        self.reload(cx);
+    }
+
+    fn add_origin(&mut self, plugin: &Installed, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.origins.get(&plugin.manifest.id).cloned() else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        match Capability::user_origin(&text) {
+            Some(capability) => {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+                self.grant(plugin, capability, true, window, cx);
+            }
+            None => {
+                self.message = Some((
+                    "Enter a server address that starts with https://, such as https://git.example.com."
+                        .into(),
+                    true,
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    fn save_settings(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(input) = self.settings.get(id) else {
+            return;
+        };
+        let text = input.read(cx).value().trim().to_owned();
+        let settings = if text.is_empty() {
+            Ok(Value::Null)
+        } else {
+            serde_json::from_str::<Value>(&text)
+        };
+        self.message = Some(match settings {
+            Ok(settings) => {
+                self.manager.set_settings(id, settings);
+                ("Settings saved.".into(), false)
+            }
+            Err(error) => (
+                format!("The settings aren't valid JSON: {error}.").into(),
+                true,
+            ),
+        });
+        self.reload(cx);
+    }
+
+    /// Asks for a module file and offers to install it.
+    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Install".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.offer_install(&path, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Shows what a module is and asks before installing it.
+    pub fn offer_install(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let candidate = std::fs::read(path)
+            .map_err(|error| format!("Couldn't read the file: {error}."))
+            .and_then(|module| self.manager.inspect(module));
+        let candidate = match candidate {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.message = Some((error.into(), true));
+                cx.notify();
+                return;
+            }
+        };
+        let manifest = &candidate.manifest;
+        let capabilities: Vec<String> = manifest
+            .capabilities
+            .iter()
+            .map(describe_capability)
+            .collect();
+        let description = format!(
+            "{} {} by {}. {}\n\nIt may ask for: {}.\n\nModule hash: {}\n\nNothing is granted until you grant it.",
+            super::view::localized(&manifest.name),
+            manifest.version,
+            manifest.publisher,
+            super::view::localized(&manifest.description),
+            if capabilities.is_empty() {
+                "nothing".to_owned()
+            } else {
+                capabilities.join("; ")
+            },
+            candidate.hash,
+        );
+        let title = format!("Install {}?", super::view::localized(&manifest.name));
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let candidate = candidate.clone();
+            alert
+                .title(title.clone())
+                .description(description.clone())
+                .confirm()
+                .ok_text("Install")
+                .on_ok(move |_, window, cx| {
+                    let candidate: Candidate = candidate.clone();
+                    this.update(cx, |this, cx| {
+                        this.manager.install(candidate);
+                        this.message = Some(("Installed.".into(), false));
+                        this.refresh(window, cx);
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn confirm_uninstall(
+        &mut self,
+        plugin: &Installed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, name) = (plugin.manifest.id.clone(), plugin.name());
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let id = id.clone();
+            alert
+                .title(format!("Uninstall {name}?"))
+                .description("Its data in your workspaces stays, for when it is installed again.")
+                .confirm()
+                .ok_text("Uninstall")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.manager.uninstall(&id);
+                        this.reload(cx);
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn render_plugin(
+        &self,
+        index: usize,
+        plugin: &Installed,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let id = plugin.manifest.id.clone();
+        let enabled = plugin.record.enabled;
+        let grants = &plugin.record.grants;
+        let fixed: Vec<Capability> = plugin
+            .manifest
+            .capabilities
+            .iter()
+            .filter(|capability| !matches!(capability, Capability::UserNetwork))
+            .cloned()
+            .collect();
+        let documents = plugin.manifest.capabilities.iter().any(|capability| {
+            matches!(
+                capability,
+                Capability::ReadDocuments | Capability::WriteDocuments
+            )
+        });
+        let user_network = plugin
+            .manifest
+            .capabilities
+            .contains(&Capability::UserNetwork);
+        let user_origins: Vec<String> = grants
+            .0
+            .iter()
+            .filter_map(|capability| match capability {
+                Capability::Network(origin)
+                    if !plugin.manifest.capabilities.contains(capability) =>
+                {
+                    Some(origin.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let exposes = grants.allows(&Capability::ReadDocuments)
+            && grants
+                .0
+                .iter()
+                .any(|capability| matches!(capability, Capability::Network(_)));
+        let toggle_id = id.clone();
+        v_flex()
+            .id(("plugin", index))
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(plugin.name()).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                Label::new(format!(
+                                    "{} · {}{}",
+                                    plugin.manifest.version,
+                                    plugin.manifest.publisher,
+                                    if plugin.official { " · Bundled" } else { "" }
+                                ))
+                                .text_xs()
+                                .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        Switch::new(SharedString::from(format!("plugin-enabled-{index}")))
+                            .label("On")
+                            .accessibility_label(format!("Turn on {}", plugin.name()))
+                            .checked(enabled)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.set_enabled(&toggle_id, *checked, cx)
+                            })),
+                    ),
+            )
+            .child(
+                Label::new(super::view::localized(&plugin.manifest.description))
+                    .text_sm()
+                    .text_color(muted),
+            )
+            .when(enabled && !plugin.commands().is_empty(), |this| {
+                this.child(h_flex().gap_2().flex_wrap().children(plugin.commands().into_iter().enumerate().map(
+                    |(position, (command, title))| {
+                        let id = id.clone();
+                        Button::new(SharedString::from(format!("plugin-command-{index}-{position}")))
+                            .small()
+                            .label(title)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(PluginsEvent::RunCommand {
+                                    plugin: id.clone(),
+                                    command: command.clone(),
+                                })
+                            }))
+                    },
+                )))
+            })
+            .when(enabled && (!fixed.is_empty() || user_network), |this| {
+                this.child(Label::new("Access on this device").text_sm().font_weight(FontWeight::SEMIBOLD))
+                    .children(fixed.into_iter().enumerate().map(|(position, capability)| {
+                        let plugin = plugin.clone();
+                        let granted = plugin.record.grants.allows(&capability);
+                        Checkbox::new(SharedString::from(format!("grant-{index}-{position}")))
+                            .label(describe_capability(&capability))
+                            .checked(granted)
+                            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                                this.grant(&plugin, capability.clone(), *checked, window, cx)
+                            }))
+                    }))
+            })
+            .when(enabled && user_network, |this| {
+                let input = self.origins.get(&id).cloned();
+                let adding = plugin.clone();
+                this.child(Label::new("Servers it may connect to").text_sm())
+                    .children(user_origins.into_iter().enumerate().map(|(position, origin)| {
+                        let id = id.clone();
+                        let capability = refmd_plugins::capability::Capability::Network(origin.clone());
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Label::new(origin).text_sm()))
+                            .child(
+                                Button::new(SharedString::from(format!("remove-origin-{index}-{position}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Remove")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_grant(&id, capability.clone(), false, cx)
+                                    })),
+                            )
+                    }))
+                    .when_some(input, |this, input| {
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&input)
+                                            .id(SharedString::from(format!("origin-input-{index}")))
+                                            .aria_label("Server address"),
+                                    ),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("add-origin-{index}")))
+                                        .label("Allow Server")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.add_origin(&adding, window, cx)
+                                        })),
+                                ),
+                        )
+                    })
+            })
+            .when(enabled && documents, |this| {
+                this.child(Label::new("Workspaces it may use").text_sm())
+                    .children(self.workspaces.iter().enumerate().map(|(position, (workspace, name))| {
+                        let (id, workspace) = (id.clone(), workspace.clone());
+                        Checkbox::new(SharedString::from(format!("plugin-workspace-{index}-{position}")))
+                            .label(name.clone())
+                            .checked(plugin.record.workspaces.contains(&workspace))
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.manager.set_workspace(&id, &workspace, *checked);
+                                this.reload(cx);
+                            }))
+                    }))
+            })
+            .when(exposes, |this| {
+                this.child(
+                    Label::new(
+                        "It can send the text of documents in the chosen workspaces to the servers above.",
+                    )
+                    .text_sm()
+                    .text_color(cx.theme().warning),
+                )
+            })
+            .when_some(self.settings.get(&id).cloned().filter(|_| {
+                // Renderers have no settings; plugins with commands or tasks
+                // may.
+                enabled
+                    && (!plugin.official
+                        || !plugin.commands().is_empty()
+                        || !plugin.manifest.contributes.tasks.is_empty())
+            }), |this, input| {
+                let id = id.clone();
+                this.child(Label::new("Settings (JSON)").text_sm()).child(
+                    Textarea::new(&input)
+                        .accessibility_id(SharedString::from(format!("plugin-settings-{index}")))
+                        .h(px(96.))
+                        .aria_label("Settings"),
+                )
+                .child(
+                    h_flex().justify_end().child(
+                        Button::new(SharedString::from(format!("save-plugin-settings-{index}")))
+                            .small()
+                            .label("Save Settings")
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_settings(&id, cx))),
+                    ),
+                )
+            })
+            .when(!plugin.official, |this| {
+                let plugin = plugin.clone();
+                this.child(
+                    h_flex().justify_end().child(
+                        Button::new(SharedString::from(format!("uninstall-plugin-{index}")))
+                            .ghost()
+                            .small()
+                            .label("Uninstall…")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_uninstall(&plugin, window, cx)
+                            })),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for PluginsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let plugins = self.plugins.clone();
+        v_flex()
+            .id("plugins-panel")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Label::new("Plugins run on this device with only what you grant them.")
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        Button::new("install-plugin")
+                            .small()
+                            .label("Install from File…")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.choose_file(window, cx)),
+                            ),
+                    ),
+            )
+            .when_some(self.message.clone(), |this, (message, error)| {
+                this.child(
+                    div()
+                        .id("plugins-message")
+                        .role(if error { Role::Alert } else { Role::Status })
+                        .aria_label(message.clone())
+                        .test_support()
+                        .child(
+                            Label::new(message)
+                                .text_sm()
+                                .when(error, |label| label.text_color(cx.theme().danger)),
+                        ),
+                )
+            })
+            .when(plugins.is_empty(), |this| {
+                this.child(
+                    Label::new(
+                        "No plugins are installed. This build doesn't include the bundled ones.",
+                    )
+                    .text_sm(),
+                )
+            })
+            .children(
+                plugins
+                    .iter()
+                    .enumerate()
+                    .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
+            )
+    }
+}

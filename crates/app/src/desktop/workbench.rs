@@ -34,7 +34,12 @@ pub struct Panels {
     pub comments: Option<Entity<super::comments::CommentsPanel>>,
     pub account: Option<Entity<AccountPanel>>,
     pub members: Option<Entity<MembersPanel>>,
+    pub plugins: Option<Entity<super::plugins::panel::PluginsPanel>>,
+    /// The view a plugin command showed last.
+    pub plugin_view: Option<Entity<super::plugins::view::PluginView>>,
     pub folder_name: Entity<InputState>,
+    /// Plugins' background tasks and notifications.
+    _plugin_tasks: Task<()>,
 }
 
 impl Hooks for Backend {
@@ -49,6 +54,89 @@ impl Hooks for Backend {
         });
         // Kept for the workbench's lifetime.
         subscription.detach();
+        // Once the workbench exists: the renderers follow their plugins'
+        // state, plugins' notifications are shown, and background tasks run
+        // at their intervals while the client runs.
+        let plugin_tasks = cx.spawn_in(window, async move |this, cx| {
+            let Ok((manager, notices)) = this.update(cx, |this, cx| {
+                let manager = this.backend.plugins();
+                let renderers = super::preview::Renderers::global(cx);
+                for plugin in manager.plugins() {
+                    for renderer in &plugin.manifest.contributes.renderers {
+                        renderers.set_enabled(&renderer.language, plugin.record.enabled);
+                    }
+                }
+                let notices = manager.take_notices();
+                (manager, notices)
+            }) else {
+                return;
+            };
+            if let Some(mut notices) = notices {
+                let this = this.clone();
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        let pending = super::plugins::pending_notices(&mut notices);
+                        if pending.is_empty() {
+                            continue;
+                        }
+                        let shown = this.update_in(cx, |this, window, cx| {
+                            for notice in pending {
+                                let name = this
+                                    .backend
+                                    .plugins()
+                                    .plugin(&notice.plugin)
+                                    .map(|plugin| plugin.name())
+                                    .unwrap_or(notice.plugin.clone());
+                                window.push_notification(
+                                    format!("{name}: {}. {}", notice.title, notice.body),
+                                    cx,
+                                );
+                            }
+                        });
+                        if shown.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            let mut last: std::collections::HashMap<(String, String), std::time::Instant> =
+                std::collections::HashMap::new();
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(60))
+                    .await;
+                let now = std::time::Instant::now();
+                for (plugin, task, interval) in manager.tasks() {
+                    let started = *last.entry((plugin.clone(), task.clone())).or_insert(now);
+                    if now.duration_since(started) < interval {
+                        continue;
+                    }
+                    last.insert((plugin.clone(), task.clone()), now);
+                    let reply = manager.request(
+                        &plugin,
+                        "task.run",
+                        serde_json::json!({ "task": task }),
+                        Vec::new(),
+                        super::plugins::TASK_LIMIT,
+                    );
+                    let _ = super::plugins::wait(reply, cx.background_executor().clone()).await;
+                    if manager.take_wrote()
+                        && this
+                            .update(cx, |this, cx| {
+                                this.backend.changed();
+                                this.refresh_lists(cx);
+                            })
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        });
         Panels {
             preview: None,
             share: None,
@@ -56,7 +144,10 @@ impl Hooks for Backend {
             comments: None,
             account: None,
             members: None,
+            plugins: None,
+            plugin_view: None,
             folder_name,
+            _plugin_tasks: plugin_tasks,
         }
     }
 
@@ -123,6 +214,12 @@ impl Hooks for Backend {
 
     fn status_actions(_: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
         vec![
+            Button::new("open-plugins")
+                .ghost()
+                .xsmall()
+                .label("Plugins")
+                .on_click(cx.listener(|this, _, window, cx| this.open_plugins(window, cx)))
+                .into_any_element(),
             Button::new("open-account")
                 .ghost()
                 .xsmall()
@@ -231,6 +328,127 @@ impl Workbench {
             account: changes.account_messages || !changes.accounts.is_empty(),
         };
         self.on_event(event, window, cx);
+    }
+
+    /// The plugins sheet, once opened.
+    pub fn plugins_panel(&self) -> Option<&Entity<super::plugins::panel::PluginsPanel>> {
+        self.extra.plugins.as_ref()
+    }
+
+    /// Opens the plugins sheet.
+    pub fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.extra.plugins.is_none() {
+            let (backend, manager) = (self.backend.clone(), self.backend.plugins());
+            let panel =
+                cx.new(|cx| super::plugins::panel::PluginsPanel::new(backend, manager, window, cx));
+            let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+                let super::plugins::panel::PluginsEvent::RunCommand { plugin, command } = event;
+                this.run_plugin_command(plugin, command, window, cx);
+            });
+            self.subscriptions.push(subscription);
+            self.extra.plugins = Some(panel);
+        }
+        let Some(panel) = self.extra.plugins.clone() else {
+            return;
+        };
+        panel.update(cx, |panel, cx| panel.refresh(window, cx));
+        window.open_sheet(cx, move |sheet, _, _| {
+            sheet.title("Plugins").size(px(480.)).child(panel.clone())
+        });
+    }
+
+    /// The commands of the enabled plugins: plugin, command, and title.
+    pub fn plugin_commands(&self) -> Vec<(String, String, String)> {
+        self.backend.plugins().commands()
+    }
+
+    /// Runs a plugin's command for the selected workspace and the open
+    /// document and selection, and shows the view it returns in a dialog.
+    pub fn run_plugin_command(
+        &mut self,
+        plugin: &str,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_editor(cx);
+        let manager = self.backend.plugins();
+        let mut params = serde_json::json!({ "command": command });
+        if let Some(workspace) = self.workspace {
+            params["workspace"] =
+                refmd_engine::session::auth::encode_id(&Id::from(workspace)).into();
+        }
+        let mut documents = Vec::new();
+        if let Some(editor) = &self.editor {
+            let editor = editor.read(cx);
+            let document = super::plugins::host::document_id(
+                editor.workspace().into(),
+                editor.resource().into(),
+            );
+            let body = editor.body().read(cx);
+            let cursor = body.cursor().min(body.value().len());
+            params["document"] = document.clone().into();
+            params["selection"] = serde_json::json!({ "start": cursor, "end": cursor });
+            documents.push(document);
+        }
+        let title = manager
+            .plugin(plugin)
+            .and_then(|installed| {
+                installed
+                    .commands()
+                    .into_iter()
+                    .find(|(id, _)| id == command)
+                    .map(|(_, title)| title)
+            })
+            .unwrap_or_else(|| command.to_owned());
+        let reply = manager.request(
+            plugin,
+            "command.run",
+            params,
+            documents,
+            super::plugins::TIME_LIMIT,
+        );
+        let (plugin, command) = (plugin.to_owned(), command.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = super::plugins::wait(reply, cx.background_executor().clone()).await;
+            this.update_in(cx, |this, window, cx| {
+                if manager.take_wrote() {
+                    this.backend.changed();
+                    this.refresh_lists(cx);
+                }
+                match result {
+                    Ok(view) if view.is_object() => {
+                        let manager = manager.clone();
+                        let shown = cx.new(|cx| {
+                            super::plugins::view::PluginView::new(
+                                manager, plugin, command, view, window, cx,
+                            )
+                        });
+                        let subscription = cx.subscribe(&shown, |this, _, event, cx| match event {
+                            super::plugins::view::PluginViewEvent::Wrote => {
+                                this.backend.changed();
+                                this.refresh_lists(cx);
+                            }
+                        });
+                        this.subscriptions.push(subscription);
+                        this.extra.plugin_view = Some(shown.clone());
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            dialog.title(title.clone()).w(px(520.)).child(shown.clone())
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(error) => window
+                        .push_notification(format!("{title} didn't finish: {}", error.message), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The view a plugin command showed last.
+    pub fn plugin_view(&self) -> Option<&Entity<super::plugins::view::PluginView>> {
+        self.extra.plugin_view.as_ref()
     }
 
     /// The selected workspace, as the engine names it.

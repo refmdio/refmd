@@ -5,7 +5,11 @@
 
 use std::path::PathBuf;
 
-const PLUGINS: [&str; 2] = ["refmd_plugin_math", "refmd_plugin_mermaid"];
+const PLUGINS: [&str; 3] = [
+    "refmd_plugin_git",
+    "refmd_plugin_math",
+    "refmd_plugin_mermaid",
+];
 
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest directory"))

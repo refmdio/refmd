@@ -334,6 +334,23 @@ theme, keyboard operation, and accessibility.
 Installed modules, their grants, and their settings are device settings
 (storage, section 4).
 
+The desktop client hosts plugins as follows:
+
+- It names a workspace by the base64url form of its identifier, and a
+  document or folder by `{workspace}.{resource}`, so plugin data that names
+  documents means the same on every device.
+- `documents:read` and `documents:write` cover the workspaces the user ticks
+  for the plugin; a document given in a request is readable regardless.
+- `credentials` keeps a plugin's secrets in the device's encrypted store, whose
+  key the platform credential store holds; they are deleted with the device's
+  data when the user signs out.
+- A workspace's plugin data resource is a resource of type `plugin-data`
+  titled with the plugin's identifier. If two devices create one at the same
+  time, every device uses the one with the lowest identifier.
+- Each enabled plugin runs on its own thread, started on its first request and
+  restarted when its grants or settings change. Background tasks run while a
+  workbench window is open.
+
 ## 8. Rationale
 
 **Core modules.** The WebAssembly component model is not supported by

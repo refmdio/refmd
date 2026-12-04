@@ -1,0 +1,586 @@
+//! Plugins on the desktop (docs/plugins.md): the installed modules, the
+//! capabilities granted to each on this device and the workspaces whose
+//! documents it may use, its settings, and one instance of each enabled
+//! plugin running on its own thread. The official plugins are installed with
+//! the client: the Mermaid and mathematics renderers enabled, and Git
+//! disabled until the user turns it on and grants it what it needs.
+
+pub mod host;
+pub mod panel;
+pub mod view;
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::oneshot;
+use refmd_engine::session::auth::decode_id;
+use refmd_engine::{Engine, Id};
+use refmd_plugins::PluginError;
+use refmd_plugins::capability::{Capability, Grants};
+use refmd_plugins::manifest::Manifest;
+use refmd_plugins::native::{Instance, Runtime};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use host::{HostServices, Notice};
+
+/// The CPU time of a request (docs/plugins.md, section 6).
+pub const TIME_LIMIT: Duration = Duration::from_secs(2);
+/// The CPU time of a background task.
+pub const TASK_LIMIT: Duration = Duration::from_secs(10);
+
+/// The device setting that records the installed plugins.
+const SETTING: &str = "plugins";
+
+/// The official plugins: module name, and whether they start enabled.
+const OFFICIAL: [(&str, bool); 3] = [
+    ("refmd_plugin_mermaid", true),
+    ("refmd_plugin_math", true),
+    ("refmd_plugin_git", false),
+];
+
+/// What this device records about an installed plugin.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub enabled: bool,
+    #[serde(default)]
+    pub grants: Grants,
+    /// The workspaces whose documents the plugin may read and change, by
+    /// their base64url identifiers.
+    #[serde(default)]
+    pub workspaces: BTreeSet<String>,
+    #[serde(default)]
+    pub settings: Value,
+    /// For a plugin installed from a file, the hash of its module, which is
+    /// kept in the device settings.
+    #[serde(default)]
+    pub module: Option<String>,
+}
+
+/// An installed plugin.
+#[derive(Clone)]
+pub struct Installed {
+    pub manifest: Manifest,
+    pub record: Record,
+    /// Bundled with the client.
+    pub official: bool,
+    /// The module's SHA-384 hash in hexadecimal.
+    pub hash: String,
+    module: Arc<Vec<u8>>,
+}
+
+impl Installed {
+    pub fn name(&self) -> String {
+        view::localized(&self.manifest.name)
+    }
+
+    /// The commands the plugin contributes: identifier and title.
+    pub fn commands(&self) -> Vec<(String, String)> {
+        self.manifest
+            .contributes
+            .commands
+            .iter()
+            .filter_map(|command| {
+                Some((
+                    command["id"].as_str()?.to_owned(),
+                    view::localized(&command["title"]),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// A module chosen for installation, before the user confirms it.
+#[derive(Clone)]
+pub struct Candidate {
+    pub manifest: Manifest,
+    pub hash: String,
+    module: Arc<Vec<u8>>,
+}
+
+struct Job {
+    method: String,
+    params: Value,
+    documents: Vec<String>,
+    limit: Duration,
+    reply: oneshot::Sender<Result<Value, PluginError>>,
+}
+
+/// The thread of a running plugin.
+struct Worker {
+    jobs: Sender<Job>,
+}
+
+pub fn hash_hex(module: &[u8]) -> String {
+    refmd_protocol::suite::hash::sha384(&[module])
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn module_setting(hash: &str) -> String {
+    format!("plugin-module.{hash}")
+}
+
+/// The plugins of this device.
+pub struct PluginManager {
+    engine: Arc<Mutex<Engine>>,
+    runtime: RefCell<Option<Arc<Runtime>>>,
+    plugins: RefCell<Vec<Installed>>,
+    workers: RefCell<HashMap<String, Worker>>,
+    notices: UnboundedSender<Notice>,
+    notice_receiver: RefCell<Option<UnboundedReceiver<Notice>>>,
+    /// Set when a plugin changed documents or data, which must be sent.
+    wrote: Arc<AtomicBool>,
+}
+
+impl PluginManager {
+    pub fn new(engine: Arc<Mutex<Engine>>) -> Self {
+        let (notices, notice_receiver) = unbounded();
+        let manager = Self {
+            engine,
+            runtime: RefCell::new(None),
+            plugins: RefCell::new(Vec::new()),
+            workers: RefCell::new(HashMap::new()),
+            notices,
+            notice_receiver: RefCell::new(Some(notice_receiver)),
+            wrote: Arc::new(AtomicBool::new(false)),
+        };
+        manager.load();
+        manager
+    }
+
+    fn engine(&self) -> std::sync::MutexGuard<'_, Engine> {
+        self.engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn records(&self) -> HashMap<String, Record> {
+        self.engine()
+            .device_setting(SETTING)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Reads the installed plugins: the official ones this build has, and
+    /// those installed from files.
+    fn load(&self) {
+        let records = self.records();
+        let mut plugins = Vec::new();
+        for (name, enabled) in OFFICIAL {
+            let Some(module) = super::preview::module(name) else {
+                continue;
+            };
+            let Ok(manifest) = Manifest::from_module(&module) else {
+                continue;
+            };
+            let record = records.get(&manifest.id).cloned().unwrap_or(Record {
+                enabled,
+                ..Record::default()
+            });
+            plugins.push(Installed {
+                hash: hash_hex(&module),
+                manifest,
+                record,
+                official: true,
+                module: Arc::new(module),
+            });
+        }
+        for (id, record) in &records {
+            let Some(hash) = &record.module else {
+                continue;
+            };
+            if plugins.iter().any(|plugin| &plugin.manifest.id == id) {
+                continue;
+            }
+            let module = self
+                .engine()
+                .device_setting(&module_setting(hash))
+                .ok()
+                .flatten();
+            let Some(module) = module else {
+                continue;
+            };
+            let Ok(manifest) = Manifest::from_module(&module) else {
+                continue;
+            };
+            plugins.push(Installed {
+                hash: hash.clone(),
+                manifest,
+                record: record.clone(),
+                official: false,
+                module: Arc::new(module),
+            });
+        }
+        *self.plugins.borrow_mut() = plugins;
+    }
+
+    fn save(&self) {
+        let records: HashMap<String, Record> = self
+            .plugins
+            .borrow()
+            .iter()
+            .map(|plugin| (plugin.manifest.id.clone(), plugin.record.clone()))
+            .collect();
+        let bytes = serde_json::to_vec(&records).expect("JSON");
+        let _ = self.engine().set_device_setting(SETTING, Some(&bytes));
+    }
+
+    pub fn plugins(&self) -> Vec<Installed> {
+        self.plugins.borrow().clone()
+    }
+
+    pub fn plugin(&self, id: &str) -> Option<Installed> {
+        self.plugins
+            .borrow()
+            .iter()
+            .find(|plugin| plugin.manifest.id == id)
+            .cloned()
+    }
+
+    /// Changes what this device records about a plugin, and restarts it so
+    /// that the change applies.
+    pub fn update(&self, id: &str, change: impl FnOnce(&mut Record)) {
+        if let Some(plugin) = self
+            .plugins
+            .borrow_mut()
+            .iter_mut()
+            .find(|plugin| plugin.manifest.id == id)
+        {
+            change(&mut plugin.record);
+        }
+        self.workers.borrow_mut().remove(id);
+        self.save();
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) {
+        self.update(id, |record| record.enabled = enabled);
+    }
+
+    /// Grants or withdraws a capability the plugin's manifest permits.
+    pub fn set_grant(&self, id: &str, capability: Capability, granted: bool) -> Result<(), String> {
+        let plugin = self.plugin(id).ok_or("The plugin isn't installed.")?;
+        if !plugin.manifest.permits(&capability) {
+            return Err("The plugin doesn't ask for this.".into());
+        }
+        self.update(id, |record| {
+            if granted {
+                record.grants.0.insert(capability);
+            } else {
+                record.grants.0.remove(&capability);
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_workspace(&self, id: &str, workspace: &str, chosen: bool) {
+        self.update(id, |record| {
+            if chosen {
+                record.workspaces.insert(workspace.to_owned());
+            } else {
+                record.workspaces.remove(workspace);
+            }
+        });
+    }
+
+    pub fn set_settings(&self, id: &str, settings: Value) {
+        self.update(id, |record| record.settings = settings);
+    }
+
+    /// Reads a module the user chose to install, for confirmation.
+    pub fn inspect(&self, module: Vec<u8>) -> Result<Candidate, String> {
+        let manifest = Manifest::from_module(&module).map_err(|error| error.message)?;
+        if self
+            .plugins
+            .borrow()
+            .iter()
+            .any(|plugin| plugin.official && plugin.manifest.id == manifest.id)
+        {
+            return Err(format!(
+                "{} is bundled with RefMD.",
+                view::localized(&manifest.name)
+            ));
+        }
+        Ok(Candidate {
+            hash: hash_hex(&module),
+            manifest,
+            module: Arc::new(module),
+        })
+    }
+
+    /// Installs a confirmed module, enabled and granted nothing. An update of
+    /// an installed plugin keeps the grants the new version still permits.
+    pub fn install(&self, candidate: Candidate) {
+        let id = candidate.manifest.id.clone();
+        let _ = self
+            .engine()
+            .set_device_setting(&module_setting(&candidate.hash), Some(&candidate.module));
+        let mut plugins = self.plugins.borrow_mut();
+        let previous = plugins.iter().position(|plugin| plugin.manifest.id == id);
+        let mut record = previous
+            .map(|index| plugins[index].record.clone())
+            .unwrap_or(Record {
+                enabled: true,
+                ..Record::default()
+            });
+        record
+            .grants
+            .0
+            .retain(|capability| candidate.manifest.permits(capability));
+        if let Some(old) = record.module.replace(candidate.hash.clone())
+            && old != candidate.hash
+        {
+            let _ = self
+                .engine()
+                .set_device_setting(&module_setting(&old), None);
+        }
+        let installed = Installed {
+            manifest: candidate.manifest,
+            record,
+            official: false,
+            hash: candidate.hash,
+            module: candidate.module,
+        };
+        match previous {
+            Some(index) => plugins[index] = installed,
+            None => plugins.push(installed),
+        }
+        drop(plugins);
+        self.workers.borrow_mut().remove(&id);
+        self.save();
+    }
+
+    /// Removes a plugin installed from a file, with its secrets left for a
+    /// reinstallation to find.
+    pub fn uninstall(&self, id: &str) {
+        let removed = {
+            let mut plugins = self.plugins.borrow_mut();
+            let index = plugins
+                .iter()
+                .position(|plugin| plugin.manifest.id == id && !plugin.official);
+            index.map(|index| plugins.remove(index))
+        };
+        if let Some(plugin) = removed {
+            let _ = self
+                .engine()
+                .set_device_setting(&module_setting(&plugin.hash), None);
+        }
+        self.workers.borrow_mut().remove(id);
+        self.save();
+    }
+
+    /// The commands of the enabled plugins: plugin, command, and title.
+    pub fn commands(&self) -> Vec<(String, String, String)> {
+        self.plugins
+            .borrow()
+            .iter()
+            .filter(|plugin| plugin.record.enabled)
+            .flat_map(|plugin| {
+                plugin
+                    .commands()
+                    .into_iter()
+                    .map(|(command, title)| (plugin.manifest.id.clone(), command, title))
+            })
+            .collect()
+    }
+
+    /// The background tasks of the enabled plugins: plugin, task, and
+    /// interval.
+    pub fn tasks(&self) -> Vec<(String, String, Duration)> {
+        self.plugins
+            .borrow()
+            .iter()
+            .filter(|plugin| plugin.record.enabled)
+            .flat_map(|plugin| {
+                plugin.manifest.contributes.tasks.iter().map(|task| {
+                    (
+                        plugin.manifest.id.clone(),
+                        task.id.clone(),
+                        Duration::from_secs(u64::from(task.interval_minutes.max(1)) * 60),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The notifications plugins show, once.
+    pub fn take_notices(&self) -> Option<UnboundedReceiver<Notice>> {
+        self.notice_receiver.borrow_mut().take()
+    }
+
+    /// Whether plugins changed anything since the last call.
+    pub fn take_wrote(&self) -> bool {
+        self.wrote.swap(false, Ordering::Relaxed)
+    }
+
+    fn runtime(&self) -> Result<Arc<Runtime>, PluginError> {
+        if let Some(runtime) = self.runtime.borrow().as_ref() {
+            return Ok(runtime.clone());
+        }
+        let runtime = Arc::new(Runtime::new()?);
+        *self.runtime.borrow_mut() = Some(runtime.clone());
+        Ok(runtime)
+    }
+
+    /// Sends a request to an enabled plugin, starting it if needed, and
+    /// gives it `documents`.
+    pub fn request(
+        &self,
+        id: &str,
+        method: &str,
+        params: Value,
+        documents: Vec<String>,
+        limit: Duration,
+    ) -> oneshot::Receiver<Result<Value, PluginError>> {
+        let (reply, receiver) = oneshot::channel();
+        let job = Job {
+            method: method.to_owned(),
+            params,
+            documents,
+            limit,
+            reply,
+        };
+        let Some(plugin) = self.plugin(id).filter(|plugin| plugin.record.enabled) else {
+            let _ = job.reply.send(Err(PluginError::new(
+                "not_found",
+                "the plugin is turned off",
+            )));
+            return receiver;
+        };
+        let mut workers = self.workers.borrow_mut();
+        if !workers.contains_key(id) {
+            match self.runtime() {
+                Ok(runtime) => {
+                    workers.insert(id.to_owned(), self.spawn(runtime, &plugin));
+                }
+                Err(error) => {
+                    let _ = job.reply.send(Err(error));
+                    return receiver;
+                }
+            }
+        }
+        if let Err(failed) = workers[id].jobs.send(job) {
+            workers.remove(id);
+            let _ = failed
+                .0
+                .reply
+                .send(Err(PluginError::failed("the plugin stopped")));
+        }
+        receiver
+    }
+
+    fn spawn(&self, runtime: Arc<Runtime>, plugin: &Installed) -> Worker {
+        let (jobs, receiver) = channel::<Job>();
+        let engine = self.engine.clone();
+        let notices = self.notices.clone();
+        let wrote = self.wrote.clone();
+        let module = plugin.module.clone();
+        let record = plugin.record.clone();
+        let workspaces: BTreeSet<Id> = record
+            .workspaces
+            .iter()
+            .filter_map(|workspace| decode_id(workspace))
+            .collect();
+        let _ = std::thread::Builder::new()
+            .name(format!("refmd-plugin-{}", plugin.manifest.id))
+            .spawn(move || {
+                let mut instance: Option<Instance<HostServices>> = None;
+                while let Ok(job) = receiver.recv() {
+                    if instance.is_none() {
+                        let started = start(
+                            &runtime,
+                            &module,
+                            &record,
+                            HostServices::new(
+                                engine.clone(),
+                                workspaces.clone(),
+                                notices.clone(),
+                                wrote.clone(),
+                            ),
+                        );
+                        match started {
+                            Ok(started) => instance = Some(started),
+                            Err(error) => {
+                                let _ = job.reply.send(Err(error));
+                                continue;
+                            }
+                        }
+                    }
+                    let Some(running) = instance.as_mut() else {
+                        continue;
+                    };
+                    running.services().context = job.documents.iter().cloned().collect();
+                    let result = running.request(&job.method, job.params, job.documents, job.limit);
+                    // An instance that trapped or ran out of time is
+                    // discarded (docs/plugins.md, section 2.6).
+                    if let Err(error) = &result
+                        && (error.code == "limit"
+                            || error.message.contains("wasm trap")
+                            || error.message.contains("wasm backtrace"))
+                    {
+                        instance = None;
+                    }
+                    let _ = job.reply.send(result);
+                }
+            });
+        Worker { jobs }
+    }
+}
+
+/// How often a pending reply or notification is looked for. Plugins run on
+/// their own threads, which do not wake the interface's tasks.
+const POLL: Duration = Duration::from_millis(15);
+
+/// The reply to a request, once the plugin's thread has given it.
+pub async fn wait(
+    mut reply: oneshot::Receiver<Result<Value, PluginError>>,
+    executor: gpui_kit::BackgroundExecutor,
+) -> Result<Value, PluginError> {
+    loop {
+        match reply.try_recv() {
+            Ok(Some(result)) => return result,
+            Ok(None) => executor.timer(POLL).await,
+            Err(_) => return Err(PluginError::failed("the plugin stopped")),
+        }
+    }
+}
+
+/// The notifications plugins have shown since the last call.
+pub fn pending_notices(notices: &mut UnboundedReceiver<Notice>) -> Vec<Notice> {
+    let mut pending = Vec::new();
+    while let Ok(notice) = notices.try_recv() {
+        pending.push(notice);
+    }
+    pending
+}
+
+/// Instantiates a plugin and activates it with its grants and settings.
+fn start(
+    runtime: &Runtime,
+    module: &[u8],
+    record: &Record,
+    services: HostServices,
+) -> Result<Instance<HostServices>, PluginError> {
+    let loaded = runtime.load(module)?;
+    let mut instance = Instance::new(runtime, &loaded, record.grants.clone(), services)?;
+    let capabilities: Vec<String> = record.grants.0.iter().cloned().map(String::from).collect();
+    instance.request(
+        "plugin.activate",
+        json!({
+            "capabilities": capabilities,
+            "settings": record.settings,
+            "language": "en",
+        }),
+        Vec::new(),
+        TIME_LIMIT,
+    )?;
+    Ok(instance)
+}
