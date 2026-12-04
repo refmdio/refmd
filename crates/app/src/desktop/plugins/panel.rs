@@ -12,7 +12,9 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_engine::session::auth::encode_id;
@@ -36,6 +38,9 @@ pub struct PluginsPanel {
     settings: HashMap<String, Entity<TextareaState>>,
     origins: HashMap<String, Entity<InputState>>,
     message: Option<(SharedString, bool)>,
+    /// The address of a plugin to install.
+    address: Entity<InputState>,
+    downloading: bool,
 }
 
 impl EventEmitter<PluginsEvent> for PluginsPanel {}
@@ -59,6 +64,8 @@ impl PluginsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/plugin.wasm"));
         let mut panel = Self {
             backend,
             manager,
@@ -67,6 +74,8 @@ impl PluginsPanel {
             settings: HashMap::new(),
             origins: HashMap::new(),
             message: None,
+            address,
+            downloading: false,
         };
         panel.refresh(window, cx);
         panel
@@ -270,6 +279,42 @@ impl PluginsPanel {
         .detach();
     }
 
+    /// Downloads a module from an address and offers to install it, or,
+    /// for an installed plugin, to update it.
+    pub fn download(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(url) = super::module_url(address) else {
+            self.message = Some(("Enter an address that starts with https://.".into(), true));
+            cx.notify();
+            return;
+        };
+        self.downloading = true;
+        self.message = None;
+        cx.notify();
+        let task = cx.background_spawn({
+            let url = url.clone();
+            async move { super::download(&url) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let module = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.downloading = false;
+                let candidate = module.and_then(|module| this.manager.inspect(module));
+                match candidate {
+                    Ok(mut candidate) => {
+                        candidate.source = Some(url.to_string());
+                        this.offer(candidate, window, cx);
+                    }
+                    Err(error) => {
+                        this.message = Some((error.into(), true));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Shows what a module is and asks before installing it.
     pub fn offer_install(
         &mut self,
@@ -280,14 +325,27 @@ impl PluginsPanel {
         let candidate = std::fs::read(path)
             .map_err(|error| format!("Couldn't read the file: {error}."))
             .and_then(|module| self.manager.inspect(module));
-        let candidate = match candidate {
-            Ok(candidate) => candidate,
+        match candidate {
+            Ok(candidate) => self.offer(candidate, window, cx),
             Err(error) => {
                 self.message = Some((error.into(), true));
                 cx.notify();
-                return;
             }
-        };
+        }
+    }
+
+    /// Asks before installing or updating a plugin: what it is, what it may
+    /// ask for, and for an update, what it asks for that is new.
+    fn offer(&mut self, candidate: Candidate, window: &mut Window, cx: &mut Context<Self>) {
+        let installed = self.manager.plugin(&candidate.manifest.id);
+        if installed
+            .as_ref()
+            .is_some_and(|installed| installed.hash == candidate.hash)
+        {
+            self.message = Some(("This version is installed already.".into(), false));
+            cx.notify();
+            return;
+        }
         let manifest = &candidate.manifest;
         let capabilities: Vec<String> = manifest
             .capabilities
@@ -307,7 +365,44 @@ impl PluginsPanel {
             },
             candidate.hash,
         );
-        let title = format!("Install {}?", super::view::localized(&manifest.name));
+        let new_capabilities: Vec<String> = match &installed {
+            Some(installed) => manifest
+                .capabilities
+                .iter()
+                .filter(|capability| !installed.manifest.capabilities.contains(capability))
+                .map(describe_capability)
+                .collect(),
+            None => Vec::new(),
+        };
+        let description = match &installed {
+            Some(installed) => format!(
+                "{description}\n\nThis replaces version {}.{}",
+                installed.manifest.version,
+                if new_capabilities.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " It asks for more than before, which you grant separately: {}.",
+                        new_capabilities.join("; ")
+                    )
+                }
+            ),
+            None => description,
+        };
+        let (title, action) = match &installed {
+            Some(_) => (
+                format!(
+                    "Update {} to {}?",
+                    super::view::localized(&manifest.name),
+                    manifest.version
+                ),
+                "Update",
+            ),
+            None => (
+                format!("Install {}?", super::view::localized(&manifest.name)),
+                "Install",
+            ),
+        };
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
@@ -316,12 +411,12 @@ impl PluginsPanel {
                 .title(title.clone())
                 .description(description.clone())
                 .confirm()
-                .ok_text("Install")
+                .ok_text(action)
                 .on_ok(move |_, window, cx| {
                     let candidate: Candidate = candidate.clone();
                     this.update(cx, |this, cx| {
                         this.manager.install(candidate);
-                        this.message = Some(("Installed.".into(), false));
+                        this.message = Some(("Done.".into(), false));
                         this.refresh(window, cx);
                     })
                     .ok();
@@ -562,8 +657,24 @@ impl PluginsPanel {
             })
             .when(!plugin.official, |this| {
                 let plugin = plugin.clone();
+                let source = plugin.record.source.clone();
                 this.child(
-                    h_flex().justify_end().child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .when_some(source, |this, source| {
+                            this.child(
+                                Button::new(SharedString::from(format!("update-plugin-{index}")))
+                                    .ghost()
+                                    .small()
+                                    .label("Check for Update")
+                                    .disabled(self.downloading)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.download(&source, window, cx)
+                                    })),
+                            )
+                        })
+                        .child(
                         Button::new(SharedString::from(format!("uninstall-plugin-{index}")))
                             .ghost()
                             .small()
@@ -602,6 +713,27 @@ impl Render for PluginsPanel {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.choose_file(window, cx)),
                             ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.address)
+                                .id("plugin-address")
+                                .aria_label("Plugin address"),
+                        ),
+                    )
+                    .child(
+                        Button::new("install-from-address")
+                            .small()
+                            .label("Install from Address")
+                            .loading(self.downloading)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let address = this.address.read(cx).value().to_string();
+                                this.download(&address, window, cx)
+                            })),
                     ),
             )
             .when_some(self.message.clone(), |this, (message, error)| {

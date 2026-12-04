@@ -60,6 +60,10 @@ pub struct Record {
     /// kept in the device settings.
     #[serde(default)]
     pub module: Option<String>,
+    /// The address a plugin was installed from, where updates are looked
+    /// for.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// An installed plugin.
@@ -101,6 +105,38 @@ pub struct Candidate {
     pub manifest: Manifest,
     pub hash: String,
     module: Arc<Vec<u8>>,
+    /// The address it was downloaded from.
+    pub source: Option<String>,
+}
+
+/// The address a plugin may be downloaded from: HTTPS, or plain HTTP on the
+/// loopback interface for development.
+pub fn module_url(text: &str) -> Option<url::Url> {
+    let url: url::Url = text.trim().parse().ok()?;
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let allowed = url.scheme() == "https" || url.scheme() == "http" && loopback;
+    (allowed && url.username().is_empty() && url.password().is_none()).then_some(url)
+}
+
+/// Downloads a module; blocks, so it runs on a background thread.
+pub fn download(url: &url::Url) -> Result<Vec<u8>, String> {
+    let response = refmd_engine::session::run_blocking(refmd_engine::session::fetch::fetch(
+        refmd_engine::session::fetch::FetchRequest {
+            method: "GET".into(),
+            url: url.clone(),
+            headers: vec![("Accept".into(), "application/wasm".into())],
+            body: Vec::new(),
+        },
+    ))
+    .map_err(|error| error.to_string())?
+    .map_err(|error| format!("Couldn't download the plugin: {error}."))?;
+    if response.status != 200 {
+        return Err(format!(
+            "Couldn't download the plugin: the server answered {}.",
+            response.status
+        ));
+    }
+    Ok(response.body)
 }
 
 struct Job {
@@ -313,6 +349,7 @@ impl PluginManager {
             hash: hash_hex(&module),
             manifest,
             module: Arc::new(module),
+            source: None,
         })
     }
 
@@ -335,6 +372,9 @@ impl PluginManager {
             .grants
             .0
             .retain(|capability| candidate.manifest.permits(capability));
+        if candidate.source.is_some() {
+            record.source = candidate.source.clone();
+        }
         if let Some(old) = record.module.replace(candidate.hash.clone())
             && old != candidate.hash
         {

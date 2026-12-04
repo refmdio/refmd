@@ -1674,3 +1674,113 @@ fn shows_a_mention_and_opens_its_document(cx: &mut TestAppContext) {
             .any(|item| item.kind == NotificationKind::Mention && item.read)
     );
 }
+
+/// A module that holds only a plugin manifest.
+fn manifest_module(manifest: &str) -> Vec<u8> {
+    fn leb(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let mut section = Vec::new();
+    leb("refmd-plugin".len(), &mut section);
+    section.extend_from_slice(b"refmd-plugin");
+    section.extend_from_slice(manifest.as_bytes());
+    let mut module = b"\0asm\x01\0\0\0".to_vec();
+    module.push(0);
+    leb(section.len(), &mut module);
+    module.extend_from_slice(&section);
+    module
+}
+
+/// Serves each module once, in order, over plain HTTP on the loopback
+/// interface.
+fn serve_modules(modules: Vec<Vec<u8>>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for module in modules {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                module.len()
+            );
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(&module).unwrap();
+        }
+    });
+    format!("http://{address}/board.wasm")
+}
+
+#[gpui_kit::test]
+fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
+    use refmd_plugins::capability::Capability;
+
+    init(cx);
+    let (backend, _) = local_backend();
+    let first = r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example","capabilities":["documents:read"]}"#;
+    let second = r#"{"id":"org.example.board","name":"Board","version":"1.1.0","publisher":"Example","capabilities":["documents:read","notifications"]}"#;
+    let address = serve_modules(vec![manifest_module(first), manifest_module(second)]);
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-plugins", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).plugins_panel().unwrap().clone());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-address", cx);
+        window.input(&address, cx);
+        window.click("install-from-address", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let manager = backend.plugins();
+    let installed = manager.plugin("org.example.board").unwrap();
+    assert_eq!(installed.manifest.version, "1.0.0");
+    assert_eq!(installed.record.source.as_deref(), Some(address.as_str()));
+    manager
+        .set_grant("org.example.board", Capability::ReadDocuments, true)
+        .unwrap();
+
+    // The update asks for more, which is not granted with it. (Check for
+    // Update downloads from the recorded address.)
+    cx.update_window(handle, |_, window, cx| {
+        panel.update(cx, |panel, cx| panel.download(&address, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let updated = manager.plugin("org.example.board").unwrap();
+    assert_eq!(updated.manifest.version, "1.1.0");
+    assert!(updated.record.grants.allows(&Capability::ReadDocuments));
+    assert!(!updated.record.grants.allows(&Capability::Notifications));
+}
