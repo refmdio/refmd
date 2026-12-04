@@ -137,3 +137,26 @@ fn an_account_of_another_device_is_not_opened() {
     assert!(!user.has_account_here());
     assert!(matches!(user.open(), Err(SessionError::OtherDevice(_))));
 }
+
+#[test]
+fn a_new_device_of_an_existing_account_waits_to_be_added() {
+    let directory = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryKeyStorage::default());
+    let server = unreachable_server();
+    let mut user = signed_in(options(directory.path(), keys.clone()), server.clone());
+    user.account = Some(Id([4; 16]));
+    let session = user.add_this_device().unwrap();
+    assert!(!session.is_full_device());
+    assert_eq!(session.account(), Id([4; 16]));
+    let paths = Paths::at(directory.path());
+    assert!(paths.database(&server, &Id([4; 16])).exists());
+    assert!(matches!(
+        session.restore_with_recovery_key("not a key"),
+        Err(SessionError::Engine(_))
+    ));
+    drop(session);
+    // The next start resumes waiting.
+    let profile = paths.profiles().remove(0);
+    let session = resume(options(directory.path(), keys), &profile).unwrap();
+    assert!(!session.is_full_device());
+}

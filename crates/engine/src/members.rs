@@ -532,6 +532,43 @@ impl Engine {
         Ok(())
     }
 
+    /// Opens again the accepted workspace key deliveries of a workspace, for
+    /// a device that could not open them when they arrived.
+    pub(crate) fn reread_deliveries(
+        &mut self,
+        workspace: Id,
+        changes: &mut crate::Changes,
+    ) -> Result<(), Error> {
+        let mut deliveries = Vec::new();
+        {
+            let mut statement = self.store().connection().prepare(
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 AND object_type = 17 AND status = ?2 ORDER BY position",
+            )?;
+            let rows = statement.query_map(
+                params![workspace.0.to_vec(), crate::engine::Status::Accepted as i64],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
+            for row in rows {
+                if let Ok(object) =
+                    refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)
+                    && let Ok(AnyObject::WorkspaceKeyDelivery(delivery)) = object.parse()
+                {
+                    deliveries.push(delivery);
+                }
+            }
+        }
+        let mut received = false;
+        for delivery in deliveries {
+            received |= self.receive_workspace_key(workspace, &delivery)?;
+        }
+        if received {
+            changes.workspaces.insert(workspace);
+            self.reread_with_new_key(workspace, changes)?;
+        }
+        Ok(())
+    }
+
     /// Recovers the keys of the epochs before `epoch` from the chain that each
     /// key replacement carries (key hierarchy, section 5.1), so that a member
     /// added after a replacement reads what earlier epochs protect.

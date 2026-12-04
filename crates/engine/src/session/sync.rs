@@ -192,6 +192,9 @@ async fn joined_loop(
         };
     }
     context.status(SyncStatus::Online);
+    if !context.engine()?.is_full_device()? {
+        return enroll(context, client, &joined, &mut events).await;
+    }
 
     let mut workspaces: BTreeSet<Id> = listed.into_iter().collect();
     workspaces.extend(context.engine()?.known_workspaces()?);
@@ -233,6 +236,40 @@ async fn joined_loop(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Waits on the account channel until another device adds this one, or the
+/// recovery key does, then reconnects to join the account's workspaces.
+async fn enroll(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+    events: &mut mpsc::UnboundedReceiver<(Scope, ScopeEvent)>,
+) -> Result<Exit, SessionError> {
+    let account = Scope::Account(context.account);
+    let mut shown = None;
+    loop {
+        let progress = context.engine()?.enrollment_progress(now())?;
+        flush_scope(context, client, joined, account).await?;
+        if shown.as_ref() != Some(&progress) {
+            context.emit(SessionEvent::Enrollment(progress.clone()));
+            shown = Some(progress.clone());
+        }
+        if progress == crate::Enrolling::Enrolled {
+            return Ok(Exit::Reconnect);
+        }
+        tokio::select! {
+            _ = context.stop.notified() => return Ok(Exit::Stopped),
+            _ = context.wake.notified() => {}
+            Some((_, event)) = events.recv() => {
+                if let ScopeEvent::Ingested(changes) = event {
+                    context.changed(changes);
+                }
+            }
+            // Fresh commitments expire; look again from time to time.
+            _ = tokio::time::sleep(Duration::from_secs(30)) => {}
         }
     }
 }

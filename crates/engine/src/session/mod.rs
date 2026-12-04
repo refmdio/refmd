@@ -127,6 +127,8 @@ pub enum SessionEvent {
     Changed(Changes),
     /// The server rejected a local change with this reason.
     Rejected(String),
+    /// The progress of adding this device to its account.
+    Enrollment(crate::Enrolling),
 }
 
 /// Runs a future on a runtime of its own, for callers without one.
@@ -244,6 +246,34 @@ impl SignedIn {
             return Err(SessionError::OtherDevice(account));
         }
         let store = open_store(&self.options, &self.server, &account)?;
+        Session::start(
+            self.options,
+            self.server,
+            account,
+            store,
+            self.credentials,
+            self.refresh,
+        )
+    }
+
+    /// Starts adding this device to the user's account, which another device
+    /// of the account approves, or the recovery key restores
+    /// ([`Session::restore_with_recovery_key`]). The session reports the
+    /// progress with [`SessionEvent::Enrollment`].
+    pub fn add_this_device(self) -> Result<Session, SessionError> {
+        let account = self.account.ok_or(Error::NoAccount)?;
+        if self.has_account_here() {
+            return self.open();
+        }
+        let mut engine = Engine::open(Store::open_in_memory(&DatabaseKey::generate()?)?)?;
+        engine.prepare_device(account)?;
+        let path = self.options.paths.database(&self.server, &account);
+        std::fs::create_dir_all(path.parent().expect("server directory"))?;
+        let name = Paths::key_name(&self.server, &account);
+        let key = load_or_create(&*self.options.keys, &name)?;
+        engine.store().export(&path, &key)?;
+        drop(engine);
+        let store = Store::open(&path, &key)?;
         Session::start(
             self.options,
             self.server,
@@ -423,6 +453,30 @@ impl Session {
     /// The session's events. They can be taken once.
     pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<SessionEvent>> {
         self.events.take()
+    }
+
+    /// Whether this device holds the account secrets; until then it waits to
+    /// be added to the account.
+    pub fn is_full_device(&self) -> bool {
+        self.engine
+            .lock()
+            .ok()
+            .and_then(|engine| engine.is_full_device().ok())
+            .unwrap_or(false)
+    }
+
+    /// Adds this device to the account with the recovery key.
+    pub fn restore_with_recovery_key(&self, recovery_key: &str) -> Result<(), SessionError> {
+        let created = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0);
+        self.engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .restore_with_recovery_key(recovery_key, created)?;
+        self.changed();
+        Ok(())
     }
 
     /// Tells the synchronization loop that local changes are waiting to be

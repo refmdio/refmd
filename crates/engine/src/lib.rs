@@ -9,6 +9,7 @@ pub mod client;
 pub mod counters;
 pub mod document;
 pub mod engine;
+pub mod enrollment;
 pub mod keystore;
 pub mod members;
 pub mod outbox;
@@ -25,6 +26,7 @@ pub mod testing;
 pub use engine::{Changes, Engine};
 pub use members::{Intent, MemberSummary, Rebuilt};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
+pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
 pub use refmd_protocol::wire::Id;
 
 /// An account or a workspace (sync, section 3.2).

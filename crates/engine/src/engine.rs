@@ -43,12 +43,17 @@ pub struct Changes {
     pub workspaces: BTreeSet<Id>,
     /// Documents whose collaborative state changed, as (workspace, resource).
     pub documents: BTreeSet<(Id, Id)>,
+    /// Enrollment messages or account secrets arrived on the account channel.
+    pub account_messages: bool,
 }
 
 impl Changes {
     /// Whether nothing changed.
     pub fn is_empty(&self) -> bool {
-        self.accounts.is_empty() && self.workspaces.is_empty() && self.documents.is_empty()
+        self.accounts.is_empty()
+            && self.workspaces.is_empty()
+            && self.documents.is_empty()
+            && !self.account_messages
     }
 
     /// Adds the changes of `other`.
@@ -56,6 +61,7 @@ impl Changes {
         self.accounts.extend(other.accounts);
         self.workspaces.extend(other.workspaces);
         self.documents.extend(other.documents);
+        self.account_messages |= other.account_messages;
     }
 }
 
@@ -419,7 +425,10 @@ impl Engine {
                 }
                 Ok(status)
             }
-            Ok(_) => Ok(Status::Accepted),
+            Ok(_) => {
+                changes.account_messages = true;
+                Ok(Status::Accepted)
+            }
             Err(_) => Ok(Status::Rejected),
         }
     }
@@ -513,7 +522,7 @@ impl Engine {
 
     /// Opens a workspace key delivered to this account and stores the key
     /// if it matches the key check of its epoch.
-    fn receive_workspace_key(
+    pub(crate) fn receive_workspace_key(
         &mut self,
         workspace: Id,
         delivery: &refmd_protocol::keys::WorkspaceKeyDelivery,
