@@ -1,6 +1,8 @@
 //! Merkle tree hashes and inclusion proofs of RFC 9162, section 2.1, with
 //! labeled hashes for leaves and interior nodes.
 
+use std::collections::HashMap;
+
 use crate::wire::label::{HashLabel, hash as hash_label};
 use crate::wire::ops::hash;
 use crate::wire::{Encode, Hash, Writer};
@@ -80,6 +82,40 @@ impl TreeLabels {
         path
     }
 
+    /// The tree of `leaves` with the hash of every subtree computed once, from
+    /// which the inclusion proof of any leaf is read in logarithmic time.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `leaves` is empty.
+    pub fn tree(&self, leaves: &[Hash]) -> Tree {
+        assert!(!leaves.is_empty(), "a tree has at least one leaf");
+        let mut subtrees = HashMap::with_capacity(2 * leaves.len());
+        self.build(leaves, 0, &mut subtrees);
+        Tree {
+            size: leaves.len(),
+            subtrees,
+        }
+    }
+
+    fn build(
+        &self,
+        leaves: &[Hash],
+        start: usize,
+        subtrees: &mut HashMap<(usize, usize), Hash>,
+    ) -> Hash {
+        let hash = if leaves.len() == 1 {
+            leaves[0]
+        } else {
+            let split = split(leaves.len());
+            let left = self.build(&leaves[..split], start, subtrees);
+            let right = self.build(&leaves[split..], start + split, subtrees);
+            self.node(&left, &right)
+        };
+        subtrees.insert((start, leaves.len()), hash);
+        hash
+    }
+
     /// Verifies an inclusion proof (RFC 9162, section 2.1.3.2).
     pub fn verify(&self, leaf: &Hash, index: u64, size: u64, path: &[Hash], root: &Hash) -> bool {
         if index >= size {
@@ -106,6 +142,45 @@ impl TreeLabels {
             last >>= 1;
         }
         last == 0 && value == *root
+    }
+}
+
+/// A Merkle tree with the hash of every subtree, keyed by its first leaf and
+/// its size.
+pub struct Tree {
+    size: usize,
+    subtrees: HashMap<(usize, usize), Hash>,
+}
+
+impl Tree {
+    /// The Merkle tree hash.
+    pub fn root(&self) -> Hash {
+        self.subtrees[&(0, self.size)]
+    }
+
+    /// The inclusion proof of the leaf at `index`, the same as
+    /// [`TreeLabels::path`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is not the index of a leaf.
+    pub fn path(&self, index: usize) -> Vec<Hash> {
+        assert!(index < self.size, "index of a leaf");
+        let (mut start, mut size) = (0, self.size);
+        let mut path = Vec::new();
+        while size > 1 {
+            let split = split(size);
+            if index < start + split {
+                path.push(self.subtrees[&(start + split, size - split)]);
+                size = split;
+            } else {
+                path.push(self.subtrees[&(start, split)]);
+                start += split;
+                size -= split;
+            }
+        }
+        path.reverse();
+        path
     }
 }
 

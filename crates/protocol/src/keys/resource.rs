@@ -275,18 +275,37 @@ impl ResourceKeys {
 
     /// The excerpt of the item at `index`.
     pub fn excerpt(&self, index: usize) -> Option<ResourceKeyExcerpt> {
-        let item = self.items.get(index)?.clone();
+        self.excerpts([index]).pop()
+    }
+
+    /// The excerpts of the items at `indices`, in that order, skipping
+    /// indices beyond the last item. The tree is hashed once, so excerpts of
+    /// k items of an n-item batch take O(n + k log n) hash computations.
+    pub fn excerpts(&self, indices: impl IntoIterator<Item = usize>) -> Vec<ResourceKeyExcerpt> {
+        let indices: Vec<usize> = indices
+            .into_iter()
+            .filter(|index| *index < self.items.len())
+            .collect();
+        if indices.is_empty() {
+            return Vec::new();
+        }
         let leaves: Vec<Hash> = self
             .items
             .iter()
             .map(|item| RESOURCE_KEY_TREE.leaf(item))
             .collect();
-        Some(ResourceKeyExcerpt {
-            batch: self.batch.clone(),
-            index: u32::try_from(index).ok()?,
-            item,
-            path: RESOURCE_KEY_TREE.path(&leaves, index),
-        })
+        let tree = RESOURCE_KEY_TREE.tree(&leaves);
+        indices
+            .into_iter()
+            .filter_map(|index| {
+                Some(ResourceKeyExcerpt {
+                    batch: self.batch.clone(),
+                    index: u32::try_from(index).ok()?,
+                    item: self.items[index].clone(),
+                    path: tree.path(index),
+                })
+            })
+            .collect()
     }
 }
 

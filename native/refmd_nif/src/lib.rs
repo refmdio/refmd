@@ -520,16 +520,20 @@ fn resource_key_excerpts<'a>(
     let wanted = resources
         .iter()
         .map(|resource| id(resource))
-        .collect::<NifResult<Vec<Id>>>()?;
+        .collect::<NifResult<std::collections::HashSet<Id>>>()?;
     let Ok(keys) = wire::decode::<refmd_protocol::keys::ResourceKeys>(keys.as_slice()) else {
         return Ok(Vec::<Term<'a>>::new().encode(env));
     };
-    let excerpts: Vec<Term<'a>> = keys
+    let indices = keys
         .items
         .iter()
         .enumerate()
         .filter(|(_, item)| wanted.contains(&item.resource))
-        .filter_map(|(index, _)| keys.excerpt(index))
+        .map(|(index, _)| index);
+    // The batch's tree is hashed once for all excerpts.
+    let excerpts: Vec<Term<'a>> = keys
+        .excerpts(indices)
+        .into_iter()
         .map(|excerpt| {
             let object = refmd_protocol::sync::AnyObject::ResourceKeyExcerpt(excerpt).to_object();
             binary(env, &object.bytes)

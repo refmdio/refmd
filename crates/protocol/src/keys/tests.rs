@@ -308,6 +308,12 @@ fn excerpts_prove_single_items_of_a_batch() {
         assert!(altered.verify(&public).is_err());
     }
     assert!(keys.excerpt(entries.len()).is_none());
+    // Excerpts of several items match the excerpts made one by one.
+    let several = keys.excerpts([6, 0, 3, 99]);
+    assert_eq!(several.len(), 3);
+    for (excerpt, index) in several.iter().zip([6, 0, 3]) {
+        assert_eq!(*excerpt, keys.excerpt(index).unwrap());
+    }
 }
 
 #[test]
@@ -316,8 +322,11 @@ fn merkle_proofs_verify_for_every_size_and_index() {
     for size in 1..=33u8 {
         let leaves: Vec<Hash> = (0..size).map(|value| Hash([value; 48])).collect();
         let root = tree.root(&leaves);
+        let hashed = tree.tree(&leaves);
+        assert_eq!(hashed.root(), root);
         for (index, leaf) in leaves.iter().enumerate() {
             let path = tree.path(&leaves, index);
+            assert_eq!(hashed.path(index), path);
             assert!(path.len() <= 6);
             assert!(tree.verify(leaf, index as u64, size as u64, &path, &root));
             assert!(!tree.verify(&Hash([0xff; 48]), index as u64, size as u64, &path, &root));
@@ -566,4 +575,47 @@ fn restricted_devices_and_audit_holders_receive_sealed_keys() {
     )
     .unwrap();
     assert!(open_audit_key(&forged, &context, &recorded, &sender_public, &account).is_err());
+}
+
+/// Excerpts of every item of a 10,000-item batch, as the server makes for a
+/// guest whose link covers them all. Run with
+/// `cargo test --release -p refmd-protocol -- --ignored excerpts_of_a_large_batch`.
+#[test]
+#[ignore = "benchmark"]
+fn excerpts_of_a_large_batch() {
+    let sender = signing_key();
+    let resources: Vec<Id> = (0..10_000).map(|_| Id::random().unwrap()).collect();
+    let key = key(7);
+    let keys = NewResourceKeys {
+        workspace: Id([1; 16]),
+        epoch: 0,
+        workspace_key: &key,
+        signer: signer_ref(),
+        keys: resources
+            .iter()
+            .map(|resource| NewResourceKey {
+                resource: *resource,
+                version: 0,
+                key: &key,
+                previous: None,
+            })
+            .collect(),
+        wrap_generation: 0,
+        chain_generation: 0,
+    }
+    .sign(&sender)
+    .unwrap();
+    let started = std::time::Instant::now();
+    let excerpts = keys.excerpts(0..resources.len());
+    let elapsed = started.elapsed();
+    assert_eq!(excerpts.len(), resources.len());
+    let public = SignaturePublicKey(sender.verifying_key());
+    excerpts[9_999].check_structure().unwrap();
+    excerpts[0].verify(&public).unwrap();
+    eprintln!("10,000 excerpts of a 10,000-item batch: {elapsed:?}");
+    let started = std::time::Instant::now();
+    for index in 0..20 {
+        keys.excerpt(index).unwrap();
+    }
+    eprintln!("20 excerpts made one at a time: {:?}", started.elapsed());
 }
