@@ -565,7 +565,7 @@ impl Workbench {
             .unwrap_or_default();
         window.open_sheet(cx, move |sheet, _, _| {
             sheet
-                .title(format!("Members of {name}"))
+                .title(name.clone())
                 .size(px(440.))
                 .child(panel.clone())
         });

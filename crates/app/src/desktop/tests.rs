@@ -1005,3 +1005,66 @@ fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
     });
     assert!(revoked);
 }
+
+#[gpui_kit::test]
+fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-members", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
+    // Beyond the server's limit of 365 days of trash.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("trash-days", cx);
+        window.press("ctrl-a", cx);
+        window.input("400", cx);
+        window.click("save-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| {
+        panel
+            .read(cx)
+            .message()
+            .unwrap()
+            .starts_with("This server keeps")
+    }));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("trash-days", cx);
+        window.press("ctrl-a", cx);
+        window.input("60", cx);
+        window.click("workspace-name", cx);
+        window.press("ctrl-a", cx);
+        window.input("Team notes", cx);
+        window.click("save-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).message().map(str::to_owned)),
+        Some("Settings saved.".to_owned())
+    );
+    let settings = engine
+        .lock()
+        .unwrap()
+        .workspace_settings(workspace)
+        .unwrap();
+    assert_eq!(
+        (settings.name.as_str(), settings.trash_days),
+        ("Team notes", 60)
+    );
+}

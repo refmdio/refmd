@@ -33,6 +33,11 @@ pub struct MembersPanel {
     can_manage: bool,
     selected: Option<Id>,
     email: Entity<InputState>,
+    /// The workspace's settings, for members holding manage_workspace.
+    can_configure: bool,
+    settings_name: Entity<InputState>,
+    trash_days: Entity<InputState>,
+    history_days: Entity<InputState>,
     invite_role: usize,
     message: Option<(SharedString, bool)>,
     /// An account found for an invited address, waiting for the member to
@@ -55,6 +60,23 @@ impl MembersPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let email = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.com"));
+        let (settings_name, trash_days, history_days) = {
+            let settings = backend.engine().workspace_settings(workspace);
+            let (name, trash, history) = settings
+                .map(|settings| {
+                    (
+                        settings.name,
+                        settings.trash_days.to_string(),
+                        settings.history_days.to_string(),
+                    )
+                })
+                .unwrap_or_default();
+            (
+                cx.new(|cx| InputState::new(window, cx).default_value(name)),
+                cx.new(|cx| InputState::new(window, cx).default_value(trash)),
+                cx.new(|cx| InputState::new(window, cx).default_value(history)),
+            )
+        };
         let subscription = cx.subscribe_in(&email, window, |this, _, event, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.invite(cx);
@@ -68,6 +90,10 @@ impl MembersPanel {
             can_manage: false,
             selected: None,
             email,
+            can_configure: false,
+            settings_name,
+            trash_days,
+            history_days,
             invite_role: 0,
             message: None,
             confirming: None,
@@ -129,6 +155,9 @@ impl MembersPanel {
         self.can_manage = engine
             .permissions(self.workspace)
             .is_some_and(|permissions| permissions.contains(Permission::ManageMembers));
+        self.can_configure = engine
+            .permissions(self.workspace)
+            .is_some_and(|permissions| permissions.contains(Permission::ManageWorkspace));
         self.accepted = engine
             .accepted_invitations()
             .unwrap_or_default()
@@ -297,6 +326,110 @@ impl MembersPanel {
             )
     }
 
+    /// Saves the workspace's name and retention periods.
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let number = |input: &Entity<InputState>, cx: &App| {
+            input.read(cx).value().trim().parse::<u32>().ok()
+        };
+        let retention = self.backend.engine().retention();
+        let (Some(trash), Some(history)) =
+            (number(&self.trash_days, cx), number(&self.history_days, cx))
+        else {
+            self.message = Some(("Enter the retention periods in days.".into(), true));
+            cx.notify();
+            return;
+        };
+        if !retention.trash_days.contains(trash) || !retention.history_days.contains(history) {
+            self.message = Some((
+                format!(
+                    "This server keeps the trash for {}–{} days and history for {}–{} days.",
+                    retention.trash_days.min,
+                    retention.trash_days.max,
+                    retention.history_days.min,
+                    retention.history_days.max
+                )
+                .into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let settings = refmd_engine::WorkspaceSettingsSummary {
+            name: self.settings_name.read(cx).value().trim().to_owned(),
+            trash_days: trash,
+            history_days: history,
+        };
+        let result =
+            self.backend
+                .engine()
+                .change_workspace_settings(self.workspace, &settings, now());
+        self.message = Some(match result {
+            Ok(()) => {
+                self.backend.changed();
+                ("Settings saved.".into(), false)
+            }
+            Err(error) => (describe(&error).into(), true),
+        });
+        self.refresh(cx);
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let retention = self.backend.engine().retention();
+        let field =
+            |label: &'static str, hint: String, input: &Entity<InputState>, id: &'static str| {
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(label).text_sm())
+                    .child(Input::new(input).id(id).aria_label(label))
+                    .child(
+                        Label::new(hint)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+            };
+        v_flex()
+            .gap_2()
+            .child(Label::new("Settings").font_weight(FontWeight::SEMIBOLD))
+            .child(
+                v_flex().gap_1().child(Label::new("Name").text_sm()).child(
+                    Input::new(&self.settings_name)
+                        .id("workspace-name")
+                        .aria_label("Name"),
+                ),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(field(
+                        "Trash kept for (days)",
+                        format!(
+                            "{}–{} days",
+                            retention.trash_days.min, retention.trash_days.max
+                        ),
+                        &self.trash_days,
+                        "trash-days",
+                    ))
+                    .child(field(
+                        "History kept for (days)",
+                        format!(
+                            "{}–{} days",
+                            retention.history_days.min, retention.history_days.max
+                        ),
+                        &self.history_days,
+                        "history-days",
+                    )),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("save-settings")
+                        .label("Save Settings")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn change(&mut self, intent: Intent, cx: &mut Context<Self>) {
         let result = self
             .backend
@@ -448,6 +581,9 @@ impl Render for MembersPanel {
             .w_full()
             .min_w_0()
             .gap_4()
+            .when(self.can_configure, |this| {
+                this.child(self.render_settings(cx))
+            })
             .when(self.can_manage, |this| {
                 this.child(
                     v_flex()
