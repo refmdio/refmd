@@ -53,6 +53,8 @@ this document lists as not protected.
 
 - Document bodies, titles, and tags.
 - Folder names and the folder hierarchy.
+- Workspace names, role names, and workspace settings that the server does not
+  need to read.
 - Attachments and comments.
 - Presence information, such as other editors' cursors and selections.
 - Audit log activity entries, and notification content that describes
@@ -103,7 +105,8 @@ permissions, devices, guests, and share links, is signed by a device or guest
 of a principal authorized to make that change. Clients reject changes that are
 unsigned, carry an invalid signature, or exceed the signer's permissions.
 Adversaries A1 through A4 cannot forge or alter such changes. A malicious
-server can still withhold, delay, or reorder them (N1).
+server can still withhold, delay, or reorder them (N1). Presence information is
+encrypted but not signed (N14).
 
 ### C3. Membership and device integrity — prevented, with first-use trust
 
@@ -213,6 +216,11 @@ both access to the content and access to a network origin (N13).
   to it. A plugin granted both access to content and access to a network
   origin, such as a Git synchronization plugin, can send that content to the
   origin.
+- **N14. Presence authenticity.** A principal who can read a document can
+  forge cursor and selection information that appears to come from another
+  principal of the same document.
+- **N15. Audit completeness.** Audit entries are written by the client that
+  performs an operation, and a principal can omit them.
 
 ## 5. Assumptions
 
