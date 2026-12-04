@@ -39,6 +39,7 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_TRASH_RETENTION_DAYS`, `REFMD_HISTORY_RETENTION_DAYS` | Bounds and default of the retention periods that workspaces choose, as `MIN:MAX:DEFAULT`; `1:365:30` and `1:3650:365` by default |
 | `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13) |
 | `REFMD_BEHIND_PROXY` | `true` when a reverse proxy appends the client address to `x-forwarded-for`, which rate limits then use |
+| `DNS_CLUSTER_QUERY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Clustering of application nodes (section 4) |
 | `POOL_SIZE` | Database connections, 10 by default |
 
 Serving published pages from a separate origin keeps their content away from
@@ -63,7 +64,32 @@ registration are rate limited per client address and per email address. The
 counters are kept in memory on each node, so with several nodes each limit
 applies per node.
 
-## 4. Backups
+## 4. Redundant Configuration
+
+The standard redundant configuration runs:
+
+- two or more application nodes behind a load balancer that forwards
+  WebSocket upgrades; connections need no affinity to a node;
+- a replicated PostgreSQL cluster with automatic failover, whose primary
+  `DATABASE_URL` reaches after a failover, such as a managed service or a
+  Patroni cluster behind a virtual address;
+- S3-compatible object storage for attachments, shared by every node.
+
+The application nodes form an Erlang cluster, through which they announce
+stored objects to each other's connections. Set `DNS_CLUSTER_QUERY` to a DNS
+name that resolves to the addresses of every node, such as a headless service,
+and `RELEASE_COOKIE` to the same random secret on every node. Each node names
+itself by its address, or by `REFMD_NODE_ADDRESS` when it has several. Allow
+the Erlang distribution ports, 4369 and the dynamic range, only between the
+nodes. `deploy/compose.cluster.yaml` runs a cluster of nodes on one host as an
+example.
+
+Each workspace and account is served by a process on every node that receives
+its connections. They order their writes through PostgreSQL, so a node can
+fail at any time without losing stored objects. Background jobs run on one
+node at a time.
+
+## 5. Backups
 
 Back up PostgreSQL with point-in-time recovery, such as continuous archiving
 of its write-ahead log, and the attachment storage, such as bucket versioning
@@ -74,7 +100,7 @@ Backups contain ciphertext, account data, server-visible metadata, and
 published pages in plaintext (requirements, section 2.7). Protect them like
 the database.
 
-## 5. Administration
+## 6. Administration
 
 `bin/admin` administers a running deployment's database (`mix refmd.admin` in
 a development checkout):
@@ -85,14 +111,14 @@ a development checkout):
 | `bin/admin create-user EMAIL` | Creates a user, also while registration needs an invitation; the user signs in with an email code, a passkey, OpenID Connect, or an operator login code |
 | `bin/admin disable EMAIL` | Disables a user: sign-in, sessions, access tokens, and connections are refused |
 | `bin/admin enable EMAIL` | Enables a disabled user |
-| `bin/admin login-code EMAIL` | Issues a one-time login code (section 6) |
+| `bin/admin login-code EMAIL` | Issues a one-time login code (section 7) |
 | `bin/admin usage` | Lists the stored bytes of every account and workspace with its creator |
 | `bin/admin retention` | Applies retention now instead of at the daily run |
 
 Disabling a user does not remove the user's account or workspaces: other
 members keep their access, and the content stays encrypted.
 
-## 6. Account Recovery by the Operator
+## 7. Account Recovery by the Operator
 
 A user who has lost every login method can be given a one-time login code:
 

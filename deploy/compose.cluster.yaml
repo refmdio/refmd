@@ -1,0 +1,16 @@
+# Runs several application nodes that form a cluster, on top of compose.yaml:
+#
+#   docker compose -f deploy/compose.yaml -f deploy/compose.cluster.yaml \
+#     up -d --scale refmd=2
+#
+# A load balancer in front of the nodes distributes connections; attachments
+# then need S3-compatible storage (REFMD_S3_*), because the storage volume is
+# not shared between hosts in a real deployment. RELEASE_COOKIE must be a
+# shared secret.
+services:
+  refmd:
+    environment:
+      DNS_CLUSTER_QUERY: refmd
+      RELEASE_COOKIE: ${RELEASE_COOKIE:?set RELEASE_COOKIE}
+    ports: !override
+      - "127.0.0.1::4000"
