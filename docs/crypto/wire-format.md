@@ -751,9 +751,10 @@ struct {
 Signed SnapshotContent Snapshot;         /* label refmd.v1.snapshot */
 ```
 
-Encrypted resource metadata, such as title, parent, tags, and trash state, is
-part of the collaborative document state, under the metadata key, with label
-`refmd.v1.metadata`.
+A resource's metadata, such as its title, type, parent, tags, and trash state,
+is part of its collaborative state, so it is encrypted, signed, and merged like
+its content. A folder is a resource whose collaborative state holds only
+metadata.
 
 ### 8.3 Attachments
 
@@ -924,7 +925,6 @@ only where this table says so.
 | `refmd.v1.recovery-backup` | HPKE |
 | `refmd.v1.key-chain` | AEAD |
 | `refmd.v1.workspace-metadata` | AEAD |
-| `refmd.v1.metadata` | AEAD |
 | `refmd.v1.attachment-chunk` | AEAD |
 | `refmd.v1.presence` | AEAD |
 | `refmd.v1.guest-display-name` | AEAD |

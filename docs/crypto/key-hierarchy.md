@@ -254,8 +254,9 @@ records for the same version of a resource are a conflict (threat model, C4).
 ### 5.3 Derived keys
 
 HKDF-SHA384 derives, from each resource key version, separate keys for content,
-for metadata such as titles, folder names, parent references, and tags, for
-attachments, for comments, and for presence. The `info` value binds the purpose
+including metadata such as titles, folder names, parent references, and tags,
+for attachments, for comments, for presence, and for the display names of
+guests (the metadata key). The `info` value binds the purpose
 label, the resource, and the version.
 
 No principal encrypts directly with a derived key. A sender encrypts with its

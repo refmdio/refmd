@@ -121,7 +121,6 @@ labels!(aead: AeadLabel {
     LINK_KEY = "refmd.v1.link-key",
     KEY_CHAIN = "refmd.v1.key-chain",
     WORKSPACE_METADATA = "refmd.v1.workspace-metadata",
-    METADATA = "refmd.v1.metadata",
     ATTACHMENT_CHUNK = "refmd.v1.attachment-chunk",
     PRESENCE = "refmd.v1.presence",
     GUEST_DISPLAY_NAME = "refmd.v1.guest-display-name",
