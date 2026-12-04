@@ -23,7 +23,7 @@ defmodule RefmdWeb.AccountBindingTest do
   defp id64(id), do: Base.url_encode64(id, padding: false)
 
   defp connect!(user) do
-    {:ok, socket} = connect(UserSocket, %{"token" => SocketToken.issue(user)})
+    {:ok, socket} = connect(UserSocket, %{}, connect_info: %{auth_token: SocketToken.issue(user)})
     socket
   end
 

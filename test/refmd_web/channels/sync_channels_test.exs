@@ -29,7 +29,7 @@ defmodule RefmdWeb.SyncChannelsTest do
         _ -> Refmd.AccountsFixtures.bound_user_fixture(account)
       end
 
-    {:ok, socket} = connect(UserSocket, %{"token" => SocketToken.issue(user)})
+    {:ok, socket} = connect(UserSocket, %{}, connect_info: %{auth_token: SocketToken.issue(user)})
     socket
   end
 
@@ -60,7 +60,7 @@ defmodule RefmdWeb.SyncChannelsTest do
   end
 
   test "rejects connections without a valid token" do
-    assert :error = connect(UserSocket, %{"token" => "forged"})
+    assert :error = connect(UserSocket, %{}, connect_info: %{auth_token: "forged"})
     assert :error = connect(UserSocket, %{})
   end
 

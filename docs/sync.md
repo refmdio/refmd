@@ -49,7 +49,8 @@ the session cookie or by an `Authorization: Bearer` access token. The reply is
 account bound to the user (section 11.1), encoded as base64url without padding,
 or `null`. A socket token is valid for one hour and names the user. The client
 presents it as the WebSocket subprotocol `base64url.bearer.phx.` followed by the
-token encoded as base64url without padding, or as the `token` query parameter.
+token encoded as base64url without padding, never in the URL, which proxies
+and servers log.
 The socket carries the account bound to the user when it connects.
 
 The server authenticates users and guests, not devices. Every key a device

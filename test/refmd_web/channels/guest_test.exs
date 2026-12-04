@@ -63,7 +63,7 @@ defmodule RefmdWeb.GuestTest do
     assert %{"error" => "full"} =
              build_conn() |> post("/api/guests", params) |> json_response(403)
 
-    {:ok, socket} = connect(RefmdWeb.GuestSocket, %{"token" => token})
+    {:ok, socket} = connect(RefmdWeb.GuestSocket, %{}, connect_info: %{auth_token: token})
     topic = "link:" <> params["workspace"] <> ":" <> params["link"]
     {:ok, _, channel} = subscribe_and_join(socket, topic, %{})
 
@@ -110,6 +110,6 @@ defmodule RefmdWeb.GuestTest do
   end
 
   test "guest sockets need a valid token" do
-    assert :error = connect(RefmdWeb.GuestSocket, %{"token" => "forged"})
+    assert :error = connect(RefmdWeb.GuestSocket, %{}, connect_info: %{auth_token: "forged"})
   end
 end

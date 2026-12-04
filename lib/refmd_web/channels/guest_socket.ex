@@ -10,8 +10,8 @@ defmodule RefmdWeb.GuestSocket do
   channel "resource:*", RefmdWeb.ResourceChannel
 
   @impl true
-  def connect(params, socket, connect_info) do
-    token = connect_info[:auth_token] || params["token"]
+  def connect(_params, socket, connect_info) do
+    token = connect_info[:auth_token]
 
     with true <- is_binary(token),
          {:ok, {workspace, link, certificate}} <- RefmdWeb.GuestToken.verify(token) do

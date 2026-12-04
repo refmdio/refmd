@@ -13,14 +13,14 @@ defmodule Refmd.AdminTest do
     assert listing =~ email <> "\tenabled"
 
     token = RefmdWeb.SocketToken.issue(user)
-    assert {:ok, _} = connect(RefmdWeb.UserSocket, %{"token" => token})
+    assert {:ok, _} = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
 
     capture_io(fn -> assert Admin.run(["disable", email]) == 0 end)
-    assert :error = connect(RefmdWeb.UserSocket, %{"token" => token})
+    assert :error = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
     assert capture_io(fn -> Admin.run(["users"]) end) =~ email <> "\tdisabled"
 
     capture_io(fn -> assert Admin.run(["enable", email]) == 0 end)
-    assert {:ok, _} = connect(RefmdWeb.UserSocket, %{"token" => token})
+    assert {:ok, _} = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
 
     assert capture_io(:stderr, fn -> assert Admin.run(["disable", "nobody@example.com"]) == 1 end) =~
              "No user"
