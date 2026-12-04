@@ -11,9 +11,12 @@ web = []
 [dependencies]
 gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 
-# The desktop client: sessions, local storage, and synchronization.
+# The desktop client: sessions, local storage, synchronization, and the
+# official renderer plugins in Wasmtime.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
+refmd-plugins = { path = "../plugins" }
+serde_json = "1.0.154"
 zeroize = "1.9.2"
 
 [dev-dependencies]

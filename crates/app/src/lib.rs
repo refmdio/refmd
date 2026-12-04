@@ -19,6 +19,8 @@ actions!(
         NewWorkspace,
         /// Moves focus to the search field.
         FocusSearch,
+        /// Switches the open document between its text and its preview.
+        TogglePreview,
         /// Quits the application.
         Quit,
     ]
@@ -28,14 +30,15 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     // Command on macOS, Control elsewhere.
     #[cfg(target_os = "macos")]
-    let keys = ["cmd-n", "cmd-shift-n", "cmd-k", "cmd-q"];
+    let keys = ["cmd-n", "cmd-shift-n", "cmd-k", "cmd-q", "cmd-/"];
     #[cfg(not(target_os = "macos"))]
-    let keys = ["ctrl-n", "ctrl-shift-n", "ctrl-k", "ctrl-q"];
+    let keys = ["ctrl-n", "ctrl-shift-n", "ctrl-k", "ctrl-q", "ctrl-/"];
     cx.bind_keys([
         KeyBinding::new(keys[0], NewDocument, None),
         KeyBinding::new(keys[1], NewFolder, None),
         KeyBinding::new(keys[2], FocusSearch, None),
         KeyBinding::new(keys[3], Quit, None),
+        KeyBinding::new(keys[4], TogglePreview, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

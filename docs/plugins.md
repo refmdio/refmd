@@ -258,7 +258,12 @@ theme, keyboard operation, and accessibility.
 
 - **Official plugins** are bundled with the clients, installed and enabled by
   default where the requirements say so, such as the Mermaid and mathematics
-  renderers (F-EDIT-6), and updated with the client.
+  renderers (F-EDIT-6), and updated with the client. The desktop client
+  embeds the modules built in `plugins/` (`cargo build --release --target
+  wasm32-unknown-unknown`) when they exist at build time. Otherwise, and
+  when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
+  missing renderer leaves its blocks unrendered, and the preview says how to
+  build it; the client never stops working for lack of one.
 - **Other plugins** are installed from a file or an HTTPS URL. Before
   installing, the client shows the plugin's name, publisher, version,
   description, requested capabilities, and module hash, and grants nothing

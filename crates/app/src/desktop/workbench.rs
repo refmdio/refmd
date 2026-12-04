@@ -23,7 +23,8 @@ use super::account::AccountPanel;
 use super::backend::{Backend, describe, now};
 use super::editor::{DocumentEditor, EditorEvent};
 use super::members::{MembersEvent, MembersPanel};
-use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
+use super::preview::Preview;
+use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace, TogglePreview};
 
 mod tree_views;
 pub use tree_views::Place;
@@ -53,6 +54,8 @@ pub struct Workbench {
     editor: Option<Entity<DocumentEditor>>,
     /// What the main area shows when no document is open.
     place: Place,
+    /// The preview of the open document, while it is shown.
+    preview: Option<Entity<Preview>>,
     folder_name: Entity<InputState>,
     search: Entity<InputState>,
     results: Vec<(SearchHit, SharedString)>,
@@ -116,6 +119,7 @@ impl Workbench {
             folder: None,
             editor: None,
             place: Place::Nothing,
+            preview: None,
             folder_name,
             search,
             results: Vec::new(),
@@ -218,6 +222,10 @@ impl Workbench {
             };
             if changes.documents.contains(&open) {
                 editor.update(cx, |editor, cx| editor.refresh(window, cx));
+                if let Some(preview) = &self.preview {
+                    let text = editor.read(cx).body().read(cx).value();
+                    preview.update(cx, |preview, cx| preview.set_text(text, cx));
+                }
             }
         }
         cx.notify();
@@ -299,6 +307,7 @@ impl Workbench {
         }
         self.save_editor(cx);
         self.place = Place::Nothing;
+        self.preview = None;
         self.folder = document.parent;
         let backend = self.backend.clone();
         let editor = cx.new(|cx| {
@@ -528,6 +537,28 @@ impl Workbench {
         });
     }
 
+    /// The preview of the open document, while it is shown.
+    pub fn preview(&self) -> Option<&Entity<Preview>> {
+        self.preview.as_ref()
+    }
+
+    /// Switches the open document between its text and its preview.
+    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        if self.preview.take().is_some() {
+            editor.update(cx, |editor, cx| {
+                editor.body().update(cx, |body, cx| body.focus(window, cx))
+            });
+        } else {
+            self.save_editor(cx);
+            let text = editor.read(cx).body().read(cx).value();
+            self.preview = Some(cx.new(|cx| Preview::new(text, cx)));
+        }
+        cx.notify();
+    }
+
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |search, cx| search.focus(window, cx));
@@ -727,10 +758,14 @@ impl Workbench {
             return self.render_results(cx);
         }
         if let Some(editor) = &self.editor {
+            let content = match &self.preview {
+                Some(preview) => preview.clone().into_any_element(),
+                None => editor.clone().into_any_element(),
+            };
             return v_flex()
                 .size_full()
                 .child(self.render_document_bar(cx))
-                .child(div().flex_1().min_h_0().child(editor.clone()))
+                .child(div().flex_1().min_h_0().child(content))
                 .into_any_element();
         }
         match self.place {
@@ -925,6 +960,9 @@ impl Render for Workbench {
             )
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
             )
             .size_full()
             .bg(cx.theme().background)

@@ -380,6 +380,7 @@ dependencies = [
  "gpui-kit",
  "js-sys",
  "refmd-engine",
+ "refmd-plugins",
  "refmd-protocol",
  "serde_json",
  "tempfile",

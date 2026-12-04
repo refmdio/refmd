@@ -732,3 +732,84 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(events.last().map(String::as_str), Some("purge"));
 }
+
+#[gpui_kit::test]
+fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    use super::preview::Renderers;
+
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let source = "x^2 + y^2 = z^2";
+    let document = {
+        let mut engine = engine.lock().unwrap();
+        let document = engine
+            .create_document(workspace, "Formulas", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(
+                workspace,
+                document,
+                &format!("# Pythagoras\n\n```math\n{source}\n```\n"),
+                3,
+            )
+            .unwrap();
+        document
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(document, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("toggle-preview", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert!(cx.read(|cx| workbench.read(cx).preview().is_some()));
+
+    // The plugin renders on its own thread.
+    let renderers = cx.update(Renderers::global);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let outcome = loop {
+        if let Some(outcome) = renderers
+            .rendered("math", &format!("{source}\n"), false)
+            .or_else(|| renderers.rendered("math", source, false))
+        {
+            break outcome;
+        }
+        assert!(std::time::Instant::now() < deadline, "no rendering");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let built = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/target/wasm32-unknown-unknown/release/refmd_plugin_math.wasm"
+    ))
+    .exists();
+    match outcome {
+        Ok((width, height)) => assert!(width > 10. && height > 5., "{width}×{height}"),
+        Err(error) if !built => assert!(error.contains("build the official plugins"), "{error}"),
+        Err(error) => panic!("rendering failed: {error}"),
+    }
+
+    // The keyboard returns to the text.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-/", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workbench.read(cx).preview().is_none()));
+}

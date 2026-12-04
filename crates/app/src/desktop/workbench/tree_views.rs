@@ -270,11 +270,28 @@ impl Workbench {
 
     /// The commands above the open document.
     pub(super) fn render_document_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let previewing = self.preview.is_some();
         h_flex()
             .px_6()
             .pt_2()
             .gap_1()
             .justify_end()
+            .child(
+                Button::new("toggle-preview")
+                    .ghost()
+                    .small()
+                    .label(if previewing { "Edit" } else { "Preview" })
+                    .tooltip_with_action(
+                        if previewing {
+                            "Edit the text"
+                        } else {
+                            "Show the preview"
+                        },
+                        &crate::TogglePreview,
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
+            )
             .child(
                 Button::new("move-document")
                     .ghost()
