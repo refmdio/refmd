@@ -11,8 +11,8 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::*;
-use refmd_engine::document::splice;
-use refmd_engine::web::messages::{Call, Reply};
+use refmd_web_api::splice;
+use refmd_web_api::{Call, Reply};
 
 use super::bridge::Bridge;
 

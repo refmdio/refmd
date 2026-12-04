@@ -382,6 +382,7 @@ dependencies = [
  "refmd-engine",
  "refmd-plugins",
  "refmd-protocol",
+ "refmd-web-api",
  "serde_json",
  "tempfile",
  "wasm-bindgen",
@@ -7787,6 +7788,7 @@ dependencies = [
  "phoenix-channel-runtime-native",
  "phoenix-channel-runtime-web",
  "refmd-protocol",
+ "refmd-web-api",
  "rsqlite-vfs",
  "rusqlite",
  "rustls",
@@ -7856,6 +7858,15 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "zeroize",
+]
+
+[[package]]
+name = "refmd-web-api"
+version = "0.0.0"
+dependencies = [
+ "base64ct",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -17,7 +17,7 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use refmd_engine::web::messages::{Call, Reply, Start, Status, WorkerMessage};
+use refmd_web_api::{Call, Reply, Start, Status, WorkerMessage};
 
 use bridge::Bridge;
 use workbench::{WebWorkbench, WorkbenchEvent, failure};

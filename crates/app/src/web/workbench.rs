@@ -16,8 +16,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
-use refmd_engine::web::messages::{Call, Document, Hit, Reply, Status, Workspace};
+use refmd_web_api::{Call, Document, Hit, Reply, Status, Workspace};
+use refmd_web_api::{KIND_FOLDER, KIND_MARKDOWN};
 
 use super::bridge::Bridge;
 use super::editor::{EditorEvent, WebEditor};

@@ -15,7 +15,7 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 use super::http::{self, TokenError};
 use super::keys;
 use super::messages::{
-    Call, Document, Hit, Reply, Request, Start, Status, WorkerMessage, Workspace, decode_id,
+    self, Call, Document, Hit, Reply, Request, Start, Status, WorkerMessage, Workspace, decode_id,
     encode_id,
 };
 use super::session::{SessionEvent, WebSession};
@@ -299,7 +299,7 @@ fn open(engine: Engine, account: Id) {
         Rc::new(|event| {
             post(&match event {
                 SessionEvent::Status(status) => WorkerMessage::Status { status },
-                SessionEvent::Changed(changes) => WorkerMessage::changed(&changes),
+                SessionEvent::Changed(changes) => messages::changed(&changes),
                 SessionEvent::Rejected(reason) => WorkerMessage::Rejected { reason },
             });
         }),

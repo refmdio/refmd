@@ -1,0 +1,20 @@
+[package]
+name = "refmd-web-api"
+description = "Messages between the web client's interface and its engine worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The page's interface links only this crate, not the engine, so it carries no
+# storage or cryptography code.
+[dependencies]
+base64ct = { version = "1.8.3", features = ["alloc"] }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

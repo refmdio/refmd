@@ -70,6 +70,7 @@ js-sys = "0.3.107"
 phoenix-channel-client = "0.1.2"
 phoenix-channel-runtime = "0.1.2"
 phoenix-channel-runtime-web = "0.1.2"
+refmd-web-api = { path = "../web-api" }
 rsqlite-vfs = "0.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
