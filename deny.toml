@@ -45,6 +45,17 @@ allow = ["MPL-2.0"]
 crate = "option-ext"
 allow = ["MPL-2.0"]
 
+# Reviewed: persistent data structures used by Loro, the collaborative data
+# type library, unmodified. MPL-2.0 is copyleft per file, and their source
+# remains available from crates.io.
+[[licenses.exceptions]]
+crate = "imbl"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "imbl-sized-chunks"
+allow = ["MPL-2.0"]
+
 # Reviewed: these are the sources of SQLite (public-domain dedication, the
 # "blessing"), SQLCipher (BSD-3-Clause), and LibTomCrypt (public domain or
 # WTFPL), compiled into the client's local database. Both licenses are
