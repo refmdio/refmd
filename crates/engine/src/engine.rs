@@ -597,6 +597,15 @@ impl Engine {
 }
 
 impl Engine {
+    /// This device's keys and signer in the latest verified state of a
+    /// workspace.
+    pub(crate) fn content_signer_pub(
+        &self,
+        workspace: Id,
+    ) -> Result<(crate::account::DeviceKeys, Signer), Error> {
+        self.content_signer(workspace)
+    }
+
     /// This device's signer in the latest verified state of a workspace.
     fn content_signer(&self, workspace: Id) -> Result<(crate::account::DeviceKeys, Signer), Error> {
         let (keys, certificate, _account, log) = self.identity()?;
@@ -641,6 +650,9 @@ impl Engine {
             )?;
             Ok(resource)
         })?;
+        if parent.is_some() {
+            self.wrap_for_covering_links(workspace, resource, created)?;
+        }
         Ok(resource)
     }
 

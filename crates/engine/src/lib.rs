@@ -11,6 +11,7 @@ pub mod document;
 pub mod engine;
 pub mod enrollment;
 pub mod keystore;
+pub mod links;
 pub mod members;
 pub mod outbox;
 #[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
@@ -28,8 +29,10 @@ pub mod web;
 
 pub use engine::{Changes, Engine};
 pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
+pub use links::LinkSummary;
 pub use members::{Intent, MemberSummary, Rebuilt};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
+pub use refmd_protocol::authorization::ShareLevel;
 pub use refmd_protocol::authorization::{Permission, Permissions};
 pub use refmd_protocol::wire::Id;
 pub use tree::ServerRequest;

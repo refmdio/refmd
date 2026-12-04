@@ -49,6 +49,15 @@ pub enum Intent {
     ReplaceKeys {
         reason: KeyReplacementReason,
     },
+    /// Creates a share link whose secret and settings this device stores,
+    /// and wraps the keys it covers.
+    CreateShareLink {
+        link: Id,
+    },
+    /// Revokes a share link and replaces the keys it covered.
+    RevokeShareLink {
+        link: Id,
+    },
 }
 
 impl Intent {
@@ -69,6 +78,14 @@ impl Intent {
             Self::RemoveMember { account } => {
                 bytes.push(3);
                 bytes.extend_from_slice(&account.0);
+            }
+            Self::CreateShareLink { link } => {
+                bytes.push(5);
+                bytes.extend_from_slice(&link.0);
+            }
+            Self::RevokeShareLink { link } => {
+                bytes.push(6);
+                bytes.extend_from_slice(&link.0);
             }
             Self::ReplaceKeys { reason } => {
                 bytes.push(4);
@@ -98,6 +115,8 @@ impl Intent {
             (3, 17) => Some(Self::RemoveMember {
                 account: id(1..17)?,
             }),
+            (5, 17) => Some(Self::CreateShareLink { link: id(1..17)? }),
+            (6, 17) => Some(Self::RevokeShareLink { link: id(1..17)? }),
             (4, 2) => Some(Self::ReplaceKeys {
                 reason: match bytes[1] {
                     0 => KeyReplacementReason::MemberRemoved,
@@ -152,7 +171,7 @@ fn invitation_setting(workspace: Id, email: &str) -> String {
 }
 
 /// A resource key version held on this device: resource, version, key.
-type KeyedVersion = (Id, u64, Zeroizing<[u8; 32]>);
+pub(crate) type KeyedVersion = (Id, u64, Zeroizing<[u8; 32]>);
 
 /// A built change: the submission and the resource keys it creates.
 struct Built {
@@ -477,6 +496,16 @@ impl Engine {
                 replace = (removed != account).then_some(KeyReplacementReason::MemberRemoved);
             }
             Intent::ReplaceKeys { reason } => replace = Some(reason),
+            Intent::CreateShareLink { link } => {
+                operations.push(Operation::CreateShareLink(
+                    self.link_operation(workspace, link)?,
+                ));
+            }
+            Intent::RevokeShareLink { link } => {
+                operations.push(Operation::RevokeShareLink(
+                    refmd_protocol::authorization::RevokeShareLink { link },
+                ));
+            }
         }
 
         let old_epoch = state.epoch();
@@ -553,45 +582,40 @@ impl Engine {
             objects.push(AnyObject::WorkspaceKeyDelivery(delivery).to_object());
         }
 
-        // A new version of every resource key, wrapped under the new epoch.
+        // A new version of every resource key, wrapped under the new epoch;
+        // or after a link's revocation, of the keys the link covered.
         let mut keys = Vec::new();
-        if let Some(workspace_key) = &new_key {
-            let current = self.resource_key_heads(workspace)?;
-            let mut fresh = Vec::new();
-            for (resource, version, old) in current {
-                fresh.push((resource, version + 1, random_key()?, old));
-            }
-            if !fresh.is_empty() {
-                let wrap_generation = counters::reserve(
-                    self.store().connection(),
-                    &document::key_base(b"workspace", workspace, old_epoch + 1),
-                    aead::RESOURCE_KEY.as_str(),
-                    fresh.len() as u32,
-                )?;
-                let batch = NewResourceKeys {
-                    workspace,
-                    epoch: old_epoch + 1,
-                    workspace_key,
-                    signer,
-                    keys: fresh
-                        .iter()
-                        .map(|(resource, version, key, old)| NewResourceKey {
-                            resource: *resource,
-                            version: *version,
-                            key,
-                            previous: Some(old),
-                        })
-                        .collect(),
-                    wrap_generation,
-                    chain_generation: 0,
-                }
-                .sign(&device.signing)?;
-                objects.push(AnyObject::ResourceKeys(batch).to_object());
-                keys = fresh
+        let rotation = match (&new_key, intent) {
+            (Some(workspace_key), _) => Some((
+                self.resource_key_heads(workspace)?,
+                old_epoch + 1,
+                Zeroizing::new(**workspace_key),
+            )),
+            (None, Intent::RevokeShareLink { link }) => {
+                let covered: Vec<KeyedVersion> = self
+                    .resource_key_heads(workspace)?
                     .into_iter()
-                    .map(|(resource, version, key, _)| (resource, version, Zeroizing::new(*key)))
+                    .filter(|(resource, _, _)| {
+                        view.resource_keys(resource)
+                            .is_some_and(|versions| versions.links.contains_key(&link))
+                    })
                     .collect();
+                let key = self
+                    .workspace_key(workspace, old_epoch)?
+                    .ok_or(Error::NoWorkspace)?;
+                Some((covered, old_epoch, Zeroizing::new(key)))
             }
+            _ => None,
+        };
+        if let Some((current, epoch, workspace_key)) = rotation
+            && let Some((batch, fresh)) =
+                self.new_key_versions(workspace, &current, epoch, &workspace_key, signer, &device)?
+        {
+            objects.push(batch);
+            keys = fresh;
+        }
+        if let Intent::CreateShareLink { link } = intent {
+            objects.push(self.link_keys(workspace, link, signer, &device)?);
         }
 
         let submission = Submission { objects };
@@ -601,6 +625,57 @@ impl Engine {
             return Err(Error::Refused(rejection.reason()));
         }
         Ok(Built { submission, keys })
+    }
+
+    /// A batch with a new version of each of `current`'s keys, wrapped under
+    /// the workspace key of `epoch`.
+    pub(crate) fn new_key_versions(
+        &self,
+        workspace: Id,
+        current: &[KeyedVersion],
+        epoch: u64,
+        workspace_key: &[u8; 32],
+        signer: Signer,
+        device: &crate::account::DeviceKeys,
+    ) -> Result<Option<(refmd_protocol::sync::Object, Vec<KeyedVersion>)>, Error> {
+        if current.is_empty() {
+            return Ok(None);
+        }
+        let mut fresh = Vec::new();
+        for (resource, version, old) in current {
+            fresh.push((*resource, version + 1, random_key()?, old.clone()));
+        }
+        let wrap_generation = counters::reserve(
+            self.store().connection(),
+            &document::key_base(b"workspace", workspace, epoch),
+            aead::RESOURCE_KEY.as_str(),
+            fresh.len() as u32,
+        )?;
+        let batch = NewResourceKeys {
+            workspace,
+            epoch,
+            workspace_key,
+            signer,
+            keys: fresh
+                .iter()
+                .map(|(resource, version, key, old)| NewResourceKey {
+                    resource: *resource,
+                    version: *version,
+                    key,
+                    previous: Some(old),
+                })
+                .collect(),
+            wrap_generation,
+            chain_generation: 0,
+        }
+        .sign(&device.signing)?;
+        Ok(Some((
+            AnyObject::ResourceKeys(batch).to_object(),
+            fresh
+                .into_iter()
+                .map(|(resource, version, key, _)| (resource, version, Zeroizing::new(*key)))
+                .collect(),
+        )))
     }
 
     /// Reads again the accepted resource key batches and updates of a
@@ -756,7 +831,7 @@ impl Engine {
     /// The latest version of every resource key of a workspace held on this
     /// device: the verified version, or for a resource whose keys the server
     /// has not returned yet, the version created here.
-    fn resource_key_heads(&self, workspace: Id) -> Result<Vec<KeyedVersion>, Error> {
+    pub(crate) fn resource_key_heads(&self, workspace: Id) -> Result<Vec<KeyedVersion>, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let mut statement = self.store().connection().prepare(
             "SELECT resource, max(version) FROM resource_keys WHERE workspace = ?1 GROUP BY resource",
@@ -812,6 +887,8 @@ mod tests {
             Intent::ReplaceKeys {
                 reason: KeyReplacementReason::DeviceRevoked,
             },
+            Intent::CreateShareLink { link: Id([6; 16]) },
+            Intent::RevokeShareLink { link: Id([7; 16]) },
         ] {
             assert_eq!(Intent::from_bytes(&intent.to_bytes()), Some(intent));
         }

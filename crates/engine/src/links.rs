@@ -1,0 +1,394 @@
+//! Share links: creating and revoking them, and wrapping the keys of the
+//! resources they cover under their link wrapping keys (key hierarchy,
+//! section 7; wire format, section 7.3).
+//!
+//! The link secret never leaves the creating device except in the link's
+//! URL fragment. The device keeps it, so that it can show the link again and
+//! wrap the keys of resources created in or moved into the shared folder.
+
+use refmd_protocol::authorization::{CreateShareLink, Permission, ShareLevel};
+use refmd_protocol::keys::{LinkId, LinkKeyInput, LinkSecrets, ShareLinkUrl, wrap_link_keys};
+use refmd_protocol::sync::{AnyObject, Object, Submission};
+use refmd_protocol::wire::label::aead;
+use refmd_protocol::wire::{Id, SignaturePublicKey, Signer, Timestamp};
+use zeroize::Zeroizing;
+
+use crate::members::{Intent, KeyedVersion};
+use crate::{Engine, Error, Scope, counters, outbox, secrets};
+
+/// An active share link of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSummary {
+    pub link: Id,
+    pub resource: Id,
+    pub level: ShareLevel,
+    pub expires: Option<Timestamp>,
+    /// The account that created it.
+    pub creator: Id,
+    /// Whether this device holds its secret, and so can show its URL.
+    pub has_secret: bool,
+}
+
+/// The settings of a link this device created, kept with its secret.
+struct StoredLink {
+    secret: Zeroizing<[u8; 32]>,
+    resource: Id,
+    level: ShareLevel,
+    expires: Option<Timestamp>,
+}
+
+fn secret_name(link: Id) -> String {
+    let hex: String = link.0.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("link.{hex}")
+}
+
+fn level_byte(level: ShareLevel) -> u8 {
+    match level {
+        ShareLevel::View => 0,
+        ShareLevel::Comment => 1,
+        ShareLevel::Edit => 2,
+    }
+}
+
+impl Engine {
+    /// Creates a share link to `resource` and everything beneath it, and
+    /// returns its identifier. Its URL is [`Engine::share_link_url`].
+    pub fn create_share_link(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        level: ShareLevel,
+        expires: Option<Timestamp>,
+        created: Timestamp,
+    ) -> Result<Id, Error> {
+        let link = Id::random()?;
+        let mut secret = Zeroizing::new([0u8; 32]);
+        getrandom::fill(secret.as_mut_slice()).map_err(|_| Error::Internal("random"))?;
+        let mut stored = Zeroizing::new(Vec::with_capacity(57));
+        stored.extend_from_slice(secret.as_slice());
+        stored.extend_from_slice(&resource.0);
+        stored.push(level_byte(level));
+        stored.extend_from_slice(&expires.unwrap_or(0).to_be_bytes());
+        secrets::put(self.store().connection(), &secret_name(link), &stored)?;
+        if let Err(error) =
+            self.change_members(workspace, Intent::CreateShareLink { link }, created)
+        {
+            self.store()
+                .connection()
+                .execute("DELETE FROM secrets WHERE name = ?1", [secret_name(link)])?;
+            return Err(error);
+        }
+        Ok(link)
+    }
+
+    /// Revokes a share link; the keys it covered are replaced.
+    pub fn revoke_share_link(
+        &mut self,
+        workspace: Id,
+        link: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.change_members(workspace, Intent::RevokeShareLink { link }, created)
+    }
+
+    /// The active share links of a workspace.
+    pub fn share_links(&self, workspace: Id) -> Result<Vec<LinkSummary>, Error> {
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let mut links = Vec::new();
+        for (link, state) in view.log().current().links() {
+            if state.revoked_at.is_some() {
+                continue;
+            }
+            links.push(LinkSummary {
+                link: *link,
+                resource: state.resource,
+                level: state.level,
+                expires: state.expires,
+                creator: state.creator,
+                has_secret: self.stored_link(*link)?.is_some(),
+            });
+        }
+        Ok(links)
+    }
+
+    /// The URL of a link this device created, for the server at `host`.
+    pub fn share_link_url(
+        &self,
+        workspace: Id,
+        link: Id,
+        host: &str,
+    ) -> Result<Option<Zeroizing<String>>, Error> {
+        Ok(self.stored_link(link)?.map(|stored| {
+            ShareLinkUrl {
+                host: host.to_owned(),
+                workspace,
+                link,
+                secret: stored.secret,
+            }
+            .to_url()
+        }))
+    }
+
+    /// Whether this account may create share links in a workspace.
+    pub fn can_share(&self, workspace: Id) -> bool {
+        self.permissions(workspace)
+            .is_some_and(|permissions| permissions.contains(Permission::Share))
+    }
+
+    fn stored_link(&self, link: Id) -> Result<Option<StoredLink>, Error> {
+        let Some(bytes) = secrets::get(self.store().connection(), &secret_name(link))? else {
+            return Ok(None);
+        };
+        if bytes.len() != 57 {
+            return Ok(None);
+        }
+        let expires = u64::from_be_bytes(bytes[49..57].try_into().expect("eight bytes"));
+        Ok(Some(StoredLink {
+            secret: Zeroizing::new(bytes[..32].try_into().expect("32 bytes")),
+            resource: Id(bytes[32..48].try_into().expect("16 bytes")),
+            level: match bytes[48] {
+                0 => ShareLevel::View,
+                1 => ShareLevel::Comment,
+                _ => ShareLevel::Edit,
+            },
+            expires: (expires != 0).then_some(expires),
+        }))
+    }
+
+    /// The operation that creates a link this device stores.
+    pub(crate) fn link_operation(&self, workspace: Id, link: Id) -> Result<CreateShareLink, Error> {
+        let stored = self
+            .stored_link(link)?
+            .ok_or(Error::Refused("unknown link"))?;
+        let secrets = LinkSecrets::derive(&stored.secret, &LinkId { workspace, link })?;
+        Ok(CreateShareLink {
+            link,
+            resource: stored.resource,
+            level: stored.level,
+            expires: stored.expires,
+            guest_limit: None,
+            grant_key: SignaturePublicKey(secrets.grant_key.verifying_key()),
+            access_token: secrets.access_token_hash(),
+            invitee_name: None,
+        })
+    }
+
+    /// The link keys that wrap, under a link's wrapping key, the current keys
+    /// of the linked resource and of everything beneath it.
+    pub(crate) fn link_keys(
+        &self,
+        workspace: Id,
+        link: Id,
+        signer: Signer,
+        device: &crate::account::DeviceKeys,
+    ) -> Result<Object, Error> {
+        let stored = self
+            .stored_link(link)?
+            .ok_or(Error::Refused("unknown link"))?;
+        let subtree = self.subtree(workspace, stored.resource)?;
+        let heads: Vec<KeyedVersion> = self
+            .resource_key_heads(workspace)?
+            .into_iter()
+            .filter(|(resource, _, _)| subtree.contains(resource))
+            .collect();
+        self.wrap_for_link(workspace, link, &stored.secret, &heads, signer, device)
+    }
+
+    fn wrap_for_link(
+        &self,
+        workspace: Id,
+        link: Id,
+        secret: &[u8; 32],
+        keys: &[KeyedVersion],
+        signer: Signer,
+        device: &crate::account::DeviceKeys,
+    ) -> Result<Object, Error> {
+        let secrets = LinkSecrets::derive(secret, &LinkId { workspace, link })?;
+        let mut base = b"link".to_vec();
+        base.extend_from_slice(&workspace.0);
+        base.extend_from_slice(&link.0);
+        let generation = counters::reserve(
+            self.store().connection(),
+            &base,
+            aead::LINK_KEY.as_str(),
+            keys.len().max(1) as u32,
+        )?;
+        let inputs: Vec<LinkKeyInput<'_>> = keys
+            .iter()
+            .map(|(resource, version, key)| LinkKeyInput {
+                resource: *resource,
+                version: *version,
+                key,
+            })
+            .collect();
+        let wrapped = wrap_link_keys(
+            workspace,
+            link,
+            &inputs,
+            &secrets.wrapping_key,
+            signer,
+            generation,
+            &device.signing,
+        )?;
+        Ok(AnyObject::LinkKeys(wrapped).to_object())
+    }
+
+    /// Wraps a resource's current key for every active link of this device
+    /// that covers it, after the resource was created in or moved into a
+    /// shared folder.
+    pub(crate) fn wrap_for_covering_links(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let links = self.share_links(workspace)?;
+        let ancestors = self.ancestors(workspace, resource)?;
+        // The newest key held here, which may be one this device has just
+        // created and the server has not returned yet.
+        let Some(version) = self.latest_local_key_version(workspace, resource)? else {
+            return Ok(());
+        };
+        let Some(key) =
+            crate::document::resource_key(self.store().connection(), workspace, resource, version)?
+        else {
+            return Ok(());
+        };
+        let heads: Vec<KeyedVersion> = vec![(resource, version, Zeroizing::new(key))];
+        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let mut objects = Vec::new();
+        for link in links {
+            if !link.has_secret || !ancestors.contains(&link.resource) {
+                continue;
+            }
+            let Some(stored) = self.stored_link(link.link)? else {
+                continue;
+            };
+            objects.push(self.wrap_for_link(
+                workspace,
+                link.link,
+                &stored.secret,
+                &heads,
+                signer,
+                &keys,
+            )?);
+        }
+        if !objects.is_empty() {
+            outbox::queue(
+                self.store().connection(),
+                Scope::Workspace(workspace),
+                &Submission { objects },
+                created,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The active links that cover a resource: those of it or of a folder
+    /// above it.
+    pub(crate) fn covering_links(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<std::collections::BTreeSet<Id>, Error> {
+        let ancestors = self.ancestors(workspace, resource)?;
+        Ok(self
+            .share_links(workspace)?
+            .into_iter()
+            .filter(|link| ancestors.contains(&link.resource))
+            .map(|link| link.link)
+            .collect())
+    }
+
+    /// Queues a new version of the keys of `resources`, under the current
+    /// workspace key, so that principals who could read them before cannot
+    /// read what is written afterwards (key hierarchy, section 5.4).
+    pub(crate) fn replace_resource_keys(
+        &mut self,
+        workspace: Id,
+        resources: &[Id],
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let heads: Vec<KeyedVersion> = self
+            .resource_key_heads(workspace)?
+            .into_iter()
+            .filter(|(resource, _, _)| resources.contains(resource))
+            .collect();
+        let (device, signer) = self.content_signer_pub(workspace)?;
+        let epoch = self
+            .workspace(&workspace)
+            .ok_or(Error::NoWorkspace)?
+            .log()
+            .current()
+            .epoch();
+        let key = self
+            .workspace_key(workspace, epoch)?
+            .ok_or(Error::NoWorkspace)?;
+        let Some((batch, fresh)) =
+            self.new_key_versions(workspace, &heads, epoch, &key, signer, &device)?
+        else {
+            return Ok(());
+        };
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                outbox::queue(
+                    transaction,
+                    Scope::Workspace(workspace),
+                    &Submission {
+                        objects: vec![batch],
+                    },
+                    created,
+                )?;
+                for (resource, version, key) in &fresh {
+                    crate::document::store_resource_key(
+                        transaction,
+                        workspace,
+                        *resource,
+                        *version,
+                        key,
+                    )?;
+                }
+                Ok(())
+            })
+    }
+
+    /// The resource and every resource beneath it.
+    pub(crate) fn subtree(&self, workspace: Id, root: Id) -> Result<Vec<Id>, Error> {
+        let documents = self.all_documents(workspace)?;
+        let mut found = vec![root];
+        let mut index = 0;
+        while index < found.len() && found.len() <= documents.len() + 1 {
+            let parent = found[index];
+            for document in &documents {
+                if document.parent == Some(parent) && !found.contains(&document.resource) {
+                    found.push(document.resource);
+                }
+            }
+            index += 1;
+        }
+        Ok(found)
+    }
+
+    /// The resource and the folders above it.
+    pub(crate) fn ancestors(&self, workspace: Id, resource: Id) -> Result<Vec<Id>, Error> {
+        let documents = self.all_documents(workspace)?;
+        let mut chain = vec![resource];
+        let mut current = resource;
+        while let Some(parent) = documents
+            .iter()
+            .find(|document| document.resource == current)
+            .and_then(|document| document.parent)
+        {
+            if chain.contains(&parent) || chain.len() > 1024 {
+                break;
+            }
+            chain.push(parent);
+            current = parent;
+        }
+        Ok(chain)
+    }
+}
+
+#[cfg(test)]
+#[path = "links_tests.rs"]
+mod tests;
