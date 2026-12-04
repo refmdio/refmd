@@ -9,9 +9,7 @@
 use std::path::PathBuf;
 
 use refmd_engine::store::{DatabaseKey, Store, StoreError};
-use refmd_engine::web::messages::{
-    Call, Reply, Request, Start, WorkerMessage, decode_id, encode_id,
-};
+use refmd_engine::web::messages::{WorkerMessage, decode_id, encode_id};
 use refmd_engine::web::{keys, opfs};
 use refmd_engine::{Engine, Id};
 use wasm_bindgen_test::*;
@@ -103,32 +101,29 @@ async fn an_account_created_in_memory_is_written_to_its_file() {
 }
 
 #[wasm_bindgen_test]
-fn messages_round_trip_as_json() {
-    let id = Id([7; 16]);
-    assert_eq!(decode_id(&encode_id(&id)), Some(id));
-    let request = Request {
-        id: 3,
-        call: Call::SetText {
-            workspace: encode_id(&id),
-            resource: encode_id(&id),
-            text: "# Title".into(),
-        },
+fn changes_are_reported_with_encoded_identifiers() {
+    let workspace = Id([7; 16]);
+    let resource = Id([8; 16]);
+    let changes = refmd_engine::Changes {
+        workspaces: [workspace].into(),
+        documents: [(workspace, resource)].into(),
+        ..Default::default()
     };
-    let text = serde_json::to_string(&request).unwrap();
-    assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
-    let message = WorkerMessage::Response {
-        id: 3,
-        result: Ok(Reply::Started {
-            start: Start::Open {
-                account: encode_id(&id),
-            },
-        }),
+    let WorkerMessage::Changed {
+        workspaces,
+        documents,
+        accounts,
+    } = refmd_engine::web::messages::changed(&changes)
+    else {
+        panic!("not a change report");
     };
-    let text = serde_json::to_string(&message).unwrap();
+    assert_eq!(workspaces, vec![encode_id(&workspace)]);
     assert_eq!(
-        serde_json::from_str::<WorkerMessage>(&text).unwrap(),
-        message
+        documents,
+        vec![(encode_id(&workspace), encode_id(&resource))]
     );
+    assert!(accounts.is_empty());
+    assert_eq!(decode_id(&encode_id(&workspace)), Some(workspace));
 }
 
 #[wasm_bindgen_test]

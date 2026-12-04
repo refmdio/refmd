@@ -19,7 +19,7 @@ use super::messages::{
     encode_id,
 };
 use super::session::{SessionEvent, WebSession};
-use super::{opfs, tabs};
+use super::{handlers, opfs, tabs};
 use crate::store::{DatabaseKey, Store};
 use crate::{Engine, Error, Id};
 
@@ -98,8 +98,22 @@ fn id(text: &str) -> Result<Id, String> {
     decode_id(text).ok_or_else(|| "invalid identifier".to_owned())
 }
 
+/// The open session's engine.
+pub(super) fn shared_engine() -> Result<super::channel::SharedEngine, String> {
+    SESSION
+        .with(|session| {
+            session
+                .borrow()
+                .as_ref()
+                .map(|session| session.engine().clone())
+        })
+        .ok_or_else(|| "no session is open".to_owned())
+}
+
 /// Runs `body` with the open session's engine.
-fn with_engine<T>(body: impl FnOnce(&mut Engine) -> Result<T, Error>) -> Result<T, String> {
+pub(super) fn with_engine<T>(
+    body: impl FnOnce(&mut Engine) -> Result<T, Error>,
+) -> Result<T, String> {
     SESSION.with(|session| {
         let session = session.borrow();
         let session = session.as_ref().ok_or("no session is open")?;
@@ -109,7 +123,7 @@ fn with_engine<T>(body: impl FnOnce(&mut Engine) -> Result<T, Error>) -> Result<
 }
 
 /// Tells the session that local changes wait to be sent.
-fn changed() {
+pub(super) fn changed() {
     SESSION.with(|session| {
         if let Some(session) = session.borrow().as_ref() {
             session.changed();
@@ -228,6 +242,10 @@ async fn answer(call: Call) -> Result<Reply, String> {
             Ok(Reply::Done)
         }
         Call::SignOut => sign_out().await.map(|()| Reply::Done),
+        Call::AddThisDevice => add_this_device()
+            .await
+            .map(|start| Reply::Started { start }),
+        other => handlers::answer(other).await,
     }
 }
 
@@ -240,6 +258,7 @@ async fn start_session(wait: bool) -> Result<Start, String> {
     {
         return Ok(Start::Open {
             account: encode_id(&account),
+            enrolled: full_device(),
         });
     }
     if !tabs::acquire(wait).await? {
@@ -275,6 +294,60 @@ async fn start_session(wait: bool) -> Result<Start, String> {
     open(engine, account);
     Ok(Start::Open {
         account: encode_id(&account),
+        enrolled: full_device(),
+    })
+}
+
+/// Whether the open session's browser is a full device of its account.
+fn full_device() -> bool {
+    with_engine(|engine| engine.is_full_device()).unwrap_or(false)
+}
+
+/// Adds this browser to the signed-in user's account, created on another
+/// device: creates its device keys and opens its session, which waits for
+/// another device or the recovery key to certify it.
+async fn add_this_device() -> Result<Start, String> {
+    if SESSION.with(|session| session.borrow().is_some()) {
+        return start_session(false).await;
+    }
+    if !tabs::acquire(false).await? {
+        return Ok(Start::OpenElsewhere);
+    }
+    opfs::install().await?;
+    let account = match http::socket_token().await {
+        Ok(token) => match token.account {
+            Some(account) => account,
+            None => return Ok(Start::NeedsAccount),
+        },
+        Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
+        Err(error) => return Err(error.to_string()),
+    };
+    if opfs::exists(&database(&account)) {
+        return start_session(false).await;
+    }
+    // The database is written once the device keys exist, as when an account
+    // is created.
+    let memory = DatabaseKey::generate().map_err(|error| error.to_string())?;
+    let mut engine =
+        Engine::open(Store::open_in_memory(&memory).map_err(|error| error.to_string())?)
+            .map_err(engine_error)?;
+    engine.prepare_device(account).map_err(engine_error)?;
+    let key = keys::load_or_create(&key_name(&account))
+        .await
+        .map_err(|error| error.to_string())?;
+    opfs::reserve(2).await?;
+    let path = PathBuf::from(database(&account));
+    engine
+        .store()
+        .export(&path, &key)
+        .map_err(|error| error.to_string())?;
+    drop(engine);
+    let store = Store::open(&path, &key).map_err(|error| error.to_string())?;
+    let engine = Engine::open(store).map_err(engine_error)?;
+    open(engine, account);
+    Ok(Start::Open {
+        account: encode_id(&account),
+        enrolled: false,
     })
 }
 
@@ -293,14 +366,31 @@ fn opfs_names() -> Result<Vec<String>, String> {
 
 fn open(engine: Engine, account: Id) {
     let engine = Rc::new(RefCell::new(engine));
+    let reporting = Rc::downgrade(&engine);
     let session = WebSession::start(
         engine,
         account,
-        Rc::new(|event| {
+        Rc::new(move |event| {
             post(&match event {
                 SessionEvent::Status(status) => WorkerMessage::Status { status },
                 SessionEvent::Changed(changes) => messages::changed(&changes),
                 SessionEvent::Rejected(reason) => WorkerMessage::Rejected { reason },
+                SessionEvent::Enrollment(progress) => WorkerMessage::Enrollment {
+                    progress: handlers::enrolling(progress),
+                },
+                SessionEvent::InvitationAccepted(accepted) => {
+                    let Some(engine) = reporting.upgrade() else {
+                        return;
+                    };
+                    let Ok(engine) = engine.try_borrow() else {
+                        return;
+                    };
+                    WorkerMessage::InvitationAccepted {
+                        invitation: handlers::invitation(&engine, &accepted),
+                    }
+                }
+                SessionEvent::Warning(message) => WorkerMessage::Warning { message },
+                SessionEvent::CaughtUp => WorkerMessage::CaughtUp,
             });
         }),
     );

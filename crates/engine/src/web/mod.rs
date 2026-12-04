@@ -4,6 +4,7 @@
 //! user interface.
 
 pub mod channel;
+mod handlers;
 pub mod http;
 pub mod keys;
 pub mod messages;

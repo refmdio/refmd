@@ -77,6 +77,14 @@ pub enum ScopeEvent {
     AccountRecords(Changes),
     /// The server closed the channel, for example after a removal.
     Closed,
+    /// The resources the server holds as trashed, and who marked each.
+    TrashState(Vec<(Id, Id)>),
+    /// An invited address created an account (sync, section 11.3).
+    InvitationAccepted {
+        email: String,
+        account: Id,
+        workspace: Id,
+    },
 }
 
 /// Obtains a fresh socket token for each connection attempt.
@@ -149,6 +157,8 @@ impl Client {
         let mut workspaces = channel.subscribe("workspaces")?;
         let mut records = channel.subscribe("account_records")?;
         let mut removed = channel.subscribe("removed")?;
+        let mut invitations = channel.subscribe("invitation_accepted")?;
+        let mut trash = channel.subscribe("trash_state")?;
         let reply = channel.join().await.map_err(|_| ClientError::Forbidden)?;
 
         let engine = self.engine.clone();
@@ -197,6 +207,52 @@ impl Client {
                     && let Ok(changes) = add_records(&engine, &batch)
                 {
                     let _ = sender.unbounded_send((scope, ScopeEvent::AccountRecords(changes)));
+                }
+            }
+        });
+        let sender = events.clone();
+        spawn_local(async move {
+            while let Some(event) = trash.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(value) = json_payload(&payload)
+                {
+                    let marks = value["trashed"]
+                        .as_array()
+                        .map(|marks| {
+                            marks
+                                .iter()
+                                .filter_map(|mark| {
+                                    Some((
+                                        decode_id(mark["resource"].as_str()?)?,
+                                        decode_id(mark["by"].as_str()?)?,
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let _ = sender.unbounded_send((scope, ScopeEvent::TrashState(marks)));
+                }
+            }
+        });
+        let sender = events.clone();
+        spawn_local(async move {
+            while let Some(event) = invitations.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(value) = json_payload(&payload)
+                    && let (Some(email), Some(account), Some(workspace)) = (
+                        value["email"].as_str(),
+                        value["account"].as_str().and_then(decode_id),
+                        value["workspace"].as_str().and_then(decode_id),
+                    )
+                {
+                    let _ = sender.unbounded_send((
+                        scope,
+                        ScopeEvent::InvitationAccepted {
+                            email: email.to_owned(),
+                            account,
+                            workspace,
+                        },
+                    ));
                 }
             }
         });
@@ -278,6 +334,39 @@ impl Client {
             return Ok(Changes::default());
         };
         Ok(add_records(&self.engine, &batch)?)
+    }
+
+    /// Asks the server to act on a resource, such as `trash`, `restore`, or
+    /// `purge`, on a joined workspace. Returns whether it agreed.
+    pub async fn resource_request(
+        &self,
+        joined: &JoinedScope,
+        event: &str,
+        resource: Id,
+    ) -> Result<bool, ClientError> {
+        let reply = joined
+            .channel
+            .call(event.to_owned(), Payload::Binary(resource.0.to_vec()))
+            .await?;
+        Ok(reply.status == ReplyStatus::Ok)
+    }
+
+    /// Tells the server, on the joined account channel, that an accepted
+    /// invitation is settled.
+    pub async fn dismiss_invitation(
+        &self,
+        joined: &JoinedScope,
+        email: &str,
+        workspace: Id,
+    ) -> Result<(), ClientError> {
+        joined
+            .channel
+            .call(
+                "dismiss_invitation",
+                Payload::Json(json!({ "email": email, "workspace": encode_id(&workspace) })),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Leaves the channel of a joined scope.

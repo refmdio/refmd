@@ -105,6 +105,215 @@ pub enum Call {
     SignOut,
     /// Asks the tab that has the store open to release it, then starts.
     TakeOver,
+
+    // The document tree and the trash.
+    /// Moves a document or folder beneath `parent`, or to the top level.
+    MoveDocument {
+        workspace: String,
+        resource: String,
+        parent: Option<String>,
+    },
+    TrashDocument {
+        workspace: String,
+        resource: String,
+    },
+    RestoreDocument {
+        workspace: String,
+        resource: String,
+    },
+    /// Deletes a document in the trash for every member.
+    PurgeDocument {
+        workspace: String,
+        resource: String,
+    },
+    /// The documents and folders in the trash, answered with
+    /// [`Reply::Documents`].
+    TrashedDocuments {
+        workspace: String,
+    },
+
+    // Members and invitations (sync, section 11.3).
+    /// The members and roles of a workspace.
+    Members {
+        workspace: String,
+    },
+    /// Looks up the account of an email address, or asks the server to email
+    /// an invitation to an address without one.
+    Invite {
+        workspace: String,
+        email: String,
+        role: String,
+    },
+    /// Adds an account after the user compared its safety number.
+    AddMember {
+        workspace: String,
+        account: String,
+        role: String,
+        email: String,
+    },
+    ChangeMemberRole {
+        workspace: String,
+        account: String,
+        role: String,
+    },
+    RemoveMember {
+        workspace: String,
+        account: String,
+    },
+    /// Invited addresses that created accounts, waiting for confirmation.
+    AcceptedInvitations,
+    /// Adds the account of an accepted invitation, or declines it.
+    SettleInvitation {
+        invitation: Invitation,
+        add: bool,
+    },
+
+    // Devices (key hierarchy, sections 2.5 and 2.7).
+    /// Adds this browser to the signed-in user's account, created on another
+    /// device, and opens its session; the worker reports the progress with
+    /// [`WorkerMessage::Enrollment`].
+    AddThisDevice,
+    /// Certifies this browser with the account's recovery key.
+    RestoreWithRecoveryKey {
+        key: String,
+    },
+    Devices,
+    /// Starts adding another device from this one.
+    StartAddingDevice,
+    CancelAddingDevice,
+    /// The progress of adding another device, answered with
+    /// [`Reply::AddingDevice`].
+    AddingDeviceProgress,
+    /// Approves the device whose code the user confirmed.
+    ApproveDevice,
+
+    // Share links (sync, section 8).
+    ShareLinks {
+        workspace: String,
+    },
+    CreateShareLink {
+        workspace: String,
+        resource: String,
+        level: ShareLevel,
+        /// Milliseconds since the Unix epoch.
+        expires: Option<u64>,
+    },
+    /// The URL of a link whose secret this browser holds.
+    ShareLinkUrl {
+        workspace: String,
+        link: String,
+    },
+    RevokeShareLink {
+        workspace: String,
+        link: String,
+    },
+}
+
+/// What a share link lets its holder do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareLevel {
+    View,
+    Comment,
+    Edit,
+}
+
+/// A member of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub account: String,
+    pub role: String,
+    pub role_name: String,
+    pub owner: bool,
+    /// Whether this is the account of this browser.
+    pub you: bool,
+    /// The address the member was added with, if this device knows it.
+    pub email: Option<String>,
+}
+
+/// A role of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    pub id: String,
+    pub name: String,
+}
+
+/// An invited address that created an account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invitation {
+    pub email: String,
+    pub account: String,
+    pub workspace: String,
+    /// The code the user compares with the invited person before adding
+    /// them, once both account logs are verified.
+    pub safety_number: Option<String>,
+}
+
+/// The result of inviting an email address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "invited", rename_all = "snake_case")]
+pub enum Invited {
+    /// The address belongs to this account, which is added with
+    /// [`Call::AddMember`] after the user compares the safety number.
+    Account {
+        account: String,
+        safety_number: Option<String>,
+    },
+    /// The address already belongs to a member.
+    AlreadyMember,
+    /// The server emails an invitation; the account is offered for
+    /// confirmation when it is created.
+    Pending,
+}
+
+/// A device of the account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub full: bool,
+    pub revoked: bool,
+    pub this_device: bool,
+}
+
+/// The progress of adding this browser to an account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Enrolling {
+    /// Waiting for another device of the account to start adding a device.
+    WaitingForOtherDevice,
+    /// Waiting for the other device's code.
+    WaitingForCode,
+    /// Both devices show this code; waiting for the other device's approval.
+    Compare {
+        code: String,
+    },
+    Enrolled,
+}
+
+/// The progress of adding another device from this one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum AddingDevice {
+    Idle,
+    /// Waiting for the new device's request.
+    Waiting,
+    /// Both devices show this code; the user confirms that they match.
+    Confirm {
+        device: String,
+        code: String,
+    },
+}
+
+/// An active share link.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub id: String,
+    pub resource: String,
+    pub level: ShareLevel,
+    pub expires: Option<u64>,
+    pub creator: String,
+    /// Whether this browser holds the link's secret, and so can show its URL.
+    pub has_secret: bool,
 }
 
 /// The state of the signed-in user in this browser.
@@ -118,8 +327,9 @@ pub enum Start {
     /// The user's account was created on another device, which must add this
     /// browser.
     OtherDevice,
-    /// The session is open.
-    Open { account: String },
+    /// The session is open. Unless `enrolled`, this browser waits to be
+    /// added to the account ([`WorkerMessage::Enrollment`]).
+    Open { account: String, enrolled: bool },
     /// Another tab of this browser has the store open.
     OpenElsewhere,
 }
@@ -179,6 +389,37 @@ pub enum Reply {
         id: String,
     },
     Done,
+    Members {
+        members: Vec<Member>,
+        roles: Vec<Role>,
+        /// Whether this account may add, change, and remove members.
+        can_manage: bool,
+    },
+    Invited {
+        invited: Invited,
+    },
+    Invitations {
+        invitations: Vec<Invitation>,
+    },
+    Devices {
+        devices: Vec<Device>,
+    },
+    AddingDevice {
+        progress: AddingDevice,
+    },
+    Links {
+        links: Vec<Link>,
+        /// Whether this account may create share links in the workspace.
+        can_share: bool,
+    },
+    /// A share link was created; its URL is set if this browser can show it.
+    LinkCreated {
+        id: String,
+        url: Option<String>,
+    },
+    Url {
+        url: Option<String>,
+    },
 }
 
 /// The connection state.
@@ -216,6 +457,22 @@ pub enum WorkerMessage {
     },
     /// Another tab took the store over; this worker has stopped.
     Released,
+    /// The progress of adding this browser to the account.
+    Enrollment {
+        progress: Enrolling,
+    },
+    /// An invited address created an account, which a member confirms
+    /// before it is added.
+    InvitationAccepted {
+        invitation: Invitation,
+    },
+    /// Something the user should know, such as a server change that this
+    /// browser undid.
+    Warning {
+        message: String,
+    },
+    /// Every scope has caught up since the connection started.
+    CaughtUp,
 }
 
 #[cfg(test)]
@@ -255,6 +512,7 @@ mod tests {
             result: Ok(Reply::Started {
                 start: Start::Open {
                     account: encode_id(&[1; 16]),
+                    enrolled: true,
                 },
             }),
         };
@@ -263,5 +521,63 @@ mod tests {
             serde_json::from_str::<WorkerMessage>(&text).unwrap(),
             message
         );
+    }
+
+    #[test]
+    fn sharing_and_enrollment_messages_round_trip() {
+        let calls = [
+            Call::CreateShareLink {
+                workspace: encode_id(&[1; 16]),
+                resource: encode_id(&[2; 16]),
+                level: ShareLevel::Comment,
+                expires: Some(1_700_000_000_000),
+            },
+            Call::SettleInvitation {
+                invitation: Invitation {
+                    email: "ada@example.com".into(),
+                    account: encode_id(&[3; 16]),
+                    workspace: encode_id(&[1; 16]),
+                    safety_number: Some("12345 67890".into()),
+                },
+                add: true,
+            },
+            Call::RestoreWithRecoveryKey {
+                key: "ABCD-EFGH".into(),
+            },
+            Call::MoveDocument {
+                workspace: encode_id(&[1; 16]),
+                resource: encode_id(&[2; 16]),
+                parent: None,
+            },
+        ];
+        for call in calls {
+            let request = Request { id: 1, call };
+            let text = serde_json::to_string(&request).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+        }
+        let messages = [
+            WorkerMessage::Enrollment {
+                progress: Enrolling::Compare {
+                    code: "123456789012".into(),
+                },
+            },
+            WorkerMessage::Response {
+                id: 2,
+                result: Ok(Reply::Invited {
+                    invited: Invited::Account {
+                        account: encode_id(&[3; 16]),
+                        safety_number: None,
+                    },
+                }),
+            },
+            WorkerMessage::CaughtUp,
+        ];
+        for message in messages {
+            let text = serde_json::to_string(&message).unwrap();
+            assert_eq!(
+                serde_json::from_str::<WorkerMessage>(&text).unwrap(),
+                message
+            );
+        }
     }
 }

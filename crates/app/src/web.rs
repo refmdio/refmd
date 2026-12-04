@@ -7,6 +7,7 @@
 
 mod bridge;
 mod editor;
+mod enroll;
 mod workbench;
 
 use std::rc::Rc;
@@ -17,9 +18,10 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use refmd_web_api::{Call, Reply, Start, Status, WorkerMessage};
+use refmd_web_api::{Call, Enrolling, Reply, Start, Status, WorkerMessage};
 
 use bridge::Bridge;
+use enroll::{EnrollEvent, EnrollView};
 use workbench::{WebWorkbench, WorkbenchEvent, failure};
 
 enum Screen {
@@ -30,6 +32,8 @@ enum Screen {
     },
     RecoveryKey(SharedString),
     OtherDevice,
+    /// This browser waits for another device or the recovery key to add it.
+    Enrolling(Entity<EnrollView>),
     /// Another tab of this browser has the notes open.
     OpenElsewhere,
     Failed(SharedString),
@@ -131,9 +135,18 @@ impl WebShell {
             this.update_in(cx, |this, window, cx| {
                 this.screen = match result {
                     Ok(Reply::Started {
-                        start: Start::Open { .. },
+                        start: Start::Open { enrolled: true, .. },
                     }) => {
                         this.show_workbench(window, cx);
+                        return;
+                    }
+                    Ok(Reply::Started {
+                        start:
+                            Start::Open {
+                                enrolled: false, ..
+                            },
+                    }) => {
+                        this.show_enrollment(window, cx);
                         return;
                     }
                     Ok(Reply::Started {
@@ -229,6 +242,31 @@ impl WebShell {
 
     /// Deletes this browser's data of the account, then ends the server
     /// session.
+    /// Adds this browser to the account created on another device.
+    fn add_this_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_start(Call::AddThisDevice, window, cx);
+    }
+
+    fn show_enrollment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        let status = self.status.clone();
+        let view = cx.new(|cx| {
+            let mut view = EnrollView::new(bridge, window, cx);
+            view.set_status(status, cx);
+            view
+        });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                EnrollEvent::Cancel => this.sign_out(window, cx),
+            });
+        self._subscriptions = vec![subscription];
+        self.screen = Screen::Enrolling(view);
+        cx.notify();
+        self.keep_storage(window, cx);
+    }
+
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge() else {
             bridge::end_server_session();
@@ -268,6 +306,29 @@ impl WebShell {
                 return;
             }
         }
+        if let Screen::Enrolling(view) = &self.screen {
+            let view = view.clone();
+            match message {
+                WorkerMessage::Enrollment {
+                    progress: Enrolling::Enrolled,
+                } => self.show_workbench(window, cx),
+                WorkerMessage::Enrollment { progress } => {
+                    view.update(cx, |view, cx| view.set_progress(progress, cx));
+                }
+                WorkerMessage::Status {
+                    status: Status::SignedOut,
+                } => {
+                    self.screen = Screen::SignedOut;
+                    self._subscriptions.clear();
+                    cx.notify();
+                }
+                WorkerMessage::Status { status } => {
+                    view.update(cx, |view, cx| view.set_status(status, cx));
+                }
+                _ => {}
+            }
+            return;
+        }
         let Screen::Workbench(workbench) = &self.screen else {
             return;
         };
@@ -294,7 +355,19 @@ impl WebShell {
                     cx,
                 );
             }
-            WorkerMessage::Ready | WorkerMessage::Response { .. } | WorkerMessage::Released => {}
+            WorkerMessage::Warning { message } => window.push_notification(message, cx),
+            WorkerMessage::InvitationAccepted { invitation } => window.push_notification(
+                format!(
+                    "{} created an account. Compare the safety number with them before adding them to the workspace.",
+                    invitation.email
+                ),
+                cx,
+            ),
+            WorkerMessage::Ready
+            | WorkerMessage::Response { .. }
+            | WorkerMessage::Released
+            | WorkerMessage::Enrollment { .. }
+            | WorkerMessage::CaughtUp => {}
         }
     }
 }
@@ -389,15 +462,28 @@ impl Render for WebShell {
             .into_any_element(),
             Screen::OtherDevice => panel(
                 "Add this browser to your account",
-                "Your account was created on another device. Adding a browser as a device isn't available yet; use the desktop app on that device to open your notes.",
+                "Your account was created on another device. Add this browser with that device or with your recovery key.",
                 cx,
             )
             .child(
-                Button::new("sign-out-other")
-                    .label("Sign Out")
-                    .on_click(|_, _, _| bridge::end_server_session()),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("sign-out-other")
+                            .label("Sign Out")
+                            .on_click(|_, _, _| bridge::end_server_session()),
+                    )
+                    .child(
+                        Button::new("add-this-browser")
+                            .primary()
+                            .label("Add This Browser")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_this_device(window, cx)),
+                            ),
+                    ),
             )
             .into_any_element(),
+            Screen::Enrolling(view) => view.clone().into_any_element(),
             Screen::OpenElsewhere => panel(
                 "Your notes are open in another tab",
                 "Notes can be open in one tab of this browser at a time. Use them here instead, or return to the other tab.",
