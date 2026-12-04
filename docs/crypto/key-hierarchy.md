@@ -405,6 +405,20 @@ to at most 1024 bytes at a character boundary. A client shows only the
 notifications it can open with its account encryption key, which restricted
 devices do not hold.
 
+A client that opens a notification accepts its body only if the body names
+the notification's workspace and fits its sender in the referenced
+authorization state:
+
+- a mention or a reply names a comment, and its sender holds `comment` for
+  the resource; a guest's resource is one that its link's key items cover;
+- a share names the workspace itself and no comment, and its sender is a
+  member holding `manage_members`.
+
+The server cannot forge or alter a notification, which is signed, nor
+address it to another account or workspace, which the signed context names,
+nor read it. It can withhold, delay, or deliver one again; a client shows a
+notification once, recognizing it by the hash of its signed content.
+
 A client derives security events from the account logs it has verified,
 starting at the record that certified the client's own device, so that a new
 device is not told about the account's earlier history:

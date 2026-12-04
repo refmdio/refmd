@@ -69,6 +69,12 @@ pub fn seal_notification(
     )
 }
 
+/// The SHA-384 hash of a notification's signed content, by which a client
+/// recognizes a notification delivered more than once.
+pub fn notification_hash(notification: &Notification) -> crate::wire::Hash {
+    crate::wire::Hash(crate::suite::hash::sha384(&[&encode(&notification.tbs)]))
+}
+
 /// Verifies a notification under its sender's key and opens it with the
 /// recipient's account encryption key.
 pub fn open_notification(

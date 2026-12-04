@@ -1641,4 +1641,125 @@ mod principals {
         p.fixture.remove_editor();
         assert_eq!(accept(&p, &trash), Err(FORBIDDEN));
     }
+
+    #[test]
+    fn notification_bodies_match_their_sender() {
+        let p = Principals::new();
+        let context = p.context();
+        let workspace = p.fixture.workspace.workspace;
+        let resource = p.fixture.resource;
+        let keys = p.keys();
+        let owner = &p.fixture.owner.1;
+        let editor = &p.fixture.editor.1;
+        let body = |kind, resource: Id, comment: Option<Id>| NotificationBody {
+            kind,
+            workspace,
+            resource,
+            comment,
+            excerpt: Vec::new(),
+        };
+        let check = |signer: Signer,
+                     device: &TestDevice,
+                     body: &NotificationBody,
+                     keys: Option<&ResourceKeyVersions>| {
+            let notification = seal_notification(
+                NotificationContext {
+                    workspace,
+                    recipient_account: p.fixture.owner.0.account,
+                    encryption_generation: 0,
+                    signer,
+                },
+                body,
+                &kem_public(),
+                &device.key,
+            )
+            .unwrap();
+            context
+                .accept_notification_body(&notification, body, keys)
+                .err()
+        };
+        let comment = Some(Id::random().unwrap());
+        let mention = body(NotificationType::Mention, resource, comment);
+        let share = body(NotificationType::Share, workspace, None);
+
+        // Shares come from members who may add members, about the workspace.
+        assert_eq!(check(p.owner_signer(owner), owner, &share, None), None);
+        assert_eq!(
+            check(p.editor_signer(editor), editor, &share, None),
+            Some(FORBIDDEN)
+        );
+        assert_eq!(
+            check(p.guest_signer(), &p.guest, &share, None),
+            Some(FORBIDDEN)
+        );
+        let about_resource = body(NotificationType::Share, resource, None);
+        assert_eq!(
+            check(p.owner_signer(owner), owner, &about_resource, None),
+            Some(AcceptError::Invalid)
+        );
+
+        // Mentions and replies need a comment and the comment permission,
+        // and a guest's resource within its link.
+        assert_eq!(
+            check(p.editor_signer(editor), editor, &mention, Some(&keys)),
+            None
+        );
+        let reply = body(NotificationType::Reply, resource, None);
+        assert_eq!(
+            check(p.editor_signer(editor), editor, &reply, Some(&keys)),
+            Some(AcceptError::Invalid)
+        );
+        assert_eq!(
+            check(p.editor_signer(&p.scoped), &p.scoped, &mention, Some(&keys)),
+            None
+        );
+        assert_eq!(
+            check(
+                p.editor_signer(&p.outside),
+                &p.outside,
+                &mention,
+                Some(&keys)
+            ),
+            Some(FORBIDDEN)
+        );
+        assert_eq!(
+            check(p.guest_signer(), &p.guest, &mention, Some(&keys)),
+            None
+        );
+        assert_eq!(
+            check(p.guest_signer(), &p.guest, &mention, None),
+            Some(AcceptError::Pending)
+        );
+        let other = Id::random().unwrap();
+        let record = p.resource_key(other, 0, p.owner_signer(owner), owner);
+        let other_keys = versions(&context, other, &[record], &[]).unwrap();
+        let elsewhere = body(NotificationType::Mention, other, comment);
+        assert_eq!(
+            check(p.guest_signer(), &p.guest, &elsewhere, Some(&other_keys)),
+            Some(FORBIDDEN)
+        );
+        let mut wrong_workspace = mention.clone();
+        wrong_workspace.workspace = Id::random().unwrap();
+        let notification = seal_notification(
+            NotificationContext {
+                workspace,
+                recipient_account: p.fixture.owner.0.account,
+                encryption_generation: 0,
+                signer: p.editor_signer(editor),
+            },
+            &wrong_workspace,
+            &kem_public(),
+            &editor.key,
+        )
+        .unwrap();
+        assert_eq!(
+            context.accept_notification_body(&notification, &wrong_workspace, Some(&keys)),
+            Err(AcceptError::Invalid)
+        );
+        // A notification delivered again is the same notification.
+        assert_eq!(
+            crate::content::notification_hash(&notification),
+            crate::content::notification_hash(&notification.clone())
+        );
+    }
 }

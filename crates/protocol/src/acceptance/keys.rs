@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::AcceptError;
-use super::signer::{Context, Directory, SignerKind, ValidSigner};
+use super::signer::{Context, Directory, Principal, SignerKind, ValidSigner};
 use crate::account::DeviceKind;
 use crate::authorization::{Accounts, Permission, WorkspaceState};
-use crate::content::{AuditEntry, Notification};
+use crate::content::{AuditEntry, Notification, NotificationBody, NotificationType};
 use crate::keys::{
     AuditKeyDelivery, GuestCertificate, GuestKeyDelivery, GuestProfile, LinkKeys, ResourceKeyBatch,
     ResourceKeyExcerpt, ResourceKeyItem, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery,
@@ -432,6 +432,60 @@ impl<D: Directory> Context<'_, D> {
 }
 
 impl<D: Directory> Context<'_, D> {
+    /// Evaluates the body of an accepted notification once its recipient has
+    /// opened it (key hierarchy, section 6.7). The body names the
+    /// notification's workspace. A mention or a reply names a comment, and its
+    /// sender holds `comment` for the resource in the referenced state; a
+    /// guest's resource is one its link's key items cover, which `keys`, the
+    /// resource's accepted versions, tell. A share names the workspace itself
+    /// as its resource and no comment, and its sender is a member holding
+    /// `manage_members`.
+    pub fn accept_notification_body(
+        &self,
+        notification: &Notification,
+        body: &NotificationBody,
+        keys: Option<&ResourceKeyVersions>,
+    ) -> Result<(), AcceptError> {
+        let context = &notification.tbs.context;
+        if body.workspace != context.workspace {
+            return Err(AcceptError::Invalid);
+        }
+        let signer = self.signer(&context.signer)?;
+        let state = signer.state;
+        match body.kind {
+            NotificationType::Share => {
+                if body.resource != context.workspace || body.comment.is_some() {
+                    return Err(AcceptError::Invalid);
+                }
+                if !signer.is_member(state)
+                    || !signer
+                        .permissions(state, None)
+                        .contains(Permission::ManageMembers)
+                {
+                    return Err(AcceptError::Forbidden);
+                }
+            }
+            NotificationType::Mention | NotificationType::Reply => {
+                if body.comment.is_none() {
+                    return Err(AcceptError::Invalid);
+                }
+                if !signer
+                    .permissions(state, Some(body.resource))
+                    .contains(Permission::Comment)
+                {
+                    return Err(AcceptError::Forbidden);
+                }
+                if let Principal::Guest { link, .. } = signer.principal {
+                    let keys = keys.ok_or(AcceptError::Pending)?;
+                    if keys.resource != body.resource || !keys.links.contains_key(&link) {
+                        return Err(AcceptError::Forbidden);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluates a guest profile: it is signed by the guest of a known guest
     /// certificate of the same link, and the link is not revoked in the latest
     /// verified state. Returns the guest's certificate.
