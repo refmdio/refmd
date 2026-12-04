@@ -17,7 +17,9 @@ defmodule RefmdWeb.OAuth do
 
     with {:ok, claims} <- Attesto.Token.verify(config, token),
          true <- "refmd" in String.split(claims["scope"] || ""),
-         {:ok, user_id} <- Refmd.AuthZ.PrincipalStore.user_id(claims["sub"]) do
+         {:ok, user_id} <- Refmd.AuthZ.PrincipalStore.user_id(claims["sub"]),
+         {:ok, user} <- Refmd.Accounts.get_user(user_id, authorize?: false),
+         false <- Refmd.Accounts.SignOut.revoked?(user, issued_ms(claims)) do
       {:ok, user_id}
     else
       _ -> :error
@@ -25,4 +27,7 @@ defmodule RefmdWeb.OAuth do
   end
 
   def verify_access_token(_token), do: :error
+
+  defp issued_ms(%{"iat" => iat}) when is_integer(iat), do: iat * 1000
+  defp issued_ms(_claims), do: nil
 end

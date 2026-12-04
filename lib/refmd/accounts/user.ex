@@ -174,6 +174,11 @@ defmodule Refmd.Accounts.User do
       end
     end
 
+    update :sign_out_everywhere do
+      description "Ends every session and invalidates every token issued so far."
+      change set_attribute(:signed_out_at, &DateTime.utc_now/0)
+    end
+
     update :disable do
       description "Disables a user: it can no longer sign in or use its tokens."
       change set_attribute(:disabled_at, &DateTime.utc_now/0)
@@ -212,6 +217,11 @@ defmodule Refmd.Accounts.User do
     end
 
     attribute :confirmed_at, :utc_datetime_usec do
+      public? true
+    end
+
+    # Sessions and tokens issued before this time are refused.
+    attribute :signed_out_at, :utc_datetime_usec do
       public? true
     end
 

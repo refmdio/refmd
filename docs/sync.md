@@ -53,6 +53,12 @@ token encoded as base64url without padding, never in the URL, which proxies
 and servers log.
 The socket carries the account bound to the user when it connects.
 
+`POST /api/sign-out-everywhere`, authenticated like `/api/socket-token`, ends
+every session of the user and refuses every socket token, access token, and
+refresh token issued before it, and closes the user's connections. A client
+offers it when a device is removed from the account, so that the removed
+device stops receiving data (threat model, N18).
+
 The server authenticates users and guests, not devices. Every key a device
 uses is certified in its account log, and every structure it signs names its
 certificate, so the server needs no device credential to enforce access.

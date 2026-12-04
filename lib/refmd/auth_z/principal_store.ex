@@ -38,12 +38,19 @@ defmodule Refmd.AuthZ.PrincipalStore do
     end
   end
 
-  # A refresh is refused once the user no longer exists.
+  # A refresh is refused once the user no longer exists, is disabled, or
+  # signed out everywhere after the authorization that started the grant.
   @impl true
-  def build_refresh_principal(_client, %{subject: subject, scope: scope}) do
-    case load_principal(subject) do
-      {:ok, _user} -> %{kind: "user", sub: subject, scopes: scope}
-      {:error, _} -> {:error, :invalid_grant}
+  def build_refresh_principal(_client, %{subject: subject, scope: scope} = context) do
+    auth_time = Map.get(context, :auth_time)
+    issued_ms = if is_integer(auth_time), do: auth_time * 1000
+
+    with {:ok, user} <- load_principal(subject),
+         nil <- user.disabled_at,
+         false <- Refmd.Accounts.SignOut.revoked?(user, issued_ms) do
+      %{kind: "user", sub: subject, scopes: scope}
+    else
+      _ -> {:error, :invalid_grant}
     end
   end
 end

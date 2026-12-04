@@ -25,6 +25,12 @@ defmodule RefmdWeb.ApiController do
     })
   end
 
+  @doc "Ends every session and token of the user (docs/sync.md, section 2)."
+  def sign_out_everywhere(conn, _params) do
+    {:ok, _user} = Refmd.Accounts.SignOut.everywhere(conn.assigns.current_user)
+    send_resp(conn, 204, "")
+  end
+
   def lookup_account(conn, %{"email" => email, "workspace" => workspace}) do
     with {:ok, _workspace} <- manager(conn, workspace),
          {:ok, %{account_id: <<_::128>> = account, confirmed_at: %DateTime{}}} <-

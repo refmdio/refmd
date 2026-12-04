@@ -235,7 +235,7 @@ both access to the content and access to a network origin (N13).
 - **N18. Revoked devices and the server.** The server authenticates users, not
   devices. A revoked device whose user sessions and tokens remain valid keeps
   receiving the ciphertext of its user's workspaces until the user signs out
-  everywhere or changes how they sign in. It cannot decrypt content written
+  everywhere, which ends every session and token issued before it. It cannot decrypt content written
   after the key transition (C5), and it cannot move resources to the trash,
   purge, or publish them, which the server allows only under requests signed by
   a device valid in the latest account log.

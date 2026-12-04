@@ -21,7 +21,13 @@ defmodule Refmd.AuthZ.ConsentPolicy do
 
     case conn.assigns[:current_user] do
       %Refmd.Accounts.User{id: id} ->
-        {:authenticated, %{subject: Refmd.AuthZ.PrincipalStore.subject(id)}}
+        # The authorization time bounds the grant's refresh tokens when the
+        # user signs out everywhere.
+        {:authenticated,
+         %{
+           subject: Refmd.AuthZ.PrincipalStore.subject(id),
+           auth_time: System.system_time(:second)
+         }}
 
       _ ->
         return_to =

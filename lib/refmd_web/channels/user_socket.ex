@@ -17,8 +17,9 @@ defmodule RefmdWeb.UserSocket do
   @impl true
   def connect(_params, socket, connect_info) do
     with token when is_binary(token) <- connect_info[:auth_token],
-         {:ok, user_id} <- RefmdWeb.SocketToken.verify(token),
-         {:ok, user} <- Refmd.Accounts.get_active_user(user_id) do
+         {:ok, user_id, issued} <- RefmdWeb.SocketToken.verify_issued(token),
+         {:ok, user} <- Refmd.Accounts.get_active_user(user_id),
+         false <- Refmd.Accounts.SignOut.revoked?(user, issued) do
       {:ok, socket |> assign(:user_id, user.id) |> assign(:account, user.account_id)}
     else
       _ -> :error

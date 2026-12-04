@@ -79,6 +79,7 @@ defmodule RefmdWeb.Router do
     pipe_through :api
 
     post "/socket-token", ApiController, :socket_token
+    post "/sign-out-everywhere", ApiController, :sign_out_everywhere
 
     post "/publications", PublicationController, :publish
     post "/publications/withdraw", PublicationController, :withdraw
