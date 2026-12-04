@@ -1,0 +1,45 @@
+defmodule RefmdWeb.GuestController do
+  @moduledoc """
+  Registers guests that open share links (`docs/sync.md`, section 9.1).
+  """
+
+  use RefmdWeb, :controller
+
+  alias Refmd.Sync.Guests
+
+  def register(conn, %{
+        "workspace" => workspace,
+        "link" => link,
+        "access_token" => token,
+        "certificate" => certificate
+      }) do
+    with {:ok, workspace} <- id(workspace),
+         {:ok, link} <- id(link),
+         {:ok, token} <- Base.url_decode64(token, padding: false),
+         {:ok, certificate} <- Base.url_decode64(certificate, padding: false),
+         {:ok, hash} <- Guests.register(workspace, link, token, certificate) do
+      json(conn, %{
+        token: RefmdWeb.GuestToken.issue(workspace, link, hash),
+        certificate: Base.url_encode64(hash, padding: false)
+      })
+    else
+      {:error, reason} when reason in [:revoked, :expired, :full] ->
+        conn |> put_status(403) |> json(%{error: to_string(reason)})
+
+      {:error, :not_found} ->
+        conn |> put_status(404) |> json(%{error: "not_found"})
+
+      _ ->
+        conn |> put_status(400) |> json(%{error: "invalid"})
+    end
+  end
+
+  def register(conn, _params), do: conn |> put_status(400) |> json(%{error: "invalid"})
+
+  defp id(encoded) do
+    case Base.url_decode64(encoded, padding: false) do
+      {:ok, <<_::128>> = id} -> {:ok, id}
+      _ -> :error
+    end
+  end
+end

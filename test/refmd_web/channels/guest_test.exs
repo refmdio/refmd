@@ -1,0 +1,88 @@
+defmodule RefmdWeb.GuestTest do
+  use RefmdWeb.ChannelCase, async: false
+
+  import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
+
+  alias Refmd.Sync.Scopes
+
+  setup do
+    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    owner = Base.decode64!(scenario["owner"])
+
+    # Accounts, the workspace, a member, a document with its first batch, and
+    # the share link with its link keys.
+    for index <- [0, 1, 2, 3, 4, 5, 9] do
+      step = Enum.at(scenario["steps"], index)
+      kind = String.to_existing_atom(step["scope"])
+      id = Base.decode64!(step["id"])
+      principal = if kind == :account, do: id, else: owner
+      assert {:ok, _} = Scopes.submit(kind, id, Base.decode64!(step["submission"]), principal)
+    end
+
+    url = fn key -> scenario[key] |> Base.decode64!() |> Base.url_encode64(padding: false) end
+
+    %{
+      params: %{
+        "workspace" => url.("workspace"),
+        "link" => url.("link"),
+        "access_token" => url.("access_token"),
+        "certificate" => url.("guest_certificate")
+      }
+    }
+  end
+
+  defp types(<<length::32, body::binary-size(length), _caught_up::8>>), do: types(body, [])
+  defp types(<<>>, acc), do: Enum.reverse(acc)
+
+  defp types(
+         <<_position::64, _stored::64, type::16, size::32, _::binary-size(size), rest::binary>>,
+         acc
+       ),
+       do: types(rest, [type | acc])
+
+  test "guests register within the link's limit and receive what the link covers", %{
+    params: params
+  } do
+    wrong = %{
+      params
+      | "access_token" => Base.url_encode64(:binary.copy(<<0>>, 32), padding: false)
+    }
+
+    assert %{"error" => "not_found"} =
+             build_conn() |> post("/api/guests", wrong) |> json_response(404)
+
+    body = build_conn() |> post("/api/guests", params) |> json_response(200)
+    assert %{"token" => token, "certificate" => _} = body
+
+    assert %{"error" => "full"} =
+             build_conn() |> post("/api/guests", params) |> json_response(403)
+
+    {:ok, socket} = connect(RefmdWeb.GuestSocket, %{"token" => token})
+    topic = "link:" <> params["workspace"] <> ":" <> params["link"]
+    {:ok, _, _channel} = subscribe_and_join(socket, topic, %{})
+
+    assert_receive %Phoenix.Socket.Message{
+      topic: ^topic,
+      event: "objects",
+      payload: {:binary, batch}
+    }
+
+    received = types(batch)
+
+    # Entries, the excerpt of the resource key batch, the update batch, the
+    # link keys, and the guest's certificate; not the member's key delivery.
+    assert Enum.sort(Enum.uniq(received)) == [16, 20, 21, 22, 25]
+    refute 17 in received
+
+    assert {:error, %{reason: "forbidden"}} =
+             subscribe_and_join(
+               socket,
+               "link:" <> params["workspace"] <> ":" <> params["workspace"],
+               %{}
+             )
+  end
+
+  test "guest sockets need a valid token" do
+    assert :error = connect(RefmdWeb.GuestSocket, %{"token" => "forged"})
+  end
+end

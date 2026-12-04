@@ -543,12 +543,13 @@ mod scenario {
     use crate::authorization::*;
     use crate::content::{ContentHeader, seal_update_batch};
     use crate::keys::{
-        NewResourceKey, NewResourceKeys, WorkspaceKeyContext, deliver_workspace_key,
+        GuestCertificateContent, LinkId, LinkKeyInput, LinkSecrets, NewResourceKey,
+        NewResourceKeys, WorkspaceKeyContext, deliver_workspace_key, wrap_link_keys,
     };
     use crate::suite::{KemSuite, kem};
     use crate::testing::*;
     use crate::wire::label::signature as label;
-    use crate::wire::{KemPublicKey, Signer};
+    use crate::wire::{KemPublicKey, SignaturePublicKey, Signer};
 
     fn b64(bytes: &[u8]) -> String {
         Base64::encode_string(bytes)
@@ -749,6 +750,69 @@ mod scenario {
             "conflict",
         ));
 
+        // A share link to the resource, with its link keys, and a guest
+        // certificate issued under it.
+        let link = Id::random().unwrap();
+        let secrets = LinkSecrets::derive(
+            &[7u8; 32],
+            &LinkId {
+                workspace: workspace.workspace,
+                link,
+            },
+        )
+        .unwrap();
+        let create = workspace.entry(
+            &owner.0,
+            &owner.1,
+            Operation::CreateShareLink(CreateShareLink {
+                link,
+                resource,
+                level: ShareLevel::Edit,
+                expires: None,
+                guest_limit: Some(1),
+                grant_key: SignaturePublicKey(secrets.grant_key.verifying_key()),
+                access_token: secrets.access_token_hash(),
+                invitee_name: None,
+            }),
+        );
+        workspace.apply(&mut log, create.clone()).unwrap();
+        let input = [LinkKeyInput {
+            resource,
+            version: 0,
+            key: &key,
+        }];
+        let link_keys = wrap_link_keys(
+            workspace.workspace,
+            link,
+            &input,
+            &secrets.wrapping_key,
+            signer(&owner.0, &owner.1, &log),
+            0,
+            &owner.1.key,
+        )
+        .unwrap();
+        steps.push(step(
+            "workspace",
+            workspace.workspace,
+            vec![
+                AnyObject::AuthorizationEntry(create).to_object(),
+                AnyObject::LinkKeys(link_keys).to_object(),
+            ],
+            "ok",
+        ));
+        let guest_key = signing_key();
+        let guest_certificate = GuestCertificateContent {
+            workspace: workspace.workspace,
+            link,
+            guest: Id::random().unwrap(),
+            signing_key: SignaturePublicKey(guest_key.verifying_key()),
+            encryption_key: kem_public(),
+            level: ShareLevel::Edit,
+            expires: None,
+        }
+        .sign(&secrets.grant_key)
+        .unwrap();
+
         // A later record of the owner's account log: a second device.
         owner.0.device(DeviceKind::Full);
         steps.push(step(
@@ -763,6 +827,9 @@ mod scenario {
             "member": b64(&member.0.account.0),
             "workspace": b64(&workspace.workspace.0),
             "resource": b64(&resource.0),
+            "link": b64(&link.0),
+            "access_token": b64(secrets.access_token.as_slice()),
+            "guest_certificate": b64(&encode(&guest_certificate)),
             "steps": steps,
         });
         std::fs::write(path, serde_json::to_string_pretty(&scenario).unwrap()).unwrap();

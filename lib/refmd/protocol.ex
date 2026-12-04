@@ -86,6 +86,21 @@ defmodule Refmd.Protocol do
   @spec workspace_view_state(workspace_view()) :: map()
   def workspace_view_state(_view), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "The guest certificate hash of an encoded guest certificate, or `nil`."
+  @spec guest_certificate_hash(binary()) :: hash() | nil
+  def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "The access token hash of a share link's 32-byte access token."
+  @spec access_token_hash(<<_::256>>) :: hash()
+  def access_token_hash(_token), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  The excerpts of the items of an encoded `ResourceKeys` structure that name
+  one of `resources`, each as the encoding of a `ResourceKeyExcerpt`.
+  """
+  @spec resource_key_excerpts(binary(), [id()]) :: [binary()]
+  def resource_key_excerpts(_keys, _resources), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Every object type as `{value, account_scope?}`."
   @spec object_types() :: [{non_neg_integer(), boolean()}]
   def object_types, do: :erlang.nif_error(:nif_not_loaded)

@@ -22,7 +22,7 @@ defmodule RefmdWeb.ScopeStream do
   Subscribes the channel to its scope and schedules the catch-up from
   `cursor`. `visible?` decides which objects the channel's principal receives.
   """
-  def start(socket, kind, id, cursor, visible?) do
+  def start(socket, kind, id, cursor, visible?, expand \\ &List.wrap/1) do
     Phoenix.PubSub.subscribe(Refmd.PubSub, Scopes.topic(kind, id))
     send(self(), :catch_up)
 
@@ -30,6 +30,15 @@ defmodule RefmdWeb.ScopeStream do
     |> assign(:scope, {kind, id})
     |> assign(:position, cursor)
     |> assign(:visible?, visible?)
+    |> assign(:expand, expand)
+  end
+
+  # The objects a channel's principal receives for stored objects: the
+  # visible ones, each expanded, for example into excerpts for guests.
+  defp deliverable(socket, rows) do
+    rows
+    |> Enum.filter(fn row -> socket.assigns.visible?.(row) end)
+    |> Enum.flat_map(fn row -> socket.assigns.expand.(row) end)
   end
 
   @doc "Pushes every stored object after the channel's position."
@@ -40,7 +49,7 @@ defmodule RefmdWeb.ScopeStream do
 
   defp catch_up(socket, kind, id) do
     rows = page(kind, id, socket.assigns.position)
-    visible = Enum.filter(rows, socket.assigns.visible?)
+    visible = deliverable(socket, rows)
     complete? = length(rows) < @page
     push_batches(socket, visible, complete?)
 
@@ -63,7 +72,10 @@ defmodule RefmdWeb.ScopeStream do
         object_type: o.object_type,
         bytes: o.bytes,
         recipient_account: o.recipient_account,
-        recipient_guest: o.recipient_guest
+        recipient_guest: o.recipient_guest,
+        resource_ids: o.resource_ids,
+        resource_id: o.resource_id,
+        link: o.link
       }
     )
     |> Repo.all()
@@ -88,7 +100,10 @@ defmodule RefmdWeb.ScopeStream do
           object_type: entry.type,
           bytes: entry.bytes,
           recipient_account: entry.summary.recipient_account,
-          recipient_guest: entry.summary.recipient_guest
+          recipient_guest: entry.summary.recipient_guest,
+          resource_ids: entry.summary.resources,
+          resource_id: if(entry.summary.header_sequence, do: List.first(entry.summary.resources)),
+          link: entry.summary.link
         }
       end)
 
@@ -97,7 +112,7 @@ defmodule RefmdWeb.ScopeStream do
         socket
 
       _ ->
-        push_batches(socket, Enum.filter(fresh, socket.assigns.visible?), true)
+        push_batches(socket, deliverable(socket, fresh), true)
         assign(socket, :position, List.last(fresh).position)
     end
   end

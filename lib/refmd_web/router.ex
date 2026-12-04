@@ -54,6 +54,18 @@ defmodule RefmdWeb.Router do
     )
   end
 
+  # Guests have no account; they authenticate with the share link's access
+  # token.
+  pipeline :public_api do
+    plug :accepts, ["json"]
+  end
+
+  scope "/api", RefmdWeb do
+    pipe_through :public_api
+
+    post "/guests", GuestController, :register
+  end
+
   scope "/api", RefmdWeb do
     pipe_through :api
 

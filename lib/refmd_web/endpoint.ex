@@ -16,6 +16,10 @@ defmodule RefmdWeb.Endpoint do
     websocket: [max_frame_size: 16 * 1024 * 1024, auth_token: true],
     longpoll: false
 
+  socket "/guest_socket", RefmdWeb.GuestSocket,
+    websocket: [max_frame_size: 16 * 1024 * 1024, auth_token: true],
+    longpoll: false
+
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]

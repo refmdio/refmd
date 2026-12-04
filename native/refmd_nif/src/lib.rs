@@ -374,4 +374,59 @@ fn object_types() -> Vec<(u16, bool)> {
         .collect()
 }
 
+/// The guest certificate hash of an encoded `GuestCertificate`, or `nil` if it
+/// does not decode.
+#[rustler::nif]
+fn guest_certificate_hash<'a>(env: Env<'a>, certificate: Binary) -> Term<'a> {
+    match wire::decode::<refmd_protocol::keys::GuestCertificate>(certificate.as_slice()) {
+        Ok(certificate) => binary(
+            env,
+            &refmd_protocol::keys::guest_certificate_hash(&certificate).0,
+        ),
+        Err(_) => rustler::types::atom::nil().encode(env),
+    }
+}
+
+/// The access token hash of a share link's 32-byte access token.
+#[rustler::nif]
+fn access_token_hash<'a>(env: Env<'a>, token: Binary) -> NifResult<Term<'a>> {
+    let token: [u8; 32] = token
+        .as_slice()
+        .try_into()
+        .map_err(|_| rustler::Error::BadArg)?;
+    Ok(binary(
+        env,
+        &refmd_protocol::keys::access_token_hash(&token).0,
+    ))
+}
+
+/// The encoded `Object`s of the excerpts of a stored `resource_keys` object
+/// for the resources in `resources`, in item order.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn resource_key_excerpts<'a>(
+    env: Env<'a>,
+    keys: Binary,
+    resources: Vec<Binary>,
+) -> NifResult<Term<'a>> {
+    let wanted = resources
+        .iter()
+        .map(|resource| id(resource))
+        .collect::<NifResult<Vec<Id>>>()?;
+    let Ok(keys) = wire::decode::<refmd_protocol::keys::ResourceKeys>(keys.as_slice()) else {
+        return Ok(Vec::<Term<'a>>::new().encode(env));
+    };
+    let excerpts: Vec<Term<'a>> = keys
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| wanted.contains(&item.resource))
+        .filter_map(|(index, _)| keys.excerpt(index))
+        .map(|excerpt| {
+            let object = refmd_protocol::sync::AnyObject::ResourceKeyExcerpt(excerpt).to_object();
+            binary(env, &object.bytes)
+        })
+        .collect();
+    Ok(excerpts.encode(env))
+}
+
 rustler::init!("Elixir.Refmd.Protocol");
