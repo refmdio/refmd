@@ -5,11 +5,12 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_engine::{AddingDevice, DeviceSummary};
+use refmd_engine::{AddingDevice, DeviceSummary, Id};
 
 use super::backend::{Backend, describe, now};
 
@@ -18,15 +19,21 @@ pub struct AccountPanel {
     devices: Vec<DeviceSummary>,
     adding: AddingDevice,
     error: Option<SharedString>,
+    /// The device being removed, waiting for the recovery key.
+    removing: Option<DeviceSummary>,
+    recovery: Entity<InputState>,
 }
 
 impl AccountPanel {
-    pub fn new(backend: Rc<Backend>, cx: &mut Context<Self>) -> Self {
+    pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let recovery = cx.new(|cx| InputState::new(window, cx).placeholder("Recovery key"));
         let mut panel = Self {
             backend,
             devices: Vec::new(),
             adding: AddingDevice::Idle,
             error: None,
+            removing: None,
+            recovery,
         };
         panel.refresh(cx);
         panel
@@ -85,6 +92,91 @@ impl AccountPanel {
             Err(error) => self.error = Some(describe(&error).into()),
         }
         self.refresh(cx);
+    }
+
+    fn remove(&mut self, cx: &mut Context<Self>) {
+        let Some(device) = self.removing.clone() else {
+            return;
+        };
+        let key = self.recovery.read(cx).value().trim().to_owned();
+        let key = (!key.is_empty()).then_some(key);
+        if device.full && key.is_none() {
+            self.error = Some("Enter your recovery key.".into());
+            cx.notify();
+            return;
+        }
+        let result = self
+            .backend
+            .engine()
+            .revoke_device(device.device, key.as_deref(), now());
+        match result {
+            Ok(()) => {
+                self.removing = None;
+                self.error = None;
+                self.backend.changed();
+            }
+            Err(refmd_engine::Error::Refused("recovery key")) => {
+                self.error = Some(
+                    "That recovery key doesn't open this account's backup. Check it and try again."
+                        .into(),
+                )
+            }
+            Err(error) => self.error = Some(describe(&error).into()),
+        }
+        self.refresh(cx);
+    }
+
+    pub fn removing(&self) -> Option<Id> {
+        self.removing.as_ref().map(|device| device.device)
+    }
+
+    fn render_removing(&self, device: &DeviceSummary, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                Label::new(format!("Remove {}?", device_label(device)))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                Label::new(if device.full {
+                    "It loses access to your account. Your account's keys and the keys of every workspace are replaced, so it can't read what's written afterwards. Enter your recovery key to confirm."
+                } else {
+                    "It loses access to your account."
+                })
+                .text_sm()
+                .text_color(muted),
+            )
+            .when(device.full, |this| {
+                this.child(Input::new(&self.recovery).id("revoke-recovery-key").aria_label("Recovery key"))
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-remove-device")
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.removing = None;
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("confirm-remove-device")
+                            .danger()
+                            .label("Remove Device")
+                            .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -182,24 +274,40 @@ impl Render for AccountPanel {
                             (false, true) => "Full access",
                             (false, false) => "Limited access",
                         };
+                        let removable = !device.this_device && !device.revoked;
+                        let target = device.clone();
                         h_flex()
                             .id(("device", index))
-                            .justify_between()
+                            .gap_2()
                             .py_1()
-                            .child(Label::new(device_label(device)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(device_label(device))),
+                            )
                             .child(Label::new(detail).text_sm().text_color(muted))
+                            .when(removable, |this| {
+                                this.child(
+                                    Button::new(("remove-device", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .label("Remove")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.removing = Some(target.clone());
+                                            this.error = None;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                     })),
             )
+            .when_some(self.removing.clone(), |this, device| {
+                this.child(self.render_removing(&device, cx))
+            })
             .child(self.render_adding(cx))
             .when_some(self.error.clone(), |this, error| {
                 this.child(Label::new(error).text_color(cx.theme().danger))
             })
-            .child(
-                Label::new(
-                    "Removing a device with full access needs your recovery key and isn't available here yet.",
-                )
-                .text_xs()
-                .text_color(muted),
-            )
     }
 }

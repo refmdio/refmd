@@ -581,7 +581,7 @@ impl Workbench {
         let backend = self.backend.clone();
         let panel = self
             .account
-            .get_or_insert_with(|| cx.new(|cx| AccountPanel::new(backend, cx)))
+            .get_or_insert_with(|| cx.new(|cx| AccountPanel::new(backend, window, cx)))
             .clone();
         panel.update(cx, |panel, cx| panel.refresh(cx));
         let title = format!("Account on {}", self.backend.label());

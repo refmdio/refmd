@@ -934,3 +934,74 @@ fn shares_a_document_by_link_and_revokes_it(cx: &mut TestAppContext) {
             .is_empty()
     );
 }
+
+#[gpui_kit::test]
+fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
+    init(cx);
+    let shared = Shared::new();
+    let desktop = shared.engine();
+    let created = desktop.lock().unwrap().create_account(1).unwrap();
+    shared.sync(&desktop);
+    let lost = shared.engine();
+    lost.lock()
+        .unwrap()
+        .prepare_device(created.account)
+        .unwrap();
+    shared.sync(&lost);
+    lost.lock()
+        .unwrap()
+        .restore_with_recovery_key(&created.recovery_key, 2)
+        .unwrap();
+    shared.sync(&lost);
+    shared.sync(&desktop);
+    let lost_id = lost.lock().unwrap().devices().unwrap()[0].device;
+
+    let backend = Rc::new(shared.backend(&desktop));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-account", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).account_panel().unwrap().clone());
+    let index = cx.read(|cx| {
+        panel
+            .read(cx)
+            .devices()
+            .iter()
+            .position(|device| device.device == lost_id)
+            .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("remove-device", index), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| panel.read(cx).removing()), Some(lost_id));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("revoke-recovery-key", cx);
+        window.input(&created.recovery_key, cx);
+        window.click("confirm-remove-device", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| panel.read(cx).removing()), None);
+    let revoked = cx.read(|cx| {
+        panel
+            .read(cx)
+            .devices()
+            .iter()
+            .find(|device| device.device == lost_id)
+            .unwrap()
+            .revoked
+    });
+    assert!(revoked);
+}
