@@ -426,6 +426,12 @@ The authorization log and account logs show guests the identifiers and public
 keys of the workspace's members and the permissions of its roles, but no names
 or other protected content.
 
+On the link channel, guests submit only guest profiles, update batches,
+snapshots, comment events, audit entries, and notifications; the core then
+checks that each is within the guest's link. Guest certificates are stored only
+through registration (section 9.1), on no channel, and resource key excerpts
+only by the server.
+
 ## 10. Presence
 
 A client with a document open joins its `resource` topic and pushes `presence`

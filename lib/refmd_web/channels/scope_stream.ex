@@ -150,6 +150,28 @@ defmodule RefmdWeb.ScopeStream do
     end)
   end
 
+  @doc """
+  Submits `submission` if every object has one of the `allowed` types, and
+  replies. Other submissions are refused as `forbidden` at the first object of
+  another type.
+  """
+  def submit_allowed(socket, kind, id, submission, principal, allowed) do
+    case Codec.decode_submission(submission) do
+      {:ok, objects} ->
+        case Enum.find_index(objects, fn {type, _bytes} -> type not in allowed end) do
+          nil ->
+            reply_submission(socket, Scopes.submit(kind, id, submission, principal))
+
+          index ->
+            reply_submission(socket, {:error, %{reason: :forbidden, index: index, sequence: nil}})
+        end
+
+      # The scope server reports malformed and oversized submissions.
+      _ ->
+        reply_submission(socket, Scopes.submit(kind, id, submission, principal))
+    end
+  end
+
   @doc "Replies to a `submit` event."
   def reply_submission(socket, result) do
     case result do

@@ -70,13 +70,15 @@ defmodule RefmdWeb.WorkspaceChannel do
   end
 
   @impl true
+  # Guest certificates are stored only through guest registration, which
+  # checks the link's access token, expiry, and guest limit, and excerpts
+  # are made by the server.
+  @member_types [16, 17, 18, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30]
+
   def handle_in("submit", {:binary, submission}, socket) do
     {:workspace, workspace} = socket.assigns.scope
-
-    ScopeStream.reply_submission(
-      socket,
-      Scopes.submit(:workspace, workspace, submission, socket.assigns.account)
-    )
+    account = socket.assigns.account
+    ScopeStream.submit_allowed(socket, :workspace, workspace, submission, account, @member_types)
   end
 
   def handle_in("account_records", {:binary, <<account::binary-size(16), from::64>>}, socket) do

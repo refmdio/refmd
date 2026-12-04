@@ -61,7 +61,7 @@ defmodule RefmdWeb.GuestTest do
 
     {:ok, socket} = connect(RefmdWeb.GuestSocket, %{"token" => token})
     topic = "link:" <> params["workspace"] <> ":" <> params["link"]
-    {:ok, _, _channel} = subscribe_and_join(socket, topic, %{})
+    {:ok, _, channel} = subscribe_and_join(socket, topic, %{})
 
     assert_receive %Phoenix.Socket.Message{
       topic: ^topic,
@@ -70,6 +70,15 @@ defmodule RefmdWeb.GuestTest do
     }
 
     received = types(batch)
+
+    # Guests cannot store certificates or keys over the channel; only
+    # registration stores certificates.
+    certificate = Refmd.Sync.Codec.encode_submission([{22, "x"}, {19, "y"}])
+    ref = push(channel, "submit", {:binary, certificate})
+    assert_reply ref, :error, %{reason: "forbidden", index: 0}
+    keys = Refmd.Sync.Codec.encode_submission([{25, "x"}, {19, "y"}])
+    ref = push(channel, "submit", {:binary, keys})
+    assert_reply ref, :error, %{reason: "forbidden", index: 1}
 
     # Entries, the excerpt of the resource key batch, the update batch, the
     # link keys, and the guest's certificate; not the member's key delivery.

@@ -114,9 +114,14 @@ defmodule RefmdWeb.LinkChannel do
   defp expand(_coverage, row), do: [row]
 
   @impl true
+  # Guests submit their profile, content changes, comments, activity
+  # entries, and notifications; never keys, entries, or certificates.
+  # Attachments need chunk uploads, which guests cannot make.
+  @guest_types [23, 25, 26, 28, 29, 30]
+
   def handle_in("submit", {:binary, submission}, socket) do
     {:workspace, workspace} = socket.assigns.scope
-    ScopeStream.reply_submission(socket, Scopes.submit(:workspace, workspace, submission, nil))
+    ScopeStream.submit_allowed(socket, :workspace, workspace, submission, nil, @guest_types)
   end
 
   def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
