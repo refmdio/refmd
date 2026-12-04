@@ -10,6 +10,9 @@ web = []
 
 [dependencies]
 gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+# The interface shared by both clients (src/shared).
+futures = "0.3.34"
+refmd-web-api = { path = "../web-api" }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.

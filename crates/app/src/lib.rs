@@ -3,6 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod desktop;
+pub mod shared;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

@@ -1,0 +1,73 @@
+//! The backend the shared user interface asks: the desktop answers from its
+//! engine at once, and the web client from its engine worker.
+
+use futures::future::LocalBoxFuture;
+use futures::stream::LocalBoxStream;
+use gpui_kit::SharedString;
+
+use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, WorkspaceItem};
+
+/// The answer of a backend: a future that resolves on the interface's
+/// thread, with an error to show the user.
+pub type Reply<T> = LocalBoxFuture<'static, Result<T, String>>;
+
+/// The features a backend offers beyond the shared ones, which decide the
+/// commands the interface shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Features {
+    pub tree_operations: bool,
+    pub members: bool,
+    pub sharing: bool,
+    pub comments: bool,
+    pub history: bool,
+    pub attachments: bool,
+    pub preview: bool,
+}
+
+/// What the shared interface needs from a client's engine.
+pub trait Backend: 'static {
+    /// Where the account lives, such as `https://refmd.example`.
+    fn label(&self) -> SharedString;
+    fn features(&self) -> Features;
+
+    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>>;
+    fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>>;
+    fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String>;
+    fn search(&self, query: String) -> Reply<Vec<SearchItem>>;
+
+    fn create_workspace(&self, name: String) -> Reply<ItemId>;
+    fn create_document(
+        &self,
+        workspace: ItemId,
+        title: String,
+        kind: String,
+        parent: Option<ItemId>,
+    ) -> Reply<ItemId>;
+    /// Replaces a document's text; only the span that changed is sent.
+    fn set_text(&self, workspace: ItemId, resource: ItemId, text: String) -> Reply<()>;
+    fn rename(&self, workspace: ItemId, resource: ItemId, title: String) -> Reply<()>;
+
+    fn move_item(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _parent: Option<ItemId>,
+    ) -> Reply<()> {
+        unsupported()
+    }
+    fn trash(&self, _workspace: ItemId, _resource: ItemId) -> Reply<()> {
+        unsupported()
+    }
+    fn restore(&self, _workspace: ItemId, _resource: ItemId) -> Reply<()> {
+        unsupported()
+    }
+
+    /// What the backend reports while the interface is open; taken once.
+    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>>;
+}
+
+fn unsupported<T: 'static>() -> Reply<T> {
+    Box::pin(futures::future::ready(Err(
+        "This isn't available in this client yet.".to_owned(),
+    )))
+}
