@@ -171,19 +171,14 @@ current browser on the same hardware, with a network round-trip time of at most
 - History and trash retention periods are configurable by the operator.
 - Native client releases are signed.
 
-### 2.8 Technology
+### 2.8 Technology and Licensing
 
 - The server is written in Elixir with Phoenix and Ash, and stores data in
-  PostgreSQL.
-- The desktop, web, and command-line clients are written in Rust. The desktop
-  and web interfaces use GPUI and GPUI Kit, and share one cryptographic and
-  synchronization core.
+  PostgreSQL. The clients are written in Rust, and the desktop and web
+  interfaces use GPUI and GPUI Kit.
+- One Rust core implements cryptography, canonical encoding, verification, and
+  synchronization for the clients and the server.
 - The software is licensed under MIT or Apache-2.0, at the user's option.
 
-## 3. Decisions Pending Evaluation
-
-| Topic | Options |
-| --- | --- |
-| Mobile clients | GPUI web client in the mobile browser, or GPUI's experimental mobile platform |
-| Screen reader support in the web client | Own implementation, an existing library, or a contribution to GPUI |
-| Plugin runtime | WebAssembly, or a JavaScript runtime such as GPUI Kit's shell |
+The technology stack, dependency policy, and pending technical evaluations are
+specified in [Technology](technology.md).
