@@ -4,9 +4,10 @@
 use super::AcceptError;
 use super::keys::ResourceKeys;
 use super::signer::{Context, Directory, Principal, ValidSigner};
-use crate::authorization::Permission;
+use crate::authorization::{Permission, WorkspaceState};
 use crate::content::{
-    AttachmentManifest, CommentEvent, CommentEventType, ContentHeader, Snapshot, UpdateBatch,
+    AttachmentManifest, CommentEvent, CommentEventType, ContentHeader, PresenceMessage, Snapshot,
+    UpdateBatch,
 };
 use crate::wire::label::{SignatureLabel, signature as label};
 use crate::wire::ops::verify_signed;
@@ -190,6 +191,25 @@ impl<D: Directory> Context<'_, D> {
                     .then_with(|| right.signer.certificate.cmp(&left.signer.certificate))
                     .then_with(|| left.sequence.cmp(&right.sequence))
             })
+    }
+}
+
+/// Evaluates a presence message: it is accepted only under the resource's
+/// current key version in the latest verified state. Its claimed sender is not
+/// authenticated (threat model, N14).
+pub fn accept_presence(
+    message: &PresenceMessage,
+    keys: &ResourceKeys,
+    latest: &WorkspaceState,
+) -> Result<(), AcceptError> {
+    if message.context.resource != keys.resource || message.context.workspace != latest.workspace()
+    {
+        return Err(AcceptError::Invalid);
+    }
+    match keys.current_at(latest.sequence()) {
+        Some(current) if current.version == message.context.key_version => Ok(()),
+        Some(_) => Err(AcceptError::WrongKeyVersion),
+        None => Err(AcceptError::Pending),
     }
 }
 

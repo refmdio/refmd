@@ -840,3 +840,38 @@ fn restricted_devices_receive_keys_only_from_full_devices_of_their_account() {
         Err(AcceptError::Forbidden)
     );
 }
+
+#[test]
+fn presence_is_accepted_only_under_the_current_key_version() {
+    let fixture = Fixture::new();
+    let directory = verified(&fixture.workspace);
+    let keys = fixture.keys(&directory);
+    let context = crate::content::PresenceContext {
+        workspace: fixture.workspace.workspace,
+        resource: fixture.resource,
+        key_version: 0,
+    };
+    let message = crate::content::seal_presence(
+        context,
+        &resource_key_bytes(0),
+        b"cursor",
+        &Hash([1; 48]),
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        accept_presence(&message, &keys, fixture.log.current()),
+        Ok(())
+    );
+    let old = crate::content::PresenceMessage {
+        context: crate::content::PresenceContext {
+            key_version: 1,
+            ..context
+        },
+        ..message
+    };
+    assert_eq!(
+        accept_presence(&old, &keys, fixture.log.current()),
+        Err(AcceptError::WrongKeyVersion)
+    );
+}
