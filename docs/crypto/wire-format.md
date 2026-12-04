@@ -359,6 +359,8 @@ struct {
     Timestamp created;
     Id author_account;
     Hash author_certificate;
+    uint64 author_account_sequence;     /* latest record of the author's
+                                           account log verified by the author */
     OperationType type;
     select (type) {
         case create_workspace:      CreateWorkspace;
@@ -384,7 +386,10 @@ Signed AuthorizationEntryContent AuthorizationEntry;
 
 An entry is signed by the author's device signing key with label
 `refmd.v1.authorization-entry`. `previous` is the authorization entry hash of
-the preceding entry.
+the preceding entry. `author_certificate` must be certified, and its device not
+revoked, in the state of the author's account log after the record with
+sequence number `author_account_sequence`. Along the log, the
+`author_account_sequence` of each author account never decreases.
 
 ```
 struct {

@@ -34,7 +34,7 @@ of holding a share link. All other operations require the permissions below.
 | `manage_sharing` | Revoking share links and guests created by others | Clients |
 | `publish` | Publishing documents as plaintext web pages and withdrawing publications | Server |
 | `view_audit` | Reading the workspace audit log; recording a new audit key | Keys |
-| `manage_members` | Inviting and removing members; assigning roles within one's own permissions; replacing workspace keys | Clients |
+| `manage_members` | Inviting and removing members; assigning roles within one's own permissions; replacing workspace keys at any time | Clients |
 | `manage_roles` | Creating, changing, and deleting roles within one's own permissions | Clients |
 | `manage_workspace` | Changing workspace settings, such as its name, retention periods, and recommended plugins | Clients |
 
@@ -107,6 +107,12 @@ authorization state, where owners hold every permission.
    creator while the creator holds `share`, and by any member holding
    `manage_sharing`. The same applies to the guests of the link.
 6. **Owner continuity.** No entry may leave the workspace without an owner.
+7. **Key replacement.** Replacing the workspace keys requires `manage_members`,
+   except that any member may replace them after a member has been removed
+   since the current keys were created, and a member may replace them after
+   revoking one of its own devices. After a removal, clients do not encrypt new
+   content until the keys are replaced. When a member leaves, a remaining member
+   replaces the keys, so the leaving member never receives them.
 
 ## 5. Share Links and Guests
 
@@ -134,7 +140,12 @@ device of the account delivers to it only the keys within its scope.
 
 **Authorization log entries.** An entry takes effect only if its author is
 permitted to perform its operation in the state produced by all previous
-entries. The operations are:
+entries, and the author's device certificate is valid in the state of the
+author's account log that the entry refers to. That reference never decreases
+along the log for each author, so entries signed before a device was revoked
+remain valid for every client, including one that verifies the log later, while
+entries signed with the revoked device after its account has referred to the
+revocation are rejected. The operations are:
 
 - adding a member with a role; changing a member's role; removing a member;
 - defining, changing, and deleting a role;

@@ -237,6 +237,9 @@ metadata key is used in the same way.
 
 Keys are replaced at the moment of the triggering change, by the client that
 makes it, together with the corresponding authorization or account log entry.
+When a member leaves a workspace, a remaining member replaces the keys instead,
+so that the leaving member never receives them; until then, clients do not
+encrypt new content (authorization, section 4, rule 7).
 
 | Trigger | Replaced keys |
 | --- | --- |
