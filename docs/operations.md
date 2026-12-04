@@ -1,0 +1,79 @@
+# Operating a Server
+
+This document describes how to run a RefMD server: its components, its
+configuration, backups, and upgrades. The server never holds keys that decrypt
+protected content, so its operator cannot read workspaces, and losing the
+server's data loses ciphertext that clients may still hold locally (threat
+model, N1).
+
+## 1. Components
+
+| Component | Purpose |
+| --- | --- |
+| RefMD server | One Elixir release, built by the repository's `Dockerfile`, serving the API, the WebSocket channels, the web client, and published pages on port 4000 |
+| PostgreSQL 19 or later | Accounts, logs, keys, and every stored object |
+| Attachment storage | A local directory, or an S3-compatible bucket |
+| Reverse proxy | Terminates TLS 1.3, preferably with hybrid post-quantum key exchange, and forwards WebSocket upgrades |
+| SMTP relay | Login codes and invitations |
+
+`deploy/compose.yaml` runs the server and PostgreSQL on one host, with
+`deploy/refmd.env.example` as the template of its configuration.
+
+## 2. Configuration
+
+The server reads its configuration from environment variables when it starts.
+
+| Variable | Meaning |
+| --- | --- |
+| `PHX_HOST` | The public host name |
+| `DATABASE_URL` | The PostgreSQL connection, `ecto://user:password@host/database` |
+| `SECRET_KEY_BASE`, `TOKEN_SIGNING_SECRET`, `REFMD_OAUTH_REFRESH_SECRET` | Random secrets of at least 48 bytes |
+| `REFMD_OAUTH_SIGNING_JWK` | The ML-DSA-87 key that signs access tokens, from `bin/gen_oauth_key` |
+| `REFMD_LOGIN_METHODS` | Enabled login methods: `password`, `email_code`, `oidc`, `passkey` |
+| `REFMD_REGISTRATION` | `open`, or `invite_only` to admit only invited addresses |
+| `REFMD_OIDC_BASE_URL`, `REFMD_OIDC_CLIENT_ID`, `REFMD_OIDC_CLIENT_SECRET`, `REFMD_OIDC_REDIRECT_URI` | An OpenID Connect provider, when `oidc` is enabled |
+| `REFMD_SMTP_RELAY`, `REFMD_SMTP_PORT`, `REFMD_SMTP_USERNAME`, `REFMD_SMTP_PASSWORD` | The SMTP relay |
+| `REFMD_STORAGE_DIR` | The attachment directory, `/var/lib/refmd/storage` by default |
+| `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory |
+| `REFMD_PUBLICATION_URL` | A separate origin, such as `https://pages.example.com`, from which published pages are served; it must reach the same server |
+| `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13) |
+| `POOL_SIZE` | Database connections, 10 by default |
+
+Serving published pages from a separate origin keeps their content away from
+the origin of the web client, even though they run no scripts.
+
+## 3. Starting and Upgrading
+
+1. Build or pull the image, and fill in the environment.
+2. Run the migrations: `bin/migrate`, or
+   `bin/refmd eval 'Refmd.Release.migrate()'`.
+3. Start the server: `bin/server`.
+
+An upgrade replaces the image and runs the migrations before the new server
+starts. Migrations only add to the schema within a major version, so a server
+of the previous release keeps working while they run.
+
+Retention runs daily at 03:17 UTC as a background job (synchronization,
+section 8.3).
+
+## 4. Backups
+
+Back up PostgreSQL with point-in-time recovery, such as continuous archiving
+of its write-ahead log, and the attachment storage, such as bucket versioning
+or file system snapshots. Both together restore a consistent state; an
+attachment chunk restored without its manifest is deleted after a day.
+
+Backups contain ciphertext, account data, server-visible metadata, and
+published pages in plaintext (requirements, section 2.7). Protect them like
+the database.
+
+## 5. Account Recovery by the Operator
+
+A user who has lost every login method can be given a one-time login code:
+
+```
+bin/refmd eval 'Refmd.Release.login_code("user@example.com")'
+```
+
+The code restores access to the account's login only. Content stays encrypted
+under keys that the user's devices or recovery key hold (threat model, C9).

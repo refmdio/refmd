@@ -3,10 +3,28 @@ defmodule Refmd.Release do
   Commands for operators of a release, run with `bin/refmd eval`:
 
       bin/refmd eval 'Refmd.Release.migrate()'
+      bin/refmd eval 'Refmd.Release.gen_oauth_key()'
       bin/refmd eval 'Refmd.Release.login_code("user@example.com")'
   """
 
   @app :refmd
+
+  @doc """
+  Prints a new ML-DSA-87 key for signing access tokens, as the value of
+  `REFMD_OAUTH_SIGNING_JWK`.
+  """
+  def gen_oauth_key do
+    {:ok, _} = Application.ensure_all_started(:crypto)
+
+    case Attesto.MLDSA.generate_key("ML-DSA-87") do
+      {:ok, jwk} ->
+        IO.puts(JSON.encode!(jwk))
+
+      {:error, reason} ->
+        IO.puts(:stderr, "ML-DSA-87 is not available: #{inspect(reason)}")
+        System.halt(1)
+    end
+  end
 
   @doc "Runs the database migrations."
   def migrate do

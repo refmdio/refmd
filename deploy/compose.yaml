@@ -1,0 +1,41 @@
+# A single-node RefMD deployment: the server and PostgreSQL. Put a TLS
+# terminating reverse proxy in front of port 4000 (docs/operations.md).
+#
+#   cp deploy/refmd.env.example deploy/refmd.env   # then fill it in
+#   docker compose -f deploy/compose.yaml up -d
+services:
+  refmd:
+    image: ${REFMD_IMAGE:-refmd:latest}
+    build:
+      context: ..
+    env_file: refmd.env
+    environment:
+      DATABASE_URL: ecto://refmd:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres/refmd
+      PHX_SERVER: "true"
+    ports:
+      - "127.0.0.1:${REFMD_PORT:-4000}:4000"
+    volumes:
+      - storage:/var/lib/refmd/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:19
+    environment:
+      POSTGRES_USER: refmd
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: refmd
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "refmd"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  storage:
+  postgres:
