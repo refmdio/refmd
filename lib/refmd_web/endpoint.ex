@@ -53,7 +53,9 @@ defmodule RefmdWeb.Endpoint do
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],
-    json_decoder: Phoenix.json_library()
+    json_decoder: Phoenix.json_library(),
+    # Lets the OAuth endpoints reject repeated parameters.
+    body_reader: {AttestoPhoenix.DuplicateParameterGuard, :read_body, []}
 
   plug Plug.MethodOverride
   plug Plug.Head

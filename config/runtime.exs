@@ -1,5 +1,16 @@
 import Config
 
+# Development and test sign access tokens with a P-384 key generated at boot,
+# because ML-DSA needs an OpenSSL release that not every development system
+# has. Production signs them with ML-DSA-87 (below).
+if config_env() in [:dev, :test] do
+  config :attesto_phoenix,
+    refresh_successor_secret: "development-only-refresh-successor-secret-0123456789"
+
+  config :attesto, Attesto.Keystore.Static,
+    signing_pem: X509.PrivateKey.new_ec(:secp384r1) |> X509.PrivateKey.to_pem()
+end
+
 # config/runtime.exs is executed for all environments, including
 # during releases. It is executed after compilation and before the
 # system starts, so it is typically used to load production configuration
@@ -94,6 +105,21 @@ if config_env() == :prod do
       client_secret: System.fetch_env!("REFMD_OIDC_CLIENT_SECRET"),
       redirect_uri: System.fetch_env!("REFMD_OIDC_REDIRECT_URI")
   end
+
+  # The OAuth authorization server signs access tokens with an ML-DSA-87 key,
+  # given as an RFC 9964 private AKP JWK (see `mix refmd.gen.oauth_key`).
+  host = System.get_env("PHX_HOST") || "example.com"
+
+  config :refmd, AttestoPhoenix.Config,
+    issuer: "https://#{host}",
+    audience: "https://#{host}/api",
+    keystore: Attesto.Keystore.StaticAKP
+
+  config :attesto, Attesto.Keystore.StaticAKP,
+    signing_jwk: JSON.decode!(System.fetch_env!("REFMD_OAUTH_SIGNING_JWK"))
+
+  config :attesto_phoenix,
+    refresh_successor_secret: System.fetch_env!("REFMD_OAUTH_REFRESH_SECRET")
 
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||

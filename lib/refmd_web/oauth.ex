@@ -1,0 +1,24 @@
+defmodule RefmdWeb.OAuth do
+  @moduledoc """
+  The OAuth 2.0 authorization server for native and command-line clients
+  (RFC 8252), mounted under `/oauth`. Its access tokens authorize the server's
+  HTTPS API on behalf of the signed-in user.
+  """
+
+  @doc "The user identifier of a valid access token with the `refmd` scope."
+  @spec verify_access_token(String.t()) :: {:ok, String.t()} | :error
+  def verify_access_token(token) when is_binary(token) do
+    config =
+      :refmd |> AttestoPhoenix.Config.from_otp_app() |> AttestoPhoenix.Config.to_attesto_config()
+
+    with {:ok, claims} <- Attesto.Token.verify(config, token),
+         true <- "refmd" in String.split(claims["scope"] || ""),
+         {:ok, user_id} <- Refmd.AuthZ.PrincipalStore.user_id(claims["sub"]) do
+      {:ok, user_id}
+    else
+      _ -> :error
+    end
+  end
+
+  def verify_access_token(_token), do: :error
+end

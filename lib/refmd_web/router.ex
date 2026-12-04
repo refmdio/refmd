@@ -1,5 +1,6 @@
 defmodule RefmdWeb.Router do
   use RefmdWeb, :router
+  use AshAuthentication.Phoenix.Router
 
   pipeline :browser do
     plug :accepts, ["html"]
@@ -8,10 +9,20 @@ defmodule RefmdWeb.Router do
     plug :put_root_layout, html: {RefmdWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    plug :load_from_session
+  end
+
+  # Server-rendered pages, such as login, which the client application does
+  # not render.
+  pipeline :page do
+    plug :put_root_layout, html: {RefmdWeb.Layouts, :page_root}
   end
 
   pipeline :api do
     plug :accepts, ["json"]
+    plug :fetch_session
+    plug :load_from_session
+    plug RefmdWeb.Plugs.ApiUser
   end
 
   scope "/", RefmdWeb do
@@ -20,10 +31,31 @@ defmodule RefmdWeb.Router do
     get "/", PageController, :home
   end
 
-  # Other scopes may use custom stacks.
-  # scope "/api", RefmdWeb do
-  #   pipe_through :api
-  # end
+  scope "/", RefmdWeb do
+    pipe_through [:browser, :page]
+
+    get "/login", LoginController, :new
+    post "/login/password", LoginController, :password
+    post "/register", LoginController, :register
+    post "/login/code/request", LoginController, :request_code
+    get "/login/code", LoginController, :code_form
+    post "/login/code", LoginController, :code
+    post "/logout", LoginController, :sign_out
+
+    # OpenID Connect sign-in; the other strategies use LoginController.
+    auth_routes(AuthController, Refmd.Accounts.User,
+      path: "/auth",
+      strategy_router_plug: RefmdWeb.Plugs.StrategyGate
+    )
+  end
+
+  scope "/api", RefmdWeb do
+    pipe_through :api
+
+    post "/socket-token", ApiController, :socket_token
+    get "/accounts", ApiController, :lookup_account
+    post "/invitations", ApiController, :invite
+  end
 
   # Enable LiveDashboard and Swoosh mailbox preview in development
   if Application.compile_env(:refmd, :dev_routes) do
@@ -40,5 +72,15 @@ defmodule RefmdWeb.Router do
       live_dashboard "/dashboard", metrics: RefmdWeb.Telemetry
       forward "/mailbox", Plug.Swoosh.MailboxPreview
     end
+  end
+
+  pipeline :attesto_phoenix_config do
+    plug AttestoPhoenix.Plug.PutConfig, otp_app: :refmd
+  end
+
+  use AttestoPhoenix.Router
+
+  scope "/" do
+    attesto_routes(pipeline: :attesto_phoenix_config)
   end
 end

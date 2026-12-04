@@ -10,6 +10,8 @@ defmodule Refmd.Application do
     children = [
       RefmdWeb.Telemetry,
       Refmd.Repo,
+      {AttestoPhoenix.Store.Sweeper,
+       [config: AttestoPhoenix.Config.from_otp_app(:refmd), if_configured: true]},
       {DNSCluster, query: Application.get_env(:refmd, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Refmd.PubSub},
       Refmd.Sync.Scopes,

@@ -1,0 +1,53 @@
+<Layouts.app flash={@flash}>
+  <div class="mx-auto max-w-sm space-y-8">
+    <.header>Sign in to RefMD</.header>
+
+    <.form :if={:password in @methods} for={%{}} as={:login} action={~p"/login/password"}>
+      <.input name="email" type="email" label="Email" value="" autocomplete="username" required />
+      <.input
+        name="password"
+        type="password"
+        label="Password"
+        value=""
+        autocomplete="current-password"
+        required
+      />
+      <.button class="btn btn-primary w-full">Sign in</.button>
+    </.form>
+
+    <.form :if={:email_code in @methods} for={%{}} action={~p"/login/code/request"}>
+      <.input name="email" type="email" label="Email a one-time code" value="" required />
+      <.button class="btn w-full">Send a code</.button>
+    </.form>
+
+    <div :if={:oidc in @methods}>
+      <a class="btn w-full" href="/auth/user/oidc">Sign in with your organization</a>
+    </div>
+
+    <.form
+      :if={:password in @methods and @registration == :open}
+      for={%{}}
+      action={~p"/register"}
+    >
+      <.header>Create an account</.header>
+      <.input name="email" type="email" label="Email" value="" autocomplete="username" required />
+      <.input
+        name="password"
+        type="password"
+        label="Password"
+        value=""
+        autocomplete="new-password"
+        required
+      />
+      <.input
+        name="password_confirmation"
+        type="password"
+        label="Confirm password"
+        value=""
+        autocomplete="new-password"
+        required
+      />
+      <.button class="btn w-full">Create account</.button>
+    </.form>
+  </div>
+</Layouts.app>

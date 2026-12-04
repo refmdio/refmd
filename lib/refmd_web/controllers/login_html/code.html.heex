@@ -1,0 +1,19 @@
+<Layouts.app flash={@flash}>
+  <div class="mx-auto max-w-sm space-y-8">
+    <.header>Enter your login code</.header>
+
+    <.form for={%{}} action={~p"/login/code"}>
+      <.input name="email" type="email" label="Email" value={@email} required />
+      <.input
+        name="code"
+        type="text"
+        label="Code"
+        value=""
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        required
+      />
+      <.button class="btn btn-primary w-full">Sign in</.button>
+    </.form>
+  </div>
+</Layouts.app>

@@ -1,0 +1,51 @@
+defmodule RefmdWeb.Session do
+  @moduledoc """
+  Browser sessions of signed-in users, and the page to return to after login.
+  """
+
+  import Plug.Conn
+
+  alias AshAuthentication.Plug.Helpers
+
+  @doc "Signs `user` in, issuing a session token if the user has none yet."
+  def sign_in(conn, user) do
+    user =
+      case user.__metadata__[:token] do
+        nil ->
+          {:ok, token, _claims} = AshAuthentication.Jwt.token_for_user(user)
+          Ash.Resource.put_metadata(user, :token, token)
+
+        _ ->
+          user
+      end
+
+    Helpers.store_in_session(conn, user)
+  end
+
+  @doc "Remembers a local path to return to after login."
+  def put_return_to(conn, path) do
+    if local_path?(path), do: put_session(conn, :return_to, path), else: conn
+  end
+
+  @doc "Takes the path to return to after login."
+  def pop_return_to(conn) do
+    path = get_session(conn, :return_to)
+    {if(local_path?(path), do: path, else: "/"), delete_session(conn, :return_to)}
+  end
+
+  defp local_path?("/" <> rest), do: not String.starts_with?(rest, ["/", "\\"])
+  defp local_path?(_), do: false
+
+  @doc "Signs the user out, revoking the session's token."
+  def sign_out(conn) do
+    case get_session(conn, "user_token") do
+      token when is_binary(token) ->
+        AshAuthentication.TokenResource.revoke(Refmd.Accounts.Token, token)
+
+      _ ->
+        :ok
+    end
+
+    conn |> configure_session(drop: true)
+  end
+end

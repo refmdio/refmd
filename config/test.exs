@@ -46,3 +46,6 @@ config :phoenix_live_view,
 # Sort query params output of verified routes for robust url comparisons
 config :phoenix,
   sort_verified_routes_query_params: true
+
+# Tests and local development serve the authorization server over HTTP.
+config :refmd, AttestoPhoenix.Config, require_https: false

@@ -6,6 +6,41 @@
 
 # General application configuration
 import Config
+
+# The OAuth 2.0 authorization server for native and command-line clients
+# (docs/sync.md, section 2). The issuer, audience, and signing key are set per
+# environment.
+config :attesto_phoenix, otp_app: :refmd, repo: Refmd.Repo
+
+config :refmd, AttestoPhoenix.Config,
+  issuer: "https://localhost:4000",
+  audience: "https://localhost:4000/api",
+  keystore: Attesto.Keystore.Static,
+  repo: Refmd.Repo,
+  schema_prefix: nil,
+  client_store: Refmd.AuthZ.ClientStore,
+  principal_store: Refmd.AuthZ.PrincipalStore,
+  principal_kinds: {Refmd.AuthZ.PrincipalStore, :principal_kinds},
+  scope_policy: Refmd.AuthZ.ScopePolicy,
+  consent_policy: Refmd.AuthZ.ConsentPolicy,
+  event_sink: Refmd.AuthZ.EventSink,
+  oauth_path_prefix: "/oauth",
+  openid_provider: false,
+  scopes_supported: ["refmd", "offline_access"],
+  protected_resource_scopes_supported: ["refmd"],
+  code_store: AttestoPhoenix.Store.EctoCodeStore,
+  refresh_store: AttestoPhoenix.Store.EctoRefreshStore,
+  nonce_store: AttestoPhoenix.Store.EctoNonceStore,
+  replay_check: {AttestoPhoenix.Store.EctoReplayCheck, :check_and_record},
+  par_store: AttestoPhoenix.Store.EctoPARStore,
+  consent_grant_store: AttestoPhoenix.Store.EctoConsentGrantStore,
+  sweep_interval_ms: 60_000,
+  access_token_ttl: 900,
+  dpop_enabled: true,
+  dpop_nonce_required: false,
+  require_https: true,
+  registration_enabled: false
+
 config :refmd, Rekindle, plugin: Rekindle.Plugin.GPUI, targets: [web: [], desktop: []]
 
 # These enable behaviors that will become the default in the next major
