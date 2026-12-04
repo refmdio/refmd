@@ -6,6 +6,7 @@ pub mod editor;
 pub mod enroll;
 pub mod members;
 pub mod preview;
+pub mod share;
 pub mod sign_in;
 pub mod workbench;
 

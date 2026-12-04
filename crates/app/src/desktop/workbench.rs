@@ -56,6 +56,7 @@ pub struct Workbench {
     place: Place,
     /// The preview of the open document, while it is shown.
     preview: Option<Entity<Preview>>,
+    share: Option<Entity<super::share::SharePanel>>,
     folder_name: Entity<InputState>,
     search: Entity<InputState>,
     results: Vec<(SearchHit, SharedString)>,
@@ -120,6 +121,7 @@ impl Workbench {
             editor: None,
             place: Place::Nothing,
             preview: None,
+            share: None,
             folder_name,
             search,
             results: Vec::new(),

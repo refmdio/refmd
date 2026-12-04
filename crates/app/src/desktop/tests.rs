@@ -813,3 +813,70 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.read(|cx| workbench.read(cx).preview().is_none()));
 }
+
+#[gpui_kit::test]
+fn shares_a_document_by_link_and_revokes_it(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+    use refmd_protocol::keys::ShareLinkUrl;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("share-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("share-level-option", 2usize), cx);
+        window.click("create-link", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).share_panel().unwrap().clone());
+    let links = cx.read(|cx| panel.read(cx).links().to_vec());
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].level, refmd_engine::ShareLevel::Edit);
+    // The link is on the clipboard, with its secret in the fragment.
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap();
+    let parsed = ShareLinkUrl::parse(&copied).unwrap();
+    assert_eq!(parsed.host, "refmd.test");
+    assert_eq!(parsed.link, links[0].link);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("revoke-link", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| panel.read(cx).links().is_empty()));
+    assert!(
+        engine
+            .lock()
+            .unwrap()
+            .share_links(workspace)
+            .unwrap()
+            .is_empty()
+    );
+}

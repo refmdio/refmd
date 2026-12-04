@@ -12,6 +12,7 @@ use refmd_engine::{Id, Permission};
 
 use super::{Workbench, display_title};
 use crate::desktop::backend::{describe, now};
+use crate::desktop::share::SharePanel;
 
 /// What the main area shows when no document is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +99,33 @@ impl Workbench {
             self.place = Place::Nothing;
         }
         self.finish(result, window, cx);
+    }
+
+    /// Opens the share dialog of the open document or shown folder.
+    pub fn share_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(target)) = (self.workspace, self.target(cx)) else {
+            return;
+        };
+        let backend = self.backend.clone();
+        let panel = cx.new(|cx| SharePanel::new(backend, workspace, target, cx));
+        self.share = Some(panel.clone());
+        let name = self
+            .documents
+            .iter()
+            .find(|document| document.resource == target)
+            .map(|document| display_title(&document.title))
+            .unwrap_or_default();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(format!("Share “{name}”"))
+                .w(px(480.))
+                .child(panel.clone())
+        });
+    }
+
+    /// The share panel, once opened.
+    pub fn share_panel(&self) -> Option<&Entity<SharePanel>> {
+        self.share.as_ref()
     }
 
     /// Opens the dialog that chooses where the open document or shown folder
@@ -271,11 +299,23 @@ impl Workbench {
     /// The commands above the open document.
     pub(super) fn render_document_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let previewing = self.preview.is_some();
+        let can_share = self
+            .workspace
+            .is_some_and(|workspace| self.backend.engine().can_share(workspace));
         h_flex()
             .px_6()
             .pt_2()
             .gap_1()
             .justify_end()
+            .when(can_share, |this| {
+                this.child(
+                    Button::new("share-document")
+                        .ghost()
+                        .small()
+                        .label("Share…")
+                        .on_click(cx.listener(|this, _, window, cx| this.share_target(window, cx))),
+                )
+            })
             .child(
                 Button::new("toggle-preview")
                     .ghost()
@@ -344,6 +384,11 @@ impl Workbench {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_document(window, cx)),
                             ),
+                    )
+                    .child(
+                        Button::new("share-document").label("Share…").on_click(
+                            cx.listener(|this, _, window, cx| this.share_target(window, cx)),
+                        ),
                     )
                     .child(Button::new("move-document").label("Move…").on_click(
                         cx.listener(|this, _, window, cx| this.choose_move_target(window, cx)),
