@@ -19,6 +19,7 @@ use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
 use refmd_engine::session::{SessionEvent, SyncStatus};
 use refmd_engine::{Changes, DocumentSummary, Id, SearchHit, WorkspaceSummary};
 
+use super::account::AccountPanel;
 use super::backend::{Backend, describe, now};
 use super::editor::{DocumentEditor, EditorEvent};
 use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
@@ -50,6 +51,7 @@ pub struct Workbench {
     results: Vec<(SearchHit, SharedString)>,
     name: Entity<InputState>,
     creating: Option<Creating>,
+    account: Option<Entity<AccountPanel>>,
     focus: FocusHandle,
     _events: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -103,6 +105,7 @@ impl Workbench {
             results: Vec::new(),
             name,
             creating: None,
+            account: None,
             focus: cx.focus_handle(),
             _events: events,
             _subscriptions: subscriptions,
@@ -163,6 +166,7 @@ impl Workbench {
                 cx.notify();
             }
             SessionEvent::Changed(changes) => self.apply_changes(&changes, window, cx),
+            SessionEvent::Enrollment(_) => {}
             SessionEvent::Rejected(reason) => {
                 window.push_notification(
                     format!("The server didn't accept a change ({reason}). It was not saved."),
@@ -180,6 +184,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.refresh_lists(cx);
+        if (changes.account_messages || !changes.accounts.is_empty())
+            && let Some(account) = &self.account
+        {
+            account.update(cx, |panel, cx| panel.refresh(cx));
+        }
         if let Some(editor) = &self.editor {
             let open = {
                 let editor = editor.read(cx);
@@ -425,6 +434,28 @@ impl Workbench {
                     this.update(cx, |_, cx| cx.emit(WorkbenchEvent::SignedOut)).ok();
                     true
                 })
+        });
+    }
+
+    /// The account panel, once opened.
+    pub fn account_panel(&self) -> Option<&Entity<AccountPanel>> {
+        self.account.as_ref()
+    }
+
+    /// Opens the account sheet: devices and adding a device.
+    pub fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        let panel = self
+            .account
+            .get_or_insert_with(|| cx.new(|cx| AccountPanel::new(backend, cx)))
+            .clone();
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+        let title = format!("Account on {}", self.backend.label());
+        window.open_sheet(cx, move |sheet, _, _| {
+            sheet
+                .title(title.clone())
+                .size(px(420.))
+                .child(panel.clone())
         });
     }
 
@@ -734,6 +765,13 @@ impl Workbench {
                     .child(text),
             )
             .child(div().truncate().child(self.backend.label().to_owned()))
+            .child(
+                Button::new("open-account")
+                    .ghost()
+                    .xsmall()
+                    .label("Account")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_account(window, cx))),
+            )
             .child(
                 Button::new("sign-out")
                     .ghost()

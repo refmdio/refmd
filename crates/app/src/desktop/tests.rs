@@ -19,6 +19,15 @@ use super::backend::Backend;
 use super::workbench::Workbench;
 use super::{Platform, RefmdApp};
 
+/// Initializes GPUI Kit with reduced motion, so that sheets and dialogs are
+/// in place in the first frame.
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+}
+
 fn window_options() -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -31,7 +40,7 @@ fn window_options() -> WindowOptions {
 
 #[gpui_kit::test]
 fn sign_in_checks_the_server_address(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init(cx);
     let directory = tempfile::tempdir().unwrap();
     let platform = Platform {
         options: Some(SessionOptions {
@@ -97,7 +106,7 @@ fn local_backend() -> (Rc<Backend>, Arc<Mutex<Engine>>) {
 
 #[gpui_kit::test]
 fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init(cx);
     cx.update(crate::bind_keys);
     let (backend, engine) = local_backend();
     let (handle, workbench) = cx.update(|cx| {
@@ -231,7 +240,7 @@ fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn creates_folders_from_the_keyboard(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init(cx);
     cx.update(crate::bind_keys);
     let (backend, engine) = local_backend();
     let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
@@ -280,4 +289,181 @@ fn creates_folders_from_the_keyboard(cx: &mut TestAppContext) {
         engine.lock().unwrap().documents(workspace).unwrap().len(),
         2
     );
+}
+
+/// Engines that share one server held in memory.
+struct Shared {
+    server: Rc<RefCell<LocalServer>>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            server: Rc::new(RefCell::new(LocalServer::default())),
+        }
+    }
+
+    fn engine(&self) -> Arc<Mutex<Engine>> {
+        Arc::new(Mutex::new(
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap(),
+        ))
+    }
+
+    fn sync(&self, engine: &Arc<Mutex<Engine>>) -> Changes {
+        self.server
+            .borrow_mut()
+            .sync(&mut engine.lock().unwrap())
+            .unwrap()
+    }
+
+    /// A backend that sends local changes to the shared server.
+    fn backend(&self, engine: &Arc<Mutex<Engine>>) -> Backend {
+        let server = self.server.clone();
+        let shared = engine.clone();
+        Backend::local(engine.clone(), "https://refmd.test", move || {
+            server
+                .borrow_mut()
+                .sync(&mut shared.lock().unwrap())
+                .unwrap();
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn adds_a_device_after_comparing_codes(cx: &mut TestAppContext) {
+    use refmd_engine::{AddingDevice, Enrolling};
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    let account = alice.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&alice);
+    let laptop = shared.engine();
+    laptop.lock().unwrap().prepare_device(account).unwrap();
+    shared.sync(&laptop);
+
+    let backend = Rc::new(shared.backend(&alice));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-account", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-device", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).account_panel().unwrap().clone());
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).adding().clone()),
+        AddingDevice::Waiting
+    );
+
+    // The new device answers, and this device shows the code.
+    shared.sync(&laptop);
+    let progress = laptop.lock().unwrap().enrollment_progress(1).unwrap();
+    assert_eq!(progress, Enrolling::WaitingForCode);
+    shared.sync(&laptop);
+    let changes = shared.sync(&alice);
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.apply_changes(&changes, window, cx)
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    shared.sync(&laptop);
+    let Enrolling::Compare { code } = laptop.lock().unwrap().enrollment_progress(2).unwrap() else {
+        panic!("no code on the new device");
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("adding-code").label(), Some(code.as_str()));
+        window.click("approve-device", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    shared.sync(&laptop);
+    assert_eq!(
+        laptop.lock().unwrap().enrollment_progress(3).unwrap(),
+        Enrolling::Enrolled
+    );
+    assert_eq!(cx.read(|cx| panel.read(cx).devices().len()), 2);
+}
+
+#[gpui_kit::test]
+fn a_new_device_restores_the_account_with_the_recovery_key(cx: &mut TestAppContext) {
+    use refmd_engine::Enrolling;
+    use refmd_engine::session::{SessionEvent, tokio_mpsc};
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    let created = alice.lock().unwrap().create_account(1).unwrap();
+    shared.sync(&alice);
+    let phone = shared.engine();
+    phone
+        .lock()
+        .unwrap()
+        .prepare_device(created.account)
+        .unwrap();
+    shared.sync(&phone);
+    let (events, receiver) = tokio_mpsc::unbounded_channel();
+    let backend = Rc::new(shared.backend(&phone).with_events(receiver));
+
+    let platform = Platform {
+        options: None,
+        default_server: String::new(),
+    };
+    let (handle, app) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| RefmdApp::new(platform, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.show_enroll(backend.clone(), window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("use-recovery-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("0000-0000", cx);
+        window.click("restore-account", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("enroll-error").visible());
+        window.click("recovery-key-input", cx);
+        window.press("ctrl-a", cx);
+        window.input(&created.recovery_key, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(backend.is_full_device());
+    // The session reports the device as added, and the workbench opens.
+    events
+        .send(SessionEvent::Enrollment(Enrolling::Enrolled))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| app.read(cx).workbench().is_some()));
 }

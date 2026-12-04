@@ -41,8 +41,6 @@ enum Step {
         session: ReadySession,
         stored: bool,
     },
-    /// The user's account was created on another device.
-    OtherDevice,
 }
 
 pub struct SignInView {
@@ -164,7 +162,17 @@ impl SignInView {
                 }
             }
         } else {
-            self.step = Step::OtherDevice;
+            // The account's keys are on another device, which adds this one.
+            match signed_in.add_this_device() {
+                Ok(session) => {
+                    cx.emit(SignInEvent::Ready(Rc::new(RefCell::new(Some(session)))));
+                    return;
+                }
+                Err(error) => {
+                    self.step = Step::Server;
+                    self.error = Some(format!("Couldn't prepare this device: {error}.").into());
+                }
+            }
         }
         cx.notify();
     }
@@ -343,24 +351,6 @@ impl SignInView {
             )
             .into_any_element()
     }
-
-    fn render_other_device(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .gap_4()
-            .child(heading("Add this device from another one"))
-            .child(muted(
-                "Your account was set up on another device, which holds its keys. Adding devices isn't available in this version yet.",
-                cx,
-            ))
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("back-to-server")
-                        .label("Use Another Server")
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                ),
-            )
-            .into_any_element()
-    }
 }
 
 fn heading(text: &'static str) -> impl IntoElement {
@@ -397,7 +387,6 @@ impl Render for SignInView {
                 let (key, stored) = (key.to_string(), *stored);
                 self.render_recovery(&key, stored, cx)
             }
-            Step::OtherDevice => self.render_other_device(cx),
         };
         v_flex()
             .size_full()

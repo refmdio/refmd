@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use refmd_engine::session::tokio_mpsc::UnboundedReceiver;
 use refmd_engine::session::{Session, SessionEvent};
 use refmd_engine::{Engine, Error};
 
@@ -11,16 +12,19 @@ use refmd_engine::{Engine, Error};
 pub struct Backend {
     engine: Arc<Mutex<Engine>>,
     session: RefCell<Option<Session>>,
+    events: RefCell<Option<UnboundedReceiver<SessionEvent>>>,
     on_change: Box<dyn Fn()>,
     label: String,
 }
 
 impl Backend {
     /// The backend of a session.
-    pub fn from_session(session: Session) -> Self {
+    pub fn from_session(mut session: Session) -> Self {
         let label = session.server().origin();
+        let events = session.take_events();
         Self {
             engine: session.engine().clone(),
+            events: RefCell::new(events),
             session: RefCell::new(Some(session)),
             on_change: Box::new(|| {}),
             label,
@@ -33,9 +37,17 @@ impl Backend {
         Self {
             engine,
             session: RefCell::new(None),
+            events: RefCell::new(None),
             on_change: Box::new(on_change),
             label: label.to_owned(),
         }
+    }
+
+    /// Gives a local backend the events a session would report. Used by
+    /// tests.
+    pub fn with_events(self, events: UnboundedReceiver<SessionEvent>) -> Self {
+        *self.events.borrow_mut() = Some(events);
+        self
     }
 
     pub fn engine(&self) -> MutexGuard<'_, Engine> {
@@ -64,13 +76,35 @@ impl Backend {
     }
 
     /// The session's events, once.
-    pub fn take_events(
-        &self,
-    ) -> Option<refmd_engine::session::tokio_mpsc::UnboundedReceiver<SessionEvent>> {
-        self.session
-            .borrow_mut()
-            .as_mut()
-            .and_then(Session::take_events)
+    pub fn take_events(&self) -> Option<UnboundedReceiver<SessionEvent>> {
+        self.events.borrow_mut().take()
+    }
+
+    /// Returns the session's events for the next view to take.
+    pub fn restore_events(&self, events: UnboundedReceiver<SessionEvent>) {
+        *self.events.borrow_mut() = Some(events);
+    }
+
+    /// Whether this device holds the account secrets.
+    pub fn is_full_device(&self) -> bool {
+        self.engine().is_full_device().unwrap_or(false)
+    }
+
+    /// Adds this device to its account with the recovery key.
+    pub fn restore_with_recovery_key(&self, key: &str) -> Result<(), String> {
+        let result =
+            self.engine()
+                .restore_with_recovery_key(key, now())
+                .map_err(|error| match error {
+                    Error::Refused(_) => "That recovery key doesn't open this account's backup. \
+                     Check the key and try again."
+                        .to_owned(),
+                    other => describe(&other),
+                });
+        if result.is_ok() {
+            self.changed();
+        }
+        result
     }
 
     /// Takes the session out, to sign out.

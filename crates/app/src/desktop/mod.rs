@@ -1,7 +1,9 @@
 //! The desktop client: signing in, and the workbench of a signed-in account.
 
+pub mod account;
 pub mod backend;
 pub mod editor;
+pub mod enroll;
 pub mod sign_in;
 pub mod workbench;
 
@@ -17,6 +19,7 @@ use refmd_engine::session::{
 };
 
 use backend::Backend;
+use enroll::{EnrollEvent, EnrollView};
 use sign_in::{SignInEvent, SignInView};
 use workbench::{Workbench, WorkbenchEvent};
 
@@ -50,6 +53,7 @@ impl Platform {
 enum Screen {
     Starting,
     SignIn(Entity<SignInView>),
+    Enroll(Entity<EnrollView>),
     Workbench(Entity<Workbench>),
 }
 
@@ -135,7 +139,47 @@ impl RefmdApp {
     }
 
     fn show_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_workbench(Rc::new(Backend::from_session(session)), window, cx);
+        let backend = Rc::new(Backend::from_session(session));
+        if backend.is_full_device() {
+            self.show_workbench(backend, window, cx);
+        } else {
+            self.show_enroll(backend, window, cx);
+        }
+    }
+
+    /// Shows the screen of a device waiting to be added to its account.
+    pub fn show_enroll(
+        &mut self,
+        backend: Rc<Backend>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| EnrollView::new(backend.clone(), window, cx));
+        let subscription =
+            cx.subscribe_in(
+                &view,
+                window,
+                move |this, _, event, window, cx| match event {
+                    EnrollEvent::Enrolled => this.show_workbench(backend.clone(), window, cx),
+                    EnrollEvent::Cancel => {
+                        let server = backend.label().to_owned();
+                        if let Some(session) = backend.take_session() {
+                            let _ = session.sign_out();
+                        }
+                        this.show_sign_in(Some(server), None, window, cx);
+                    }
+                },
+            );
+        self._subscriptions = vec![subscription];
+        self.screen = Screen::Enroll(view);
+        cx.notify();
+    }
+
+    pub fn enroll(&self) -> Option<&Entity<EnrollView>> {
+        match &self.screen {
+            Screen::Enroll(view) => Some(view),
+            _ => None,
+        }
     }
 
     /// Shows the workbench of an account.
@@ -205,6 +249,7 @@ impl Render for RefmdApp {
                 .child(Label::new("Opening your notes").text_color(cx.theme().muted_foreground))
                 .into_any_element(),
             Screen::SignIn(view) => view.clone().into_any_element(),
+            Screen::Enroll(view) => view.clone().into_any_element(),
             Screen::Workbench(view) => view.clone().into_any_element(),
         }
     }
