@@ -29,9 +29,19 @@ pub async fn install() -> Result<(), String> {
         return Ok(());
     }
     let config = OpfsSAHPoolCfgBuilder::new().directory(DIRECTORY).build();
-    let pool = install_pool::<sqlite_wasm_rs::WasmOsCallback>(&config, true)
-        .await
-        .map_err(|error| error.to_string())?;
+    // The worker of a page that was just closed or reloaded may still hold
+    // the files' access handles for a moment after it released its lock.
+    let mut attempt = 0;
+    let pool = loop {
+        match install_pool::<sqlite_wasm_rs::WasmOsCallback>(&config, true).await {
+            Ok(pool) => break pool,
+            Err(error) if attempt < 20 && error.to_string().contains("Access Handle") => {
+                attempt += 1;
+                gloo_timers::future::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
     POOL.with(|slot| *slot.borrow_mut() = Some(Rc::new(pool)));
     Ok(())
 }
