@@ -584,3 +584,101 @@ fn start(
     )?;
     Ok(instance)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use refmd_engine::Engine;
+    use refmd_engine::store::{DatabaseKey, Store};
+    use refmd_plugins::capability::Capability;
+
+    use super::PluginManager;
+
+    fn leb(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    /// A module that holds only a manifest.
+    fn module(manifest: &str) -> Vec<u8> {
+        let mut section = Vec::new();
+        leb("refmd-plugin".len(), &mut section);
+        section.extend_from_slice(b"refmd-plugin");
+        section.extend_from_slice(manifest.as_bytes());
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        module.push(0);
+        leb(section.len(), &mut module);
+        module.extend_from_slice(&section);
+        module
+    }
+
+    #[test]
+    fn installs_grants_and_uninstalls_plugins_from_files() {
+        let engine = Arc::new(Mutex::new(
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap(),
+        ));
+        let manager = PluginManager::new(engine.clone());
+        let manifest = r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example","capabilities":["documents:read","network:user"]}"#;
+        let candidate = manager.inspect(module(manifest)).unwrap();
+        assert_eq!(candidate.manifest.id, "org.example.board");
+        assert_eq!(candidate.hash.len(), 96);
+        manager.install(candidate);
+        let installed = manager.plugin("org.example.board").unwrap();
+        assert!(installed.record.enabled && installed.record.grants.0.is_empty());
+
+        // Only what the manifest asks for, or a server for network:user.
+        manager
+            .set_grant("org.example.board", Capability::ReadDocuments, true)
+            .unwrap();
+        manager
+            .set_grant(
+                "org.example.board",
+                Capability::user_origin("https://git.example.com/x").unwrap(),
+                true,
+            )
+            .unwrap();
+        assert!(
+            manager
+                .set_grant("org.example.board", Capability::Credentials, true)
+                .is_err()
+        );
+        manager.set_workspace("org.example.board", "AAAA", true);
+
+        // Recorded on the device.
+        let reloaded = PluginManager::new(engine.clone());
+        let record = reloaded.plugin("org.example.board").unwrap().record;
+        assert!(
+            record
+                .grants
+                .allows(&Capability::Network("https://git.example.com".into()))
+        );
+        assert!(record.workspaces.contains("AAAA"));
+
+        // An update keeps the grants the new version still permits.
+        let narrower = r#"{"id":"org.example.board","name":"Board","version":"1.1.0","publisher":"Example","capabilities":["documents:read"]}"#;
+        reloaded.install(reloaded.inspect(module(narrower)).unwrap());
+        let record = reloaded.plugin("org.example.board").unwrap().record;
+        assert!(record.grants.allows(&Capability::ReadDocuments));
+        assert!(
+            !record
+                .grants
+                .allows(&Capability::Network("https://git.example.com".into()))
+        );
+
+        reloaded.uninstall("org.example.board");
+        assert!(
+            PluginManager::new(engine)
+                .plugin("org.example.board")
+                .is_none()
+        );
+    }
+}
