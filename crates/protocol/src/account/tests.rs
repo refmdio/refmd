@@ -176,7 +176,7 @@ fn a_complete_log_verifies_and_reports_its_state() {
         DeviceKind::Restricted(scope)
     );
     assert_eq!(log.valid_certificate(&full_hash).unwrap().device, full);
-    assert!(!log.device(&restricted).unwrap().revoked);
+    assert!(!log.device(&restricted).unwrap().revoked());
 }
 
 #[test]

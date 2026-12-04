@@ -74,7 +74,22 @@ pub struct Device {
     pub certificate: DeviceCertificate,
     /// The device certificate hash of the latest certificate of the device.
     pub certificate_hash: Hash,
-    pub revoked: bool,
+    /// The sequence number of the record that revoked the device.
+    pub revoked_at: Option<u64>,
+}
+
+impl Device {
+    /// Whether the device is revoked.
+    pub fn revoked(&self) -> bool {
+        self.revoked_at.is_some()
+    }
+}
+
+/// A certificate with the sequence number of the record that contains it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Certified {
+    certificate: DeviceCertificate,
+    sequence: u64,
 }
 
 /// A generation and the public key it names.
@@ -97,7 +112,7 @@ pub struct AccountLog {
     authority_generation: u32,
     certification_key: SignaturePublicKey,
     devices: BTreeMap<Id, Device>,
-    certificates: BTreeMap<Hash, DeviceCertificate>,
+    certificates: BTreeMap<Hash, Certified>,
     encryption_key: Option<GenerationKey>,
     recovery_key: Option<GenerationKey>,
 }
@@ -189,17 +204,23 @@ impl AccountLog {
                 if self
                     .devices
                     .get(&certificate.device)
-                    .is_some_and(|device| device.revoked)
+                    .is_some_and(Device::revoked)
                 {
                     return Err(LogError::RevokedDevice(certificate.device));
                 }
-                self.certificates.insert(hash, certificate.clone());
+                self.certificates.insert(
+                    hash,
+                    Certified {
+                        certificate: certificate.clone(),
+                        sequence: content.sequence,
+                    },
+                );
                 self.devices.insert(
                     certificate.device,
                     Device {
                         certificate: certificate.clone(),
                         certificate_hash: hash,
-                        revoked: false,
+                        revoked_at: None,
                     },
                 );
             }
@@ -209,10 +230,10 @@ impl AccountLog {
                     .devices
                     .get_mut(&revocation.device)
                     .ok_or(LogError::UnknownCertificate)?;
-                if device.revoked || device.certificate_hash != revocation.certificate {
+                if device.revoked() || device.certificate_hash != revocation.certificate {
                     return Err(LogError::UnknownCertificate);
                 }
-                device.revoked = true;
+                device.revoked_at = Some(content.sequence);
             }
             AccountRecordBody::AccountEncryptionKey(key) => {
                 self.verify_certified(label::ACCOUNT_ENCRYPTION_KEY, record)?;
@@ -312,9 +333,26 @@ impl AccountLog {
     /// is not revoked. Content signed under any certificate of a revoked device
     /// is no longer accepted.
     pub fn valid_certificate(&self, hash: &Hash) -> Option<&DeviceCertificate> {
-        let certificate = self.certificates.get(hash)?;
-        let device = self.devices.get(&certificate.device)?;
-        (!device.revoked).then_some(certificate)
+        self.certificate_at(hash, self.sequence)
+    }
+
+    /// The certificate whose device certificate hash is `hash`, if it was
+    /// certified and its device was not revoked in the state after the record
+    /// with sequence number `sequence`.
+    pub fn certificate_at(&self, hash: &Hash, sequence: u64) -> Option<&DeviceCertificate> {
+        let certified = self.certificates.get(hash)?;
+        let device = self.devices.get(&certified.certificate.device)?;
+        let revoked = device.revoked_at.is_some_and(|revoked| revoked <= sequence);
+        (certified.sequence <= sequence && sequence <= self.sequence && !revoked)
+            .then_some(&certified.certificate)
+    }
+
+    /// Whether any device of the account was revoked at or before the record
+    /// with sequence number `sequence`.
+    pub fn revoked_any_device_by(&self, sequence: u64) -> bool {
+        self.devices
+            .values()
+            .any(|device| device.revoked_at.is_some_and(|revoked| revoked <= sequence))
     }
 }
 
