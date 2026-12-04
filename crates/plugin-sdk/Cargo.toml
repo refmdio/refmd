@@ -1,0 +1,18 @@
+[package]
+name = "refmd-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Writes RefMD plugins in Rust: the exports and host calls of docs/plugins.md"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+# The exports that the plugin interface requires exchange raw memory
+# addresses, so this crate cannot forbid unsafe code like the rest of the
+# workspace. It denies it, and allows it only in the exports and the host call.
+[lints.rust]
+unsafe_code = "deny"

@@ -31,8 +31,21 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new() -> Result<Self, PluginError> {
+        Self::with_cache(None)
+    }
+
+    /// A runtime that keeps compiled modules in `cache`, so that a plugin is
+    /// compiled once per version (technology, section 3.1).
+    pub fn with_cache(cache: Option<&std::path::Path>) -> Result<Self, PluginError> {
         let mut config = Config::new();
         config.epoch_interruption(true);
+        if let Some(directory) = cache {
+            let mut cache_config = wasmtime::CacheConfig::new();
+            cache_config.with_directory(directory);
+            let cache = wasmtime::Cache::new(cache_config)
+                .map_err(|error| PluginError::failed(error.to_string()))?;
+            config.cache(Some(cache));
+        }
         let engine =
             Engine::new(&config).map_err(|error| PluginError::failed(error.to_string()))?;
         let running = Arc::new(AtomicBool::new(true));

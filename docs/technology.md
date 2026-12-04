@@ -144,7 +144,9 @@ only through an interface owned by the core.
 - **Advisories.** Continuous integration checks dependencies against the
   RustSec advisory database and the Hex advisory database, and checks licenses.
 - **Unsafe code.** RefMD's own Rust code forbids `unsafe`, except in modules
-  that bind platform interfaces, which document why it is required.
+  that bind platform interfaces, which document why it is required. The plugin
+  SDK is such a module: the exports of a plugin exchange raw memory addresses
+  with the client, and only those exports and the host call use `unsafe`.
 - **Toolchain.** Rust is pinned to a stable release, and product builds never
   use a nightly toolchain. Verification tools that require their own pinned
   nightly toolchain run only in verification jobs.

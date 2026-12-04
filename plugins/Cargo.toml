@@ -1,0 +1,22 @@
+# Official plugins, built for wasm32-unknown-unknown and bundled with the
+# clients (docs/plugins.md, section 7).
+[workspace]
+resolver = "3"
+members = ["mermaid"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

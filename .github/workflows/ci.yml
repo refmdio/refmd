@@ -55,11 +55,24 @@ jobs:
       - name: Build the core for browsers
         run: cargo build -p refmd-protocol --target wasm32-unknown-unknown --locked
 
+      - name: Build and check the official plugins
+        working-directory: plugins
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo build --release --target wasm32-unknown-unknown --locked
+
+      - name: Run the official plugins in the native runtime
+        run: cargo test -p refmd-plugins --test official --locked
+
       - name: Check dependencies
         run: |
           curl -sSfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
             | tar xz -C "$RUNNER_TEMP" --strip-components=1
           "$RUNNER_TEMP/cargo-deny" check
+          (cd plugins && "$RUNNER_TEMP/cargo-deny" check)
 
   elixir:
     runs-on: ubuntu-24.04

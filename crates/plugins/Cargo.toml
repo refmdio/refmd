@@ -15,7 +15,7 @@ wasmparser = { version = "0.264.0", default-features = false, features = ["std"]
 # Desktop clients run plugins in Wasmtime; the web client uses the browser's
 # WebAssembly engine (docs/plugins.md, section 6).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wasmtime = { version = "51.0.0", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "51.0.0", default-features = false, features = ["cache", "cranelift", "parallel-compilation", "runtime", "std"] }
 
 [dev-dependencies]
 wat = "1.264.0"

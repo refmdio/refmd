@@ -31,7 +31,9 @@ mod tests {
 
     #[test]
     fn raw_html_and_unsafe_links_are_not_rendered() {
-        let html = to_html("# Title\n\n<script>alert(1)</script>\n\n[x](javascript:alert(2)) ~~gone~~\n\n- [x] done\n");
+        let html = to_html(
+            "# Title\n\n<script>alert(1)</script>\n\n[x](javascript:alert(2)) ~~gone~~\n\n- [x] done\n",
+        );
         assert!(html.contains("<h1>Title</h1>"));
         assert!(!html.contains("<script"));
         assert!(!html.contains("javascript:"));
