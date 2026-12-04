@@ -259,6 +259,16 @@ impl Remote for Online {
                     }
                 }
                 Ok(Some(SessionEvent::Changed(_) | SessionEvent::Enrollment(_))) => {}
+                Ok(Some(SessionEvent::Warning(message))) => warnings.push(message),
+                // Adding the account needs the identity check of the desktop
+                // client; the invitation waits there.
+                Ok(Some(SessionEvent::InvitationAccepted(invitation))) => {
+                    warnings.push(format!(
+                        "{} created an account; add them from the desktop app after \
+                         comparing safety numbers",
+                        invitation.email
+                    ));
+                }
                 Ok(Some(SessionEvent::Rejected(reason))) => {
                     warnings.push(format!("the server refused a change: {reason}"));
                     settling = Some((self.waiting()?, Instant::now()));
