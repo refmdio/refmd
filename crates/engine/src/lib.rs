@@ -4,6 +4,8 @@
 //! The GPUI application and the command-line client use this crate.
 
 pub mod account;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod client;
 pub mod counters;
 pub mod engine;
 pub mod keystore;

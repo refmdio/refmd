@@ -53,6 +53,13 @@ allow = ["MPL-2.0"]
 crate = "sqlcipher-src"
 allow = ["blessing", "WTFPL"]
 
+# Reviewed: the Mozilla root certificate bundle used for TLS server
+# authentication. CDLA-Permissive-2.0 is a permissive data license that
+# requires only that the license text accompany the data when it is shared.
+[[licenses.exceptions]]
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
+
 [licenses.private]
 ignore = true
 
