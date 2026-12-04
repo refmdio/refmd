@@ -9,9 +9,14 @@ use refmd_engine::{Engine, Enrolling};
 
 use crate::error::{CliError, ErrorKind};
 
-/// How long the server must stay silent before a synchronization counts as
-/// complete.
-const QUIET: Duration = Duration::from_millis(1000);
+/// How often a synchronization looks whether this device's changes have
+/// been sent, once the session has caught up.
+const POLL: Duration = Duration::from_millis(50);
+
+/// How long changes may stay queued after the server refused one before a
+/// synchronization gives up waiting for them; the server keeps refusing
+/// changes that refer to states it has not stored, until they arrive.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// The local engine, and the server it synchronizes with, if any.
 pub trait Remote {
@@ -59,6 +64,8 @@ pub struct Online {
     session: Session,
     events: tokio_mpsc::UnboundedReceiver<SessionEvent>,
     online: bool,
+    /// The session has caught up since its connection (re)started.
+    caught_up: bool,
     last_error: Option<String>,
     timeout: Duration,
 }
@@ -72,6 +79,7 @@ impl Online {
             session,
             events,
             online: false,
+            caught_up: false,
             last_error: None,
             timeout,
         })
@@ -156,8 +164,17 @@ impl Online {
         }
     }
 
-    fn outbox_empty(&self) -> Result<bool, CliError> {
-        Ok(self.lock()?.scopes_with_outbox()?.is_empty())
+    /// The changes and requests on this device that the server has not
+    /// answered yet.
+    fn waiting(&self) -> Result<usize, CliError> {
+        let engine = self.lock()?;
+        let mut waiting = 0;
+        for scope in engine.scopes_with_outbox()? {
+            waiting += refmd_engine::outbox::pending(engine.store().connection(), scope)
+                .map_err(refmd_engine::Error::from)?
+                .len();
+        }
+        Ok(waiting + engine.pending_requests()?.len())
     }
 }
 
@@ -170,10 +187,27 @@ impl Remote for Online {
         self.session.changed();
         let deadline = Instant::now() + self.timeout;
         let mut warnings = Vec::new();
+        // After the server refuses a change, the queue is watched until it
+        // stops shrinking.
+        let mut settling: Option<(usize, Instant)> = None;
         loop {
+            if self.caught_up {
+                let waiting = self.waiting()?;
+                if waiting == 0 {
+                    return Ok(warnings);
+                }
+                if let Some((count, since)) = settling {
+                    if count != waiting {
+                        settling = Some((waiting, Instant::now()));
+                    } else if since.elapsed() >= SETTLE {
+                        warnings.push(format!("{waiting} change(s) wait for the server"));
+                        return Ok(warnings);
+                    }
+                }
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                if self.online {
+                if self.caught_up {
                     warnings.push("some changes are still waiting to be sent".into());
                     return Ok(warnings);
                 }
@@ -189,8 +223,8 @@ impl Remote for Online {
                     ),
                 ));
             }
-            let wait = if self.online {
-                QUIET.min(remaining)
+            let wait = if self.caught_up {
+                POLL.min(remaining)
             } else {
                 remaining
             };
@@ -199,9 +233,13 @@ impl Remote for Online {
             match event {
                 Ok(Some(SessionEvent::Status(status))) => match status {
                     SyncStatus::Online => self.online = true,
-                    SyncStatus::Connecting => self.online = false,
+                    SyncStatus::Connecting => {
+                        self.online = false;
+                        self.caught_up = false;
+                    }
                     SyncStatus::Offline(reason) => {
                         self.online = false;
+                        self.caught_up = false;
                         self.last_error = Some(reason);
                     }
                     SyncStatus::SignedOut => {
@@ -210,18 +248,22 @@ impl Remote for Online {
                         ));
                     }
                 },
-                Ok(Some(SessionEvent::Changed(_) | SessionEvent::Enrollment(_))) => {}
-                // Every scope has caught up and the outbox was sent.
+                // Every joined scope has caught up and the outbox was sent;
+                // what is still queued waits for the server.
                 Ok(Some(SessionEvent::CaughtUp)) => {
-                    if self.outbox_empty()? {
+                    self.caught_up = true;
+                    let waiting = self.waiting()?;
+                    if waiting > 0 {
+                        warnings.push(format!("{waiting} change(s) wait for the server"));
                         return Ok(warnings);
                     }
                 }
+                Ok(Some(SessionEvent::Changed(_) | SessionEvent::Enrollment(_))) => {}
                 Ok(Some(SessionEvent::Rejected(reason))) => {
                     warnings.push(format!("the server refused a change: {reason}"));
+                    settling = Some((self.waiting()?, Instant::now()));
                 }
                 Ok(None) => return Err(CliError::failure("the session stopped")),
-                Err(_) if self.online && self.outbox_empty()? => return Ok(warnings),
                 Err(_) => {}
             }
         }

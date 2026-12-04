@@ -691,5 +691,198 @@ fn import_file(
     Ok(())
 }
 
+/// Resolves a path to a document or folder, not a workspace.
+fn item(engine: &Engine, target: &str, trash: bool) -> Result<(Id, DocumentSummary), CliError> {
+    let parsed = Path::parse(target)?;
+    let resolved = if trash {
+        path::resolve_with_trash(engine, &parsed)?
+    } else {
+        path::resolve(engine, &parsed)?
+    };
+    match resolved {
+        Target::Item { workspace, item } => Ok((workspace, item)),
+        Target::Workspace(_) => Err(CliError::usage(format!(
+            "{target} is a workspace; give a document or folder"
+        ))),
+    }
+}
+
+/// `mv PATH DESTINATION`: moves a document or folder into a folder, or to the
+/// top of its workspace when `destination` is `None` or names the
+/// workspace.
+pub fn mv(
+    remote: &dyn Remote,
+    source: &str,
+    destination: Option<&str>,
+) -> Result<Report, CliError> {
+    let mut engine = remote.lock()?;
+    let (workspace, moved) = item(&engine, source, false)?;
+    let parent = match destination {
+        None => None,
+        Some(destination) => match path::resolve(&engine, &Path::parse(destination)?)? {
+            target if target.workspace() != workspace => {
+                return Err(CliError::usage(
+                    "documents move only within their workspace",
+                ));
+            }
+            target => target
+                .as_folder()
+                .ok_or_else(|| CliError::usage(format!("{destination} is not a folder")))?,
+        },
+    };
+    engine.move_document(workspace, moved.resource, parent, now())?;
+    let documents = engine.documents(workspace)?;
+    let mut report = Report::new(String::new(), Value::Null);
+    if let Some(item) = documents
+        .iter()
+        .find(|item| item.resource == moved.resource)
+    {
+        let name = engine.workspace_name(workspace).unwrap_or_default();
+        let shown = path::item_path(&name, &documents, item);
+        report.text = format!("Moved {source} to {shown}");
+        report.json = item_json(&engine, workspace, &documents, item);
+        let siblings = documents
+            .iter()
+            .filter(|other| other.parent == item.parent && other.title == item.title)
+            .count();
+        if siblings > 1 {
+            report.warnings.push(format!(
+                "another item is titled {:?} there; name this one @{}",
+                item.title,
+                id_text(&item.resource)
+            ));
+        }
+    }
+    Ok(report)
+}
+
+/// `rename PATH TITLE`.
+pub fn rename(remote: &dyn Remote, target: &str, title: &str) -> Result<Report, CliError> {
+    if title.trim().is_empty() {
+        return Err(CliError::usage("give a title"));
+    }
+    let mut engine = remote.lock()?;
+    let (workspace, renamed) = item(&engine, target, false)?;
+    engine.rename_document(workspace, renamed.resource, title, now())?;
+    let documents = engine.documents(workspace)?;
+    let item = documents
+        .iter()
+        .find(|item| item.resource == renamed.resource)
+        .cloned()
+        .unwrap_or(DocumentSummary {
+            title: title.to_owned(),
+            ..renamed
+        });
+    Ok(Report::new(
+        format!("Renamed {target} to {}", path::escape(title)),
+        item_json(&engine, workspace, &documents, &item),
+    ))
+}
+
+/// `rm PATH`: moves a document or folder, with everything in it, to the
+/// trash.
+pub fn rm(remote: &dyn Remote, target: &str) -> Result<Report, CliError> {
+    let mut engine = remote.lock()?;
+    let (workspace, trashed) = item(&engine, target, false)?;
+    engine.trash_document(workspace, trashed.resource, now())?;
+    Ok(Report::new(
+        format!("Moved {target} to the trash"),
+        json!({ "id": id_text(&trashed.resource), "workspace": id_text(&workspace) }),
+    ))
+}
+
+/// A time in milliseconds since the Unix epoch, as `YYYY-MM-DD hh:mm UTC`.
+pub fn format_time(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    let (days, of_day) = (seconds / 86_400, seconds % 86_400);
+    // The civil date of a day count (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        of_day / 3600,
+        (of_day % 3600) / 60
+    )
+}
+
+/// `trash list [WORKSPACE]`.
+pub fn trash_list(remote: &dyn Remote, workspace: Option<&str>) -> Result<Report, CliError> {
+    let engine = remote.lock()?;
+    let workspaces = match workspace {
+        Some(name) => vec![path::resolve_workspace(
+            &engine,
+            &Path::parse(name)?.workspace,
+        )?],
+        None => engine
+            .workspaces()?
+            .into_iter()
+            .map(|summary| summary.workspace)
+            .collect(),
+    };
+    let mut lines = Vec::new();
+    let mut items = Vec::new();
+    for workspace in workspaces {
+        let all = engine.all_documents(workspace)?;
+        for item in engine.trashed_documents(workspace)? {
+            let mut json = item_json(&engine, workspace, &all, &item);
+            let trashed = item.trashed.unwrap_or_default();
+            json["trashed"] = json!(trashed);
+            lines.push(format!(
+                "{}{}\t{}",
+                json["path"].as_str().unwrap_or_default(),
+                if item.kind == KIND_FOLDER { "/" } else { "" },
+                format_time(trashed)
+            ));
+            items.push(json);
+        }
+    }
+    Ok(Report::new(lines.join("\n"), Value::Array(items)))
+}
+
+/// `trash restore PATH`.
+pub fn trash_restore(remote: &dyn Remote, target: &str) -> Result<Report, CliError> {
+    let mut engine = remote.lock()?;
+    let (workspace, item) = item(&engine, target, true)?;
+    if item.trashed.is_none() {
+        return Err(CliError::usage(format!(
+            "{target} is not in the trash itself; restore the folder that is"
+        )));
+    }
+    engine.restore_document(workspace, item.resource, now())?;
+    Ok(Report::new(
+        format!("Restored {target}"),
+        json!({ "id": id_text(&item.resource), "workspace": id_text(&workspace) }),
+    ))
+}
+
+/// `trash purge PATH`: asks the server to delete a document or folder in the
+/// trash, with everything in it, permanently.
+pub fn trash_purge(remote: &dyn Remote, target: &str) -> Result<Report, CliError> {
+    let mut engine = remote.lock()?;
+    let (workspace, item) = item(&engine, target, true)?;
+    if item.trashed.is_none() {
+        return Err(CliError::usage(format!(
+            "{target} is not in the trash itself"
+        )));
+    }
+    engine.purge_document(workspace, item.resource)?;
+    Ok(Report::new(
+        format!("Asked the server to delete {target} permanently"),
+        json!({ "id": id_text(&item.resource), "workspace": id_text(&workspace) }),
+    ))
+}
+
 #[cfg(test)]
 mod tests;

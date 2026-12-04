@@ -76,6 +76,12 @@ not yet one of the account's devices, it is added in one of two ways
 | `refmd edit PATH` | Opens a document in `$VISUAL` or `$EDITOR`, and stores the text if it changed. |
 | `refmd write PATH [--file FILE] [-p]` | Replaces a document's text with standard input or a file, creating the document if it does not exist. `-p` creates missing folders. |
 | `refmd mkdir PATH [-p]` | Creates a folder. `-p` creates missing folders and accepts an existing one. |
+| `refmd mv PATH FOLDER` | Moves a document or folder into a folder of the same workspace. With the workspace's path instead of a folder, or `--root` instead of a destination, moves it to the top of the workspace. |
+| `refmd rename PATH TITLE` | Renames a document or folder. The title is taken as it is, without path escapes. |
+| `refmd rm PATH` | Moves a document or folder, with everything in it, to the trash. |
+| `refmd trash list [WORKSPACE]` | Lists what is in the trash, with the time it was moved there. |
+| `refmd trash restore PATH` | Restores a document or folder from the trash. |
+| `refmd trash purge PATH [--yes]` | Deletes a document or folder in the trash permanently, for every member. Asks for confirmation, which `--yes` gives; without a terminal, `--yes` is required. Needs the `purge` permission. |
 | `refmd search QUERY [-w WORKSPACE]` | Searches titles and text on this device and prints the paths of matching documents. |
 | `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
 | `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file or a directory into a workspace or folder (section 6). |
@@ -106,18 +112,27 @@ Quote paths that contain spaces or characters the shell interprets.
 
 ## 4. Synchronization
 
-- **Reads** (`ls`, `cat`, `search`, `export`, `workspace list`) use the copy on
-  this device and do not connect. With `--sync`, they synchronize first.
-- **Changes** (`workspace create`, `write`, `edit`, `mkdir`, `import`)
-  synchronize before the change, so that it applies to the latest state, and
-  after it, to send it. With `--offline`, they change only the copy on this
-  device; the change is sent by the next command that synchronizes.
+- **Reads** (`ls`, `cat`, `search`, `export`, `workspace list`, `trash list`)
+  use the copy on this device and do not connect. With `--sync`, they
+  synchronize first.
+- **Changes** (`workspace create`, `write`, `edit`, `mkdir`, `mv`, `rename`,
+  `rm`, `import`, `trash restore`, `trash purge`) synchronize before the
+  change, so that it applies to the latest state, and after it, to send it.
+  With `--offline`, they change only the copy on this device; the change is
+  sent by the next command that synchronizes.
 - `refmd publish` synchronizes first and then uploads the document.
 
-A synchronization completes when this device's changes have been sent and the
-server has sent nothing for a second. If the server cannot be reached within
-the timeout, the command fails with exit status 5; changes it made are kept
-and sent later. Changes the server refuses are reported as warnings.
+A synchronization completes when the client has received everything the
+server stored for the account and its workspaces, and the server has answered
+every change and request sent from this device. If the server cannot be
+reached within the timeout, the command fails with exit status 5; changes it
+made are kept and sent later. Changes the server refuses are reported as
+warnings, and changes it cannot accept yet, such as those that wait for a
+storage quota, stay queued and are reported as waiting.
+
+Items in the trash are left out of `ls`, `search`, `export`, and paths, except
+in `trash restore` and `trash purge`. A folder's contents go to the trash and
+return with it.
 
 Concurrent edits by other devices merge with the client's changes. Running
 several `refmd` commands for the same account at the same time is not

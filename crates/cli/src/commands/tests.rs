@@ -251,3 +251,130 @@ fn imports_and_exports_markdown_trees() {
         "plan"
     );
 }
+
+#[test]
+fn moves_and_renames_documents_and_folders() {
+    let mut local = device();
+    write(&local, "Notes/Plan", "plan", false).unwrap();
+    mkdir(&local, "Notes/Archive/2025", true).unwrap();
+    local.sync().unwrap();
+
+    let moved = mv(&local, "Notes/Plan", Some("Notes/Archive/2025")).unwrap();
+    assert_eq!(moved.text, "Moved Notes/Plan to Notes/Archive/2025/Plan");
+    assert_eq!(cat(&local, "Notes/Archive/2025/Plan").unwrap().text, "plan");
+    mv(&local, "Notes/Archive/2025/Plan", None).unwrap();
+    assert_eq!(cat(&local, "Notes/Plan").unwrap().text, "plan");
+    mv(&local, "Notes/Plan", Some("Notes")).unwrap();
+
+    assert!(
+        mv(&local, "Notes/Archive", Some("Notes/Archive/2025")).is_err(),
+        "not beneath itself"
+    );
+    assert_eq!(
+        mv(&local, "Notes/Plan", Some("Notes/Plan"))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Usage
+    );
+    assert_eq!(
+        mv(&local, "Notes", Some("Notes/Archive")).unwrap_err().kind,
+        ErrorKind::Usage
+    );
+    workspace_create(&local, "Other").unwrap();
+    local.sync().unwrap();
+    assert_eq!(
+        mv(&local, "Notes/Plan", Some("Other")).unwrap_err().kind,
+        ErrorKind::Usage
+    );
+
+    let renamed = rename(&local, "Notes/Plan", "Plan/2026").unwrap();
+    assert_eq!(renamed.json["path"], "Notes/Plan\\/2026");
+    assert_eq!(cat(&local, "Notes/Plan\\/2026").unwrap().text, "plan");
+    rename(&local, "Notes/Archive", "Old").unwrap();
+    assert_eq!(
+        ls(&local, Some("Notes"), false, true).unwrap().text,
+        "Old/\nOld/2025/\nPlan\\/2026"
+    );
+    assert_eq!(
+        rename(&local, "Notes/Old", " ").unwrap_err().kind,
+        ErrorKind::Usage
+    );
+
+    write(&local, "Notes/Plan 2", "second", false).unwrap();
+    let crowded = mv(&local, "Notes/Plan 2", Some("Notes/Old")).unwrap();
+    assert!(crowded.warnings.is_empty());
+    local.sync().unwrap();
+    assert!(
+        local
+            .lock()
+            .unwrap()
+            .scopes_with_outbox()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn moves_items_to_the_trash_and_back() {
+    let mut local = device();
+    write(&local, "Notes/Archive/Plan", "plan", true).unwrap();
+    write(&local, "Notes/Readme", "readme", false).unwrap();
+    local.sync().unwrap();
+
+    rm(&local, "Notes/Archive").unwrap();
+    assert_eq!(
+        ls(&local, Some("Notes"), false, true).unwrap().text,
+        "Readme"
+    );
+    assert_eq!(
+        cat(&local, "Notes/Archive/Plan").unwrap_err().kind,
+        ErrorKind::NotFound
+    );
+    assert!(search(&local, "plan", None).unwrap().text.is_empty());
+    let trash = trash_list(&local, None).unwrap();
+    assert!(trash.text.starts_with("Notes/Archive/\t"), "{}", trash.text);
+    assert!(trash.text.ends_with(" UTC"));
+    assert_eq!(trash.json.as_array().unwrap().len(), 1);
+    assert_eq!(trash_list(&local, Some("Notes")).unwrap().json, trash.json);
+
+    assert_eq!(
+        trash_restore(&local, "Notes/Archive/Plan")
+            .unwrap_err()
+            .kind,
+        ErrorKind::Usage
+    );
+    assert_eq!(
+        trash_restore(&local, "Notes/Readme").unwrap_err().kind,
+        ErrorKind::Usage
+    );
+    trash_restore(&local, "Notes/Archive").unwrap();
+    assert_eq!(cat(&local, "Notes/Archive/Plan").unwrap().text, "plan");
+    assert!(trash_list(&local, None).unwrap().text.is_empty());
+    local.sync().unwrap();
+
+    rm(&local, "Notes/Readme").unwrap();
+    assert_eq!(
+        trash_purge(&local, "Notes/Archive").unwrap_err().kind,
+        ErrorKind::Usage
+    );
+    trash_purge(&local, "Notes/Readme").unwrap();
+    // The in-memory server takes no requests; they wait for a real one.
+    let events: Vec<String> = local
+        .lock()
+        .unwrap()
+        .pending_requests()
+        .unwrap()
+        .into_iter()
+        .map(|request| request.event)
+        .collect();
+    assert_eq!(events, ["trash", "restore", "trash", "purge"]);
+    assert_eq!(rm(&local, "Notes").unwrap_err().kind, ErrorKind::Usage);
+}
+
+#[test]
+fn formats_times_in_utc() {
+    assert_eq!(format_time(0), "1970-01-01 00:00 UTC");
+    assert_eq!(format_time(1_700_000_000_000), "2023-11-14 22:13 UTC");
+    assert_eq!(format_time(951_782_400_000), "2000-02-29 00:00 UTC");
+    assert_eq!(format_time(1_798_675_200_000), "2026-12-31 00:00 UTC");
+}

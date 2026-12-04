@@ -86,6 +86,9 @@ impl From<refmd_engine::Error> for CliError {
                 Self::signed_out("no account exists on this device; run `refmd account create`")
             }
             refmd_engine::Error::NoWorkspace => Self::not_found(error.to_string()),
+            refmd_engine::Error::Refused("permission") => {
+                Self::failure("this account's role in the workspace does not permit this change")
+            }
             other => Self::failure(other.to_string()),
         }
     }

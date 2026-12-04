@@ -217,13 +217,28 @@ pub fn find_child(
     }
 }
 
-/// Resolves a path to a workspace, folder, or document.
+/// Resolves a path to a workspace, folder, or document, leaving out what is
+/// in the trash.
 pub fn resolve(engine: &Engine, path: &Path) -> Result<Target, CliError> {
+    resolve_among(engine, path, false)
+}
+
+/// Resolves a path among every item of its workspace, including those in
+/// the trash and beneath folders in the trash.
+pub fn resolve_with_trash(engine: &Engine, path: &Path) -> Result<Target, CliError> {
+    resolve_among(engine, path, true)
+}
+
+fn resolve_among(engine: &Engine, path: &Path, trash: bool) -> Result<Target, CliError> {
     let workspace = resolve_workspace(engine, &path.workspace)?;
     if path.items.is_empty() {
         return Ok(Target::Workspace(workspace));
     }
-    let documents = engine.documents(workspace)?;
+    let documents = if trash {
+        engine.all_documents(workspace)?
+    } else {
+        engine.documents(workspace)?
+    };
     let mut parent = None;
     let mut found = None;
     for (index, segment) in path.items.iter().enumerate() {

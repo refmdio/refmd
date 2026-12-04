@@ -141,6 +141,34 @@ enum Command {
         #[command(flatten)]
         change: Change,
     },
+    /// Moves a document or folder into a folder, or to the top of its
+    /// workspace.
+    Mv {
+        path: String,
+        /// The folder, or the workspace for its top level.
+        destination: Option<String>,
+        /// Moves to the top of the workspace.
+        #[arg(long, conflicts_with = "destination")]
+        root: bool,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Renames a document or folder.
+    Rename {
+        path: String,
+        title: String,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Moves a document or folder, with everything in it, to the trash.
+    Rm {
+        path: String,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Lists, restores, or permanently deletes what is in the trash.
+    #[command(subcommand)]
+    Trash(TrashCommand),
     /// Searches titles and text on this device.
     Search {
         query: String,
@@ -208,6 +236,32 @@ enum AccountCommand {
     /// Signs in and creates the account, with this client as its first
     /// device.
     Create(Browser),
+}
+
+#[derive(Subcommand)]
+enum TrashCommand {
+    /// Lists what is in the trash, in every workspace or in one.
+    List {
+        workspace: Option<String>,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Restores a document or folder from the trash.
+    Restore {
+        path: String,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Deletes a document or folder in the trash permanently, for every
+    /// member.
+    Purge {
+        path: String,
+        /// Confirms the permanent deletion without asking.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        change: Change,
+    },
 }
 
 #[derive(Subcommand)]
@@ -493,6 +547,63 @@ fn run(cli: Cli) -> Result<Report, CliError> {
         } => change(&context, &options, |remote| {
             commands::mkdir(remote, &path, parents)
         }),
+        Command::Mv {
+            path,
+            destination,
+            root,
+            change: options,
+        } => {
+            if destination.is_none() && !root {
+                return Err(CliError::usage(
+                    "give the destination folder, or --root for the top of the workspace",
+                ));
+            }
+            change(&context, &options, |remote| {
+                commands::mv(remote, &path, destination.as_deref())
+            })
+        }
+        Command::Rename {
+            path,
+            title,
+            change: options,
+        } => change(&context, &options, |remote| {
+            commands::rename(remote, &path, &title)
+        }),
+        Command::Rm {
+            path,
+            change: options,
+        } => change(&context, &options, |remote| commands::rm(remote, &path)),
+        Command::Trash(TrashCommand::List { workspace, read }) => {
+            commands::trash_list(&*context.reader(&read)?, workspace.as_deref())
+        }
+        Command::Trash(TrashCommand::Restore {
+            path,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::trash_restore(remote, &path)
+        }),
+        Command::Trash(TrashCommand::Purge {
+            path,
+            yes,
+            change: options,
+        }) => {
+            if !yes {
+                if !std::io::stdin().is_terminal() {
+                    return Err(CliError::usage(
+                        "purging deletes permanently; confirm with --yes",
+                    ));
+                }
+                eprint!("refmd: delete {path} permanently, for every member? [y/N] ");
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+                    return Err(CliError::failure("nothing was deleted"));
+                }
+            }
+            change(&context, &options, |remote| {
+                commands::trash_purge(remote, &path)
+            })
+        }
         Command::Search {
             query,
             workspace,
