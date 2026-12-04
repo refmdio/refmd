@@ -27,9 +27,7 @@ defmodule RefmdWeb.WorkspaceChannel do
     with {:ok, workspace} <- ScopeStream.decode_id(encoded),
          {:ok, kind} <- authorize(workspace, account),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, kind) do
-      visible? = fn object ->
-        object.recipient_guest == nil and object.recipient_account in [nil, account]
-      end
+      visible? = &visible?(&1, account)
 
       socket =
         socket
@@ -83,6 +81,18 @@ defmodule RefmdWeb.WorkspaceChannel do
   # checks the link's access token, expiry, and guest limit, and excerpts
   # are made by the server.
   @member_types [16, 17, 18, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30]
+  @guest_certificate 22
+
+  @doc """
+  Whether a member's device receives a stored object (`docs/sync.md`, section
+  5): everything but what is addressed to other accounts or to guests. Guest
+  certificates name their guest, but every member needs them to verify the
+  guests' changes and to send them keys.
+  """
+  def visible?(object, account) do
+    (object.recipient_guest == nil or object.object_type == @guest_certificate) and
+      object.recipient_account in [nil, account]
+  end
 
   def handle_in("submit", {:binary, submission}, socket) do
     {:workspace, workspace} = socket.assigns.scope

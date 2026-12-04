@@ -129,6 +129,21 @@ defmodule RefmdWeb.GuestTest do
              subscribe_and_join(socket, resource <> params["link"], %{})
   end
 
+  test "members receive guest certificates but not what is addressed to guests" do
+    account = :crypto.strong_rand_bytes(16)
+    guest = :crypto.strong_rand_bytes(48)
+
+    object = fn type, recipient_guest, recipient_account ->
+      %{object_type: type, recipient_guest: recipient_guest, recipient_account: recipient_account}
+    end
+
+    assert RefmdWeb.WorkspaceChannel.visible?(object.(22, guest, nil), account)
+    refute RefmdWeb.WorkspaceChannel.visible?(object.(24, guest, nil), account)
+    assert RefmdWeb.WorkspaceChannel.visible?(object.(25, nil, nil), account)
+    assert RefmdWeb.WorkspaceChannel.visible?(object.(17, nil, account), account)
+    refute RefmdWeb.WorkspaceChannel.visible?(object.(17, nil, guest), account)
+  end
+
   test "guest sockets need a valid token" do
     assert :error = connect(RefmdWeb.GuestSocket, %{}, connect_info: %{auth_token: "forged"})
   end
