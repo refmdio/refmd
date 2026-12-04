@@ -179,52 +179,160 @@ fn workspace_keys_chain_to_their_previous_epoch() {
     );
 }
 
-fn new_resource_key<'a>(
-    version_number: u64,
-    resource_key: &'a [u8; 32],
-    previous: Option<&'a [u8; 32]>,
-) -> NewResourceKey<'a> {
-    NewResourceKey {
-        version: version(Id([2; 16]), version_number),
+fn batch(entries: &[(u8, u64)], sender: &signature::SigningKey) -> ResourceKeys {
+    let keys: Vec<([u8; 32], Option<[u8; 32]>)> = entries
+        .iter()
+        .map(|(_, version)| {
+            (
+                key(10 + *version as u8),
+                version.checked_sub(1).map(|v| key(10 + v as u8)),
+            )
+        })
+        .collect();
+    NewResourceKeys {
+        workspace: Id([1; 16]),
         epoch: 1,
         workspace_key: &[1; 32],
-        resource_key,
-        previous_key: previous,
         signer: signer_ref(),
+        keys: entries
+            .iter()
+            .zip(&keys)
+            .map(|((resource, version), (key, previous))| NewResourceKey {
+                resource: Id([*resource; 16]),
+                version: *version,
+                key,
+                previous: previous.as_ref(),
+            })
+            .collect(),
         wrap_generation: 0,
         chain_generation: 0,
     }
+    .sign(sender)
+    .unwrap()
 }
 
 #[test]
-fn resource_keys_unwrap_check_and_chain_to_earlier_versions() {
+fn resource_key_batches_unwrap_check_and_chain_to_earlier_versions() {
     let sender = signing_key();
     let public = SignaturePublicKey(sender.verifying_key());
-    let first = new_resource_key(0, &[10; 32], None).sign(&sender).unwrap();
-    let second = new_resource_key(1, &[11; 32], Some(&[10; 32]))
-        .sign(&sender)
-        .unwrap();
-    for record in [&first, &second] {
-        let decoded: ResourceKey = decode(&encode(record)).unwrap();
-        verify_resource_key(&decoded, &public).unwrap();
-    }
-    assert_eq!(*second.tbs.unwrap_key(&key(1)).unwrap(), key(11));
+    let keys = batch(&[(2, 0), (3, 1), (4, 0)], &sender);
+    let decoded: ResourceKeys = decode(&encode(&keys)).unwrap();
+    decoded.verify(&public).unwrap();
+    let workspace = Id([1; 16]);
+    let second = &keys.items[1];
+    assert_eq!(*second.unwrap_key(workspace, &key(1)).unwrap(), key(11));
     assert_eq!(
-        *second.tbs.previous_key(&key(11)).unwrap().unwrap(),
+        *second.previous_key(workspace, &key(11)).unwrap().unwrap(),
         key(10)
     );
-    assert!(first.tbs.previous_key(&key(10)).unwrap().is_none());
-    assert!(second.tbs.unwrap_key(&key(2)).is_err());
-    assert!(second.tbs.matches(&key(11)));
-    assert!(!second.tbs.matches(&key(12)));
     assert!(
-        verify_resource_key(&second, &SignaturePublicKey(signing_key().verifying_key())).is_err()
+        keys.items[0]
+            .previous_key(workspace, &key(10))
+            .unwrap()
+            .is_none()
+    );
+    assert!(second.unwrap_key(workspace, &key(2)).is_err());
+    assert!(second.matches(workspace, &key(11)));
+    assert!(!second.matches(workspace, &key(12)));
+    assert!(
+        keys.verify(&SignaturePublicKey(signing_key().verifying_key()))
+            .is_err()
     );
 
-    let mut malformed = second.clone();
-    malformed.tbs.previous = None;
-    assert!(verify_resource_key(&malformed, &public).is_err());
-    assert!(new_resource_key(1, &[11; 32], None).sign(&sender).is_err());
+    let mut reordered = keys.clone();
+    reordered.items.swap(0, 2);
+    assert!(
+        reordered.verify(&public).is_err(),
+        "the Merkle tree hash binds the order"
+    );
+    let mut dropped = keys.clone();
+    dropped.items.pop();
+    assert!(dropped.verify(&public).is_err());
+    let mut malformed = keys.clone();
+    malformed.items[1].previous = None;
+    assert!(malformed.verify(&public).is_err());
+
+    let missing = NewResourceKeys {
+        workspace,
+        epoch: 1,
+        workspace_key: &[1; 32],
+        signer: signer_ref(),
+        keys: vec![NewResourceKey {
+            resource: Id([2; 16]),
+            version: 1,
+            key: &[11; 32],
+            previous: None,
+        }],
+        wrap_generation: 0,
+        chain_generation: 0,
+    };
+    assert!(missing.sign(&sender).is_err());
+    let twice = NewResourceKeys {
+        keys: vec![
+            NewResourceKey {
+                resource: Id([2; 16]),
+                version: 0,
+                key: &[10; 32],
+                previous: None,
+            },
+            NewResourceKey {
+                resource: Id([2; 16]),
+                version: 0,
+                key: &[10; 32],
+                previous: None,
+            },
+        ],
+        ..missing
+    };
+    assert!(
+        twice.sign(&sender).is_err(),
+        "a batch names each resource once"
+    );
+}
+
+#[test]
+fn excerpts_prove_single_items_of_a_batch() {
+    let sender = signing_key();
+    let public = SignaturePublicKey(sender.verifying_key());
+    let entries: Vec<(u8, u64)> = (0..7).map(|resource| (resource, 0)).collect();
+    let keys = batch(&entries, &sender);
+    for index in 0..entries.len() {
+        let excerpt = keys.excerpt(index).unwrap();
+        let decoded: ResourceKeyExcerpt = decode(&encode(&excerpt)).unwrap();
+        decoded.verify(&public).unwrap();
+        let mut moved = decoded.clone();
+        moved.index = (moved.index + 1) % entries.len() as u32;
+        assert!(moved.verify(&public).is_err());
+        let mut altered = decoded;
+        altered.item.key_check = Hash([9; 48]);
+        assert!(altered.verify(&public).is_err());
+    }
+    assert!(keys.excerpt(entries.len()).is_none());
+}
+
+#[test]
+fn merkle_proofs_verify_for_every_size_and_index() {
+    let tree = RESOURCE_KEY_TREE;
+    for size in 1..=33u8 {
+        let leaves: Vec<Hash> = (0..size).map(|value| Hash([value; 48])).collect();
+        let root = tree.root(&leaves);
+        for (index, leaf) in leaves.iter().enumerate() {
+            let path = tree.path(&leaves, index);
+            assert!(path.len() <= 6);
+            assert!(tree.verify(leaf, index as u64, size as u64, &path, &root));
+            assert!(!tree.verify(&Hash([0xff; 48]), index as u64, size as u64, &path, &root));
+            if !path.is_empty() {
+                assert!(!tree.verify(
+                    leaf,
+                    index as u64,
+                    size as u64,
+                    &path[..path.len() - 1],
+                    &root
+                ));
+            }
+        }
+        assert!(!tree.verify(&leaves[0], size as u64, size as u64, &[], &root));
+    }
 }
 
 #[test]
@@ -239,28 +347,38 @@ fn guests_join_through_the_link_and_receive_checked_keys() {
     let shared = version(Id([3; 16]), 0);
     let shared_check = resource_key_check(&shared, &key(20));
 
-    let wrapped = wrap_link_key(
+    let input = [LinkKeyInput {
+        resource: shared.resource,
+        version: 0,
+        key: &key(20),
+    }];
+    let wrapped = wrap_link_keys(
+        link.workspace,
         link.link,
-        &shared,
-        &key(20),
+        &input,
         &secrets.wrapping_key,
         signer_ref(),
         0,
         &member,
     )
     .unwrap();
-    verify_link_key(&wrapped, &member_public).unwrap();
+    let wrapped: LinkKeys = decode(&encode(&wrapped)).unwrap();
+    verify_link_keys(&wrapped, &member_public).unwrap();
     assert_eq!(
-        *wrapped
-            .tbs
-            .unwrap_key(&secrets.wrapping_key, &shared_check)
+        *wrapped.tbs.items[0]
+            .unwrap_key(link.workspace, &secrets.wrapping_key, &shared_check)
             .unwrap(),
         key(20)
     );
-    let forged = wrap_link_key(
+    let forged = [LinkKeyInput {
+        resource: shared.resource,
+        version: 0,
+        key: &key(21),
+    }];
+    let forged = wrap_link_keys(
+        link.workspace,
         link.link,
-        &shared,
-        &key(21),
+        &forged,
         &secrets.wrapping_key,
         signer_ref(),
         0,
@@ -268,10 +386,33 @@ fn guests_join_through_the_link_and_receive_checked_keys() {
     )
     .unwrap();
     assert!(
-        forged
-            .tbs
-            .unwrap_key(&secrets.wrapping_key, &shared_check)
+        forged.tbs.items[0]
+            .unwrap_key(link.workspace, &secrets.wrapping_key, &shared_check)
             .is_err()
+    );
+    let twice = [
+        LinkKeyInput {
+            resource: shared.resource,
+            version: 0,
+            key: &key(20),
+        },
+        LinkKeyInput {
+            resource: shared.resource,
+            version: 0,
+            key: &key(20),
+        },
+    ];
+    assert!(
+        wrap_link_keys(
+            link.workspace,
+            link.link,
+            &twice,
+            &secrets.wrapping_key,
+            signer_ref(),
+            0,
+            &member
+        )
+        .is_err()
     );
 
     let guest_signing = signing_key();
@@ -300,22 +441,35 @@ fn guests_join_through_the_link_and_receive_checked_keys() {
 
     let next = version(shared.resource, 1);
     let next_check = resource_key_check(&next, &key(21));
+    let checks = |resource: Id, version: u64| {
+        (resource == shared.resource && version == 1).then_some(next_check)
+    };
     let context = GuestKeyContext {
         workspace: link.workspace,
         link: link.link,
         guest_certificate: guest_certificate_hash(&certificate),
-        resource: shared.resource,
-        version: 1,
     };
-    let delivery =
-        deliver_guest_key(context, &key(21), &certificate, signer_ref(), &member).unwrap();
+    let keys = GuestKeys {
+        items: vec![GuestKeyItem {
+            resource: shared.resource,
+            version: 1,
+            key: Zeroizing::new(key(21)),
+        }],
+    };
+    let delivery = deliver_guest_keys(context, &keys, &certificate, signer_ref(), &member).unwrap();
     let delivery: GuestKeyDelivery = decode(&encode(&delivery)).unwrap();
     assert_eq!(
-        *open_guest_key(&delivery, &next_check, &member_public, &guest_encryption).unwrap(),
-        key(21)
+        open_guest_keys(&delivery, &member_public, &guest_encryption, checks).unwrap(),
+        keys
     );
-    assert!(open_guest_key(&delivery, &next_check, &grant_public, &guest_encryption).is_err());
-    assert!(open_guest_key(&delivery, &shared_check, &member_public, &guest_encryption).is_err());
+    assert!(open_guest_keys(&delivery, &grant_public, &guest_encryption, checks).is_err());
+    assert!(
+        open_guest_keys(&delivery, &member_public, &guest_encryption, |_, _| Some(
+            shared_check
+        ))
+        .is_err()
+    );
+    assert!(open_guest_keys(&delivery, &member_public, &guest_encryption, |_, _| None).is_err());
 }
 
 #[test]

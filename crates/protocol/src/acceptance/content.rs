@@ -2,7 +2,7 @@
 //! changes").
 
 use super::AcceptError;
-use super::keys::ResourceKeys;
+use super::keys::ResourceKeyVersions;
 use super::signer::{Context, Directory, Principal, ValidSigner};
 use crate::authorization::{Permission, WorkspaceState};
 use crate::content::{
@@ -28,7 +28,7 @@ impl<D: Directory> Context<'_, D> {
         &self,
         header: &ContentHeader,
         permission: Permission,
-        keys: &ResourceKeys,
+        keys: &ResourceKeyVersions,
         base: Option<&Snapshot>,
         signed: &Signed<T>,
         label: SignatureLabel,
@@ -77,7 +77,7 @@ impl<D: Directory> Context<'_, D> {
     pub fn accept_update_batch(
         &self,
         batch: &UpdateBatch,
-        keys: &ResourceKeys,
+        keys: &ResourceKeyVersions,
         base: Option<&Snapshot>,
     ) -> Result<ValidSigner<'_>, AcceptError> {
         check_sender(&batch.tbs.header, &batch.tbs.ciphertext.sender_certificate)?;
@@ -95,7 +95,7 @@ impl<D: Directory> Context<'_, D> {
     pub fn accept_attachment(
         &self,
         manifest: &AttachmentManifest,
-        keys: &ResourceKeys,
+        keys: &ResourceKeyVersions,
         base: Option<&Snapshot>,
     ) -> Result<ValidSigner<'_>, AcceptError> {
         self.accept_change(
@@ -114,7 +114,7 @@ impl<D: Directory> Context<'_, D> {
         &self,
         event: &CommentEvent,
         author: Option<Principal>,
-        keys: &ResourceKeys,
+        keys: &ResourceKeyVersions,
         base: Option<&Snapshot>,
     ) -> Result<ValidSigner<'_>, AcceptError> {
         let content = &event.tbs;
@@ -153,7 +153,7 @@ impl<D: Directory> Context<'_, D> {
     pub fn accept_snapshot(
         &self,
         snapshot: &Snapshot,
-        keys: &ResourceKeys,
+        keys: &ResourceKeyVersions,
         base: Option<&Snapshot>,
     ) -> Result<ValidSigner<'_>, AcceptError> {
         check_sender(
@@ -177,7 +177,7 @@ impl<D: Directory> Context<'_, D> {
     pub fn base_snapshot<'s>(
         &self,
         snapshots: &'s [Snapshot],
-        keys: &ResourceKeys,
+        keys: &ResourceKeyVersions,
     ) -> Option<&'s Snapshot> {
         snapshots
             .iter()
@@ -199,7 +199,7 @@ impl<D: Directory> Context<'_, D> {
 /// authenticated (threat model, N14).
 pub fn accept_presence(
     message: &PresenceMessage,
-    keys: &ResourceKeys,
+    keys: &ResourceKeyVersions,
     latest: &WorkspaceState,
 ) -> Result<(), AcceptError> {
     if message.context.resource != keys.resource || message.context.workspace != latest.workspace()

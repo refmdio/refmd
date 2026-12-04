@@ -163,4 +163,6 @@ labels!(hash: HashLabel {
     ATTACHMENT_CHUNKS = "refmd.v1.attachment-chunks",
     WORKSPACE_KEY_CHECK = "refmd.v1.workspace-key-check",
     RESOURCE_KEY_CHECK = "refmd.v1.resource-key-check",
+    RESOURCE_KEY_LEAF = "refmd.v1.resource-key-leaf",
+    RESOURCE_KEY_NODE = "refmd.v1.resource-key-node",
 });

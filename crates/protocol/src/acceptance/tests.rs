@@ -41,25 +41,48 @@ fn resource_key(
     resource: Id,
     version: u64,
     author: (&TestAccount, &TestDevice),
-) -> ResourceKey {
+) -> ResourceKeys {
     let key = resource_key_bytes(version);
     let previous = version.checked_sub(1).map(resource_key_bytes);
-    NewResourceKey {
-        version: ResourceVersion {
-            workspace: workspace.workspace,
-            resource,
-            version,
-        },
+    NewResourceKeys {
+        workspace: workspace.workspace,
         epoch: log.current().epoch(),
         workspace_key: &WORKSPACE_KEY,
-        resource_key: &key,
-        previous_key: previous.as_ref(),
         signer: signer(author.0, author.1, log),
+        keys: vec![NewResourceKey {
+            resource,
+            version,
+            key: &key,
+            previous: previous.as_ref(),
+        }],
         wrap_generation: 0,
         chain_generation: 0,
     }
     .sign(&author.1.key)
     .unwrap()
+}
+
+/// Verifies batches, then evaluates the items of `resource` in order.
+fn versions(
+    context: &Context<'_, Verified>,
+    resource: Id,
+    batches: &[ResourceKeys],
+    link_keys: &[LinkKeys],
+) -> Result<ResourceKeyVersions, (usize, AcceptError)> {
+    let mut items = Vec::new();
+    for (index, batch) in batches.iter().enumerate() {
+        let verified = context
+            .accept_resource_key_batch(batch)
+            .map_err(|error| (index, error))?;
+        items.extend(
+            verified
+                .into_iter()
+                .filter(|item| item.item().resource == resource),
+        );
+    }
+    context
+        .accept_resource_keys(resource, &items, link_keys)
+        .map_err(|(_, index, error)| (index, error))
 }
 
 fn header(
@@ -108,7 +131,7 @@ struct Fixture {
     workspace: Workspace,
     log: AuthorizationLog,
     resource: Id,
-    records: Vec<ResourceKey>,
+    records: Vec<ResourceKeys>,
 }
 
 impl Fixture {
@@ -138,10 +161,14 @@ impl Fixture {
         }
     }
 
-    fn keys(&self, directory: &Verified) -> ResourceKeys {
-        Context::new(&self.log, directory)
-            .accept_resource_keys(self.resource, &self.records, &[])
-            .unwrap()
+    fn keys(&self, directory: &Verified) -> ResourceKeyVersions {
+        versions(
+            &Context::new(&self.log, directory),
+            self.resource,
+            &self.records,
+            &[],
+        )
+        .unwrap()
     }
 
     fn remove_editor(&mut self) {
@@ -476,34 +503,33 @@ fn guests_edit_only_versions_wrapped_for_a_live_link() {
     );
 
     let context = Context::new(&fixture.log, &directory);
-    let unwrapped = context
-        .accept_resource_keys(fixture.resource, &fixture.records, &[])
-        .unwrap();
+    let unwrapped = versions(&context, fixture.resource, &fixture.records, &[]).unwrap();
     assert_eq!(
         context.accept_update_batch(&change, &unwrapped, None).err(),
         Some(AcceptError::Forbidden)
     );
-    let wrapping = wrap_link_key(
+    let input = [LinkKeyInput {
+        resource: fixture.resource,
+        version: 0,
+        key: &resource_key_bytes(0),
+    }];
+    let wrapping = wrap_link_keys(
+        fixture.workspace.workspace,
         link,
-        &ResourceVersion {
-            workspace: fixture.workspace.workspace,
-            resource: fixture.resource,
-            version: 0,
-        },
-        &resource_key_bytes(0),
+        &input,
         &secrets.wrapping_key,
         signer(&fixture.owner.0, &fixture.owner.1, &fixture.log),
         0,
         &fixture.owner.1.key,
     )
     .unwrap();
-    let keys = context
-        .accept_resource_keys(
-            fixture.resource,
-            &fixture.records,
-            std::slice::from_ref(&wrapping),
-        )
-        .unwrap();
+    let keys = versions(
+        &context,
+        fixture.resource,
+        &fixture.records,
+        std::slice::from_ref(&wrapping),
+    )
+    .unwrap();
     assert!(keys.is_wrapped_for(link, 0));
     assert_eq!(
         context
@@ -523,9 +549,7 @@ fn guests_edit_only_versions_wrapped_for_a_live_link() {
     );
     fixture.workspace.apply(&mut fixture.log, entry).unwrap();
     let context = Context::new(&fixture.log, &directory);
-    let keys = context
-        .accept_resource_keys(fixture.resource, &fixture.records, &[wrapping])
-        .unwrap();
+    let keys = versions(&context, fixture.resource, &fixture.records, &[wrapping]).unwrap();
     assert_eq!(
         context.accept_update_batch(&change, &keys, None).err(),
         Some(AcceptError::Discarded)
@@ -568,9 +592,7 @@ fn resource_key_versions_follow_permissions_epochs_and_order() {
         (&viewer.0, &viewer.1),
     );
     let records = [fixture.records[0].clone(), by_viewer];
-    let (_, index, error) = context
-        .accept_resource_keys(fixture.resource, &records, &[])
-        .unwrap_err();
+    let (index, error) = versions(&context, fixture.resource, &records, &[]).unwrap_err();
     assert_eq!((index, error), (1, AcceptError::Forbidden));
     // A second record for version 0 is a conflict.
     let duplicate = resource_key(
@@ -582,10 +604,9 @@ fn resource_key_versions_follow_permissions_epochs_and_order() {
     );
     let records = [fixture.records[0].clone(), duplicate];
     assert_eq!(
-        context
-            .accept_resource_keys(fixture.resource, &records, &[])
+        versions(&context, fixture.resource, &records, &[])
             .unwrap_err()
-            .2,
+            .1,
         AcceptError::Conflict
     );
 
@@ -609,9 +630,7 @@ fn resource_key_versions_follow_permissions_epochs_and_order() {
     let context = Context::new(&fixture.log, &directory);
     let records = [fixture.records[0].clone(), stale_epoch];
     assert!(
-        context
-            .accept_resource_keys(fixture.resource, &records, &[])
-            .is_ok(),
+        versions(&context, fixture.resource, &records, &[]).is_ok(),
         "epoch 0 was current in the state it refers to"
     );
     let renewed = resource_key(
@@ -621,11 +640,9 @@ fn resource_key_versions_follow_permissions_epochs_and_order() {
         1,
         (&viewer.0, &viewer.1),
     );
-    assert_eq!(renewed.tbs.epoch, 1);
+    assert_eq!(renewed.batch.tbs.epoch, 1);
     let records = [fixture.records[0].clone(), renewed];
-    let keys = context
-        .accept_resource_keys(fixture.resource, &records, &[])
-        .unwrap();
+    let keys = versions(&context, fixture.resource, &records, &[]).unwrap();
     assert_eq!(
         keys.current_at(fixture.log.current().sequence())
             .unwrap()

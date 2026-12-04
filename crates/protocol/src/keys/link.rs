@@ -1,6 +1,9 @@
 //! Share links and guests (key hierarchy, section 7; wire format, section 7.3).
 
+use std::collections::BTreeSet;
+
 use base64ct::{Base64UrlUnpadded, Encoding};
+use zeroize::Zeroizing;
 
 use super::derived::{ResourceVersion, resource_key_check};
 use super::{SymmetricKey, to_key};
@@ -10,22 +13,28 @@ use crate::wire::label::{aead, hash as hash_label, hpke as hpke_label, signature
 use crate::wire::ops::{decrypt, encrypt, hash, open, seal, signed, verify_signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
-    SignaturePublicKey, Signed, Signer, Timestamp, Writer,
+    SignaturePublicKey, Signed, Signer, Timestamp, Writer, decode, encode,
 };
 
-/// `LinkKeyContent`: a resource key wrapped under a link wrapping key.
+/// `LinkKeyItem`: a resource key version wrapped under a link wrapping key.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinkKeyContent {
-    pub workspace: Id,
-    pub link: Id,
+pub struct LinkKeyItem {
     pub resource: Id,
     pub version: u64,
-    pub signer: Signer,
     pub wrapped: AeadCiphertext,
 }
 
-/// `LinkKey`.
-pub type LinkKey = Signed<LinkKeyContent>;
+/// `LinkKeysContent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkKeysContent {
+    pub workspace: Id,
+    pub link: Id,
+    pub signer: Signer,
+    pub items: Vec<LinkKeyItem>,
+}
+
+/// `LinkKeys`.
+pub type LinkKeys = Signed<LinkKeysContent>;
 
 /// `GuestCertificateContent`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,8 +70,30 @@ pub struct GuestKeyContext {
     pub workspace: Id,
     pub link: Id,
     pub guest_certificate: Hash,
+}
+
+/// `GuestKeyItem`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GuestKeyItem {
     pub resource: Id,
     pub version: u64,
+    pub key: Zeroizing<[u8; 32]>,
+}
+
+impl core::fmt::Debug for GuestKeyItem {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("GuestKeyItem")
+            .field("resource", &self.resource)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `GuestKeys`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestKeys {
+    pub items: Vec<GuestKeyItem>,
 }
 
 /// `GuestKeyDeliveryContent`.
@@ -82,62 +113,101 @@ pub fn guest_certificate_hash(certificate: &GuestCertificate) -> Hash {
     hash(hash_label::GUEST_CERTIFICATE_HASH, certificate)
 }
 
-/// Wraps a resource key under a link wrapping key and signs the record.
-pub fn wrap_link_key(
+/// A resource key version to wrap for a link.
+pub struct LinkKeyInput<'a> {
+    pub resource: Id,
+    pub version: u64,
+    pub key: &'a [u8; 32],
+}
+
+/// Wraps resource keys under a link wrapping key and signs them together.
+/// `generation` is the sender's counter generation for the wrapping key, with
+/// room for one encryption per key.
+pub fn wrap_link_keys(
+    workspace: Id,
     link: Id,
-    version: &ResourceVersion,
-    resource_key: &[u8; 32],
+    keys: &[LinkKeyInput<'_>],
     wrapping_key: &[u8; 32],
     signer: Signer,
     generation: u32,
     sender_key: &signature::SigningKey,
-) -> Result<LinkKey, Error> {
-    let wrapped = encrypt(
-        wrapping_key,
-        aead::LINK_KEY,
-        version,
-        resource_key,
-        &signer.certificate,
-        generation,
-    )?;
-    let content = LinkKeyContent {
-        workspace: version.workspace,
+) -> Result<LinkKeys, Error> {
+    let mut items = Vec::with_capacity(keys.len());
+    for key in keys {
+        let version = ResourceVersion {
+            workspace,
+            resource: key.resource,
+            version: key.version,
+        };
+        let wrapped = encrypt(
+            wrapping_key,
+            aead::LINK_KEY,
+            &version,
+            key.key,
+            &signer.certificate,
+            generation,
+        )?;
+        items.push(LinkKeyItem {
+            resource: key.resource,
+            version: key.version,
+            wrapped,
+        });
+    }
+    let content = LinkKeysContent {
+        workspace,
         link,
-        resource: version.resource,
-        version: version.version,
         signer,
-        wrapped,
+        items,
     };
+    content.check_structure()?;
     signed(sender_key, label::LINK_KEY, content)
 }
 
-impl LinkKeyContent {
-    /// The `ResourceVersion` of the wrapped key.
-    pub fn resource_version(&self) -> ResourceVersion {
+impl LinkKeysContent {
+    /// Checks that there is at least one item, that each resource version
+    /// appears at most once, and that the signer is the sender of every
+    /// ciphertext.
+    pub fn check_structure(&self) -> Result<(), Error> {
+        let mut versions = BTreeSet::new();
+        let valid = !self.items.is_empty()
+            && self.items.iter().all(|item| {
+                versions.insert((item.resource, item.version))
+                    && item.wrapped.sender_certificate == self.signer.certificate
+            });
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::InvalidValue)
+        }
+    }
+}
+
+impl LinkKeyItem {
+    /// The `ResourceVersion` of the wrapped key in `workspace`.
+    pub fn resource_version(&self, workspace: Id) -> ResourceVersion {
         ResourceVersion {
-            workspace: self.workspace,
+            workspace,
             resource: self.resource,
             version: self.version,
         }
     }
 
     /// Unwraps the resource key with the link wrapping key and checks it
-    /// against the `key_check` of the resource key record of its version.
+    /// against the `key_check` of the resource key item of its version.
     pub fn unwrap_key(
         &self,
+        workspace: Id,
         wrapping_key: &[u8; 32],
         key_check: &Hash,
     ) -> Result<SymmetricKey, Error> {
-        if self.wrapped.sender_certificate != self.signer.certificate {
-            return Err(Error::InvalidValue);
-        }
+        let version = self.resource_version(workspace);
         let key = to_key(&decrypt(
             wrapping_key,
             aead::LINK_KEY,
-            &self.resource_version(),
+            &version,
             &self.wrapped,
         )?)?;
-        if resource_key_check(&self.resource_version(), &key) == *key_check {
+        if resource_key_check(&version, &key) == *key_check {
             Ok(key)
         } else {
             Err(Error::InvalidValue)
@@ -145,8 +215,10 @@ impl LinkKeyContent {
     }
 }
 
-/// Verifies a link key record under its signer's device signing key.
-pub fn verify_link_key(record: &LinkKey, signing_key: &SignaturePublicKey) -> Result<(), Error> {
+/// Verifies the structure and signature of link keys under their signer's
+/// device signing key.
+pub fn verify_link_keys(record: &LinkKeys, signing_key: &SignaturePublicKey) -> Result<(), Error> {
+    record.tbs.check_structure()?;
     verify_signed(signing_key, label::LINK_KEY, record)
 }
 
@@ -237,22 +309,23 @@ pub fn open_guest_profile(
     String::from_utf8(name.to_vec()).map_err(|_| Error::InvalidValue)
 }
 
-/// Seals a resource key to a guest's encryption key and signs the delivery.
-pub fn deliver_guest_key(
+/// Seals resource keys to a guest's encryption key and signs the delivery.
+pub fn deliver_guest_keys(
     context: GuestKeyContext,
-    resource_key: &[u8; 32],
+    keys: &GuestKeys,
     guest: &GuestCertificate,
     signer: Signer,
     sender_key: &signature::SigningKey,
 ) -> Result<GuestKeyDelivery, Error> {
-    if context.guest_certificate != guest_certificate_hash(guest) {
+    if context.guest_certificate != guest_certificate_hash(guest) || keys.items.is_empty() {
         return Err(Error::InvalidValue);
     }
+    let plaintext = Zeroizing::new(encode(keys));
     let sealed = seal(
         &guest.tbs.encryption_key.0,
         hpke_label::GUEST_KEY,
         &context,
-        resource_key,
+        &plaintext,
     )?;
     signed(
         sender_key,
@@ -266,32 +339,35 @@ pub fn deliver_guest_key(
 }
 
 /// Verifies a guest key delivery under its sender's device signing key, opens
-/// it with the guest's encryption key, and checks the key against the
-/// `key_check` of the resource key record of its version.
-pub fn open_guest_key(
+/// it with the guest's encryption key, and checks every key against the
+/// `key_check` that `key_check` returns for its resource version. A delivery
+/// with a key that does not match, or whose version is unknown, is rejected.
+pub fn open_guest_keys(
     delivery: &GuestKeyDelivery,
-    key_check: &Hash,
     sender_signing_key: &SignaturePublicKey,
     guest_encryption_key: &kem::DecapsulationKey,
-) -> Result<SymmetricKey, Error> {
+    key_check: impl Fn(Id, u64) -> Option<Hash>,
+) -> Result<GuestKeys, Error> {
     verify_signed(sender_signing_key, label::GUEST_KEY, delivery)?;
     let context = &delivery.tbs.context;
-    let key = to_key(&open(
+    let keys: GuestKeys = decode(&open(
         guest_encryption_key,
         hpke_label::GUEST_KEY,
         context,
         &delivery.tbs.sealed,
     )?)?;
-    let version = ResourceVersion {
-        workspace: context.workspace,
-        resource: context.resource,
-        version: context.version,
-    };
-    if resource_key_check(&version, &key) == *key_check {
-        Ok(key)
-    } else {
-        Err(Error::InvalidValue)
+    for item in &keys.items {
+        let version = ResourceVersion {
+            workspace: context.workspace,
+            resource: item.resource,
+            version: item.version,
+        };
+        let expected = key_check(item.resource, item.version).ok_or(Error::InvalidValue)?;
+        if resource_key_check(&version, &item.key) != expected {
+            return Err(Error::InvalidValue);
+        }
     }
+    Ok(keys)
 }
 
 /// A share link: `https://{host}/s/{workspace}/{link}#{secret}`.
@@ -375,12 +451,9 @@ macro_rules! codec {
     (@decode $reader:ident, value) => { Decode::decode($reader)? };
 }
 
-codec!(LinkKeyContent {
-    workspace: value,
-    link: value,
+codec!(LinkKeyItem {
     resource: value,
     version: u64,
-    signer: value,
     wrapped: value
 });
 codec!(GuestCertificateContent {
@@ -402,12 +475,62 @@ codec!(GuestProfileContent {
 codec!(GuestKeyContext {
     workspace: value,
     link: value,
-    guest_certificate: value,
-    resource: value,
-    version: u64
+    guest_certificate: value
 });
 codec!(GuestKeyDeliveryContent {
     context: value,
     signer: value,
     sealed: value
 });
+
+impl Encode for LinkKeysContent {
+    fn encode(&self, writer: &mut Writer) {
+        self.workspace.encode(writer);
+        self.link.encode(writer);
+        self.signer.encode(writer);
+        writer.vector(0xffff_ffff, &self.items);
+    }
+}
+
+impl Decode for LinkKeysContent {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            workspace: Id::decode(reader)?,
+            link: Id::decode(reader)?,
+            signer: Signer::decode(reader)?,
+            items: reader.vector(1, 0xffff_ffff)?,
+        })
+    }
+}
+
+impl Encode for GuestKeyItem {
+    fn encode(&self, writer: &mut Writer) {
+        self.resource.encode(writer);
+        writer.u64(self.version);
+        writer.fixed(self.key.as_slice());
+    }
+}
+
+impl Decode for GuestKeyItem {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            resource: Id::decode(reader)?,
+            version: reader.u64()?,
+            key: Zeroizing::new(reader.fixed()?),
+        })
+    }
+}
+
+impl Encode for GuestKeys {
+    fn encode(&self, writer: &mut Writer) {
+        writer.vector(0xffff_ffff, &self.items);
+    }
+}
+
+impl Decode for GuestKeys {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            items: reader.vector(1, 0xffff_ffff)?,
+        })
+    }
+}

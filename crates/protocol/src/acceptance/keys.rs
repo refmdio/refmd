@@ -9,8 +9,8 @@ use crate::account::DeviceKind;
 use crate::authorization::{Accounts, Permission, WorkspaceState};
 use crate::content::{AuditEntry, Notification};
 use crate::keys::{
-    AuditKeyDelivery, GuestKeyDelivery, LinkKey, ResourceKey, ScopedKeysDelivery,
-    WorkspaceKeyDelivery, verify_link_key, verify_resource_key,
+    AuditKeyDelivery, GuestKeyDelivery, LinkKeys, ResourceKeyBatch, ResourceKeyExcerpt,
+    ResourceKeyItem, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery, verify_link_keys,
 };
 use crate::wire::label::signature as label;
 use crate::wire::ops::verify_signed;
@@ -20,26 +20,44 @@ use crate::wire::{Hash, Id, KemPublicKey};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyVersion {
     pub version: u64,
-    /// The sequence number of the authorization state the record refers to.
+    /// The sequence number of the authorization state the item's batch refers
+    /// to.
     pub authorization: u64,
     pub epoch: u64,
     pub key_check: Hash,
 }
 
 /// The accepted key versions of a resource and the links whose link key
-/// records cover it.
+/// items cover it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResourceKeys {
+pub struct ResourceKeyVersions {
     pub resource: Id,
     pub versions: Vec<KeyVersion>,
-    /// For each link, the key versions wrapped for it by accepted link key
-    /// records.
+    /// For each link, the key versions wrapped for it by accepted link keys.
     pub links: BTreeMap<Id, BTreeSet<u64>>,
 }
 
-impl ResourceKeys {
+/// A resource key item whose batch has been verified: its inclusion in the
+/// batch and the batch's signer, epoch, and signature.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifiedItem<'a> {
+    batch: &'a ResourceKeyBatch,
+    item: &'a ResourceKeyItem,
+}
+
+impl<'a> VerifiedItem<'a> {
+    pub fn batch(&self) -> &'a ResourceKeyBatch {
+        self.batch
+    }
+
+    pub fn item(&self) -> &'a ResourceKeyItem {
+        self.item
+    }
+}
+
+impl ResourceKeyVersions {
     /// The current version in the state with sequence number `sequence`: the
-    /// highest version whose record refers to that state or an earlier one.
+    /// highest version whose item refers to that state or an earlier one.
     pub fn current_at(&self, sequence: u64) -> Option<&KeyVersion> {
         self.versions
             .iter()
@@ -52,7 +70,7 @@ impl ResourceKeys {
         self.versions.get(usize::try_from(version).ok()?)
     }
 
-    /// Whether the resource needs a new key version in `state`: the record of
+    /// Whether the resource needs a new key version in `state`: the item of
     /// its current version refers to a state earlier than the latest member
     /// removal, the latest workspace key replacement with the reason
     /// `device_revoked`, or the latest revocation of a link that covers it
@@ -72,7 +90,7 @@ impl ResourceKeys {
                 .any(|link| earlier(state.links().get(link).and_then(|link| link.revoked_at)))
     }
 
-    /// Whether an accepted link key record of `link` wraps `version`.
+    /// Whether accepted link keys of `link` wrap `version`.
     pub fn is_wrapped_for(&self, link: Id, version: u64) -> bool {
         self.links
             .get(&link)
@@ -81,10 +99,60 @@ impl ResourceKeys {
 }
 
 impl<D: Directory> Context<'_, D> {
-    /// Evaluates a link key record: its signer is a member, and the link
-    /// exists and is not revoked, in the referenced state. The wrapped key is
-    /// checked by the guest that unwraps it.
-    pub fn accept_link_key(&self, record: &LinkKey) -> Result<ValidSigner<'_>, AcceptError> {
+    /// Evaluates the signer and epoch of a batch header in the referenced
+    /// state.
+    fn batch_signer(&self, batch: &ResourceKeyBatch) -> Result<ValidSigner<'_>, AcceptError> {
+        let content = &batch.tbs;
+        self.check_workspace(content.workspace)?;
+        let signer = self.signer(&content.signer)?;
+        if content.epoch != signer.state.epoch() {
+            return Err(AcceptError::WrongKeyVersion);
+        }
+        Ok(signer)
+    }
+
+    /// Verifies a resource key batch with all its items: its signer and epoch
+    /// in the referenced state, its structure, and its signature. The items
+    /// are then evaluated per resource with [`Context::accept_resource_keys`].
+    pub fn accept_resource_key_batch<'k>(
+        &self,
+        keys: &'k ResourceKeys,
+    ) -> Result<Vec<VerifiedItem<'k>>, AcceptError> {
+        let signer = self.batch_signer(&keys.batch)?;
+        keys.check_structure().map_err(|_| AcceptError::Invalid)?;
+        verify_signed(signer.signing_key, label::RESOURCE_KEY, &keys.batch)
+            .map_err(|_| AcceptError::InvalidSignature)?;
+        Ok(keys
+            .items
+            .iter()
+            .map(|item| VerifiedItem {
+                batch: &keys.batch,
+                item,
+            })
+            .collect())
+    }
+
+    /// Verifies one item of a resource key batch through its inclusion proof.
+    pub fn accept_resource_key_excerpt<'k>(
+        &self,
+        excerpt: &'k ResourceKeyExcerpt,
+    ) -> Result<VerifiedItem<'k>, AcceptError> {
+        let signer = self.batch_signer(&excerpt.batch)?;
+        excerpt
+            .check_structure()
+            .map_err(|_| AcceptError::Invalid)?;
+        verify_signed(signer.signing_key, label::RESOURCE_KEY, &excerpt.batch)
+            .map_err(|_| AcceptError::InvalidSignature)?;
+        Ok(VerifiedItem {
+            batch: &excerpt.batch,
+            item: &excerpt.item,
+        })
+    }
+
+    /// Evaluates link keys: their signer is a member, and the link exists and
+    /// is not revoked, in the referenced state. The wrapped keys are checked by
+    /// the guests that unwrap them.
+    pub fn accept_link_keys(&self, record: &LinkKeys) -> Result<ValidSigner<'_>, AcceptError> {
         let content = &record.tbs;
         self.check_workspace(content.workspace)?;
         let signer = self.signer(&content.signer)?;
@@ -99,42 +167,50 @@ impl<D: Directory> Context<'_, D> {
         {
             return Err(AcceptError::Forbidden);
         }
-        if content.wrapped.sender_certificate != content.signer.certificate {
-            return Err(AcceptError::Invalid);
-        }
-        verify_link_key(record, signer.signing_key).map_err(|_| AcceptError::InvalidSignature)?;
+        verify_link_keys(record, signer.signing_key).map_err(|error| match error {
+            crate::wire::Error::InvalidValue => AcceptError::Invalid,
+            _ => AcceptError::InvalidSignature,
+        })?;
         Ok(signer)
     }
 
-    /// Evaluates the key records of a resource, in version order, and the
-    /// link key records that refer to it. Rejected link key records are
-    /// ignored; the first rejected resource key record ends the evaluation
-    /// with its index and reason, together with the versions accepted before
-    /// it.
+    /// Evaluates the verified key items of a resource, in version order, and
+    /// the link keys that cover it. Rejected link keys are ignored; the first
+    /// rejected item ends the evaluation with its index and reason, together
+    /// with the versions accepted before it.
     pub fn accept_resource_keys(
         &self,
         resource: Id,
-        records: &[ResourceKey],
-        link_keys: &[LinkKey],
-    ) -> Result<ResourceKeys, (ResourceKeys, usize, AcceptError)> {
-        let mut keys = ResourceKeys {
+        items: &[VerifiedItem<'_>],
+        link_keys: &[LinkKeys],
+    ) -> Result<ResourceKeyVersions, (ResourceKeyVersions, usize, AcceptError)> {
+        let mut keys = ResourceKeyVersions {
             resource,
             versions: Vec::new(),
             links: BTreeMap::new(),
         };
-        for record in link_keys
-            .iter()
-            .filter(|record| record.tbs.resource == resource)
-        {
-            if self.accept_link_key(record).is_ok() {
+        for record in link_keys {
+            if record
+                .tbs
+                .items
+                .iter()
+                .any(|item| item.resource == resource)
+                && self.accept_link_keys(record).is_ok()
+            {
+                let versions = record
+                    .tbs
+                    .items
+                    .iter()
+                    .filter(|item| item.resource == resource)
+                    .map(|item| item.version);
                 keys.links
                     .entry(record.tbs.link)
                     .or_default()
-                    .insert(record.tbs.version);
+                    .extend(versions);
             }
         }
-        for (index, record) in records.iter().enumerate() {
-            match self.accept_resource_key(&keys, record) {
+        for (index, item) in items.iter().enumerate() {
+            match self.accept_resource_key(&keys, item) {
                 Ok(version) => keys.versions.push(version),
                 Err(error) => return Err((keys, index, error)),
             }
@@ -142,36 +218,32 @@ impl<D: Directory> Context<'_, D> {
         Ok(keys)
     }
 
-    /// Evaluates the next key record of a resource.
+    /// Evaluates the next verified item of a resource.
     fn accept_resource_key(
         &self,
-        keys: &ResourceKeys,
-        record: &ResourceKey,
+        keys: &ResourceKeyVersions,
+        verified: &VerifiedItem<'_>,
     ) -> Result<KeyVersion, AcceptError> {
-        let content = &record.tbs;
-        self.check_workspace(content.workspace)?;
-        if content.resource != keys.resource {
+        let (batch, item) = (&verified.batch.tbs, verified.item);
+        if item.resource != keys.resource {
             return Err(AcceptError::Invalid);
         }
         let expected = keys.versions.len() as u64;
-        if content.version < expected {
+        if item.version < expected {
             return Err(AcceptError::Conflict);
         }
-        if content.version > expected {
+        if item.version > expected {
             return Err(AcceptError::Pending);
         }
-        let signer = self.signer(&content.signer)?;
+        let signer = self.signer(&batch.signer)?;
         let state = signer.state;
-        let sequence = content.signer.authorization.sequence;
+        let sequence = batch.signer.authorization.sequence;
         if keys
             .versions
             .last()
             .is_some_and(|previous| sequence < previous.authorization)
         {
             return Err(AcceptError::Invalid);
-        }
-        if content.epoch != state.epoch() {
-            return Err(AcceptError::WrongKeyVersion);
         }
         let edits = signer
             .permissions(state, Some(keys.resource))
@@ -180,15 +252,11 @@ impl<D: Directory> Context<'_, D> {
         if !(edits || replaces) {
             return Err(AcceptError::Forbidden);
         }
-        verify_resource_key(record, signer.signing_key).map_err(|error| match error {
-            crate::wire::Error::InvalidValue => AcceptError::Invalid,
-            _ => AcceptError::InvalidSignature,
-        })?;
         Ok(KeyVersion {
-            version: content.version,
+            version: item.version,
             authorization: sequence,
-            epoch: content.epoch,
-            key_check: content.key_check,
+            epoch: batch.epoch,
+            key_check: item.key_check,
         })
     }
 
@@ -217,19 +285,16 @@ impl<D: Directory> Context<'_, D> {
         Ok(check)
     }
 
-    /// Evaluates a guest key delivery and returns the key check of the
-    /// delivered version, against which the guest checks the key.
+    /// Evaluates a guest key delivery: its sender is a member, the link is
+    /// not revoked, and the guest certificate belongs to the link. The guest
+    /// checks each delivered key with [`crate::keys::open_guest_keys`].
     pub fn accept_guest_key_delivery(
         &self,
         delivery: &GuestKeyDelivery,
-        keys: &ResourceKeys,
-    ) -> Result<Hash, AcceptError> {
+    ) -> Result<ValidSigner<'_>, AcceptError> {
         let content = &delivery.tbs;
         let context = &content.context;
         self.check_workspace(context.workspace)?;
-        if context.resource != keys.resource {
-            return Err(AcceptError::Invalid);
-        }
         let signer = self.signer(&content.signer)?;
         let state = signer.state;
         if !signer.is_member(state)
@@ -247,10 +312,9 @@ impl<D: Directory> Context<'_, D> {
         if guest.tbs.link != context.link || guest.tbs.workspace != context.workspace {
             return Err(AcceptError::Invalid);
         }
-        let version = keys.version(context.version).ok_or(AcceptError::Pending)?;
         verify_signed(signer.signing_key, label::GUEST_KEY, delivery)
             .map_err(|_| AcceptError::InvalidSignature)?;
-        Ok(version.key_check)
+        Ok(signer)
     }
 
     /// Evaluates an audit key delivery and returns the audit key recorded

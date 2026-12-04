@@ -5,12 +5,14 @@
 
 mod derived;
 mod link;
+mod merkle;
 mod resource;
 mod scoped;
 mod workspace;
 
 pub use derived::*;
 pub use link::*;
+pub use merkle::*;
 pub use resource::*;
 pub use scoped::*;
 pub use workspace::*;

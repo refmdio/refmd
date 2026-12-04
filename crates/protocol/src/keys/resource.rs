@@ -1,6 +1,10 @@
-//! Resource key records (key hierarchy, section 5.2; wire format, section 7.2).
+//! Resource key batches (key hierarchy, section 5.2; wire format, section
+//! 7.2).
+
+use std::collections::BTreeSet;
 
 use super::derived::{ResourceVersion, resource_key_check};
+use super::merkle::RESOURCE_KEY_TREE;
 use super::{SymmetricKey, to_key};
 use crate::suite::signature;
 use crate::wire::label::{aead, signature as label};
@@ -10,120 +14,186 @@ use crate::wire::{
     Writer,
 };
 
-/// `ResourceKeyContent`.
+/// `ResourceKeyItem`: one version of one resource key.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResourceKeyContent {
-    pub workspace: Id,
+pub struct ResourceKeyItem {
     pub resource: Id,
     pub version: u64,
-    pub epoch: u64,
-    pub signer: Signer,
     /// The resource key check of this version.
     pub key_check: Hash,
     pub wrapped: AeadCiphertext,
     pub previous: Option<AeadCiphertext>,
 }
 
-/// `ResourceKey`.
-pub type ResourceKey = Signed<ResourceKeyContent>;
+/// `ResourceKeyBatchContent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceKeyBatchContent {
+    pub workspace: Id,
+    pub epoch: u64,
+    pub signer: Signer,
+    pub item_count: u32,
+    /// The Merkle tree hash of the items.
+    pub items: Hash,
+}
 
-/// The inputs of a new resource key record.
+/// `ResourceKeyBatch`: the signed header of a batch.
+pub type ResourceKeyBatch = Signed<ResourceKeyBatchContent>;
+
+/// `ResourceKeys`: a batch with all its items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceKeys {
+    pub batch: ResourceKeyBatch,
+    pub items: Vec<ResourceKeyItem>,
+}
+
+/// `ResourceKeyExcerpt`: one item of a batch with its inclusion proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceKeyExcerpt {
+    pub batch: ResourceKeyBatch,
+    pub index: u32,
+    pub item: ResourceKeyItem,
+    pub path: Vec<Hash>,
+}
+
+/// One resource key version to include in a new batch.
 pub struct NewResourceKey<'a> {
-    pub version: ResourceVersion,
+    pub resource: Id,
+    pub version: u64,
+    pub key: &'a [u8; 32],
+    /// The key of the previous version, for every version after the first.
+    pub previous: Option<&'a [u8; 32]>,
+}
+
+/// The inputs of a new batch.
+pub struct NewResourceKeys<'a> {
+    pub workspace: Id,
     /// The current epoch in the referenced authorization state.
     pub epoch: u64,
     pub workspace_key: &'a [u8; 32],
-    pub resource_key: &'a [u8; 32],
-    /// The key of the previous version, for every version after the first.
-    pub previous_key: Option<&'a [u8; 32]>,
     pub signer: Signer,
-    /// The sender's counter generations for the workspace key under label
-    /// `refmd.v1.resource-key` and for the resource key under
-    /// `refmd.v1.key-chain`.
+    pub keys: Vec<NewResourceKey<'a>>,
+    /// The sender's counter generation for the workspace key under label
+    /// `refmd.v1.resource-key`, with room for one encryption per key.
     pub wrap_generation: u32,
+    /// The generation for the chain encryptions under each new resource key,
+    /// which is fresh and therefore 0 in practice.
     pub chain_generation: u32,
 }
 
-impl NewResourceKey<'_> {
-    /// Wraps the resource key under the workspace key, chains the previous
-    /// version under it, and signs the record.
-    pub fn sign(&self, sender_key: &signature::SigningKey) -> Result<ResourceKey, Error> {
-        if (self.version.version == 0) != self.previous_key.is_none() {
-            return Err(Error::InvalidValue);
-        }
+impl NewResourceKeys<'_> {
+    /// Wraps every key under the workspace key, chains each previous version
+    /// under its successor, and signs the batch.
+    pub fn sign(&self, sender_key: &signature::SigningKey) -> Result<ResourceKeys, Error> {
         let certificate = self.signer.certificate;
-        let wrapped = encrypt(
-            self.workspace_key,
-            aead::RESOURCE_KEY,
-            &self.version,
-            self.resource_key,
-            &certificate,
-            self.wrap_generation,
-        )?;
-        let previous = self
-            .previous_key
-            .map(|previous| {
-                encrypt(
-                    self.resource_key,
-                    aead::KEY_CHAIN,
-                    &self.version,
-                    previous,
-                    &certificate,
-                    self.chain_generation,
-                )
-            })
-            .transpose()?;
-        let content = ResourceKeyContent {
-            workspace: self.version.workspace,
-            resource: self.version.resource,
-            version: self.version.version,
+        let mut items = Vec::with_capacity(self.keys.len());
+        for key in &self.keys {
+            if (key.version == 0) != key.previous.is_none() {
+                return Err(Error::InvalidValue);
+            }
+            let version = ResourceVersion {
+                workspace: self.workspace,
+                resource: key.resource,
+                version: key.version,
+            };
+            let wrapped = encrypt(
+                self.workspace_key,
+                aead::RESOURCE_KEY,
+                &version,
+                key.key,
+                &certificate,
+                self.wrap_generation,
+            )?;
+            let previous = key
+                .previous
+                .map(|previous| {
+                    encrypt(
+                        key.key,
+                        aead::KEY_CHAIN,
+                        &version,
+                        previous,
+                        &certificate,
+                        self.chain_generation,
+                    )
+                })
+                .transpose()?;
+            items.push(ResourceKeyItem {
+                resource: key.resource,
+                version: key.version,
+                key_check: resource_key_check(&version, key.key),
+                wrapped,
+                previous,
+            });
+        }
+        let content = ResourceKeyBatchContent {
+            workspace: self.workspace,
             epoch: self.epoch,
             signer: self.signer,
-            key_check: resource_key_check(&self.version, self.resource_key),
-            wrapped,
-            previous,
+            item_count: u32::try_from(items.len()).map_err(|_| Error::InvalidLength)?,
+            items: items_root(&items)?,
         };
-        signed(sender_key, label::RESOURCE_KEY, content)
+        let keys = ResourceKeys {
+            batch: signed(sender_key, label::RESOURCE_KEY, content)?,
+            items,
+        };
+        keys.check_structure()?;
+        Ok(keys)
     }
 }
 
-impl ResourceKeyContent {
-    /// The `ResourceVersion` of this record.
-    pub fn resource_version(&self) -> ResourceVersion {
+/// The Merkle tree hash of a non-empty list of items.
+fn items_root(items: &[ResourceKeyItem]) -> Result<Hash, Error> {
+    if items.is_empty() {
+        return Err(Error::InvalidLength);
+    }
+    let leaves: Vec<Hash> = items
+        .iter()
+        .map(|item| RESOURCE_KEY_TREE.leaf(item))
+        .collect();
+    Ok(RESOURCE_KEY_TREE.root(&leaves))
+}
+
+impl ResourceKeyItem {
+    /// The `ResourceVersion` of this item in `workspace`.
+    pub fn resource_version(&self, workspace: Id) -> ResourceVersion {
         ResourceVersion {
-            workspace: self.workspace,
+            workspace,
             resource: self.resource,
             version: self.version,
         }
     }
 
-    /// Whether the structure is well formed: `previous` is present exactly for
-    /// versions after the first, and the sender of every ciphertext is the
-    /// signer (wire format, section 9).
-    pub fn is_well_formed(&self) -> bool {
-        let certificate = self.signer.certificate;
+    /// Whether the item is well formed for a batch signed by `certificate`:
+    /// `previous` is present exactly for versions after the first, and the
+    /// sender of every ciphertext is the signer.
+    fn is_well_formed(&self, certificate: &Hash) -> bool {
         (self.version == 0) == self.previous.is_none()
-            && self.wrapped.sender_certificate == certificate
+            && self.wrapped.sender_certificate == *certificate
             && self
                 .previous
                 .as_ref()
-                .is_none_or(|previous| previous.sender_certificate == certificate)
+                .is_none_or(|previous| previous.sender_certificate == *certificate)
     }
 
     /// Whether `key` is the key of this version.
-    pub fn matches(&self, key: &[u8; 32]) -> bool {
-        resource_key_check(&self.resource_version(), key) == self.key_check
+    pub fn matches(&self, workspace: Id, key: &[u8; 32]) -> bool {
+        resource_key_check(&self.resource_version(workspace), key) == self.key_check
     }
 
-    /// Unwraps the resource key with the workspace key of `epoch`.
-    pub fn unwrap_key(&self, workspace_key: &[u8; 32]) -> Result<SymmetricKey, Error> {
+    /// Unwraps the resource key with the workspace key of the batch's epoch
+    /// and checks it against the key check.
+    pub fn unwrap_key(
+        &self,
+        workspace: Id,
+        workspace_key: &[u8; 32],
+    ) -> Result<SymmetricKey, Error> {
+        let version = self.resource_version(workspace);
         let key = to_key(&decrypt(
             workspace_key,
             aead::RESOURCE_KEY,
-            &self.resource_version(),
+            &version,
             &self.wrapped,
         )?)?;
-        if self.matches(&key) {
+        if self.matches(workspace, &key) {
             Ok(key)
         } else {
             Err(Error::InvalidValue)
@@ -131,58 +201,166 @@ impl ResourceKeyContent {
     }
 
     /// Recovers the key of the previous version from this version's key.
-    pub fn previous_key(&self, resource_key: &[u8; 32]) -> Result<Option<SymmetricKey>, Error> {
+    pub fn previous_key(
+        &self,
+        workspace: Id,
+        resource_key: &[u8; 32],
+    ) -> Result<Option<SymmetricKey>, Error> {
+        let version = self.resource_version(workspace);
         self.previous
             .as_ref()
-            .map(|previous| {
-                to_key(&decrypt(
-                    resource_key,
-                    aead::KEY_CHAIN,
-                    &self.resource_version(),
-                    previous,
-                )?)
-            })
+            .map(|previous| to_key(&decrypt(resource_key, aead::KEY_CHAIN, &version, previous)?))
             .transpose()
     }
 }
 
-/// Verifies the signature of a resource key record under the signer's device
-/// signing key. The caller evaluates the signer and the record's conditions
-/// (authorization, section 7).
-pub fn verify_resource_key(
-    record: &ResourceKey,
-    signing_key: &SignaturePublicKey,
-) -> Result<(), Error> {
-    if !record.tbs.is_well_formed() {
-        return Err(Error::InvalidValue);
+impl ResourceKeys {
+    /// Checks the structure: the item count and Merkle tree hash match, each
+    /// resource appears at most once, and each item is well formed.
+    pub fn check_structure(&self) -> Result<(), Error> {
+        let content = &self.batch.tbs;
+        if content.item_count as usize != self.items.len()
+            || items_root(&self.items)? != content.items
+        {
+            return Err(Error::InvalidValue);
+        }
+        let mut resources = BTreeSet::new();
+        for item in &self.items {
+            if !resources.insert(item.resource) || !item.is_well_formed(&content.signer.certificate)
+            {
+                return Err(Error::InvalidValue);
+            }
+        }
+        Ok(())
     }
-    verify_signed(signing_key, label::RESOURCE_KEY, record)
+
+    /// Checks the structure and the signature under the signer's device
+    /// signing key. The caller evaluates the signer and the conditions of each
+    /// item (authorization, section 7).
+    pub fn verify(&self, signing_key: &SignaturePublicKey) -> Result<(), Error> {
+        self.check_structure()?;
+        verify_signed(signing_key, label::RESOURCE_KEY, &self.batch)
+    }
+
+    /// The excerpt of the item at `index`.
+    pub fn excerpt(&self, index: usize) -> Option<ResourceKeyExcerpt> {
+        let item = self.items.get(index)?.clone();
+        let leaves: Vec<Hash> = self
+            .items
+            .iter()
+            .map(|item| RESOURCE_KEY_TREE.leaf(item))
+            .collect();
+        Some(ResourceKeyExcerpt {
+            batch: self.batch.clone(),
+            index: u32::try_from(index).ok()?,
+            item,
+            path: RESOURCE_KEY_TREE.path(&leaves, index),
+        })
+    }
 }
 
-impl Encode for ResourceKeyContent {
+impl ResourceKeyExcerpt {
+    /// Checks the inclusion proof and the item's structure.
+    pub fn check_structure(&self) -> Result<(), Error> {
+        let content = &self.batch.tbs;
+        let leaf = RESOURCE_KEY_TREE.leaf(&self.item);
+        let included = RESOURCE_KEY_TREE.verify(
+            &leaf,
+            u64::from(self.index),
+            u64::from(content.item_count),
+            &self.path,
+            &content.items,
+        );
+        if included && self.item.is_well_formed(&content.signer.certificate) {
+            Ok(())
+        } else {
+            Err(Error::InvalidValue)
+        }
+    }
+
+    /// Checks the inclusion proof, the item, and the batch signature.
+    pub fn verify(&self, signing_key: &SignaturePublicKey) -> Result<(), Error> {
+        self.check_structure()?;
+        verify_signed(signing_key, label::RESOURCE_KEY, &self.batch)
+    }
+}
+
+impl Encode for ResourceKeyItem {
     fn encode(&self, writer: &mut Writer) {
-        self.workspace.encode(writer);
         self.resource.encode(writer);
         writer.u64(self.version);
-        writer.u64(self.epoch);
-        self.signer.encode(writer);
         self.key_check.encode(writer);
         self.wrapped.encode(writer);
         writer.optional(self.previous.as_ref());
     }
 }
 
-impl Decode for ResourceKeyContent {
+impl Decode for ResourceKeyItem {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
-            workspace: Id::decode(reader)?,
             resource: Id::decode(reader)?,
             version: reader.u64()?,
-            epoch: reader.u64()?,
-            signer: Signer::decode(reader)?,
             key_check: Hash::decode(reader)?,
             wrapped: AeadCiphertext::decode(reader)?,
             previous: reader.optional()?,
+        })
+    }
+}
+
+impl Encode for ResourceKeyBatchContent {
+    fn encode(&self, writer: &mut Writer) {
+        self.workspace.encode(writer);
+        writer.u64(self.epoch);
+        self.signer.encode(writer);
+        writer.u32(self.item_count);
+        self.items.encode(writer);
+    }
+}
+
+impl Decode for ResourceKeyBatchContent {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            workspace: Id::decode(reader)?,
+            epoch: reader.u64()?,
+            signer: Signer::decode(reader)?,
+            item_count: reader.u32()?,
+            items: Hash::decode(reader)?,
+        })
+    }
+}
+
+impl Encode for ResourceKeys {
+    fn encode(&self, writer: &mut Writer) {
+        self.batch.encode(writer);
+        writer.vector(0xffff_ffff, &self.items);
+    }
+}
+
+impl Decode for ResourceKeys {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            batch: ResourceKeyBatch::decode(reader)?,
+            items: reader.vector(1, 0xffff_ffff)?,
+        })
+    }
+}
+
+impl Encode for ResourceKeyExcerpt {
+    fn encode(&self, writer: &mut Writer) {
+        self.batch.encode(writer);
+        writer.u32(self.index);
+        self.item.encode(writer);
+        writer.vector(0xffff, &self.path);
+    }
+}
+
+impl Decode for ResourceKeyExcerpt {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            batch: ResourceKeyBatch::decode(reader)?,
+            index: reader.u32()?,
+            item: ResourceKeyItem::decode(reader)?,
+            path: reader.vector(0, 0xffff)?,
         })
     }
 }
