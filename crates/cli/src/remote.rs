@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use refmd_engine::Engine;
 use refmd_engine::session::{Session, SessionEvent, SyncStatus, run_blocking, tokio_mpsc};
+use refmd_engine::{Engine, Enrolling};
 
 use crate::error::{CliError, ErrorKind};
 
@@ -81,6 +81,81 @@ impl Online {
         &self.session
     }
 
+    /// Waits until another device of the account has added this one, calling
+    /// `progress` with each step, such as the code to compare.
+    pub fn wait_for_enrollment(
+        &mut self,
+        timeout: Duration,
+        mut progress: impl FnMut(&Enrolling),
+    ) -> Result<(), CliError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.session.is_full_device() {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(CliError::new(
+                    ErrorKind::Offline,
+                    "this device was not added in time; run `refmd login` again to continue",
+                ));
+            }
+            let event =
+                run_blocking(async { tokio::time::timeout(remaining, self.events.recv()).await })?;
+            match event {
+                Ok(Some(SessionEvent::Enrollment(step))) => {
+                    progress(&step);
+                    if step == Enrolling::Enrolled {
+                        return Ok(());
+                    }
+                }
+                Ok(Some(SessionEvent::Status(SyncStatus::Online))) => self.online = true,
+                Ok(Some(SessionEvent::Status(SyncStatus::SignedOut))) => {
+                    return Err(CliError::signed_out(
+                        "the sign-in has expired; run `refmd login`",
+                    ));
+                }
+                Ok(Some(SessionEvent::Status(SyncStatus::Offline(reason)))) => {
+                    self.online = false;
+                    self.last_error = Some(reason);
+                }
+                Ok(Some(SessionEvent::Status(SyncStatus::Connecting))) => self.online = false,
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(CliError::failure("the session stopped")),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Processes the session's events for up to `wait`.
+    pub fn pump(&mut self, wait: Duration) -> Result<(), CliError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            let event =
+                run_blocking(async { tokio::time::timeout(remaining, self.events.recv()).await })?;
+            match event {
+                Ok(Some(SessionEvent::Status(SyncStatus::Online))) => self.online = true,
+                Ok(Some(SessionEvent::Status(SyncStatus::Connecting))) => self.online = false,
+                Ok(Some(SessionEvent::Status(SyncStatus::Offline(reason)))) => {
+                    self.online = false;
+                    self.last_error = Some(reason);
+                }
+                Ok(Some(SessionEvent::Status(SyncStatus::SignedOut))) => {
+                    return Err(CliError::signed_out(
+                        "the sign-in has expired; run `refmd login`",
+                    ));
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(CliError::failure("the session stopped")),
+                Err(_) => return Ok(()),
+            }
+        }
+    }
+
     fn outbox_empty(&self) -> Result<bool, CliError> {
         Ok(self.lock()?.scopes_with_outbox()?.is_empty())
     }
@@ -135,7 +210,7 @@ impl Remote for Online {
                         ));
                     }
                 },
-                Ok(Some(SessionEvent::Changed(_))) => {}
+                Ok(Some(SessionEvent::Changed(_) | SessionEvent::Enrollment(_))) => {}
                 Ok(Some(SessionEvent::Rejected(reason))) => {
                     warnings.push(format!("the server refused a change: {reason}"));
                 }

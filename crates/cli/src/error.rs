@@ -100,8 +100,7 @@ impl From<SessionError> for CliError {
             SessionError::Engine(error) => error.into(),
             SessionError::Connection(message) => Self::new(ErrorKind::Offline, message),
             SessionError::OtherDevice(_) => Self::failure(
-                "this user's account was created on another device; the command-line client \
-                 cannot be added to an existing account yet",
+                "this user already has an account; run `refmd login` to add this device to it",
             ),
             other => Self::failure(other.to_string()),
         }

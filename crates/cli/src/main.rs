@@ -66,8 +66,16 @@ struct Global {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Signs in to the server through the browser.
-    Login(Browser),
+    /// Signs in to the server through the browser, adding this device to the
+    /// account if it is not one of its devices yet.
+    Login {
+        #[command(flatten)]
+        browser: Browser,
+        /// Adds this device with the account's recovery key, read from
+        /// standard input, instead of approving it on another device.
+        #[arg(long)]
+        recovery_key: bool,
+    },
     /// Signs out and deletes this device's data.
     Logout {
         /// Deletes changes that have not been sent yet.
@@ -79,6 +87,9 @@ enum Command {
     /// Manages the account.
     #[command(subcommand)]
     Account(AccountCommand),
+    /// Lists or adds the account's devices.
+    #[command(subcommand)]
+    Device(DeviceCommand),
     /// Sends local changes and receives the server's.
     Sync,
     /// Lists or creates workspaces.
@@ -197,6 +208,20 @@ enum AccountCommand {
     /// Signs in and creates the account, with this client as its first
     /// device.
     Create(Browser),
+}
+
+#[derive(Subcommand)]
+enum DeviceCommand {
+    /// Lists the account's devices.
+    List,
+    /// Adds a new device to the account: both devices show a code, and the
+    /// device is added once the codes match.
+    Add {
+        /// Approves without asking when the new device's code is this one;
+        /// for scripts that read the code from the new device.
+        #[arg(long)]
+        code: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -394,9 +419,14 @@ fn change(
 fn run(cli: Cli) -> Result<Report, CliError> {
     let context = Context::new(&cli.global)?;
     match cli.command {
-        Command::Login(browser) => login(&context, &browser),
+        Command::Login {
+            browser,
+            recovery_key,
+        } => login(&context, &browser, recovery_key),
         Command::Account(AccountCommand::Create(browser)) => create_account(&context, &browser),
         Command::Logout { force } => logout(&context, force),
+        Command::Device(DeviceCommand::List) => device_list(&context),
+        Command::Device(DeviceCommand::Add { code }) => device_add(&context, code.as_deref()),
         Command::Status => status(&context),
         Command::Sync => {
             let mut online = context.open_online(&context.profile()?)?;
@@ -515,8 +545,27 @@ fn sign_in(
     Ok(run_blocking(sign_in.finish())??)
 }
 
+/// How long the user has to approve this device on another device.
+const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// `login`.
-fn login(context: &Context, browser: &Browser) -> Result<Report, CliError> {
+fn login(context: &Context, browser: &Browser, recovery_key: bool) -> Result<Report, CliError> {
+    // Read the recovery key before the browser opens, so that a script can
+    // pipe it.
+    let recovery_key = if recovery_key {
+        if std::io::stdin().is_terminal() {
+            eprint!("Recovery key: ");
+        }
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        let key = line.trim().to_owned();
+        if key.is_empty() {
+            return Err(CliError::usage("give the recovery key on standard input"));
+        }
+        Some(key)
+    } else {
+        None
+    };
     let signed_in = sign_in(context, browser)?;
     let server = signed_in.server().origin();
     let Some(account) = signed_in.account() else {
@@ -524,8 +573,32 @@ fn login(context: &Context, browser: &Browser) -> Result<Report, CliError> {
             "this user has no account yet; run `refmd account create --server {server}`"
         )));
     };
-    let mut online = Online::new(signed_in.open()?, context.timeout)?;
-    let warnings = online.sync()?;
+    let mut online = Online::new(signed_in.add_this_device()?, context.timeout)?;
+    let mut warnings = Vec::new();
+    if !online.session().is_full_device() {
+        match &recovery_key {
+            Some(key) => {
+                // The recovery backup arrives on the account channel first.
+                warnings.extend(online.sync()?);
+                online.session().restore_with_recovery_key(key)?;
+            }
+            None => {
+                eprintln!(
+                    "refmd: to add this device, open RefMD on another device of this account and \
+                     choose to add a device"
+                );
+                online.wait_for_enrollment(ENROLLMENT_TIMEOUT.max(context.timeout), |step| {
+                    if let refmd_engine::Enrolling::Compare { code } = step {
+                        eprintln!(
+                            "refmd: confirm on the other device that it shows this code:\n\n  {}\n",
+                            group_code(code)
+                        );
+                    }
+                })?;
+            }
+        }
+    }
+    warnings.extend(online.sync()?);
     let mut report = Report {
         text: format!("Signed in to {server} as @{}", encode_id(&account)),
         json: json!({ "server": server, "account": encode_id(&account) }),
@@ -533,6 +606,125 @@ fn login(context: &Context, browser: &Browser) -> Result<Report, CliError> {
     };
     report.warnings = warnings;
     Ok(report)
+}
+
+/// A twelve-digit code in three groups of four.
+fn group_code(code: &str) -> String {
+    let digits: Vec<char> = code.chars().filter(char::is_ascii_digit).collect();
+    digits
+        .chunks(4)
+        .map(|group| group.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `device list`.
+fn device_list(context: &Context) -> Result<Report, CliError> {
+    let offline = context.open_offline(&context.profile()?)?;
+    let devices = offline.lock()?.devices()?;
+    let lines: Vec<String> = devices
+        .iter()
+        .map(|device| {
+            let mut notes = Vec::new();
+            if device.this_device {
+                notes.push("this device");
+            }
+            if device.revoked {
+                notes.push("revoked");
+            } else if !device.full {
+                notes.push("restricted");
+            }
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notes.join(", "))
+            };
+            format!("@{}{notes}", encode_id(&device.device))
+        })
+        .collect();
+    let json = Value::Array(
+        devices
+            .iter()
+            .map(|device| {
+                json!({
+                    "id": encode_id(&device.device),
+                    "full": device.full,
+                    "revoked": device.revoked,
+                    "this_device": device.this_device,
+                })
+            })
+            .collect(),
+    );
+    Ok(Report {
+        text: lines.join("\n"),
+        json,
+        ..Report::default()
+    })
+}
+
+/// `device add`.
+fn device_add(context: &Context, expected: Option<&str>) -> Result<Report, CliError> {
+    let mut online = context.open_online(&context.profile()?)?;
+    let mut warnings = online.sync()?;
+    online.lock()?.start_adding_device(now())?;
+    online.session().changed();
+    eprintln!(
+        "refmd: on the new device, sign in to this account (with RefMD or `refmd login`); waiting for it"
+    );
+    let result = (|| {
+        let deadline = std::time::Instant::now() + ENROLLMENT_TIMEOUT.max(context.timeout);
+        loop {
+            if std::time::Instant::now() >= deadline {
+                return Err(CliError::new(
+                    ErrorKind::Offline,
+                    "no new device answered in time",
+                ));
+            }
+            online.pump(Duration::from_secs(1))?;
+            let progress = online.lock()?.adding_device_progress(now())?;
+            let refmd_engine::AddingDevice::Confirm { device, code } = progress else {
+                continue;
+            };
+            // The reveal may have been queued just now.
+            online.session().changed();
+            let shown = group_code(&code);
+            let approved = match expected {
+                Some(expected) => group_code(expected) == shown,
+                None => {
+                    eprint!("refmd: does the new device show {shown}? [y/N] ");
+                    let mut answer = String::new();
+                    std::io::stdin().read_line(&mut answer)?;
+                    matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
+                }
+            };
+            if !approved {
+                return Err(CliError::failure(format!(
+                    "the codes did not match; the device @{} was not added",
+                    encode_id(&device)
+                )));
+            }
+            online.lock()?.approve_device(now())?;
+            return Ok(device);
+        }
+    })();
+    match result {
+        Ok(device) => {
+            warnings.extend(online.sync()?);
+            let mut report = Report {
+                text: format!("Added the device @{}", encode_id(&device)),
+                json: json!({ "device": encode_id(&device) }),
+                ..Report::default()
+            };
+            report.warnings = warnings;
+            Ok(report)
+        }
+        Err(error) => {
+            let _ = online
+                .lock()
+                .map(|mut engine| engine.cancel_adding_device());
+            Err(error)
+        }
+    }
 }
 
 /// `account create`.
@@ -608,6 +800,7 @@ fn status(context: &Context) -> Result<Report, CliError> {
             Ok((
                 engine.workspaces()?.len(),
                 engine.scopes_with_outbox()?.len(),
+                engine.is_full_device()?,
             ))
         });
         let current = if index == 0 { " (default)" } else { "" };
@@ -617,14 +810,20 @@ fn status(context: &Context) -> Result<Report, CliError> {
             "default": index == 0,
         });
         match details {
-            Ok((workspaces, waiting)) => {
+            Ok((workspaces, waiting, added)) => {
+                let state = if added {
+                    format!("{workspaces} workspace(s), {waiting} scope(s) with changes to send")
+                } else {
+                    "waiting to be added to the account; run `refmd login`".to_owned()
+                };
                 lines.push(format!(
-                    "{} @{}{current}: {workspaces} workspace(s), {waiting} scope(s) with changes to send",
+                    "{} @{}{current}: {state}",
                     profile.server,
                     encode_id(&profile.account)
                 ));
                 entry["workspaces"] = json!(workspaces);
                 entry["waiting_scopes"] = json!(waiting);
+                entry["added"] = json!(added);
             }
             Err(error) => {
                 lines.push(format!(

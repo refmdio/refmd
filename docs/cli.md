@@ -31,14 +31,23 @@ or forward the port named in the address's `redirect_uri`, for example with
 `ssh -L`.
 
 ```sh
-refmd account create --server https://refmd.example   # the first time
-refmd login --server https://refmd.example             # later, or after logout
+refmd account create --server https://refmd.example   # a new account
+refmd login --server https://refmd.example             # an existing account
 ```
 
 `refmd account create` creates the account with the command-line client as
-its first device and prints the recovery key once. The command-line client
-signs in only to an account it created; it cannot join an account created on
-another device.
+its first device and prints the recovery key once.
+
+`refmd login` signs in to an existing account. If the command-line client is
+not yet one of the account's devices, it is added in one of two ways
+(key hierarchy, section 2.5):
+
+- **From another device.** Open RefMD on a device of the account and choose to
+  add a device, or run `refmd device add` there. Both devices show a
+  twelve-digit code; the device is added once the user confirms on the other
+  device that the codes match. `refmd login` waits up to ten minutes for this.
+- **With the recovery key.** `refmd login --recovery-key` reads the account's
+  recovery key from standard input and adds the device with it.
 
 ### Global options
 
@@ -53,10 +62,12 @@ another device.
 
 | Command | Does |
 | --- | --- |
-| `refmd login [--no-browser]` | Signs in to an account this client created. |
+| `refmd login [--no-browser] [--recovery-key]` | Signs in to an existing account, adding this device to it if needed (section 1). |
 | `refmd logout [--force]` | Signs out and deletes this device's data and key. Refuses while changes wait to be sent, unless `--force`. |
 | `refmd status` | Shows the accounts on this device, their workspaces, and what waits to be sent. Does not connect. |
 | `refmd account create [--no-browser]` | Signs in and creates the account. |
+| `refmd device list` | Lists the account's devices. |
+| `refmd device add [--code CODE]` | Adds a new device to the account after comparing codes. With `--code`, approves without asking if the new device shows that code. |
 | `refmd sync` | Sends waiting changes and receives the server's. |
 | `refmd workspace list` | Lists the workspaces. |
 | `refmd workspace create NAME` | Creates a workspace. |
