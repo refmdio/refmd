@@ -63,6 +63,15 @@ defmodule RefmdWeb.AttachmentControllerTest do
 
     assert {:ok, [_]} = Scopes.submit(:workspace, workspace, manifest, member)
 
+    # Chunks that a manifest refers to cannot be replaced, even by their
+    # uploader.
+    conn =
+      authed(user)
+      |> put_req_header("content-type", "application/octet-stream")
+      |> put(path.(0), "replacement")
+
+    assert conn.status == 403
+
     stranger = Refmd.AccountsFixtures.bound_user_fixture(:crypto.strong_rand_bytes(16))
     assert authed(stranger) |> get(path.(0)) |> Map.fetch!(:status) == 403
   end

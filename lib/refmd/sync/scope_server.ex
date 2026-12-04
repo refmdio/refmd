@@ -107,15 +107,13 @@ defmodule Refmd.Sync.ScopeServer do
     # Everything that needs other processes happens before the transaction,
     # which then only checks that no other node stored objects meanwhile.
     with {:ok, state} <- ensure_view(state),
-         {:ok, creator} <- creator_view(state, principal) do
+         {:ok, creator} <- creator_view(state, principal),
+         :ok <- attachments_present(state, objects) do
       case transaction(state, submission, objects, creator, principal) do
         {:ok, {positions, state, admitted}} ->
           state = track_accounts(state, admitted)
           broadcast(state, positions, objects, admitted)
           {{:ok, positions}, state}
-
-        {:error, {:missing_chunks, state}} ->
-          {{:error, rejection(:pending, 0, nil)}, state}
 
         {:error, {:quota, state}} ->
           {{:error, rejection(:quota, 0, nil)}, state}
@@ -134,35 +132,54 @@ defmodule Refmd.Sync.ScopeServer do
 
         {:error, _} ->
           # The view may hold objects that were not stored.
-          {{:error, rejection(:pending, 0, nil)}, reset(state)}
+          {{:error, rejection(:pending, 0, nil)}, undo(state, objects)}
       end
     else
+      {:error, %{reason: _} = rejection} -> {{:error, rejection}, state}
       {:error, _} -> {{:error, rejection(:pending, 0, nil)}, reset(state)}
     end
   rescue
     error in Postgrex.Error ->
       reason = if unique_violation?(error), do: :duplicate, else: :invalid
-      {{:error, rejection(reason, 0, nil)}, reset(state)}
+      {{:error, rejection(reason, 0, nil)}, undo(state, objects)}
   end
 
   defp reset(state), do: %{state | view: nil, position: 0}
 
+  # Only authorization entries, resource keys, link keys, and guest
+  # certificates change a server view; a failed submission without them
+  # leaves the view as it was, so it need not be rebuilt.
+  @view_types [16, 19, 21, 22]
+
+  defp undo(state, objects) do
+    if Enum.any?(objects, fn {type, _bytes} -> type in @view_types end),
+      do: reset(state),
+      else: state
+  end
+
   @attachment_manifest 27
 
   # An attachment manifest is stored only once the server holds the chunks it
-  # names (docs/sync.md, section 12). The view has already admitted it, so it
-  # is reset if the check fails.
-  defp attachments_present?(%{kind: :workspace, id: workspace}, objects) do
-    Enum.all?(objects, fn
-      {@attachment_manifest, bytes} ->
-        Refmd.Sync.Attachments.check_manifest(workspace, bytes) == :ok
+  # names (docs/sync.md, section 12). Chunks cannot change once uploaded, so
+  # the check runs before the transaction and the view never sees a manifest
+  # whose chunks are missing.
+  defp attachments_present(%{kind: :workspace, id: workspace}, objects) do
+    objects
+    |> Enum.with_index()
+    |> Enum.find_value(:ok, fn
+      {{@attachment_manifest, bytes}, index} ->
+        case Refmd.Sync.Attachments.check_manifest(workspace, bytes) do
+          :ok -> nil
+          :too_large -> {:error, rejection(:too_large, index, nil)}
+          :pending -> {:error, rejection(:pending, index, nil)}
+        end
 
       _ ->
-        true
+        nil
     end)
   end
 
-  defp attachments_present?(_state, _objects), do: true
+  defp attachments_present(_state, _objects), do: :ok
 
   defp mark_attachments(%{kind: :workspace, id: workspace}, objects, positions) do
     for {{@attachment_manifest, bytes}, position} <- Enum.zip(objects, positions),
@@ -194,8 +211,12 @@ defmodule Refmd.Sync.ScopeServer do
 
       case evaluate(state, submission, creator) do
         {:ok, admitted, state} ->
-          unless attachments_present?(state, objects),
-            do: Repo.rollback({:missing_chunks, reset(state)})
+          # A content header that repeats a stored one with other bytes is a
+          # duplicate (docs/sync.md, section 6); checked before inserting, so
+          # the view is kept when only content was submitted.
+          if index = duplicate_index(state, objects, admitted),
+            do:
+              Repo.rollback({:rejected, rejection(:duplicate, index, nil), undo(state, objects)})
 
           positions =
             insert(state, objects, admitted, last, if(state.kind == :workspace, do: principal))
@@ -207,6 +228,52 @@ defmodule Refmd.Sync.ScopeServer do
           Repo.rollback({:rejected, rejection, state})
       end
     end)
+  end
+
+  defp duplicate_index(state, objects, admitted) do
+    headers =
+      for {{{_type, bytes} = object, summary}, index} <-
+            Enum.with_index(Enum.zip(objects, admitted)),
+          summary.header_sequence != nil do
+        {index, List.first(summary.resources), summary.signer_certificate,
+         summary.header_sequence, Codec.digest(object), bytes}
+      end
+
+    if headers == [] do
+      nil
+    else
+      resources = Enum.map(headers, &elem(&1, 1))
+      signers = Enum.map(headers, &elem(&1, 2))
+      sequences = Enum.map(headers, &elem(&1, 3))
+
+      stored =
+        from(o in "objects",
+          where: o.scope_kind == ^to_string(state.kind) and o.scope_id == ^state.id,
+          where:
+            fragment(
+              "(?, ?, ?) IN (SELECT * FROM unnest(?::bytea[], ?::bytea[], ?::bigint[]))",
+              o.resource_id,
+              o.signer_certificate,
+              o.header_sequence,
+              type(^resources, {:array, :binary}),
+              type(^signers, {:array, :binary}),
+              type(^sequences, {:array, :integer})
+            ),
+          select: {o.resource_id, o.signer_certificate, o.header_sequence, o.digest}
+        )
+        |> Repo.all()
+        |> Map.new(fn {resource, signer, sequence, digest} ->
+          {{resource, signer, sequence}, digest}
+        end)
+
+      Enum.find_value(headers, fn {index, resource, signer, sequence, digest, _bytes} ->
+        case Map.fetch(stored, {resource, signer, sequence}) do
+          {:ok, ^digest} -> nil
+          {:ok, _other} -> index
+          :error -> nil
+        end
+      end)
+    end
   end
 
   defp unique_violation?(%Postgrex.Error{postgres: %{code: :unique_violation}}), do: true

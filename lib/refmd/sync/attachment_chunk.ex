@@ -19,10 +19,10 @@ defmodule Refmd.Sync.AttachmentChunk do
 
     create :upload do
       primary? true
-      accept [:workspace, :attachment, :index, :size]
+      accept [:workspace, :attachment, :index, :size, :digest, :uploader]
       upsert? true
       upsert_identity :unique_chunk
-      upsert_fields [:size, :uploaded_at]
+      upsert_fields [:uploaded_at]
     end
   end
 
@@ -32,6 +32,9 @@ defmodule Refmd.Sync.AttachmentChunk do
     attribute :attachment, :binary, allow_nil?: false, public?: true
     attribute :index, :integer, allow_nil?: false, public?: true
     attribute :size, :integer, allow_nil?: false, public?: true
+    # The SHA-384 hash of the chunk and the account that uploaded it.
+    attribute :digest, :binary, public?: true
+    attribute :uploader, :binary, public?: true
     attribute :manifest_position, :integer, public?: true
     create_timestamp :uploaded_at
   end

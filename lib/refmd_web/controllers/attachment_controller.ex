@@ -12,7 +12,14 @@ defmodule RefmdWeb.AttachmentController do
     with {:ok, workspace, attachment, index} <- target(conn, params),
          {:ok, data, conn} <-
            read_body(conn, length: Attachments.max_chunk(), read_length: 64 * 1024),
-         :ok <- Attachments.put_chunk(workspace, attachment, index, data) do
+         :ok <-
+           Attachments.put_chunk(
+             workspace,
+             attachment,
+             index,
+             data,
+             conn.assigns.current_user.account_id
+           ) do
       send_resp(conn, 204, "")
     else
       {:more, _, conn} -> conn |> put_status(413) |> json(%{error: "too_large"})

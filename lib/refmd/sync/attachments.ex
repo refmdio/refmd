@@ -14,26 +14,46 @@ defmodule Refmd.Sync.Attachments do
 
   def max_chunk, do: @max_chunk
 
-  @doc "Stores an uploaded chunk."
-  def put_chunk(workspace, attachment, index, data) when byte_size(data) <= @max_chunk do
+  # One attachment is at most 100 MiB (docs/sync.md, section 13), so at most
+  # 100 chunks of 1 MiB of plaintext.
+  @max_chunks 100
+
+  @doc """
+  Stores an uploaded chunk. A chunk is written once: only the account that
+  uploaded it may upload it again, with the same bytes, until a manifest
+  refers to it; nobody may change it afterwards.
+  """
+  def put_chunk(workspace, attachment, index, data, uploader)
+      when byte_size(data) <= @max_chunk and index < @max_chunks do
+    digest = :crypto.hash(:sha384, data)
+
     with :ok <- Refmd.Sync.Quotas.check(:workspace, workspace, byte_size(data)),
-         :ok <- Storage.put(Storage.chunk_key(workspace, attachment, index), data) do
-      Refmd.Sync.AttachmentChunk
-      |> Ash.Changeset.for_create(:upload, %{
-        workspace: workspace,
-        attachment: attachment,
-        index: index,
-        size: byte_size(data)
-      })
-      |> Ash.create(authorize?: false)
-      |> case do
-        {:ok, _} -> :ok
-        error -> error
-      end
+         :ok <- claim(workspace, attachment, index, digest, uploader, byte_size(data)) do
+      Storage.put(Storage.chunk_key(workspace, attachment, index), data)
     end
   end
 
-  def put_chunk(_workspace, _attachment, _index, _data), do: {:error, :too_large}
+  def put_chunk(_workspace, _attachment, _index, _data, _uploader), do: {:error, :too_large}
+
+  # Records the chunk before its bytes are written, so that two uploads of
+  # different bytes cannot both succeed.
+  defp claim(workspace, attachment, index, digest, uploader, size) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        INSERT INTO attachment_chunks (id, workspace, attachment, index, size, digest, uploader, uploaded_at)
+        VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, now() AT TIME ZONE 'utc')
+        ON CONFLICT (workspace, attachment, index) DO UPDATE SET uploaded_at = excluded.uploaded_at
+        WHERE attachment_chunks.manifest_position IS NULL
+          AND attachment_chunks.uploader = excluded.uploader
+          AND attachment_chunks.digest = excluded.digest
+        RETURNING id
+        """,
+        [workspace, attachment, index, size, digest, uploader]
+      )
+
+    if rows == [], do: {:error, :forbidden}, else: :ok
+  end
 
   @doc "Reads a stored chunk."
   def get_chunk(workspace, attachment, index) do
@@ -44,14 +64,16 @@ defmodule Refmd.Sync.Attachments do
   Checks a submitted manifest against the uploaded chunks: it is admitted only
   if the server holds `chunk_count` chunks whose hash is the manifest's.
   """
-  @spec check_manifest(binary(), binary()) :: :ok | :pending
+  @spec check_manifest(binary(), binary()) :: :ok | :pending | :too_large
   def check_manifest(workspace, manifest) do
     with {:ok, attachment, _resource, count, _} <-
            Protocol.attachment_manifest_check(manifest, []),
+         :ok <- if(count <= @max_chunks, do: :ok, else: :too_large),
          {:ok, chunks} <- read_chunks(workspace, attachment, count),
          {:ok, _, _, _, true} <- Protocol.attachment_manifest_check(manifest, chunks) do
       :ok
     else
+      :too_large -> :too_large
       _ -> :pending
     end
   end
