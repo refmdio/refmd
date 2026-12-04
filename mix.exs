@@ -12,7 +12,13 @@ defmodule Refmd.MixProject do
       deps: deps(),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader],
-      consolidate_protocols: Mix.env() != :dev
+      consolidate_protocols: Mix.env() != :dev,
+      hex: [
+        # Assent's Sign in with Apple strategy, which RefMD does not use.
+        # AshAuthentication pins Assent below 0.3, where the fix is, until its
+        # next major release.
+        ignore_advisories: ["EEF-CVE-2026-117656"]
+      ]
     ]
   end
 
