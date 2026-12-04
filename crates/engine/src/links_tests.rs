@@ -120,3 +120,50 @@ fn links_wrap_what_they_cover_and_revocation_replaces_keys() {
         "still editable"
     );
 }
+
+#[test]
+fn the_creator_wraps_documents_that_others_add_to_a_shared_folder() {
+    let mut server = LocalServer::default();
+    let engine =
+        || Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut bob = engine();
+    let b = bob.create_account(1).unwrap().account;
+    server.sync(&mut bob).unwrap();
+    for record in bob.account_records(b).unwrap() {
+        alice.add_account_record(b, &record).unwrap();
+    }
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+    let shared = alice
+        .create_document(workspace, "Shared", KIND_FOLDER, None, 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let link = alice
+        .create_share_link(workspace, shared, ShareLevel::Edit, None, 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    server.sync(&mut bob).unwrap();
+    let added = bob
+        .create_document(workspace, "From Bob", KIND_MARKDOWN, Some(shared), 5)
+        .unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    assert!(!wrapped(&alice, workspace, added, link));
+    assert!(alice.wrap_uncovered(workspace, 6).unwrap());
+    server.sync(&mut alice).unwrap();
+    assert!(wrapped(&alice, workspace, added, link));
+    assert!(!alice.wrap_uncovered(workspace, 7).unwrap(), "nothing left");
+}

@@ -415,6 +415,9 @@ async fn handle(
                 // A member's departure leaves a key replacement to the
                 // remaining members.
                 context.engine()?.replace_pending_keys(workspace, now())?;
+                // Documents that others added to a folder this device shared
+                // are wrapped for its links.
+                context.engine()?.wrap_uncovered(workspace, now())?;
                 // A change refused for a conflict can be built again now.
                 if context.engine()?.has_outbox(scope)? {
                     flush_scope(context, client, joined, scope).await?;

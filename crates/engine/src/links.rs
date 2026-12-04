@@ -284,6 +284,67 @@ impl Engine {
         Ok(())
     }
 
+    /// Wraps, for the links whose secret this device holds, the current keys
+    /// of covered resources that their links do not receive yet, such as
+    /// documents that other members created in a shared folder. Waits while
+    /// this device has changes queued for the workspace. Returns whether it
+    /// queued wrappings.
+    pub fn wrap_uncovered(&mut self, workspace: Id, created: Timestamp) -> Result<bool, Error> {
+        if !self.is_full_device()? || self.has_outbox(Scope::Workspace(workspace))? {
+            return Ok(false);
+        }
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(false);
+        };
+        let state = view.log().current().clone();
+        let mut objects = Vec::new();
+        let mut signing = None;
+        for link in self.share_links(workspace)? {
+            let Some(stored) = self.stored_link(link.link)? else {
+                continue;
+            };
+            let subtree = self.subtree(workspace, link.resource)?;
+            let mut missing = Vec::new();
+            for (resource, version, key) in self.resource_key_heads(workspace)? {
+                let versions = self
+                    .workspace(&workspace)
+                    .and_then(|view| view.resource_keys(&resource).cloned());
+                let Some(versions) = versions else { continue };
+                if subtree.contains(&resource)
+                    && !versions.is_wrapped_for(link.link, version)
+                    && !versions.needs_new_version(&state)
+                {
+                    missing.push((resource, version, key));
+                }
+            }
+            if missing.is_empty() {
+                continue;
+            }
+            if signing.is_none() {
+                signing = Some(self.content_signer_pub(workspace)?);
+            }
+            let (device, signer) = signing.as_ref().expect("signer");
+            objects.push(self.wrap_for_link(
+                workspace,
+                link.link,
+                &stored.secret,
+                &missing,
+                *signer,
+                device,
+            )?);
+        }
+        if objects.is_empty() {
+            return Ok(false);
+        }
+        outbox::queue(
+            self.store().connection(),
+            Scope::Workspace(workspace),
+            &Submission { objects },
+            created,
+        )?;
+        Ok(true)
+    }
+
     /// The active links that cover a resource: those of it or of a folder
     /// above it.
     pub(crate) fn covering_links(
