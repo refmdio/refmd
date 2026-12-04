@@ -1,0 +1,429 @@
+//! The members of a workspace: inviting by email address, changing roles,
+//! removing members, and leaving.
+
+use std::rc::Rc;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use refmd_engine::Permission;
+use refmd_engine::session::api::Invited;
+use refmd_engine::{Id, Intent, MemberSummary};
+
+use super::backend::{Backend, describe, now};
+
+pub enum MembersEvent {
+    /// This account left the workspace.
+    Left,
+}
+
+pub struct MembersPanel {
+    backend: Rc<Backend>,
+    workspace: Id,
+    members: Vec<MemberSummary>,
+    /// Assignable roles: identifier and name.
+    roles: Vec<(Id, String)>,
+    can_manage: bool,
+    selected: Option<Id>,
+    email: Entity<InputState>,
+    invite_role: usize,
+    message: Option<(SharedString, bool)>,
+    busy: bool,
+    _task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<MembersEvent> for MembersPanel {}
+
+impl MembersPanel {
+    pub fn new(
+        backend: Rc<Backend>,
+        workspace: Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let email = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.com"));
+        let subscription = cx.subscribe_in(&email, window, |this, _, event, _, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.invite(cx);
+            }
+        });
+        let mut panel = Self {
+            backend,
+            workspace,
+            members: Vec::new(),
+            roles: Vec::new(),
+            can_manage: false,
+            selected: None,
+            email,
+            invite_role: 0,
+            message: None,
+            busy: false,
+            _task: None,
+            _subscriptions: vec![subscription],
+        };
+        panel.refresh(cx);
+        panel
+    }
+
+    pub fn workspace(&self) -> Id {
+        self.workspace
+    }
+
+    pub fn members(&self) -> &[MemberSummary] {
+        &self.members
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(message, _)| message.as_ref())
+    }
+
+    /// Reads the members and roles again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let engine = self.backend.engine();
+        self.members = engine.members(self.workspace).unwrap_or_default();
+        let mut roles: Vec<(Id, String)> = engine
+            .roles(self.workspace)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, name, _)| (id, name))
+            .collect();
+        // The usual order, from most to least access.
+        let rank = |name: &str| match name {
+            "Admin" => 0,
+            "Editor" => 1,
+            "Viewer" => 2,
+            _ => 3,
+        };
+        roles.sort_by(|a, b| rank(&a.1).cmp(&rank(&b.1)).then(a.1.cmp(&b.1)));
+        if self.roles.is_empty() {
+            self.invite_role = roles
+                .iter()
+                .position(|(_, name)| name == "Editor")
+                .unwrap_or(0);
+        }
+        self.roles = roles;
+        self.can_manage = engine
+            .permissions(self.workspace)
+            .is_some_and(|permissions| permissions.contains(Permission::ManageMembers));
+        drop(engine);
+        if self
+            .selected
+            .is_some_and(|selected| !self.members.iter().any(|m| m.account == selected))
+        {
+            self.selected = None;
+        }
+        cx.notify();
+    }
+
+    fn display_name(&self, member: &MemberSummary) -> String {
+        if member.you {
+            return "You".to_owned();
+        }
+        self.backend
+            .engine()
+            .member_email(member.account)
+            .unwrap_or_else(|| {
+                let short: String = member.account.0[..3]
+                    .iter()
+                    .map(|byte| format!("{byte:02X}"))
+                    .collect();
+                format!("Account {short}")
+            })
+    }
+
+    fn invite(&mut self, cx: &mut Context<Self>) {
+        let email = self.email.read(cx).value().trim().to_lowercase();
+        if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+            self.message = Some(("Enter an email address.".into(), true));
+            cx.notify();
+            return;
+        }
+        let Some((role, _)) = self.roles.get(self.invite_role).cloned() else {
+            return;
+        };
+        let inviter = self.backend.inviter();
+        let workspace = self.workspace;
+        self.busy = true;
+        self.message = None;
+        cx.notify();
+        let background = cx.background_spawn({
+            let email = email.clone();
+            async move { inviter.invite(&email, workspace) }
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let result = background.await;
+            this.update(cx, |this, cx| this.invited(email, role, result, cx))
+                .ok();
+        }));
+    }
+
+    fn invited(
+        &mut self,
+        email: String,
+        role: Id,
+        result: Result<Invited, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        self.message = Some(match result {
+            Ok(Invited::Account(account)) => {
+                let added = {
+                    let mut engine = self.backend.engine();
+                    let _ = engine.remember_member_email(account, &email);
+                    if engine
+                        .members(self.workspace)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|member| member.account == account)
+                    {
+                        Ok(false)
+                    } else {
+                        engine
+                            .change_members(
+                                self.workspace,
+                                Intent::AddMember { account, role },
+                                now(),
+                            )
+                            .map(|()| true)
+                    }
+                };
+                match added {
+                    Ok(true) => {
+                        self.backend.changed();
+                        (format!("Added {email}.").into(), false)
+                    }
+                    Ok(false) => (format!("{email} is already a member.").into(), false),
+                    Err(error) => (describe(&error).into(), true),
+                }
+            }
+            Ok(Invited::Pending) => {
+                let _ = self
+                    .backend
+                    .engine()
+                    .remember_invitation(self.workspace, &email, role);
+                (
+                    format!(
+                        "Invitation sent to {email}. They're added when they create their account."
+                    )
+                    .into(),
+                    false,
+                )
+            }
+            Err(error) => (format!("Couldn't invite {email}: {error}.").into(), true),
+        });
+        self.refresh(cx);
+    }
+
+    fn change(&mut self, intent: Intent, cx: &mut Context<Self>) {
+        let result = self
+            .backend
+            .engine()
+            .change_members(self.workspace, intent, now());
+        match result {
+            Ok(()) => {
+                self.message = None;
+                self.backend.changed();
+            }
+            Err(error) => self.message = Some((describe(&error).into(), true)),
+        }
+        self.refresh(cx);
+    }
+
+    fn confirm_remove(
+        &mut self,
+        member: MemberSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.display_name(&member);
+        let this = cx.entity().downgrade();
+        let leaving = member.you;
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let (title, description, action) = if leaving {
+                (
+                    "Leave this workspace?".to_owned(),
+                    "You lose access to its documents. A member can add you again.",
+                    "Leave Workspace",
+                )
+            } else {
+                (
+                    format!("Remove {name}?"),
+                    "They lose access to the workspace. Its keys are replaced, so they can't read what's written afterwards.",
+                    "Remove",
+                )
+            };
+            alert
+                .title(title)
+                .description(description)
+                .confirm()
+                .ok_text(action)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.change(
+                            Intent::RemoveMember {
+                                account: member.account,
+                            },
+                            cx,
+                        );
+                        if leaving {
+                            cx.emit(MembersEvent::Left);
+                        }
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn render_selected(&self, member: &MemberSummary, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.roles.iter().position(|(id, _)| *id == member.role);
+        let editable = self.can_manage && !member.owner && !member.you;
+        let roles = self.roles.clone();
+        let account = member.account;
+        let removable = member.you || (self.can_manage && !member.owner);
+        let target = member.clone();
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(Label::new(self.display_name(member)).font_weight(FontWeight::SEMIBOLD))
+            .when(editable, |this| {
+                this.child(h_flex().id("member-role").gap_1().children(
+                    roles.iter().enumerate().map(|(index, (role, name))| {
+                        let role = *role;
+                        Button::new(("member-role-option", index))
+                            .small()
+                            .label(name.clone())
+                            .selected(current == Some(index))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.change(Intent::ChangeMemberRole { account, role }, cx);
+                            }))
+                    }),
+                ))
+            })
+            .when(!editable, |this| {
+                this.child(
+                    Label::new(member.role_name.clone())
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .when(removable, |this| {
+                this.child(
+                    h_flex().justify_end().child(
+                        Button::new("remove-member")
+                            .danger()
+                            .label(if target.you {
+                                "Leave Workspace"
+                            } else {
+                                "Remove from Workspace"
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_remove(target.clone(), window, cx)
+                            })),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for MembersPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let selected = self
+            .selected
+            .and_then(|selected| self.members.iter().find(|m| m.account == selected).cloned());
+        let rows: Vec<AnyElement> = self
+            .members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| {
+                let account = member.account;
+                let name = self.display_name(member);
+                Button::new(("member", index))
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .selected(self.selected == Some(account))
+                    .label(format!("{name} · {}", member.role_name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(account);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let roles = self.roles.clone();
+        v_flex()
+            .id("members-panel")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap_4()
+            .when(self.can_manage, |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .child(Label::new("Invite by email").font_weight(FontWeight::SEMIBOLD))
+                        .child(
+                            Input::new(&self.email)
+                                .id("invite-email")
+                                .aria_label("Email address"),
+                        )
+                        .child(
+                            RadioGroup::horizontal("invite-role")
+                                .selected_index(Some(self.invite_role))
+                                .children(roles.iter().enumerate().map(|(index, (_, name))| {
+                                    Radio::new(("invite-role-option", index)).label(name.clone())
+                                }))
+                                .on_change(cx.listener(|this, index: &usize, _, cx| {
+                                    this.invite_role = *index;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("invite-member")
+                                    .primary()
+                                    .label("Invite")
+                                    .loading(self.busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
+                            ),
+                        ),
+                )
+            })
+            .when_some(self.message.clone(), |this, (message, error)| {
+                this.child(
+                    div()
+                        .id("members-message")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .test_support()
+                        .text_color(if error { cx.theme().danger } else { muted })
+                        .child(message),
+                )
+            })
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Label::new("Members").font_weight(FontWeight::SEMIBOLD))
+                    .children(rows),
+            )
+            .when_some(selected, |this, member| {
+                this.child(self.render_selected(&member, cx))
+            })
+    }
+}

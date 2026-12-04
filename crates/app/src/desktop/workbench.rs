@@ -22,6 +22,7 @@ use refmd_engine::{Changes, DocumentSummary, Id, SearchHit, WorkspaceSummary};
 use super::account::AccountPanel;
 use super::backend::{Backend, describe, now};
 use super::editor::{DocumentEditor, EditorEvent};
+use super::members::{MembersEvent, MembersPanel};
 use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
 
 pub enum WorkbenchEvent {
@@ -52,6 +53,7 @@ pub struct Workbench {
     name: Entity<InputState>,
     creating: Option<Creating>,
     account: Option<Entity<AccountPanel>>,
+    members: Option<Entity<MembersPanel>>,
     focus: FocusHandle,
     _events: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -106,6 +108,7 @@ impl Workbench {
             name,
             creating: None,
             account: None,
+            members: None,
             focus: cx.focus_handle(),
             _events: events,
             _subscriptions: subscriptions,
@@ -188,6 +191,11 @@ impl Workbench {
             && let Some(account) = &self.account
         {
             account.update(cx, |panel, cx| panel.refresh(cx));
+        }
+        if let Some(members) = &self.members
+            && changes.workspaces.contains(&members.read(cx).workspace())
+        {
+            members.update(cx, |panel, cx| panel.refresh(cx));
         }
         if let Some(editor) = &self.editor {
             let open = {
@@ -437,6 +445,52 @@ impl Workbench {
         });
     }
 
+    /// The members panel, once opened.
+    pub fn members_panel(&self) -> Option<&Entity<MembersPanel>> {
+        self.members.as_ref()
+    }
+
+    /// Opens the members sheet of the selected workspace.
+    pub fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let reuse = self
+            .members
+            .as_ref()
+            .filter(|panel| panel.read(cx).workspace() == workspace)
+            .cloned();
+        let panel = match reuse {
+            Some(panel) => panel,
+            None => {
+                let backend = self.backend.clone();
+                let panel = cx.new(|cx| MembersPanel::new(backend, workspace, window, cx));
+                let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+                    let MembersEvent::Left = event;
+                    window.close_sheet(cx);
+                    this.members = None;
+                    this.refresh_lists(cx);
+                });
+                self._subscriptions.push(subscription);
+                self.members = Some(panel.clone());
+                panel
+            }
+        };
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+        let name = self
+            .workspaces
+            .iter()
+            .find(|summary| summary.workspace == workspace)
+            .map(workspace_name)
+            .unwrap_or_default();
+        window.open_sheet(cx, move |sheet, _, _| {
+            sheet
+                .title(format!("Members of {name}"))
+                .size(px(440.))
+                .child(panel.clone())
+        });
+    }
+
     /// The account panel, once opened.
     pub fn account_panel(&self) -> Option<&Entity<AccountPanel>> {
         self.account.as_ref()
@@ -569,9 +623,22 @@ impl Workbench {
         let document_actions = {
             let this = this.clone();
             move |_: &mut Window, _: &mut App| {
-                let (folder, document) = (this.clone(), this.clone());
+                let (folder, document, members) = (this.clone(), this.clone(), this.clone());
                 h_flex()
                     .gap_1()
+                    .child(
+                        Button::new("open-members")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::User)
+                            .tooltip("Members")
+                            .accessibility_label("Members")
+                            .on_click(move |_, window, cx| {
+                                members
+                                    .update(cx, |this, cx| this.open_members(window, cx))
+                                    .ok();
+                            }),
+                    )
                     .child(
                         Button::new("new-folder")
                             .ghost()

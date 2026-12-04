@@ -467,3 +467,133 @@ fn a_new_device_restores_the_account_with_the_recovery_key(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(cx.read(|cx| app.read(cx).workbench().is_some()));
 }
+
+/// Teaches one engine another's account log, as an account lookup does.
+fn learn(engine: &Arc<Mutex<Engine>>, other: &Arc<Mutex<Engine>>) {
+    let other = other.lock().unwrap();
+    let account = other.account().unwrap().unwrap();
+    let mut engine = engine.lock().unwrap();
+    for record in other.account_records(account).unwrap() {
+        engine.add_account_record(account, &record).unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    alice.lock().unwrap().create_account(1).unwrap();
+    let bob = shared.engine();
+    let b = bob.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&bob);
+    learn(&alice, &bob);
+    let workspace = alice.lock().unwrap().create_workspace("Team", 2).unwrap();
+    shared.sync(&alice);
+
+    let backend = Rc::new(
+        shared
+            .backend(&alice)
+            .with_directory([("bob@example.com".to_owned(), b)]),
+    );
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-members", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("invite-email", cx);
+        window.input("Bob@example.com", cx);
+        window.click("invite-member", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).message().map(str::to_owned)),
+        Some("Added bob@example.com.".to_owned())
+    );
+    let member = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            panel
+                .read(cx)
+                .members()
+                .iter()
+                .find(|member| member.account == b)
+                .cloned()
+        })
+    };
+    assert_eq!(member(cx).unwrap().role_name, "Editor");
+
+    // An address without an account is invited through the server.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("invite-email", cx);
+        window.press("ctrl-a", cx);
+        window.input("carol@example.com", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| {
+        panel
+            .read(cx)
+            .message()
+            .unwrap()
+            .starts_with("Invitation sent to carol")
+    }));
+
+    // Bob's role changes to Viewer, then he is removed after confirmation.
+    let index = cx.read(|cx| {
+        panel
+            .read(cx)
+            .members()
+            .iter()
+            .position(|member| member.account == b)
+            .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("member", index), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("member-role-option", 2usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(member(cx).unwrap().role_name, "Viewer");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("remove-member", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(member(cx).is_none());
+    let engine = alice.lock().unwrap();
+    assert_eq!(
+        engine
+            .workspace(&workspace)
+            .unwrap()
+            .log()
+            .current()
+            .epoch(),
+        1
+    );
+}

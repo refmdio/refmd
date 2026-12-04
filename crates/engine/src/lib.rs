@@ -29,6 +29,7 @@ pub use engine::{Changes, Engine};
 pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
 pub use members::{Intent, MemberSummary, Rebuilt};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
+pub use refmd_protocol::authorization::{Permission, Permissions};
 pub use refmd_protocol::wire::Id;
 
 /// An account or a workspace (sync, section 3.2).

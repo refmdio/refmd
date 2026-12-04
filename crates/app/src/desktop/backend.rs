@@ -2,17 +2,43 @@
 //! engine synchronized with a server held in memory.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use refmd_engine::session::api::{Api, Invited};
 use refmd_engine::session::tokio_mpsc::UnboundedReceiver;
 use refmd_engine::session::{Session, SessionEvent};
-use refmd_engine::{Engine, Error};
+use refmd_engine::{Engine, Error, Id};
+
+/// How invitations reach the server: its HTTP API, or for tests a fixed
+/// directory of email addresses whose account logs the engine holds.
+#[derive(Clone)]
+pub enum Inviter {
+    Api(Api),
+    Directory(BTreeMap<String, Id>),
+}
+
+impl Inviter {
+    /// Looks up or invites `email`; runs on a background thread.
+    pub fn invite(&self, email: &str, workspace: Id) -> Result<Invited, String> {
+        match self {
+            Self::Api(api) => refmd_engine::session::run_blocking(api.invite(email, workspace))
+                .and_then(|result| result)
+                .map_err(|error| error.to_string()),
+            Self::Directory(directory) => Ok(directory
+                .get(&email.trim().to_lowercase())
+                .copied()
+                .map_or(Invited::Pending, Invited::Account)),
+        }
+    }
+}
 
 /// The engine of the open account and how to tell it about local changes.
 pub struct Backend {
     engine: Arc<Mutex<Engine>>,
     session: RefCell<Option<Session>>,
     events: RefCell<Option<UnboundedReceiver<SessionEvent>>>,
+    directory: RefCell<BTreeMap<String, Id>>,
     on_change: Box<dyn Fn()>,
     label: String,
 }
@@ -25,6 +51,7 @@ impl Backend {
         Self {
             engine: session.engine().clone(),
             events: RefCell::new(events),
+            directory: RefCell::new(BTreeMap::new()),
             session: RefCell::new(Some(session)),
             on_change: Box::new(|| {}),
             label,
@@ -38,6 +65,7 @@ impl Backend {
             engine,
             session: RefCell::new(None),
             events: RefCell::new(None),
+            directory: RefCell::new(BTreeMap::new()),
             on_change: Box::new(on_change),
             label: label.to_owned(),
         }
@@ -48,6 +76,21 @@ impl Backend {
     pub fn with_events(self, events: UnboundedReceiver<SessionEvent>) -> Self {
         *self.events.borrow_mut() = Some(events);
         self
+    }
+
+    /// Makes email addresses known to a local backend's inviter. Used by
+    /// tests.
+    pub fn with_directory(self, entries: impl IntoIterator<Item = (String, Id)>) -> Self {
+        self.directory.borrow_mut().extend(entries);
+        self
+    }
+
+    /// How to reach the server for invitations.
+    pub fn inviter(&self) -> Inviter {
+        match self.session.borrow().as_ref() {
+            Some(session) => Inviter::Api(session.api()),
+            None => Inviter::Directory(self.directory.borrow().clone()),
+        }
     }
 
     pub fn engine(&self) -> MutexGuard<'_, Engine> {

@@ -196,6 +196,24 @@ impl Engine {
         Ok(hits)
     }
 
+    /// The stored records of an account's log, in order.
+    pub fn account_records(
+        &self,
+        account: Id,
+    ) -> Result<Vec<refmd_protocol::account::AccountRecord>, Error> {
+        let mut statement = self.store().connection().prepare(
+            "SELECT record FROM account_records WHERE account = ?1 ORDER BY sequence",
+        )?;
+        let rows = statement.query_map(params![account.0.to_vec()], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(decode(&row?)?);
+        }
+        Ok(records)
+    }
+
     /// The scopes with submissions waiting in the outbox.
     pub fn scopes_with_outbox(&self) -> Result<Vec<Scope>, Error> {
         let mut statement = self
