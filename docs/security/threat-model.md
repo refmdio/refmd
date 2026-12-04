@@ -140,8 +140,9 @@ principal. The expiry of a share link takes effect when a member records the
 link's revocation, and a guest is removed by revoking its link. A removed principal
 cannot decrypt content written after this transition by clients that have
 verified it. A malicious server that withholds the transition from a client is
-detected under C4. Until the transition completes, the server stops serving the
-removed principal, but that restriction is not a cryptographic guarantee.
+detected under C4. Until the transition completes, the server stops serving a
+removed member or guest, but that restriction is not a cryptographic guarantee;
+it does not apply to a revoked device whose user is still signed in (N18).
 Content and keys obtained before removal remain exposed (N5).
 
 ### C6. Share links — prevented, for holders of the link
@@ -231,6 +232,13 @@ both access to the content and access to a network origin (N13).
 - **N17. Workspace structure toward guests.** Guests receive the identifiers and
   public keys of a workspace's members and the permissions of its roles, which
   they need to verify the changes they see.
+- **N18. Revoked devices and the server.** The server authenticates users, not
+  devices. A revoked device whose user sessions and tokens remain valid keeps
+  receiving the ciphertext of its user's workspaces until the user signs out
+  everywhere or changes how they sign in. It cannot decrypt content written
+  after the key transition (C5), and it cannot move resources to the trash,
+  purge, or publish them, which the server allows only under requests signed by
+  a device valid in the latest account log.
 
 ## 5. Assumptions
 
