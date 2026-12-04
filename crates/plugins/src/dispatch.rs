@@ -15,7 +15,9 @@ pub const MAX_CALLS_PER_REQUEST: u32 = 10_000;
 /// What the client does for plugins, after the dispatcher has checked the
 /// grants.
 pub trait Services {
+    fn documents_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError>;
     fn document_get(&mut self, document: &str) -> Result<Value, PluginError>;
+    fn document_create(&mut self, request: &Value) -> Result<Value, PluginError>;
     fn document_edit(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError>;
     fn data_get(&mut self, plugin: &str, place: &Value) -> Result<Value, PluginError>;
     fn data_set(
@@ -26,11 +28,12 @@ pub trait Services {
     ) -> Result<Value, PluginError>;
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError>;
     fn credential_get(&mut self, plugin: &str, name: &str) -> Result<Value, PluginError>;
+    /// Stores a secret, or deletes it when `value` is `None`.
     fn credential_set(
         &mut self,
         plugin: &str,
         name: &str,
-        value: &str,
+        value: Option<&str>,
     ) -> Result<Value, PluginError>;
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError>;
 }
@@ -96,6 +99,16 @@ impl Dispatcher {
         };
         let plugin = self.plugin.clone();
         match method {
+            "documents.list" => {
+                self.require(&Capability::ReadDocuments)?;
+                services.documents_list(params.get("workspace").and_then(Value::as_str))
+            }
+            "document.create" => {
+                self.require(&Capability::WriteDocuments)?;
+                text("workspace")?;
+                text("title")?;
+                services.document_create(&params)
+            }
             "document.get" => {
                 let document = text("document")?;
                 if !self.context.contains(&document) {
@@ -105,10 +118,17 @@ impl Dispatcher {
             }
             "document.edit" => {
                 self.require(&Capability::WriteDocuments)?;
-                services.document_edit(
-                    &text("document")?,
-                    params.get("edit").unwrap_or(&Value::Null),
-                )
+                let whole = params.get("text").is_some_and(Value::is_string);
+                let range = ["start", "end"]
+                    .iter()
+                    .all(|key| params.get(*key).is_some_and(Value::is_u64))
+                    && params.get("insert").is_some_and(Value::is_string);
+                if !(whole || range) {
+                    return Err(PluginError::invalid(
+                        "an edit needs text, or start, end, and insert",
+                    ));
+                }
+                services.document_edit(&text("document")?, &params)
             }
             "data.get" => services.data_get(&plugin, params.get("place").unwrap_or(&Value::Null)),
             "data.set" => services.data_set(
@@ -129,7 +149,8 @@ impl Dispatcher {
             }
             "credentials.set" => {
                 self.require(&Capability::Credentials)?;
-                services.credential_set(&plugin, &text("name")?, &text("value")?)
+                let value = params.get("value").and_then(Value::as_str);
+                services.credential_set(&plugin, &text("name")?, value)
             }
             "notify" => {
                 self.require(&Capability::Notifications)?;

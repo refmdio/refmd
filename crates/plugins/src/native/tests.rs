@@ -57,6 +57,12 @@ struct Recorder {
 }
 
 impl Services for Recorder {
+    fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
+        Ok(Value::Array(vec![]))
+    }
+    fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
+        Ok(Value::Null)
+    }
     fn document_get(&mut self, document: &str) -> Result<Value, PluginError> {
         Ok(json!({ "document": document, "text": "# Notes" }))
     }
@@ -75,7 +81,7 @@ impl Services for Recorder {
     fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
         Ok(Value::Null)
     }
-    fn credential_set(&mut self, _: &str, _: &str, _: &str) -> Result<Value, PluginError> {
+    fn credential_set(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<Value, PluginError> {
         Ok(Value::Null)
     }
     fn notify(&mut self, _: &str, message: &Value) -> Result<Value, PluginError> {

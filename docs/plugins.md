@@ -58,7 +58,46 @@ host function returns before the plugin continues. Error codes are `denied` (a
 capability is missing), `invalid` (a malformed request), `not_found`, `limit`,
 and `failed`.
 
-### 2.3 Lifecycle
+### 2.3 Client requests
+
+The client sends these requests to `refmd_handle`. A plugin answers the ones
+its manifest declares and `plugin.activate`, and replies `not_found` to others.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `plugin.activate` | `capabilities`, the granted capabilities; `settings`, the user's settings for the plugin; `language`, the interface language tag | `null` |
+| `command.run` | `command`; `workspace`, `document`, and `selection` (`{"start", "end"}` in UTF-8 bytes), when there are active ones | `null`, or a view to show in a dialog |
+| `render` | `language`, `source`, `theme` (`light` or `dark`), and `width` in pixels | `{"svg"}` |
+| `editor.decorate` | `document`, `text` | `{"decorations": [{"start", "end", "style"}]}`, where `style` is `emphasis`, `muted`, `highlight`, `info`, `warning`, or `error` |
+| `view.open` | `view`, the identifier of a pane or document type; `document`, for a document of a plugin-defined type | A view |
+| `view.event` | `view`, `control`, and `value` | The updated view |
+| `process.convert` | `processor`, `document`, `text` | `{"text"}` |
+| `process.import` | `processor`, `name`, `content` (base64) | `{"documents": [{"path", "text"}]}` |
+| `process.export` | `processor`, `document`, `title`, `text` | `{"name", "content"}` (base64) |
+| `task.run` | `task` | `null` |
+
+Workspaces and documents are named by opaque strings that the client assigns
+and keeps stable.
+
+### 2.4 Host functions
+
+A plugin calls these through `call`. The client checks each against the
+plugin's capabilities (section 3) before performing it.
+
+| Method | Parameters | Result | Capability |
+| --- | --- | --- | --- |
+| `documents.list` | `workspace`, optional | `[{"workspace", "document", "path", "title", "type"}]`, where `path` is the folder titles and title joined by `/` | `documents:read` |
+| `document.get` | `document` | `{"workspace", "document", "title", "type", "text"}` | `documents:read`, or the document is given in the request |
+| `document.create` | `workspace`, `parent` (optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write` |
+| `document.edit` | `document`, and either `text` (the whole new text) or `start`, `end`, and `insert` | `null` | `documents:write` |
+| `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 5.6) | The stored JSON value, or `null` | None |
+| `data.set` | `place`, `value` | `null` | None, beyond permission to edit the resource |
+| `network.fetch` | `url` (HTTPS), `method`, `headers`, `body` (base64, optional) | `{"status", "headers", "body"}` (base64); redirects to other origins are not followed | `network:{origin}` of the URL |
+| `credentials.get` | `name` | The stored string, or `null` | `credentials` |
+| `credentials.set` | `name`, `value` (a string, or `null` to delete) | `null` | `credentials` |
+| `notify` | `title`, `body` | `null` | `notifications` |
+
+### 2.5 Lifecycle
 
 The client starts one instance of each enabled plugin when it is first needed,
 and sends `plugin.activate` with the plugin's granted capabilities and the
@@ -172,8 +211,8 @@ A plugin stores data in the three places of the key hierarchy, section 6.8:
 - the collaborative state of documents of its own types;
 - a plugin data resource of each workspace, shared by the workspace's members.
 
-The host functions `data.get` and `data.set` read and change a JSON value in
-these places. Changes are encrypted, signed, and synchronized like documents,
+The host functions `data.get` and `data.set` (section 2.4) read and change a
+JSON value in these places. Changes are encrypted, signed, and synchronized like documents,
 and require the permissions for editing the resource that holds them.
 
 ### 5.7 Background tasks

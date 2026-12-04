@@ -14,6 +14,12 @@ use serde_json::{Value, json};
 struct NoServices;
 
 impl Services for NoServices {
+    fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
+        Ok(Value::Array(vec![]))
+    }
+    fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
+        Ok(Value::Null)
+    }
     fn document_get(&mut self, _: &str) -> Result<Value, PluginError> {
         Err(PluginError::denied("none"))
     }
@@ -32,7 +38,7 @@ impl Services for NoServices {
     fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
         Err(PluginError::denied("none"))
     }
-    fn credential_set(&mut self, _: &str, _: &str, _: &str) -> Result<Value, PluginError> {
+    fn credential_set(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<Value, PluginError> {
         Err(PluginError::denied("none"))
     }
     fn notify(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
