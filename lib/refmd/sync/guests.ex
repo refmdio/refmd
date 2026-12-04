@@ -16,16 +16,22 @@ defmodule Refmd.Sync.Guests do
   @doc """
   Registers the guest whose encoded `GuestCertificate` is `certificate` with
   the link's 32-byte access token. Returns the guest certificate hash.
+
+  A guest registered before renews its registration with `previous`, the
+  guest it proved to be with an earlier guest token. Certificates are visible
+  to members and to other guests, so a certificate alone does not identify
+  its guest.
   """
-  @spec register(binary(), binary(), binary(), binary()) ::
-          {:ok, binary()} | {:error, :not_found | :revoked | :expired | :full | :invalid}
-  def register(workspace, link, access_token, certificate) do
+  @spec register(binary(), binary(), binary(), binary(), {binary(), binary(), binary()} | nil) ::
+          {:ok, binary()}
+          | {:error, :not_found | :revoked | :expired | :full | :invalid | :registered}
+  def register(workspace, link, access_token, certificate, previous \\ nil) do
     with {:ok, entry} <- find_link(workspace, link),
          :ok <- check_token(entry, access_token),
          :ok <- check_open(entry),
          hash when is_binary(hash) <-
            Protocol.guest_certificate_hash(certificate) || {:error, :invalid},
-         :new <- registered(workspace, link, hash),
+         :new <- registered(workspace, link, hash, previous),
          {:ok, guest} <- claim(entry, workspace, link, hash) do
       # The certificate is evaluated and stored after the guest holds a place
       # within the link's limit, and the place is released if it is refused.
@@ -55,16 +61,20 @@ defmodule Refmd.Sync.Guests do
     end
   end
 
-  # A guest registered before registers again for a new token, without
-  # taking another place.
-  defp registered(workspace, link, hash) do
+  # A guest registered before renews its registration, without taking
+  # another place, if it shows an earlier token of the same guest.
+  defp registered(workspace, link, hash, previous) do
     exists? =
       from(g in "guests",
         where: g.workspace == ^workspace and g.link == ^link and g.certificate == ^hash
       )
       |> Repo.exists?()
 
-    if exists?, do: {:ok, hash}, else: :new
+    cond do
+      not exists? -> :new
+      previous == {workspace, link, hash} -> {:ok, hash}
+      true -> {:error, :registered}
+    end
   end
 
   # Takes a place among the link's guests, serialized per link.

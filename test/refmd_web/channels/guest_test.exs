@@ -77,9 +77,15 @@ defmodule RefmdWeb.GuestTest do
     assert %{"token" => token, "certificate" => certificate} = body
 
     # The same guest registers again for a new token without taking another
-    # place.
+    # place, showing a token it was given before; the certificate alone, which
+    # others can see, is not enough.
+    assert %{"error" => "registered"} =
+             build_conn() |> post("/api/guests", params) |> json_response(403)
+
     assert %{"token" => _, "certificate" => ^certificate} =
-             build_conn() |> post("/api/guests", params) |> json_response(200)
+             build_conn()
+             |> post("/api/guests", Map.put(params, "previous_token", token))
+             |> json_response(200)
 
     assert [_] = Refmd.Repo.all(from(g in "guests", select: g.certificate))
 

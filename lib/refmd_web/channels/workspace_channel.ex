@@ -76,7 +76,6 @@ defmodule RefmdWeb.WorkspaceChannel do
     |> Enum.any?(fn {member, _role, _permissions} -> member == account end)
   end
 
-  @impl true
   # Guest certificates are stored only through guest registration, which
   # checks the link's access token, expiry, and guest limit, and excerpts
   # are made by the server.
@@ -94,6 +93,7 @@ defmodule RefmdWeb.WorkspaceChannel do
       object.recipient_account in [nil, account]
   end
 
+  @impl true
   def handle_in("submit", {:binary, submission}, socket) do
     {:workspace, workspace} = socket.assigns.scope
     account = socket.assigns.account

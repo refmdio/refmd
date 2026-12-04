@@ -8,23 +8,32 @@ defmodule RefmdWeb.GuestController do
 
   alias Refmd.Sync.Guests
 
-  def register(conn, %{
-        "workspace" => workspace,
-        "link" => link,
-        "access_token" => token,
-        "certificate" => certificate
-      }) do
+  def register(
+        conn,
+        %{
+          "workspace" => workspace,
+          "link" => link,
+          "access_token" => token,
+          "certificate" => certificate
+        } = params
+      ) do
+    previous =
+      case RefmdWeb.GuestToken.verify_for_renewal(params["previous_token"]) do
+        {:ok, guest} -> guest
+        :error -> nil
+      end
+
     with {:ok, workspace} <- id(workspace),
          {:ok, link} <- id(link),
          {:ok, token} <- Base.url_decode64(token, padding: false),
          {:ok, certificate} <- Base.url_decode64(certificate, padding: false),
-         {:ok, hash} <- Guests.register(workspace, link, token, certificate) do
+         {:ok, hash} <- Guests.register(workspace, link, token, certificate, previous) do
       json(conn, %{
         token: RefmdWeb.GuestToken.issue(workspace, link, hash),
         certificate: Base.url_encode64(hash, padding: false)
       })
     else
-      {:error, reason} when reason in [:revoked, :expired, :full] ->
+      {:error, reason} when reason in [:revoked, :expired, :full, :registered] ->
         conn |> put_status(403) |> json(%{error: to_string(reason)})
 
       {:error, :not_found} ->
