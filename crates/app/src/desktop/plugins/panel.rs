@@ -43,6 +43,9 @@ pub struct PluginsPanel {
     downloading: bool,
     /// The plugin whose access, settings, and commands are shown.
     expanded: Option<String>,
+    /// Plugins the account's workspaces recommend that are not installed:
+    /// the workspace's name, the identifier, address, and module hash.
+    recommended: Vec<(String, String, String, String)>,
 }
 
 impl EventEmitter<PluginsEvent> for PluginsPanel {}
@@ -79,6 +82,7 @@ impl PluginsPanel {
             address,
             downloading: false,
             expanded: None,
+            recommended: Vec::new(),
         };
         panel.refresh(window, cx);
         panel
@@ -94,6 +98,7 @@ impl PluginsPanel {
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.plugins = self.manager.plugins();
+        self.recommended = self.recommendations();
         self.workspaces = self
             .backend
             .engine()
@@ -141,7 +146,40 @@ impl PluginsPanel {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.plugins = self.manager.plugins();
+        self.recommended = self.recommendations();
         cx.notify();
+    }
+
+    /// The recommended plugins this device has not installed.
+    fn recommendations(&self) -> Vec<(String, String, String, String)> {
+        let engine = self.backend.engine();
+        let mut offers = Vec::new();
+        for workspace in engine.workspaces().unwrap_or_default() {
+            let name = workspace
+                .name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Unnamed workspace".into());
+            for plugin in engine.recommended_plugins(workspace.workspace) {
+                let id = String::from_utf8_lossy(&plugin.id).into_owned();
+                if self.manager.plugin(&id).is_some()
+                    || offers.iter().any(|(_, known, _, _)| *known == id)
+                {
+                    continue;
+                }
+                offers.push((
+                    name.clone(),
+                    id,
+                    String::from_utf8_lossy(&plugin.url).into_owned(),
+                    super::recommend::hash_text(&plugin.module),
+                ));
+            }
+        }
+        offers
+    }
+
+    pub fn recommended(&self) -> &[(String, String, String, String)] {
+        &self.recommended
     }
 
     fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
@@ -289,6 +327,18 @@ impl PluginsPanel {
     /// Downloads a module from an address and offers to install it, or,
     /// for an installed plugin, to update it.
     pub fn download(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.download_checked(address, None, window, cx);
+    }
+
+    /// Downloads a module, refusing it unless its hash is `expected`, as for
+    /// a plugin a workspace recommends.
+    pub fn download_checked(
+        &mut self,
+        address: &str,
+        expected: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(url) = super::module_url(address) else {
             self.message = Some(("Enter an address that starts with https://.".into(), true));
             cx.notify();
@@ -305,7 +355,18 @@ impl PluginsPanel {
             let module = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.downloading = false;
-                let candidate = module.and_then(|module| this.manager.inspect(module));
+                let candidate = module
+                    .and_then(|module| {
+                        let hash = super::hash_hex(&module);
+                        if expected.as_ref().is_some_and(|expected| *expected != hash) {
+                            return Err(
+                                "The module at the recommended address isn't the one the workspace recommends, so it wasn't installed."
+                                    .to_owned(),
+                            );
+                        }
+                        Ok(module)
+                    })
+                    .and_then(|module| this.manager.inspect(module));
                 match candidate {
                     Ok(mut candidate) => {
                         candidate.source = Some(url.to_string());
@@ -782,6 +843,43 @@ impl Render for PluginsPanel {
                                 .when(error, |label| label.text_color(cx.theme().danger)),
                         ),
                 )
+            })
+            .when(!self.recommended.is_empty(), |this| {
+                this.child(
+                    Label::new("Recommended by your workspaces")
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .children(self.recommended.clone().into_iter().enumerate().map(
+                    |(index, (workspace, id, url, hash))| {
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(id).text_sm())
+                                    .child(
+                                        Label::new(format!("Recommended by {workspace}"))
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "install-recommended-{index}"
+                                )))
+                                .small()
+                                .label("Install…")
+                                .disabled(self.downloading)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.download_checked(&url, Some(hash.clone()), window, cx)
+                                    },
+                                )),
+                            )
+                    },
+                ))
             })
             .when(plugins.is_empty(), |this| {
                 this.child(

@@ -7,6 +7,7 @@
 
 pub mod host;
 pub mod panel;
+pub mod recommend;
 pub mod view;
 
 use std::cell::RefCell;

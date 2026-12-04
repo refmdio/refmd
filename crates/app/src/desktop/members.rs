@@ -38,6 +38,7 @@ pub struct MembersPanel {
     settings_name: Entity<InputState>,
     trash_days: Entity<InputState>,
     history_days: Entity<InputState>,
+    recommendations: Entity<super::plugins::recommend::RecommendationsPanel>,
     invite_role: usize,
     message: Option<(SharedString, bool)>,
     /// An account found for an invited address, waiting for the member to
@@ -77,6 +78,12 @@ impl MembersPanel {
                 cx.new(|cx| InputState::new(window, cx).default_value(history)),
             )
         };
+        let recommendations = {
+            let backend = backend.clone();
+            cx.new(|cx| {
+                super::plugins::recommend::RecommendationsPanel::new(backend, workspace, window, cx)
+            })
+        };
         let subscription = cx.subscribe_in(&email, window, |this, _, event, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.invite(cx);
@@ -94,6 +101,7 @@ impl MembersPanel {
             settings_name,
             trash_days,
             history_days,
+            recommendations,
             invite_role: 0,
             message: None,
             confirming: None,
@@ -121,6 +129,12 @@ impl MembersPanel {
 
     pub fn accepted(&self) -> &[AcceptedInvitation] {
         &self.accepted
+    }
+
+    /// The plugins the workspace recommends, for members who may change
+    /// them.
+    pub fn recommendations(&self) -> &Entity<super::plugins::recommend::RecommendationsPanel> {
+        &self.recommendations
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -427,6 +441,7 @@ impl MembersPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
                 ),
             )
+            .child(self.recommendations.clone())
             .into_any_element()
     }
 
@@ -581,9 +596,6 @@ impl Render for MembersPanel {
             .w_full()
             .min_w_0()
             .gap_4()
-            .when(self.can_configure, |this| {
-                this.child(self.render_settings(cx))
-            })
             .when(self.can_manage, |this| {
                 this.child(
                     v_flex()
@@ -718,6 +730,10 @@ impl Render for MembersPanel {
             )
             .when_some(selected, |this, member| {
                 this.child(self.render_selected(&member, cx))
+            })
+            // Settings change rarely, so they follow the members.
+            .when(self.can_configure, |this| {
+                this.child(self.render_settings(cx))
             })
     }
 }

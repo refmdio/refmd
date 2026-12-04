@@ -1795,3 +1795,115 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
     assert!(updated.record.grants.allows(&Capability::ReadDocuments));
     assert!(!updated.record.grants.allows(&Capability::Notifications));
 }
+
+#[gpui_kit::test]
+fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContext) {
+    use refmd_protocol::authorization::RecommendedPlugin;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let board = manifest_module(
+        r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example"}"#,
+    );
+    let other = manifest_module(
+        r#"{"id":"org.example.other","name":"Other","version":"1.0.0","publisher":"Example"}"#,
+    );
+    let address = serve_modules(vec![board.clone(), board, other]);
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+
+    // A member holding manage_workspace recommends the module at an address.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-members", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let members = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
+    let recommendations = cx.read(|cx| members.read(cx).recommendations().clone());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("recommend-address", cx);
+        window.input(&address, cx);
+        window.click("add-recommended", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| recommendations.read(cx).message().map(str::to_owned)),
+        Some("Recommendations saved.".to_owned())
+    );
+    let recommended = engine.lock().unwrap().recommended_plugins(workspace);
+    assert_eq!(recommended[0].id, b"org.example.board");
+
+    // Members are offered it in the plugins sheet, checked against its hash.
+    let workbench_backend = backend.clone();
+    cx.update_window(handle, |_, window, cx| {
+        gpui_kit::component::WindowExt::close_sheet(window, cx);
+        workbench.update(cx, |workbench, cx| workbench.open_plugins(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).plugins_panel().unwrap().clone());
+    assert_eq!(cx.read(|cx| panel.read(cx).recommended().len()), 1);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("install-recommended-0", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        workbench_backend
+            .plugins()
+            .plugin("org.example.board")
+            .is_some()
+    );
+    assert!(cx.read(|cx| panel.read(cx).recommended().is_empty()));
+
+    // A module that differs from the recommended hash is refused.
+    engine
+        .lock()
+        .unwrap()
+        .set_recommended_plugins(
+            workspace,
+            vec![RecommendedPlugin {
+                id: b"org.example.other".to_vec(),
+                url: address.clone().into_bytes(),
+                module: refmd_protocol::wire::Hash([1; 48]),
+            }],
+            9,
+        )
+        .unwrap();
+    backend.changed();
+    cx.update_window(handle, |_, window, cx| {
+        panel.update(cx, |panel, cx| panel.refresh(window, cx));
+        window.render_frame(cx);
+        window.click("install-recommended-0", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| panel.read(cx).message().map(str::to_owned))
+            .unwrap()
+            .contains("isn't the one the workspace recommends")
+    );
+    assert!(
+        workbench_backend
+            .plugins()
+            .plugin("org.example.other")
+            .is_none()
+    );
+}
