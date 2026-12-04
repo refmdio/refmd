@@ -6,6 +6,120 @@ use std::cell::OnceCell;
 /// The browser has no font database, so the default UI font is bundled.
 const IBM_PLEX_SANS: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf");
 
+// The browser has no bundled icon set: the icons the components and the
+// application use are embedded instead of downloaded from a CDN.
+gpui_kit::assets::icon_assets!(
+    WebIcons,
+    [
+        ALargeSmall,
+        ArrowDown,
+        ArrowLeft,
+        ArrowRight,
+        ArrowUp,
+        Asterisk,
+        Ban,
+        Battery,
+        BatteryCharging,
+        BatteryFull,
+        BatteryLow,
+        BatteryMedium,
+        BatteryWarning,
+        Bell,
+        BookOpen,
+        Bot,
+        Building2,
+        Calendar,
+        CaseSensitive,
+        ChartPie,
+        Check,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        ChevronUp,
+        ChevronsUpDown,
+        CircleAlert,
+        CircleCheck,
+        CircleUser,
+        CircleX,
+        Close,
+        Copy,
+        Cpu,
+        Dash,
+        Delete,
+        Ellipsis,
+        EllipsisVertical,
+        ExternalLink,
+        Eye,
+        EyeOff,
+        File,
+        FileText,
+        Folder,
+        FolderClosed,
+        FolderOpen,
+        Frame,
+        GalleryVerticalEnd,
+        Github,
+        Globe,
+        HardDrive,
+        Heart,
+        HeartOff,
+        Inbox,
+        Info,
+        Inspector,
+        LayoutDashboard,
+        Loader,
+        LoaderCircle,
+        Map,
+        Maximize,
+        MemoryStick,
+        Menu,
+        Mic,
+        Minimize,
+        Minus,
+        Moon,
+        Network,
+        Palette,
+        PanelBottom,
+        PanelBottomOpen,
+        PanelLeft,
+        PanelLeftClose,
+        PanelLeftOpen,
+        PanelRight,
+        PanelRightClose,
+        PanelRightOpen,
+        Pause,
+        Play,
+        Plus,
+        Redo,
+        Redo2,
+        RefreshCw,
+        Replace,
+        ResizeCorner,
+        RotateCw,
+        Search,
+        Settings,
+        Settings2,
+        SortAscending,
+        SortDescending,
+        Square,
+        SquareTerminal,
+        Star,
+        StarFill,
+        StarOff,
+        Sun,
+        ThumbsDown,
+        ThumbsUp,
+        TriangleAlert,
+        Undo,
+        Undo2,
+        User,
+        WindowClose,
+        WindowMaximize,
+        WindowMinimize,
+        WindowRestore,
+    ]
+);
+
 thread_local! {
     static APPLICATION: OnceCell<gpui_kit::ApplicationHandle> = const { OnceCell::new() };
 }
@@ -14,12 +128,14 @@ thread_local! {
 pub fn start() {
     gpui_kit::platform::web_init();
 
-    let application = gpui_kit::platform::single_threaded_web().run_embedded(|cx| {
-        cx.text_system()
-            .add_fonts(vec![Cow::Borrowed(IBM_PLEX_SANS)])
-            .expect("failed to load the bundled font");
-        app::open(cx);
-    });
+    let application = gpui_kit::platform::single_threaded_web()
+        .with_assets(WebIcons)
+        .run_embedded(|cx| {
+            cx.text_system()
+                .add_fonts(vec![Cow::Borrowed(IBM_PLEX_SANS)])
+                .expect("failed to load the bundled font");
+            app::open(cx);
+        });
 
     APPLICATION.with(|slot| {
         assert!(

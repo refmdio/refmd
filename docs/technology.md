@@ -227,7 +227,9 @@ completed before RefMD makes public security claims.
 
 ## 7. Pending Evaluations
 
-None.
+| Topic | Finding and options |
+| --- | --- |
+| Web graphics backend | In headless Chromium 155 with SwiftShader, GPUI Fast web applications (gpui-fast-web 0.1.20) lose their WebGPU device right after creating it, with the message "A valid external Instance reference no longer exists", and stop rendering. Without WebGPU they render with WebGL2. It is not yet known whether browsers with hardware WebGPU are affected. Options: keep the automatic choice, prefer WebGL2 until the cause is fixed, or recreate the graphics context when the device is lost. |
 
 ## 8. Rationale
 

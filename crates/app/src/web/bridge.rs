@@ -135,6 +135,31 @@ impl Drop for Bridge {
     }
 }
 
+/// Asks the browser to keep this origin's storage, which holds the device's
+/// keys and unsent changes, when it runs low on space (docs/storage.md,
+/// section 3). Returns whether the storage is persistent, or `None` if the
+/// browser cannot tell.
+pub async fn request_persistence() -> Option<bool> {
+    let storage = js_sys::Reflect::get(&web_sys::window()?.navigator(), &"storage".into()).ok()?;
+    let call = |name: &str| -> Option<js_sys::Promise> {
+        let function: js_sys::Function = js_sys::Reflect::get(&storage, &name.into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        function.call0(&storage).ok()?.dyn_into().ok()
+    };
+    let persisted = wasm_bindgen_futures::JsFuture::from(call("persisted")?)
+        .await
+        .ok()?;
+    if persisted.as_bool() == Some(true) {
+        return Some(true);
+    }
+    wasm_bindgen_futures::JsFuture::from(call("persist")?)
+        .await
+        .ok()?
+        .as_bool()
+}
+
 /// Goes to the server's sign-in page, which returns to the application.
 pub fn sign_in() {
     if let Some(window) = web_sys::window() {

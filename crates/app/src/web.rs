@@ -40,6 +40,9 @@ enum Screen {
 pub struct WebShell {
     bridge: Option<Rc<Bridge>>,
     screen: Screen,
+    /// The latest connection state, which the workbench shows when it opens.
+    status: Status,
+    persistence_requested: bool,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -49,6 +52,8 @@ impl WebShell {
         let mut shell = Self {
             bridge: None,
             screen: Screen::Starting,
+            status: Status::Connecting,
+            persistence_requested: false,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -186,7 +191,12 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
-        let view = cx.new(|cx| WebWorkbench::new(bridge, window, cx));
+        let status = self.status.clone();
+        let view = cx.new(|cx| {
+            let mut workbench = WebWorkbench::new(bridge, window, cx);
+            workbench.set_status(status, cx);
+            workbench
+        });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 WorkbenchEvent::SignOut => this.sign_out(window, cx),
@@ -194,6 +204,27 @@ impl WebShell {
         self._subscriptions = vec![subscription];
         self.screen = Screen::Workbench(view);
         cx.notify();
+        self.keep_storage(window, cx);
+    }
+
+    /// Asks the browser to keep this origin's storage, once per page, and
+    /// tells the user what may be lost if it does not.
+    fn keep_storage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.persistence_requested {
+            return;
+        }
+        self.persistence_requested = true;
+        self._tasks.push(cx.spawn_in(window, async move |_, cx| {
+            if bridge::request_persistence().await == Some(false) {
+                cx.update(|window, cx| {
+                    window.push_notification(
+                        "This browser may delete your notes' local copy when it runs low on space. Changes that haven't synced yet would be lost, and you would need to add this browser to your account again.",
+                        cx,
+                    )
+                })
+                .ok();
+            }
+        }));
     }
 
     /// Deletes this browser's data of the account, then ends the server
@@ -230,6 +261,12 @@ impl WebShell {
             self.restart_engine(window, cx);
             cx.notify();
             return;
+        }
+        if let WorkerMessage::Status { status } = &message {
+            self.status = status.clone();
+            if matches!(status, Status::SignedOut) && !matches!(self.screen, Screen::Workbench(_)) {
+                return;
+            }
         }
         let Screen::Workbench(workbench) = &self.screen else {
             return;
