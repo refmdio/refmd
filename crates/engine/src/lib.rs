@@ -4,11 +4,14 @@
 //! The GPUI application and the command-line client use this crate.
 
 pub mod account;
+pub mod counters;
+pub mod engine;
 pub mod keystore;
 pub mod outbox;
 pub mod secrets;
 pub mod store;
 
+pub use engine::Engine;
 use refmd_protocol::wire::Id;
 
 /// An account or a workspace (sync, section 3.2).
@@ -33,6 +36,8 @@ impl Scope {
 pub enum Error {
     /// An account already exists on this device.
     AccountExists,
+    /// No account exists on this device yet.
+    NoAccount,
     Store(store::StoreError),
     Protocol(refmd_protocol::wire::Error),
     Suite(refmd_protocol::suite::Error),
@@ -44,6 +49,7 @@ impl core::fmt::Display for Error {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::AccountExists => formatter.write_str("an account already exists on this device"),
+            Self::NoAccount => formatter.write_str("no account exists on this device"),
             Self::Store(error) => write!(formatter, "{error}"),
             Self::Protocol(error) => write!(formatter, "{error}"),
             Self::Suite(error) => write!(formatter, "{error}"),
