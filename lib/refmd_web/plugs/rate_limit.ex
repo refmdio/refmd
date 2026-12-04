@@ -27,6 +27,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/api/invitations"} => :mail,
     {"POST", "/oauth/token"} => :token,
     {"POST", "/api/guests"} => :guest,
+    {"POST", "/api/guests/link"} => :guest,
     {"GET", "/api/accounts"} => :lookup
   }
 

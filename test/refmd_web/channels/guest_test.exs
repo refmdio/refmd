@@ -3,6 +3,8 @@ defmodule RefmdWeb.GuestTest do
 
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
 
+  import Ecto.Query, only: [from: 2]
+
   alias Refmd.Sync.Scopes
 
   setup do
@@ -57,11 +59,29 @@ defmodule RefmdWeb.GuestTest do
     assert %{"error" => "not_found"} =
              build_conn() |> post("/api/guests", wrong) |> json_response(404)
 
-    body = build_conn() |> post("/api/guests", params) |> json_response(200)
-    assert %{"token" => token, "certificate" => _} = body
+    # The link's level and expiry, which the certificate states, are shown
+    # to holders of its access token.
+    link_params = Map.take(params, ["workspace", "link", "access_token"])
 
-    assert %{"error" => "full"} =
-             build_conn() |> post("/api/guests", params) |> json_response(403)
+    assert %{"level" => level, "expires" => _} =
+             build_conn() |> post("/api/guests/link", link_params) |> json_response(200)
+
+    assert level in ["view", "comment", "edit"]
+
+    assert %{"error" => "not_found"} =
+             build_conn()
+             |> post("/api/guests/link", Map.take(wrong, ["workspace", "link", "access_token"]))
+             |> json_response(404)
+
+    body = build_conn() |> post("/api/guests", params) |> json_response(200)
+    assert %{"token" => token, "certificate" => certificate} = body
+
+    # The same guest registers again for a new token without taking another
+    # place.
+    assert %{"token" => _, "certificate" => ^certificate} =
+             build_conn() |> post("/api/guests", params) |> json_response(200)
+
+    assert [_] = Refmd.Repo.all(from(g in "guests", select: g.certificate))
 
     {:ok, socket} = connect(RefmdWeb.GuestSocket, %{}, connect_info: %{auth_token: token})
     topic = "link:" <> params["workspace"] <> ":" <> params["link"]

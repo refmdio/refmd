@@ -75,6 +75,7 @@ defmodule RefmdWeb.Router do
     pipe_through :public_api
 
     post "/guests", GuestController, :register
+    post "/guests/link", GuestController, :link
     get "/server", ServerController, :show
   end
 

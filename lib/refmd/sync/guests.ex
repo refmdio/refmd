@@ -25,6 +25,7 @@ defmodule Refmd.Sync.Guests do
          :ok <- check_open(entry),
          hash when is_binary(hash) <-
            Protocol.guest_certificate_hash(certificate) || {:error, :invalid},
+         :new <- registered(workspace, link, hash),
          {:ok, guest} <- claim(entry, workspace, link, hash) do
       # The certificate is evaluated and stored after the guest holds a place
       # within the link's limit, and the place is released if it is refused.
@@ -37,6 +38,33 @@ defmodule Refmd.Sync.Guests do
           {:error, :invalid}
       end
     end
+  end
+
+  @doc """
+  The level and expiry of a link, which a guest's certificate states, for the
+  holder of its access token (`docs/sync.md`, section 9.1).
+  """
+  @spec link(binary(), binary(), binary()) ::
+          {:ok, %{level: String.t(), expires: integer() | nil}}
+          | {:error, :not_found | :revoked | :expired | :invalid}
+  def link(workspace, link, access_token) do
+    with {:ok, entry} <- find_link(workspace, link),
+         :ok <- check_token(entry, access_token),
+         :ok <- check_open(entry) do
+      {:ok, %{level: to_string(entry.level), expires: entry.expires}}
+    end
+  end
+
+  # A guest registered before registers again for a new token, without
+  # taking another place.
+  defp registered(workspace, link, hash) do
+    exists? =
+      from(g in "guests",
+        where: g.workspace == ^workspace and g.link == ^link and g.certificate == ^hash
+      )
+      |> Repo.exists?()
+
+    if exists?, do: {:ok, hash}, else: :new
   end
 
   # Takes a place among the link's guests, serialized per link.

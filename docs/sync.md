@@ -420,19 +420,33 @@ refused.
 ### 9.1 Opening a link
 
 A browser that opens a share link derives the link values from the secret in
-the URL fragment (key hierarchy, section 7), creates its guest keys and
-certificate, and registers over HTTPS:
+the URL fragment (key hierarchy, section 7). Its guest certificate states the
+link's level and expiry, which the browser cannot read before it is
+registered, so it first asks for them:
+
+```
+POST /api/guests/link
+{ "workspace": ..., "link": ..., "access_token": ... }
+→ { "level": "view" | "comment" | "edit", "expires": ... }
+```
+
+The server answers if the access token's hash matches the link, the link is
+not revoked, and its expiry has not passed by the server's clock. A server
+that states another level only makes the certificate invalid: every client
+checks the certificate against the link in the authorization log. The browser
+then creates its guest keys and certificate, and registers over HTTPS:
 
 ```
 POST /api/guests
 { "workspace": ..., "link": ..., "access_token": ..., "certificate": ... }
 ```
 
-The server registers the guest if the access token's hash matches the link,
-the link is not revoked, its expiry has not passed by the server's clock, and
-its guest limit is not reached. It then stores the guest certificate as a
-workspace object and returns a guest token, with which the browser joins
-`link:{workspace}:{link}`.
+The server registers the guest under the same checks, and if its guest limit
+is not reached. It then stores the guest certificate as a workspace object
+and returns a guest token, with which the browser joins
+`link:{workspace}:{link}` on the guest socket. Guest tokens expire after seven
+days; a registered guest registers the same certificate again for a new token,
+which takes no further place within the limit.
 
 ### 9.2 Keys for guests
 
