@@ -1,6 +1,8 @@
 defmodule RefmdWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :refmd
-  plug Plug.Static, at: "/rekindle", from: {Rekindle.Phoenix, :public_root, [:refmd]}, gzip: false
+  # The web client's release bundle, served with the gzip files that
+  # `mix phx.digest` writes, to meet the download size of the requirements.
+  plug Plug.Static, at: "/rekindle", from: {Rekindle.Phoenix, :public_root, [:refmd]}, gzip: true
 
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.

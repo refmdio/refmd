@@ -41,12 +41,18 @@ config :refmd, AttestoPhoenix.Config,
   require_https: true,
   registration_enabled: false
 
+# `mix phx.digest` also compresses the web client's WebAssembly, which makes
+# up most of its download.
+config :phoenix,
+  gzippable_exts: ~w(.js .map .css .txt .text .html .json .svg .eot .ttf .wasm)
+
 # The web client runs its engine in a dedicated worker (docs/storage.md,
 # section 3).
 config :refmd, Rekindle,
   plugin: Rekindle.Plugin.GPUI,
   targets: [
     web: [
+      profiles: [dev: "dev", release: "web-release"],
       workers: [
         store: [package: "refmd-engine", binary: "web-worker", features: ["web-worker"]]
       ]

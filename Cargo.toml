@@ -47,3 +47,11 @@ opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
 
+# The web client's release build: a smaller download (requirements, section
+# 2.3) at a small cost in speed. The name section is stripped.
+[profile.web-release]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
