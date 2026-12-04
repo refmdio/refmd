@@ -46,6 +46,8 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 [features]
 # A server held in memory, for tests of applications built on the engine.
 test-support = []
+# The web client's engine worker binary.
+web-worker = []
 # Stores database keys in the Keychain, the Windows Credential Manager, or the
 # Secret Service, falling back to a file readable only by the user.
 platform-keys = [
@@ -110,6 +112,11 @@ wasm-bindgen-test = "0.3.80"
 tempfile = "3.23.0"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "time"] }
 url = "2.5.9"
+
+[[bin]]
+name = "web-worker"
+path = "src/bin/web_worker.rs"
+required-features = ["web-worker"]
 
 [lints]
 workspace = true

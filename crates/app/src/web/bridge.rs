@@ -1,0 +1,175 @@
+//! The user interface's connection to the engine worker (docs/storage.md,
+//! section 3): requests answered by the worker, and the worker's reports of
+//! the connection state and changes.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use futures::channel::{mpsc, oneshot};
+use refmd_engine::web::messages::{Call, Reply, Request, WorkerMessage};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
+
+/// The name of the engine worker in the build configuration.
+const WORKER: &str = "store";
+
+#[derive(Default)]
+struct Shared {
+    pending: RefCell<HashMap<u32, oneshot::Sender<Result<Reply, String>>>>,
+    ready: Cell<bool>,
+    /// Requests written before the worker listened.
+    queued: RefCell<Vec<String>>,
+    events: RefCell<Option<mpsc::UnboundedSender<WorkerMessage>>>,
+}
+
+/// The engine worker of the page.
+pub struct Bridge {
+    worker: Worker,
+    shared: Rc<Shared>,
+    next_id: Cell<u32>,
+    events: RefCell<Option<mpsc::UnboundedReceiver<WorkerMessage>>>,
+    _on_message: Closure<dyn FnMut(MessageEvent)>,
+}
+
+/// The URL of a worker built with the application.
+fn worker_url(name: &str) -> Result<String, String> {
+    let workers = js_sys::Reflect::get(
+        &js_sys::global(),
+        &js_sys::Symbol::for_("rekindle.workers").into(),
+    )
+    .ok()
+    .filter(|workers| workers.is_object())
+    .ok_or("the application was built without its workers")?;
+    js_sys::Reflect::get(&workers, &JsValue::from_str(name))
+        .ok()
+        .and_then(|url| url.as_string())
+        .ok_or_else(|| format!("the application was built without the {name} worker"))
+}
+
+impl Bridge {
+    /// Starts the engine worker.
+    pub fn start() -> Result<Rc<Self>, String> {
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let worker = Worker::new_with_options(&worker_url(WORKER)?, &options)
+            .map_err(|error| format!("{error:?}"))?;
+        let shared = Rc::new(Shared::default());
+        let (sender, receiver) = mpsc::unbounded();
+        *shared.events.borrow_mut() = Some(sender);
+
+        let state = shared.clone();
+        let target = worker.clone();
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+            let Some(message) = event
+                .data()
+                .as_string()
+                .and_then(|text| serde_json::from_str::<WorkerMessage>(&text).ok())
+            else {
+                return;
+            };
+            match message {
+                WorkerMessage::Ready => {
+                    state.ready.set(true);
+                    for request in state.queued.borrow_mut().drain(..) {
+                        let _ = target.post_message(&JsValue::from_str(&request));
+                    }
+                }
+                WorkerMessage::Response { id, result } => {
+                    if let Some(sender) = state.pending.borrow_mut().remove(&id) {
+                        let _ = sender.send(result);
+                    }
+                }
+                other => {
+                    if let Some(events) = state.events.borrow().as_ref() {
+                        let _ = events.unbounded_send(other);
+                    }
+                }
+            }
+        });
+        worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        Ok(Rc::new(Self {
+            worker,
+            shared,
+            next_id: Cell::new(1),
+            events: RefCell::new(Some(receiver)),
+            _on_message: on_message,
+        }))
+    }
+
+    /// Sends a request and returns its answer.
+    pub fn call(&self, call: Call) -> impl Future<Output = Result<Reply, String>> + 'static {
+        let id = self.next_id.get();
+        self.next_id.set(id.wrapping_add(1));
+        let (sender, receiver) = oneshot::channel();
+        self.shared.pending.borrow_mut().insert(id, sender);
+        match serde_json::to_string(&Request { id, call }) {
+            Ok(text) if self.shared.ready.get() => {
+                let _ = self.worker.post_message(&JsValue::from_str(&text));
+            }
+            Ok(text) => self.shared.queued.borrow_mut().push(text),
+            Err(error) => {
+                if let Some(sender) = self.shared.pending.borrow_mut().remove(&id) {
+                    let _ = sender.send(Err(error.to_string()));
+                }
+            }
+        }
+        async move {
+            receiver
+                .await
+                .unwrap_or_else(|_| Err("the engine stopped".to_owned()))
+        }
+    }
+
+    /// The worker's reports of the connection state and changes. They can be
+    /// taken once.
+    pub fn take_events(&self) -> Option<mpsc::UnboundedReceiver<WorkerMessage>> {
+        self.events.borrow_mut().take()
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.worker.terminate();
+    }
+}
+
+/// Goes to the server's sign-in page, which returns to the application.
+pub fn sign_in() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().set_href("/login?return_to=/");
+    }
+}
+
+/// Ends the page's session with the server: posts the sign-out form with the
+/// page's CSRF token, which returns to the sign-in page.
+pub fn end_server_session() {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let token = document
+        .query_selector("meta[name='csrf-token']")
+        .ok()
+        .flatten()
+        .and_then(|meta| meta.get_attribute("content"))
+        .unwrap_or_default();
+    let submitted = (|| -> Result<(), JsValue> {
+        let form = document.create_element("form")?;
+        form.set_attribute("method", "post")?;
+        form.set_attribute("action", "/logout")?;
+        let input = document.create_element("input")?;
+        input.set_attribute("type", "hidden")?;
+        input.set_attribute("name", "_csrf_token")?;
+        input.set_attribute("value", &token)?;
+        form.append_child(&input)?;
+        document
+            .body()
+            .ok_or_else(|| JsValue::from_str("no body"))?
+            .append_child(&form)?;
+        form.dyn_into::<web_sys::HtmlFormElement>()?.submit()
+    })();
+    if submitted.is_err() {
+        sign_in();
+    }
+}

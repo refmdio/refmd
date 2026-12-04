@@ -1,23 +1,331 @@
-//! The web client's shell until its storage worker is available.
+//! The web client: the user interface on the page's main thread, and the
+//! engine in a dedicated worker that holds the local store and synchronizes
+//! it (docs/storage.md, section 3).
+//!
+//! The browser signs in with the server's pages, which set the session
+//! cookie; the worker obtains socket tokens with it.
 
-use gpui_kit::component::{ActiveTheme as _, label::Label, v_flex};
+mod bridge;
+mod editor;
+mod workbench;
+
+use std::rc::Rc;
+
+use futures::StreamExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
+use refmd_engine::web::messages::{Call, Reply, Start, Status, WorkerMessage};
 
-pub struct WebShell;
+use bridge::Bridge;
+use workbench::{WebWorkbench, WorkbenchEvent, failure};
+
+enum Screen {
+    Starting,
+    SignedOut,
+    NeedsAccount { creating: bool },
+    RecoveryKey(SharedString),
+    OtherDevice,
+    Failed(SharedString),
+    Workbench(Entity<WebWorkbench>),
+}
+
+/// The root view of the web client.
+pub struct WebShell {
+    bridge: Option<Rc<Bridge>>,
+    screen: Screen,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl WebShell {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut shell = Self {
+            bridge: None,
+            screen: Screen::Starting,
+            _tasks: Vec::new(),
+            _subscriptions: Vec::new(),
+        };
+        match Bridge::start() {
+            Ok(bridge) => {
+                if let Some(mut events) = bridge.take_events() {
+                    shell
+                        ._tasks
+                        .push(cx.spawn_in(window, async move |this, cx| {
+                            while let Some(message) = events.next().await {
+                                if this
+                                    .update_in(cx, |this, window, cx| {
+                                        this.on_worker_message(message, window, cx)
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }));
+                }
+                shell.bridge = Some(bridge);
+                shell.start(window, cx);
+            }
+            Err(error) => {
+                shell.screen =
+                    Screen::Failed(format!("The engine couldn't start: {error}.").into());
+            }
+        }
+        shell
+    }
+
+    fn bridge(&self) -> Option<Rc<Bridge>> {
+        self.bridge.clone()
+    }
+
+    /// Opens the signed-in user's account, or shows what is needed first.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        self.screen = Screen::Starting;
+        cx.notify();
+        let request = bridge.call(Call::Start);
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                this.screen = match result {
+                    Ok(Reply::Started {
+                        start: Start::Open { .. },
+                    }) => {
+                        this.show_workbench(window, cx);
+                        return;
+                    }
+                    Ok(Reply::Started {
+                        start: Start::SignedOut,
+                    }) => Screen::SignedOut,
+                    Ok(Reply::Started {
+                        start: Start::NeedsAccount,
+                    }) => Screen::NeedsAccount { creating: false },
+                    Ok(Reply::Started {
+                        start: Start::OtherDevice,
+                    }) => Screen::OtherDevice,
+                    Ok(_) => Screen::Failed("The engine answered unexpectedly.".into()),
+                    Err(error) => {
+                        Screen::Failed(format!("Couldn't open your notes: {error}.").into())
+                    }
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn create_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        self.screen = Screen::NeedsAccount { creating: true };
+        cx.notify();
+        let request = bridge.call(Call::CreateAccount);
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(Reply::AccountCreated { recovery_key, .. }) => {
+                        this.screen = Screen::RecoveryKey(recovery_key.into());
+                    }
+                    Ok(_) => {
+                        this.screen = Screen::Failed("The engine answered unexpectedly.".into())
+                    }
+                    Err(error) => {
+                        this.screen = Screen::NeedsAccount { creating: false };
+                        window.push_notification(failure(&error), cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn show_workbench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        let view = cx.new(|cx| WebWorkbench::new(bridge, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                WorkbenchEvent::SignOut => this.sign_out(window, cx),
+            });
+        self._subscriptions = vec![subscription];
+        self.screen = Screen::Workbench(view);
+        cx.notify();
+    }
+
+    /// Deletes this browser's data of the account, then ends the server
+    /// session.
+    fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge() else {
+            bridge::end_server_session();
+            return;
+        };
+        let request = bridge.call(Call::SignOut);
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |_, window, cx| match result {
+                Ok(_) => bridge::end_server_session(),
+                Err(error) => window.push_notification(
+                    format!("Some data in this browser couldn't be deleted: {error}."),
+                    cx,
+                ),
+            })
+            .ok();
+        }));
+    }
+
+    fn on_worker_message(
+        &mut self,
+        message: WorkerMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Workbench(workbench) = &self.screen else {
+            return;
+        };
+        let workbench = workbench.clone();
+        match message {
+            WorkerMessage::Status {
+                status: Status::SignedOut,
+            } => {
+                self.screen = Screen::SignedOut;
+                self._subscriptions.clear();
+                cx.notify();
+            }
+            WorkerMessage::Status { status } => {
+                workbench.update(cx, |workbench, cx| workbench.set_status(status, cx));
+            }
+            WorkerMessage::Changed { documents, .. } => {
+                workbench.update(cx, |workbench, cx| {
+                    workbench.apply_changes(&documents, window, cx)
+                });
+            }
+            WorkerMessage::Rejected { reason } => {
+                window.push_notification(
+                    format!("The server didn't accept a change ({reason}). It was not saved."),
+                    cx,
+                );
+            }
+            WorkerMessage::Ready | WorkerMessage::Response { .. } => {}
+        }
+    }
+}
+
+/// A centered screen with a title, a description, and actions.
+fn panel(title: &str, description: &str, cx: &App) -> Div {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .px_6()
+        .bg(cx.theme().background)
+        .text_color(cx.theme().foreground)
+        .child(
+            Label::new(title.to_owned())
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(
+            div()
+                .max_w(px(520.))
+                .text_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(description.to_owned()),
+        )
+}
 
 impl Render for WebShell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(Label::new("RefMD"))
-            .child(
-                Label::new("Signing in from the browser isn't available yet. Use the desktop app.")
-                    .text_color(cx.theme().muted_foreground),
+        match &self.screen {
+            Screen::Starting => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().background)
+                .child(Label::new("Opening your notes").text_color(cx.theme().muted_foreground))
+                .into_any_element(),
+            Screen::SignedOut => panel(
+                "Sign in to RefMD",
+                "Your notes are encrypted in this browser. Sign in to open them.",
+                cx,
             )
+            .child(
+                Button::new("sign-in")
+                    .primary()
+                    .label("Sign In")
+                    .on_click(|_, _, _| bridge::sign_in()),
+            )
+            .into_any_element(),
+            Screen::NeedsAccount { creating } => panel(
+                "Create your account",
+                "Your account's keys are created in this browser and never leave your devices. The server stores only encrypted data.",
+                cx,
+            )
+            .child(
+                Button::new("create-account")
+                    .primary()
+                    .label(if *creating { "Creating Account" } else { "Create Account" })
+                    .loading(*creating)
+                    .disabled(*creating)
+                    .on_click(cx.listener(|this, _, window, cx| this.create_account(window, cx))),
+            )
+            .into_any_element(),
+            Screen::RecoveryKey(key) => panel(
+                "Save your recovery key",
+                "You need this key to add a device or replace a lost one. It is shown only now and can't be recovered: store it somewhere safe, outside this browser.",
+                cx,
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .font_family("monospace")
+                    .child(
+                        div()
+                            .id("recovery-key")
+                            .aria_label("Recovery key")
+                            .child(key.clone()),
+                    )
+                    .child(Clipboard::new("copy-recovery-key").value(key.clone())),
+            )
+            .child(
+                Button::new("recovery-key-saved")
+                    .primary()
+                    .label("I've Saved It")
+                    .on_click(cx.listener(|this, _, window, cx| this.show_workbench(window, cx))),
+            )
+            .into_any_element(),
+            Screen::OtherDevice => panel(
+                "Add this browser to your account",
+                "Your account was created on another device. Adding a browser as a device isn't available yet; use the desktop app on that device to open your notes.",
+                cx,
+            )
+            .child(
+                Button::new("sign-out-other")
+                    .label("Sign Out")
+                    .on_click(|_, _, _| bridge::end_server_session()),
+            )
+            .into_any_element(),
+            Screen::Failed(message) => panel("Something went wrong", message, cx)
+                .child(
+                    Button::new("try-again")
+                        .label("Try Again")
+                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                )
+                .into_any_element(),
+            Screen::Workbench(view) => view.clone().into_any_element(),
+        }
     }
 }

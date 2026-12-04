@@ -71,8 +71,10 @@ pub fn open(cx: &mut App) {
     .expect("failed to open the application window");
 
     #[cfg(target_arch = "wasm32")]
-    open_window(options, cx, |_, cx| cx.new(|_| web::WebShell))
-        .expect("failed to open the application window");
+    open_window(options, cx, |window, cx| {
+        cx.new(|cx| web::WebShell::new(window, cx))
+    })
+    .expect("failed to open the application window");
 
     cx.activate(true);
 }

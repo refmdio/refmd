@@ -41,7 +41,18 @@ config :refmd, AttestoPhoenix.Config,
   require_https: true,
   registration_enabled: false
 
-config :refmd, Rekindle, plugin: Rekindle.Plugin.GPUI, targets: [web: [], desktop: []]
+# The web client runs its engine in a dedicated worker (docs/storage.md,
+# section 3).
+config :refmd, Rekindle,
+  plugin: Rekindle.Plugin.GPUI,
+  targets: [
+    web: [
+      workers: [
+        store: [package: "refmd-engine", binary: "web-worker", features: ["web-worker"]]
+      ]
+    ],
+    desktop: []
+  ]
 
 # These enable behaviors that will become the default in the next major
 # version of Ash. Setting them now opts your application into the new
