@@ -95,6 +95,20 @@ defmodule Refmd.Protocol do
           {:ok, id(), id(), non_neg_integer(), boolean()} | {:error, rejection()}
   def attachment_manifest_check(_manifest, _chunks), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  The base snapshot of a resource among encoded snapshots, as
+  `{index, coverage}` with `coverage` a list of
+  `{sender_certificate, last_sequence}`, or `nil`.
+  """
+  @spec workspace_view_base_snapshot(workspace_view(), id(), [binary()]) ::
+          {non_neg_integer(), [{hash(), non_neg_integer()}]} | nil
+  def workspace_view_base_snapshot(_view, _resource, _snapshots),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "The coverage of an encoded snapshot, or `nil`."
+  @spec snapshot_coverage(binary()) :: [{hash(), non_neg_integer()}] | nil
+  def snapshot_coverage(_snapshot), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "The guest certificate hash of an encoded guest certificate, or `nil`."
   @spec guest_certificate_hash(binary()) :: hash() | nil
   def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)

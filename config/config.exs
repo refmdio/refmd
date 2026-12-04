@@ -126,6 +126,12 @@ config :phoenix_live_view,
 # at the `config/runtime.exs`.
 config :refmd, Refmd.Mailer, adapter: Swoosh.Adapters.Local
 
+# Background jobs: retention runs daily (docs/sync.md, section 8.3).
+config :refmd, Oban,
+  repo: Refmd.Repo,
+  queues: [maintenance: 1],
+  plugins: [{Oban.Plugins.Cron, crontab: [{"17 3 * * *", Refmd.Sync.Retention}]}]
+
 # Attachment chunks are kept on the local file system by default; production
 # deployments configure S3-compatible storage in runtime.exs.
 config :refmd, Refmd.Storage,

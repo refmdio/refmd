@@ -15,6 +15,7 @@ defmodule Refmd.Application do
       {DNSCluster, query: Application.get_env(:refmd, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Refmd.PubSub},
       Refmd.Sync.Scopes,
+      {Oban, Application.fetch_env!(:refmd, Oban)},
       {AshAuthentication.Supervisor, otp_app: :refmd},
       # Start a worker by calling: Refmd.Worker.start_link(arg)
       # {Refmd.Worker, arg},

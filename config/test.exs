@@ -53,3 +53,5 @@ config :refmd, AttestoPhoenix.Config, require_https: false
 config :refmd, Refmd.Storage,
   adapter: Refmd.Storage.Local,
   root: Path.join(System.tmp_dir!(), "refmd-test-storage")
+
+config :refmd, Oban, testing: :manual

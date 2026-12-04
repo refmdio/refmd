@@ -302,13 +302,21 @@ covering those changes arrives meanwhile.
 
 The server deletes:
 
-- update batches, attachments, and comment events that the resource's base
-  snapshot covers, once they are older than the workspace's history retention
-  period;
-- snapshots older than that period that a later retained snapshot covers;
-- every object of a resource that has been in the trash for longer than the
-  trash retention period, and of a resource that a member holding `purge`
-  purges.
+- update batches that the resource's base snapshot covers, once they are older
+  than the workspace's history retention period;
+- snapshots older than that period, other than the base snapshot, whose
+  coverage the base snapshot includes;
+- every object and attachment chunk of a resource that has been in the trash
+  for longer than the trash retention period, and of a resource that a member
+  holding `purge` purges;
+- attachment chunks that no stored manifest refers to, 24 hours after they
+  were uploaded.
+
+Comment events and attachments are kept as long as their resource: a snapshot
+holds neither the comments nor the attachments that the document refers to,
+and the server cannot see which attachments a document still embeds. A
+deleted object keeps its position, scope, and header sequence number, so that
+a replayed copy is still recognized.
 
 The server computes the base snapshot with the core, as clients do. Retention
 periods are set in the workspace settings, within bounds and defaults set by
@@ -319,8 +327,10 @@ the operator.
 Trash state is part of a resource's encrypted metadata. A client that moves a
 resource to the trash or restores it also reports this to the server, so that
 the server can apply the trash retention period: the `trash` and `restore`
-events carry `struct { Id resource; } ResourceRequest` and are accepted from
-principals holding `delete` in the server's latest state.
+events on the workspace channel carry `struct { Id resource; } ResourceRequest`
+and are accepted from members holding `delete` in the server's latest state.
+The `purge` event, with the same payload, deletes a resource in the trash at
+once and is accepted from members holding `purge`. Each reply is `{}`.
 
 Publication is an explicit upload of a document's Markdown text and embedded
 images as plaintext over HTTPS, by a member holding `publish`. The server

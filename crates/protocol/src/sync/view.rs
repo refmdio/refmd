@@ -159,6 +159,21 @@ impl WorkspaceView {
         self.resources.get(resource).map(|entry| &entry.versions)
     }
 
+    /// The index in `snapshots` of the base snapshot of a resource
+    /// (authorization, section 7), if any snapshot is eligible.
+    pub fn base_snapshot(
+        &self,
+        resource: &Id,
+        snapshots: &[crate::content::Snapshot],
+    ) -> Option<usize> {
+        let keys = self.resource_keys(resource)?;
+        let context = Context::new(&self.log, &self.directory);
+        let base = context.base_snapshot(snapshots, keys)?;
+        snapshots
+            .iter()
+            .position(|snapshot| std::ptr::eq(snapshot, base))
+    }
+
     /// Replaces the account log of `account` with a verified log that extends
     /// the one held, and re-evaluates nothing else: acceptance of stored
     /// objects never depends on later account records.

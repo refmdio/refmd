@@ -43,6 +43,8 @@ mod atoms {
         comment,
         edit,
         needs_key_replacement,
+        trash_retention_days,
+        history_retention_days,
     }
 }
 
@@ -348,6 +350,8 @@ fn workspace_view_state<'a>(
         atoms::needs_key_replacement().encode(env),
         atoms::members().encode(env),
         atoms::links().encode(env),
+        atoms::trash_retention_days().encode(env),
+        atoms::history_retention_days().encode(env),
     ];
     let values = [
         state.sequence().encode(env),
@@ -356,6 +360,8 @@ fn workspace_view_state<'a>(
         state.needs_key_replacement().encode(env),
         members.encode(env),
         links.encode(env),
+        state.settings().trash_retention_days.encode(env),
+        state.settings().history_retention_days.encode(env),
     ];
     Term::map_from_term_arrays(env, &keys, &values)
 }
@@ -372,6 +378,63 @@ fn object_types() -> Vec<(u16, bool)> {
             )
         })
         .collect()
+}
+
+/// The base snapshot of a resource among encoded `Snapshot`s: its index and
+/// its coverage as `{sender_certificate, last_sequence}` pairs, or `nil`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn workspace_view_base_snapshot<'a>(
+    env: Env<'a>,
+    view: ResourceArc<WorkspaceViewResource>,
+    resource: Binary,
+    snapshots: Vec<Binary>,
+) -> NifResult<Term<'a>> {
+    let resource = id(&resource)?;
+    let decoded: Vec<refmd_protocol::content::Snapshot> = snapshots
+        .iter()
+        .filter_map(|snapshot| wire::decode(snapshot.as_slice()).ok())
+        .collect();
+    if decoded.len() != snapshots.len() {
+        return Ok(rustler::types::atom::nil().encode(env));
+    }
+    let view = view.0.lock().expect("workspace view");
+    match view.base_snapshot(&resource, &decoded) {
+        Some(index) => {
+            let coverage: Vec<(Term<'a>, u64)> = decoded[index]
+                .tbs
+                .covers
+                .iter()
+                .map(|coverage| {
+                    (
+                        binary(env, &coverage.sender_certificate.0),
+                        coverage.last_sequence,
+                    )
+                })
+                .collect();
+            Ok((index, coverage).encode(env))
+        }
+        None => Ok(rustler::types::atom::nil().encode(env)),
+    }
+}
+
+/// The coverage of an encoded `Snapshot`, or `nil`.
+#[rustler::nif]
+fn snapshot_coverage<'a>(env: Env<'a>, snapshot: Binary) -> Term<'a> {
+    match wire::decode::<refmd_protocol::content::Snapshot>(snapshot.as_slice()) {
+        Ok(snapshot) => snapshot
+            .tbs
+            .covers
+            .iter()
+            .map(|coverage| {
+                (
+                    binary(env, &coverage.sender_certificate.0),
+                    coverage.last_sequence,
+                )
+            })
+            .collect::<Vec<_>>()
+            .encode(env),
+        Err(_) => rustler::types::atom::nil().encode(env),
+    }
 }
 
 /// The guest certificate hash of an encoded `GuestCertificate`, or `nil` if it

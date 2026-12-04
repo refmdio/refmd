@@ -750,6 +750,31 @@ mod scenario {
             "conflict",
         ));
 
+        // A snapshot by the member that covers its first batch.
+        let snapshot_header = ContentHeader {
+            workspace: workspace.workspace,
+            resource,
+            key_version: 0,
+            signer: signer(&member.0, &member.1, &log),
+            sequence: 2,
+        };
+        let covers = vec![crate::content::Coverage {
+            sender_certificate: member.1.certificate,
+            last_sequence: 0,
+        }];
+        let snapshot = crate::content::seal_snapshot(
+            snapshot_header,
+            covers,
+            &key,
+            b"# Notes",
+            0,
+            &member.1.key,
+        )
+        .unwrap();
+        let snapshot = b64(&encode(&Submission {
+            objects: vec![AnyObject::Snapshot(snapshot).to_object()],
+        }));
+
         // An attachment of the document, uploaded as chunks before its
         // manifest is submitted.
         let attachment_header = ContentHeader {
@@ -854,6 +879,7 @@ mod scenario {
             "resource": b64(&resource.0),
             "link": b64(&link.0),
             "attachment": attachment,
+            "snapshot": snapshot,
             "access_token": b64(secrets.access_token.as_slice()),
             "guest_certificate": b64(&encode(&guest_certificate)),
             "steps": steps,

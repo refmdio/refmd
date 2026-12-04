@@ -1,0 +1,189 @@
+defmodule Refmd.Sync.Retention do
+  @moduledoc """
+  Deletion under the retention rules of `docs/sync.md`, section 8.3, and of
+  resources that are purged or have been in the trash for longer than the
+  trash retention period.
+
+  A deleted object keeps its row, without its bytes, so that its position and
+  header sequence number remain recorded.
+  """
+
+  use Oban.Worker, queue: :maintenance, max_attempts: 3
+
+  import Ecto.Query
+
+  alias Refmd.{Protocol, Repo, Storage}
+  alias Refmd.Sync.Scopes
+
+  @update_batch 25
+  @snapshot 26
+  @attachment_manifest 27
+  @day_ms 24 * 60 * 60 * 1000
+
+  @impl Oban.Worker
+  def perform(_job) do
+    run(DateTime.utc_now())
+    :ok
+  end
+
+  @doc "Applies every retention rule as of `now`."
+  def run(now) do
+    workspaces =
+      from(s in "scopes", where: s.kind == "workspace", select: s.scope_id) |> Repo.all()
+
+    Enum.each(workspaces, &run_workspace(&1, now))
+    delete_unreferenced_chunks(now)
+    :ok
+  end
+
+  defp run_workspace(workspace, now) do
+    with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace) do
+      state = Protocol.workspace_view_state(view)
+      history_cutoff = DateTime.add(now, -state.history_retention_days * @day_ms, :millisecond)
+      trash_cutoff = DateTime.add(now, -state.trash_retention_days * @day_ms, :millisecond)
+
+      for resource <- resources_with_snapshots(workspace) do
+        compact(view, workspace, resource, history_cutoff)
+      end
+
+      from(t in "trashed_resources",
+        where: t.workspace == ^workspace and t.trashed_at < ^trash_cutoff,
+        select: t.resource
+      )
+      |> Repo.all()
+      |> Enum.each(&delete_resource(workspace, &1))
+    end
+  end
+
+  defp resources_with_snapshots(workspace) do
+    from(o in "objects",
+      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
+      where: o.object_type == @snapshot and is_nil(o.deleted_at),
+      distinct: true,
+      select: o.resource_id
+    )
+    |> Repo.all()
+  end
+
+  # Deletes update batches covered by the base snapshot and older snapshots
+  # whose coverage the base snapshot includes.
+  defp compact(view, workspace, resource, cutoff) do
+    snapshots =
+      from(o in "objects",
+        where:
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
+        where: o.object_type == @snapshot and is_nil(o.deleted_at),
+        order_by: o.position,
+        select: %{id: o.id, bytes: o.bytes, stored_at: o.stored_at}
+      )
+      |> Repo.all()
+
+    case Protocol.workspace_view_base_snapshot(view, resource, Enum.map(snapshots, & &1.bytes)) do
+      nil ->
+        :ok
+
+      {index, coverage} ->
+        base = Enum.at(snapshots, index)
+        covered = Map.new(coverage)
+
+        from(o in "objects",
+          where:
+            o.scope_kind == "workspace" and o.scope_id == ^workspace and
+              o.resource_id == ^resource,
+          where:
+            o.object_type == @update_batch and is_nil(o.deleted_at) and o.stored_at < ^cutoff,
+          select: {o.id, o.signer_certificate, o.header_sequence}
+        )
+        |> Repo.all()
+        |> Enum.filter(fn {_, certificate, sequence} ->
+          Map.get(covered, certificate, -1) >= sequence
+        end)
+        |> Enum.map(&elem(&1, 0))
+        |> mark_deleted()
+
+        snapshots
+        |> Enum.reject(&(&1.id == base.id))
+        |> Enum.filter(&(DateTime.compare(to_datetime(&1.stored_at), cutoff) == :lt))
+        |> Enum.filter(fn snapshot ->
+          (Protocol.snapshot_coverage(snapshot.bytes) || [{nil, nil}])
+          |> Enum.all?(fn {certificate, last} -> Map.get(covered, certificate, -1) >= last end)
+        end)
+        |> Enum.map(& &1.id)
+        |> mark_deleted()
+    end
+  end
+
+  defp to_datetime(%DateTime{} = value), do: value
+  defp to_datetime(%NaiveDateTime{} = value), do: DateTime.from_naive!(value, "Etc/UTC")
+
+  defp mark_deleted([]), do: :ok
+
+  defp mark_deleted(ids) do
+    from(o in "objects", where: o.id in ^ids)
+    |> Repo.update_all(set: [bytes: <<>>, deleted_at: DateTime.utc_now()])
+
+    :ok
+  end
+
+  @doc "Deletes every object and attachment chunk of a resource."
+  def delete_resource(workspace, resource) do
+    attachments =
+      from(o in "objects",
+        where:
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
+        where: o.object_type == @attachment_manifest and is_nil(o.deleted_at),
+        select: o.bytes
+      )
+      |> Repo.all()
+      |> Enum.flat_map(fn bytes ->
+        case Protocol.attachment_manifest_check(bytes, []) do
+          {:ok, attachment, _, _, _} -> [attachment]
+          _ -> []
+        end
+      end)
+
+    Enum.each(attachments, &delete_chunks(workspace, &1))
+
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
+      where: is_nil(o.deleted_at),
+      select: o.id
+    )
+    |> Repo.all()
+    |> mark_deleted()
+
+    from(t in "trashed_resources", where: t.workspace == ^workspace and t.resource == ^resource)
+    |> Repo.delete_all()
+
+    :ok
+  end
+
+  defp delete_chunks(workspace, attachment) do
+    chunks =
+      from(c in "attachment_chunks",
+        where: c.workspace == ^workspace and c.attachment == ^attachment,
+        select: {c.id, c.index}
+      )
+      |> Repo.all()
+
+    Enum.each(chunks, fn {_, index} ->
+      Storage.delete(Storage.chunk_key(workspace, attachment, index))
+    end)
+
+    from(c in "attachment_chunks", where: c.id in ^Enum.map(chunks, &elem(&1, 0)))
+    |> Repo.delete_all()
+  end
+
+  defp delete_unreferenced_chunks(now) do
+    cutoff = DateTime.add(now, -@day_ms, :millisecond)
+
+    from(c in "attachment_chunks",
+      where: is_nil(c.manifest_position) and c.uploaded_at < ^cutoff,
+      distinct: true,
+      select: {c.workspace, c.attachment}
+    )
+    |> Repo.all()
+    |> Enum.each(fn {workspace, attachment} -> delete_chunks(workspace, attachment) end)
+  end
+end

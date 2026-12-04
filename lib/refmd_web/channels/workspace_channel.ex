@@ -113,7 +113,53 @@ defmodule RefmdWeb.WorkspaceChannel do
     {:reply, {:ok, {:binary, Codec.encode_batch(objects, true)}}, socket}
   end
 
+  # Trash state for the trash retention period (docs/sync.md, section 8.4).
+  # Permission bits: delete is bit 1, purge is bit 2.
+  def handle_in(event, {:binary, <<resource::binary-size(16)>>}, socket)
+      when event in ["trash", "restore", "purge"] do
+    {:workspace, workspace} = socket.assigns.scope
+    bit = if event == "purge", do: 2, else: 1
+
+    if permitted?(workspace, socket.assigns.account, bit) do
+      apply_trash(event, workspace, resource)
+      {:reply, {:ok, %{}}, socket}
+    else
+      {:reply, {:error, %{reason: "forbidden"}}, socket}
+    end
+  end
+
   def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
+
+  defp permitted?(workspace, account, bit) do
+    with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
+         {_, _, permissions} <-
+           Enum.find(Protocol.workspace_view_state(view).members, fn {member, _, _} ->
+             member == account
+           end) do
+      Bitwise.band(permissions, Bitwise.bsl(1, bit)) != 0
+    else
+      _ -> false
+    end
+  end
+
+  defp apply_trash("trash", workspace, resource) do
+    Refmd.Sync.TrashedResource
+    |> Ash.Changeset.for_create(:trash, %{workspace: workspace, resource: resource})
+    |> Ash.create!(authorize?: false)
+  end
+
+  defp apply_trash("restore", workspace, resource) do
+    from(t in "trashed_resources", where: t.workspace == ^workspace and t.resource == ^resource)
+    |> Repo.delete_all()
+  end
+
+  defp apply_trash("purge", workspace, resource) do
+    trashed? =
+      from(t in "trashed_resources", where: t.workspace == ^workspace and t.resource == ^resource)
+      |> Repo.exists?()
+
+    if trashed?, do: Refmd.Sync.Retention.delete_resource(workspace, resource)
+  end
 
   # The accounts an entry of the workspace has named, whose logs its
   # principals need to verify signers.

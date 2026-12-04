@@ -1,0 +1,110 @@
+defmodule Refmd.Sync.RetentionTest do
+  use RefmdWeb.ChannelCase, async: false
+
+  import Ecto.Query
+
+  alias Refmd.Repo
+  alias Refmd.Sync.{Retention, Scopes}
+  alias RefmdWeb.{SocketToken, UserSocket}
+
+  setup do
+    File.rm_rf!(Application.fetch_env!(:refmd, Refmd.Storage)[:root])
+    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    owner = Base.decode64!(scenario["owner"])
+
+    for index <- [0, 1, 2, 3, 4, 5] do
+      step = Enum.at(scenario["steps"], index)
+      kind = String.to_existing_atom(step["scope"])
+      id = Base.decode64!(step["id"])
+      principal = if kind == :account, do: id, else: owner
+      assert {:ok, _} = Scopes.submit(kind, id, Base.decode64!(step["submission"]), principal)
+    end
+
+    %{
+      owner: owner,
+      member: Base.decode64!(scenario["member"]),
+      workspace: Base.decode64!(scenario["workspace"]),
+      resource: Base.decode64!(scenario["resource"])
+    }
+  end
+
+  defp live_objects(workspace, resource) do
+    from(o in "objects",
+      where: o.scope_id == ^workspace and o.resource_id == ^resource and is_nil(o.deleted_at),
+      select: o.object_type
+    )
+    |> Repo.all()
+  end
+
+  defp join!(account, workspace) do
+    user =
+      case Refmd.Accounts.get_user_by_account(account) do
+        {:ok, user} -> user
+        _ -> Refmd.AccountsFixtures.bound_user_fixture(account)
+      end
+
+    {:ok, socket} = connect(UserSocket, %{"token" => SocketToken.issue(user)})
+
+    {:ok, _, channel} =
+      subscribe_and_join(
+        socket,
+        "workspace:" <> Base.url_encode64(workspace, padding: false),
+        %{}
+      )
+
+    channel
+  end
+
+  test "trashed resources are deleted after the trash retention period", context do
+    %{member: member, owner: owner, workspace: workspace, resource: resource} = context
+    assert [25] = live_objects(workspace, resource)
+
+    # The editor role holds delete but not purge.
+    channel = join!(member, workspace)
+    ref = push(channel, "trash", {:binary, resource})
+    assert_reply ref, :ok, %{}
+    ref = push(channel, "purge", {:binary, resource})
+    assert_reply ref, :error, %{reason: "forbidden"}
+
+    Retention.run(DateTime.utc_now())
+    assert [25] = live_objects(workspace, resource)
+
+    Retention.run(DateTime.add(DateTime.utc_now(), 31, :day))
+    assert [] = live_objects(workspace, resource)
+
+    # The deleted object keeps its position, and catch-up skips it.
+    assert Repo.exists?(
+             from(o in "objects", where: o.scope_id == ^workspace and o.resource_id == ^resource)
+           )
+
+    assert owner
+  end
+
+  test "owners purge resources in the trash at once", context do
+    %{owner: owner, workspace: workspace, resource: resource} = context
+    channel = join!(owner, workspace)
+    ref = push(channel, "purge", {:binary, resource})
+    assert_reply ref, :ok, %{}
+    assert [25] = live_objects(workspace, resource), "only trashed resources are purged"
+
+    ref = push(channel, "trash", {:binary, resource})
+    assert_reply ref, :ok, %{}
+    ref = push(channel, "purge", {:binary, resource})
+    assert_reply ref, :ok, %{}
+    assert [] = live_objects(workspace, resource)
+  end
+
+  test "update batches covered by the base snapshot are deleted after the history period",
+       context do
+    %{member: member, workspace: workspace, resource: resource} = context
+    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    snapshot = Base.decode64!(scenario["snapshot"])
+    assert {:ok, [_]} = Scopes.submit(:workspace, workspace, snapshot, member)
+
+    Retention.run(DateTime.utc_now())
+    assert Enum.sort(live_objects(workspace, resource)) == [25, 26]
+
+    Retention.run(DateTime.add(DateTime.utc_now(), 366, :day))
+    assert live_objects(workspace, resource) == [26]
+  end
+end
