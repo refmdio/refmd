@@ -44,6 +44,8 @@ windows-native-keyring-store = { version = "1.1.0", optional = true }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"], optional = true }
 
 [features]
+# A server held in memory, for tests of applications built on the engine.
+test-support = []
 # Stores database keys in the Keychain, the Windows Credential Manager, or the
 # Secret Service, falling back to a file readable only by the user.
 platform-keys = [

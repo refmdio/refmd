@@ -17,6 +17,8 @@ pub struct WorkspaceSummary {
     pub workspace: Id,
     /// The workspace's name, once this device holds the key that decrypts it.
     pub name: Option<String>,
+    /// Created on this device and not yet stored by the server.
+    pub pending: bool,
 }
 
 /// A document or folder of a workspace.
@@ -58,10 +60,52 @@ impl Engine {
             .map(|workspace| WorkspaceSummary {
                 workspace,
                 name: self.workspace_name(workspace),
+                pending: false,
             })
             .collect();
+        for (workspace, name) in self.pending_workspaces()? {
+            if !workspaces.iter().any(|known| known.workspace == workspace) {
+                workspaces.push(WorkspaceSummary {
+                    workspace,
+                    name,
+                    pending: true,
+                });
+            }
+        }
         workspaces.sort_by(|a, b| a.name.cmp(&b.name).then(a.workspace.cmp(&b.workspace)));
         Ok(workspaces)
+    }
+
+    /// Workspaces whose creation entry waits in the outbox, with the names
+    /// this device gave them.
+    fn pending_workspaces(&self) -> Result<Vec<(Id, Option<String>)>, Error> {
+        let mut pending = Vec::new();
+        for scope in self.scopes_with_outbox()? {
+            let Scope::Workspace(workspace) = scope else {
+                continue;
+            };
+            if self.workspace(&workspace).is_some() {
+                continue;
+            }
+            for queued in outbox::pending(self.store().connection(), scope)? {
+                for object in &queued.submission.objects {
+                    if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse()
+                        && let Operation::CreateWorkspace(creation) = &entry.tbs.operation
+                    {
+                        let name = self
+                            .decrypt_workspace_metadata(
+                                workspace,
+                                &creation.settings.private_settings,
+                            )
+                            .ok()
+                            .and_then(|plaintext| decode::<PrivateSettings>(&plaintext).ok())
+                            .and_then(|settings| String::from_utf8(settings.name).ok());
+                        pending.push((workspace, name));
+                    }
+                }
+            }
+        }
+        Ok(pending)
     }
 
     /// The name of a workspace, decrypted from its settings.

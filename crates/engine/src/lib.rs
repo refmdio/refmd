@@ -18,6 +18,8 @@ pub mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 pub mod store;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 pub use engine::{Changes, Engine};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};

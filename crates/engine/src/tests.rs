@@ -327,11 +327,16 @@ mod collaboration {
         server.flush(&mut bob, Scope::Account(b.account));
 
         let workspace = alice.create_workspace("Team notes", 2).unwrap();
+        let pending = alice.workspaces().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].pending);
+        assert_eq!(pending[0].name.as_deref(), Some("Team notes"));
         server.flush(&mut alice, Scope::Workspace(workspace));
         server.catch_up(&mut alice, workspace);
         let workspaces = alice.workspaces().unwrap();
         assert_eq!(workspaces.len(), 1);
         assert_eq!(workspaces[0].name.as_deref(), Some("Team notes"));
+        assert!(!workspaces[0].pending);
 
         for record in &b.submission.objects {
             if let Ok(AnyObject::AccountRecord(record)) = record.parse() {

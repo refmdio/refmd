@@ -1,0 +1,211 @@
+//! A server held in memory, for tests of applications built on the engine:
+//! it evaluates submissions like the real server and numbers the stored
+//! objects of each scope.
+
+use std::collections::BTreeMap;
+
+use refmd_protocol::sync::{
+    AccountView, AnyObject, ObjectBatch, StoredObject, Submission, WorkspaceView,
+};
+use refmd_protocol::wire::Id;
+
+use crate::{Changes, Engine, Error, Scope, outbox};
+
+/// A server held in memory.
+#[derive(Default)]
+pub struct LocalServer {
+    accounts: BTreeMap<Id, (AccountView, Vec<StoredObject>)>,
+    workspaces: BTreeMap<Id, (WorkspaceView, Vec<StoredObject>)>,
+}
+
+impl LocalServer {
+    /// Evaluates and stores a submission; returns whether it was admitted.
+    pub fn submit(&mut self, scope: Scope, submission: &Submission) -> bool {
+        match scope {
+            Scope::Account(account) => {
+                let (view, stored) = self
+                    .accounts
+                    .entry(account)
+                    .or_insert_with(|| (AccountView::new(account), Vec::new()));
+                if view.apply(submission).is_err() {
+                    return false;
+                }
+                append(stored, submission);
+                true
+            }
+            Scope::Workspace(workspace) => {
+                let logs: BTreeMap<_, _> = self
+                    .accounts
+                    .iter()
+                    .filter_map(|(id, (view, _))| Some((*id, view.log()?.clone())))
+                    .collect();
+                let std::collections::btree_map::Entry::Occupied(mut existing) =
+                    self.workspaces.entry(workspace)
+                else {
+                    let Some(Ok(AnyObject::AuthorizationEntry(entry))) =
+                        submission.objects.first().map(|object| object.parse())
+                    else {
+                        return false;
+                    };
+                    let Ok(mut view) = WorkspaceView::create(&entry, logs) else {
+                        return false;
+                    };
+                    let rest = Submission {
+                        objects: submission.objects[1..].to_vec(),
+                    };
+                    if !rest.objects.is_empty() && view.apply(&rest).is_err() {
+                        return false;
+                    }
+                    let mut stored = Vec::new();
+                    append(&mut stored, submission);
+                    self.workspaces.insert(workspace, (view, stored));
+                    return true;
+                };
+                let (view, stored) = existing.get_mut();
+                for log in logs.into_values() {
+                    view.update_account(log);
+                }
+                if view.apply(submission).is_err() {
+                    return false;
+                }
+                append(stored, submission);
+                true
+            }
+        }
+    }
+
+    /// Sends an engine's outbox for a scope, removing what was admitted.
+    pub fn flush(&mut self, engine: &mut Engine, scope: Scope) -> Result<(), Error> {
+        for item in outbox::pending(engine.store().connection(), scope)? {
+            if !self.submit(scope, &item.submission) {
+                break;
+            }
+            outbox::remove(engine.store().connection(), item.id)?;
+        }
+        Ok(())
+    }
+
+    /// Delivers the objects of a scope after the engine's cursor.
+    pub fn catch_up(&self, engine: &mut Engine, scope: Scope) -> Result<Changes, Error> {
+        let cursor = engine.cursor(scope)?;
+        let stored = match scope {
+            Scope::Account(account) => self.accounts.get(&account).map(|(_, stored)| stored),
+            Scope::Workspace(workspace) => {
+                self.workspaces.get(&workspace).map(|(_, stored)| stored)
+            }
+        };
+        let objects: Vec<StoredObject> = stored
+            .into_iter()
+            .flatten()
+            .filter(|object| object.position > cursor)
+            .cloned()
+            .collect();
+        engine.ingest(
+            scope,
+            &ObjectBatch {
+                objects,
+                caught_up: true,
+            },
+        )
+    }
+
+    /// Sends every outbox of an engine, then delivers every scope it knows,
+    /// with the account logs of the workspaces' principals.
+    pub fn sync(&mut self, engine: &mut Engine) -> Result<Changes, Error> {
+        for scope in engine.scopes_with_outbox()? {
+            self.flush(engine, scope)?;
+        }
+        let mut changes = Changes::default();
+        if let Some(account) = engine.account()? {
+            changes.extend(self.catch_up(engine, Scope::Account(account))?);
+        }
+        let member: Vec<Id> = self.workspaces.keys().copied().collect();
+        for workspace in member {
+            let known = engine.known_workspaces()?.contains(&workspace)
+                || engine.account()?.is_some_and(|account| {
+                    self.workspaces[&workspace]
+                        .0
+                        .log()
+                        .current()
+                        .members()
+                        .contains_key(&account)
+                });
+            if !known {
+                continue;
+            }
+            let principals: Vec<Id> = self.workspaces[&workspace]
+                .0
+                .directory()
+                .accounts
+                .keys()
+                .copied()
+                .collect();
+            for account in principals {
+                let have = engine.account_log(&account).map(|log| log.sequence());
+                let records = self
+                    .accounts
+                    .get(&account)
+                    .map(|(_, stored)| log_records(stored))
+                    .unwrap_or_default();
+                for record in records {
+                    if have.is_none_or(|have| record.tbs.sequence > have) {
+                        engine.add_account_record(account, &record)?;
+                        changes.accounts.insert(account);
+                    }
+                }
+            }
+            changes.extend(self.catch_up(engine, Scope::Workspace(workspace))?);
+            changes.extend(engine.retry_pending(workspace)?);
+        }
+        Ok(changes)
+    }
+}
+
+fn append(stored: &mut Vec<StoredObject>, submission: &Submission) {
+    for object in &submission.objects {
+        stored.push(StoredObject {
+            position: stored.len() as u64 + 1,
+            stored: 0,
+            object: object.clone(),
+        });
+    }
+}
+
+fn log_records(stored: &[StoredObject]) -> Vec<refmd_protocol::account::AccountRecord> {
+    stored
+        .iter()
+        .filter_map(|object| match object.object.parse() {
+            Ok(AnyObject::AccountRecord(record)) => Some(record),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{DatabaseKey, Store};
+
+    #[test]
+    fn synchronizes_engines_through_the_local_server() {
+        let engine = || {
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
+        };
+        let mut server = LocalServer::default();
+        let mut alice = engine();
+        alice.create_account(1).unwrap();
+        server.sync(&mut alice).unwrap();
+        let workspace = alice.create_workspace("Notes", 2).unwrap();
+        let changes = server.sync(&mut alice).unwrap();
+        assert!(changes.workspaces.contains(&workspace));
+        let document = alice
+            .create_document(workspace, "Plan", crate::document::KIND_MARKDOWN, None, 3)
+            .unwrap();
+        alice
+            .set_document_text(workspace, document, "Hello", 4)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.scopes_with_outbox().unwrap().is_empty());
+        assert_eq!(alice.documents(workspace).unwrap()[0].title, "Plan");
+    }
+}
