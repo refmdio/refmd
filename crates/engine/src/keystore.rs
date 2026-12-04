@@ -39,7 +39,7 @@ impl std::error::Error for KeyStorageError {}
 /// Returns the key stored under `name`, generating and storing one first if
 /// there is none.
 pub fn load_or_create(
-    storage: &impl KeyStorage,
+    storage: &(impl KeyStorage + ?Sized),
     name: &str,
 ) -> Result<DatabaseKey, KeyStorageError> {
     if let Some(key) = storage.load(name)? {

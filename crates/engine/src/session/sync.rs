@@ -1,0 +1,401 @@
+//! The synchronization loop of a session (docs/sync.md, sections 4 to 6).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::FutureExt;
+use phoenix_channel_client::SocketStatus;
+use refmd_protocol::wire::Id;
+use tokio::sync::{Notify, mpsc};
+use zeroize::Zeroizing;
+
+use super::auth::{AuthError, Credentials, Server};
+use super::{REFRESH_TOKEN, SessionError, SessionEvent, SyncStatus};
+use crate::client::{Client, JoinedScope, ScopeEvent, Sent, TokenLoader};
+use crate::{Changes, Engine, Error, Scope, outbox};
+
+/// Delays between attempts to connect.
+const RETRY_DELAYS: [Duration; 6] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+
+/// Rejection reasons after which the same submission may be accepted later.
+const RETRYABLE: [&str; 1] = ["pending"];
+
+pub(super) struct Context {
+    pub engine: Arc<Mutex<Engine>>,
+    pub server: Server,
+    pub account: Id,
+    pub credentials: Arc<Credentials>,
+    pub refresh: Arc<Mutex<Option<Zeroizing<String>>>>,
+    pub wake: Arc<Notify>,
+    pub stop: Arc<Notify>,
+    pub events: mpsc::UnboundedSender<SessionEvent>,
+}
+
+/// Why a connection ended.
+enum Exit {
+    Stopped,
+    /// The account was bound to the user; a new socket token carries it.
+    Reconnect,
+}
+
+impl Context {
+    fn emit(&self, event: SessionEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn status(&self, status: SyncStatus) {
+        self.emit(SessionEvent::Status(status));
+    }
+
+    fn changed(&self, changes: Changes) {
+        if !changes.is_empty() {
+            self.emit(SessionEvent::Changed(changes));
+        }
+    }
+
+    fn engine(&self) -> Result<std::sync::MutexGuard<'_, Engine>, SessionError> {
+        self.engine
+            .lock()
+            .map_err(|_| SessionError::Engine(Error::Internal("engine lock")))
+    }
+
+    /// Stores the latest refresh token, which the server rotates on every
+    /// use, in the encrypted database.
+    pub(super) fn persist_refresh_token(&self) {
+        let token = self
+            .refresh
+            .lock()
+            .ok()
+            .and_then(|token| token.as_ref().map(|token| token.as_bytes().to_vec()));
+        if let (Some(token), Ok(engine)) = (token, self.engine.lock()) {
+            let _ = crate::secrets::put(engine.store().connection(), REFRESH_TOKEN, &token);
+        }
+    }
+}
+
+/// Runs until the session stops.
+pub(super) async fn run(context: Context) {
+    let mut attempt = 0usize;
+    loop {
+        context.status(SyncStatus::Connecting);
+        let result = connection(&context).await;
+        context.persist_refresh_token();
+        match result {
+            Ok(Exit::Stopped) => return,
+            Ok(Exit::Reconnect) => {
+                attempt = 0;
+                continue;
+            }
+            Err(SessionError::Auth(AuthError::SignedOut)) => {
+                context.status(SyncStatus::SignedOut);
+                context.stop.notified().await;
+                return;
+            }
+            Err(error) => {
+                context.status(SyncStatus::Offline(error.to_string()));
+                let delay = RETRY_DELAYS[attempt.min(RETRY_DELAYS.len() - 1)];
+                attempt += 1;
+                tokio::select! {
+                    _ = context.stop.notified() => return,
+                    _ = context.wake.notified() => {}
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
+        }
+    }
+}
+
+/// One connection: joins the account and its workspaces, then sends local
+/// changes and processes what the server pushes until the session stops.
+async fn connection(context: &Context) -> Result<Exit, SessionError> {
+    let first = context.credentials.socket_token().await?;
+    let bound = first.account;
+    if bound.is_some_and(|account| account != context.account) {
+        return Err(SessionError::OtherDevice(bound.unwrap_or(context.account)));
+    }
+    let credentials = context.credentials.clone();
+    let pending_first = Arc::new(Mutex::new(Some(first.token.to_string())));
+    let tokens: TokenLoader = Arc::new(move || {
+        let credentials = credentials.clone();
+        let first = pending_first.lock().ok().and_then(|mut first| first.take());
+        async move {
+            match first {
+                Some(token) => Ok(token),
+                None => credentials
+                    .socket_token()
+                    .await
+                    .map(|token| token.token.to_string())
+                    .map_err(|error| error.to_string()),
+            }
+        }
+        .boxed()
+    });
+    let client = Client::connect_with(
+        &context.server.socket_url(),
+        tokens,
+        Some(super::http::tls_config()),
+        context.engine.clone(),
+    )
+    .await
+    .map_err(|error| SessionError::Connection(error.to_string()))?;
+    let result = joined_loop(context, &client, bound.is_none()).await;
+    let _ = client.shutdown().await;
+    result
+}
+
+async fn joined_loop(
+    context: &Context,
+    client: &Client,
+    claiming: bool,
+) -> Result<Exit, SessionError> {
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let mut joined: BTreeMap<Scope, JoinedScope> = BTreeMap::new();
+    let account = Scope::Account(context.account);
+    let account_channel = client
+        .join_with_events(account, sender.clone())
+        .await
+        .map_err(connection_error)?;
+    let listed = account_channel.workspaces();
+    joined.insert(account, account_channel);
+    flush_scope(context, client, &joined, account).await?;
+    if claiming {
+        // The first stored submission binds the account to the user; only a
+        // socket token issued after that carries it.
+        let sent = !context.engine()?.has_outbox(account)?;
+        return if sent {
+            Ok(Exit::Reconnect)
+        } else {
+            Err(SessionError::Connection(
+                "the server did not accept the new account".into(),
+            ))
+        };
+    }
+    context.status(SyncStatus::Online);
+
+    let mut workspaces: BTreeSet<Id> = listed.into_iter().collect();
+    workspaces.extend(context.engine()?.known_workspaces()?);
+    for workspace in workspaces {
+        join_workspace(context, client, &mut joined, &sender, workspace).await;
+    }
+    flush_all(context, client, &mut joined, &sender).await?;
+
+    let mut status = client.status_changes();
+    let mut was_connected = true;
+    loop {
+        tokio::select! {
+            _ = context.stop.notified() => return Ok(Exit::Stopped),
+            _ = context.wake.notified() => {
+                flush_all(context, client, &mut joined, &sender).await?;
+            }
+            Some((scope, event)) = events.recv() => {
+                handle(context, client, &mut joined, &sender, scope, event).await?;
+            }
+            changed = status.changed() => {
+                let Ok(now) = changed else {
+                    return Err(SessionError::Connection("the connection closed".into()));
+                };
+                match now {
+                    SocketStatus::Connected if !was_connected => {
+                        was_connected = true;
+                        context.status(SyncStatus::Online);
+                        flush_all(context, client, &mut joined, &sender).await?;
+                    }
+                    SocketStatus::Connected => {}
+                    SocketStatus::Closed => {
+                        return Err(SessionError::Connection("the connection closed".into()));
+                    }
+                    _ => {
+                        if was_connected {
+                            context.status(SyncStatus::Offline("Reconnecting".into()));
+                        }
+                        was_connected = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn connection_error(error: crate::client::ClientError) -> SessionError {
+    SessionError::Connection(error.to_string())
+}
+
+async fn join_workspace(
+    context: &Context,
+    client: &Client,
+    joined: &mut BTreeMap<Scope, JoinedScope>,
+    sender: &mpsc::UnboundedSender<(Scope, ScopeEvent)>,
+    workspace: Id,
+) {
+    let scope = Scope::Workspace(workspace);
+    if joined.contains_key(&scope) {
+        return;
+    }
+    match client.join_with_events(scope, sender.clone()).await {
+        Ok(channel) => {
+            joined.insert(scope, channel);
+        }
+        Err(_) => {
+            // The account is not a member, or the workspace was deleted.
+            context.changed(Changes {
+                workspaces: BTreeSet::from([workspace]),
+                ..Changes::default()
+            });
+        }
+    }
+}
+
+/// Sends the outbox of every scope that has one, joining scopes first.
+async fn flush_all(
+    context: &Context,
+    client: &Client,
+    joined: &mut BTreeMap<Scope, JoinedScope>,
+    sender: &mpsc::UnboundedSender<(Scope, ScopeEvent)>,
+) -> Result<(), SessionError> {
+    let scopes = context.engine()?.scopes_with_outbox()?;
+    for scope in scopes {
+        if let Scope::Workspace(workspace) = scope {
+            join_workspace(context, client, joined, sender, workspace).await;
+        }
+        flush_scope(context, client, joined, scope).await?;
+    }
+    Ok(())
+}
+
+async fn flush_scope(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+    scope: Scope,
+) -> Result<(), SessionError> {
+    let Some(channel) = joined.get(&scope) else {
+        return Ok(());
+    };
+    let sent = client.flush(channel).await.map_err(connection_error)?;
+    if let Some(Sent::Rejected(reason)) = sent.last() {
+        if !RETRYABLE.contains(&reason.as_str()) {
+            // A change the server will never accept would block every later
+            // one; it is dropped and reported.
+            let engine = context.engine()?;
+            if let Some(first) = outbox::pending(engine.store().connection(), scope)?.first() {
+                outbox::remove(engine.store().connection(), first.id)?;
+            }
+        }
+        context.emit(SessionEvent::Rejected(reason.clone()));
+    }
+    Ok(())
+}
+
+async fn handle(
+    context: &Context,
+    client: &Client,
+    joined: &mut BTreeMap<Scope, JoinedScope>,
+    sender: &mpsc::UnboundedSender<(Scope, ScopeEvent)>,
+    scope: Scope,
+    event: ScopeEvent,
+) -> Result<(), SessionError> {
+    match event {
+        ScopeEvent::Ingested(mut changes) => {
+            if let Scope::Workspace(workspace) = scope {
+                changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
+            }
+            context.changed(changes);
+        }
+        ScopeEvent::CaughtUp => {
+            if let Scope::Workspace(workspace) = scope {
+                let changes = refresh_principals(context, client, joined, workspace).await?;
+                context.changed(changes);
+            }
+        }
+        ScopeEvent::Workspaces(list) => {
+            for workspace in list {
+                join_workspace(context, client, joined, sender, workspace).await;
+            }
+        }
+        ScopeEvent::AccountRecords(mut changes) => {
+            let workspaces: Vec<Id> = joined
+                .keys()
+                .filter_map(|scope| match scope {
+                    Scope::Workspace(workspace) => Some(*workspace),
+                    Scope::Account(_) => None,
+                })
+                .collect();
+            let mut engine = context.engine()?;
+            for workspace in workspaces {
+                changes.extend(engine.retry_pending(workspace)?);
+            }
+            drop(engine);
+            context.changed(changes);
+        }
+        ScopeEvent::Closed => {
+            if let Scope::Workspace(workspace) = scope {
+                if let Some(channel) = joined.remove(&scope) {
+                    let _ = client.leave(channel).await;
+                }
+                context.changed(Changes {
+                    workspaces: BTreeSet::from([workspace]),
+                    ..Changes::default()
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Requests the logs of accounts that a workspace's entries name and this
+/// device does not hold, then evaluates waiting objects again.
+async fn fetch_missing_accounts(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+    workspace: Id,
+) -> Result<Changes, SessionError> {
+    let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
+        return Ok(Changes::default());
+    };
+    let missing = context.engine()?.missing_accounts(workspace)?;
+    let mut changes = Changes::default();
+    for account in missing {
+        if let Ok(fetched) = client.request_account_records(channel, account, 0).await {
+            changes.extend(fetched);
+        }
+    }
+    changes.extend(context.engine()?.retry_pending(workspace)?);
+    Ok(changes)
+}
+
+/// Brings the logs of a workspace's principals up to date after catching up,
+/// since records added while this device was away are not pushed again.
+async fn refresh_principals(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+    workspace: Id,
+) -> Result<Changes, SessionError> {
+    let mut changes = fetch_missing_accounts(context, client, joined, workspace).await?;
+    let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
+        return Ok(changes);
+    };
+    let counts = context.engine()?.principal_record_counts(workspace);
+    for (account, count) in counts {
+        if account == context.account {
+            continue;
+        }
+        if let Ok(fetched) = client
+            .request_account_records(channel, account, count)
+            .await
+        {
+            changes.extend(fetched);
+        }
+    }
+    changes.extend(context.engine()?.retry_pending(workspace)?);
+    Ok(changes)
+}

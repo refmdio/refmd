@@ -109,3 +109,50 @@ fn file_keys_are_private_to_the_user() {
     );
     assert!(storage.load("../escape").is_err());
 }
+
+#[test]
+fn exports_to_a_new_encrypted_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("exported.db");
+    let memory = Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap();
+    memory
+        .connection()
+        .execute("INSERT INTO settings (name, value) VALUES ('a', x'01')", [])
+        .unwrap();
+    memory
+        .connection()
+        .execute(
+            "INSERT INTO search (title, body, tags, workspace, resource) VALUES ('Plan', 'hello world', '', x'00', x'00')",
+            [],
+        )
+        .unwrap();
+    let key = DatabaseKey::generate().unwrap();
+    memory.export(&path, &key).unwrap();
+    assert!(
+        memory.export(&path, &key).is_err(),
+        "an existing file is kept"
+    );
+
+    let reopened = Store::open(&path, &key).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), SCHEMA_VERSION);
+    let value: Vec<u8> = reopened
+        .connection()
+        .query_row("SELECT value FROM settings WHERE name = 'a'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(value, vec![1]);
+    let hits: i64 = reopened
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM search WHERE search MATCH '\"lo wo\"'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hits, 1);
+    assert!(matches!(
+        Store::open(&path, &DatabaseKey::generate().unwrap()),
+        Err(StoreError::WrongKey)
+    ));
+}

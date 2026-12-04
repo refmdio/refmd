@@ -27,6 +27,42 @@ pub struct Document {
 const META: &str = "meta";
 const BODY: &str = "body";
 
+/// The type of a Markdown document.
+pub const KIND_MARKDOWN: &str = "markdown";
+/// The type of a folder.
+pub const KIND_FOLDER: &str = "folder";
+
+/// The span that turns `old` into `new`: the byte offset where they start to
+/// differ, the number of bytes of `old` to remove there, and the text to
+/// insert. Offsets fall on character boundaries.
+pub fn splice<'a>(old: &str, new: &'a str) -> Option<(usize, usize, &'a str)> {
+    if old == new {
+        return None;
+    }
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let mut suffix = old[prefix..]
+        .bytes()
+        .rev()
+        .zip(new[prefix..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
+        suffix -= 1;
+    }
+    Some((
+        prefix,
+        old.len() - suffix - prefix,
+        &new[prefix..new.len() - suffix],
+    ))
+}
+
 impl Document {
     fn new(peer: u64) -> Result<Self, Error> {
         let doc = LoroDoc::new();
@@ -58,6 +94,44 @@ impl Document {
             Some(loro::ValueOrContainer::Value(LoroValue::String(title))) => title.to_string(),
             _ => String::new(),
         }
+    }
+
+    /// The type of the resource: `markdown` for a document, `folder` for a
+    /// folder, or the type of a plugin.
+    pub fn kind(&self) -> String {
+        match self.doc.get_map(META).get("type") {
+            Some(loro::ValueOrContainer::Value(LoroValue::String(kind))) => kind.to_string(),
+            _ => KIND_MARKDOWN.to_owned(),
+        }
+    }
+
+    /// The folder that contains the resource, if any.
+    pub fn parent(&self) -> Option<Id> {
+        match self.doc.get_map(META).get("parent") {
+            Some(loro::ValueOrContainer::Value(LoroValue::Binary(parent))) => {
+                parent.as_slice().try_into().ok().map(Id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Replaces the body with `text`, changing only the span that differs, so
+    /// that concurrent edits elsewhere merge.
+    pub fn replace_body(&self, text: &str) -> Result<bool, Error> {
+        let body = self.body();
+        let current = body.to_string();
+        let Some((start, removed, inserted)) = splice(&current, text) else {
+            return Ok(false);
+        };
+        if removed > 0 {
+            body.delete_utf8(start, removed)
+                .map_err(|_| Error::Internal("delete"))?;
+        }
+        if !inserted.is_empty() {
+            body.insert_utf8(start, inserted)
+                .map_err(|_| Error::Internal("insert"))?;
+        }
+        Ok(true)
     }
 
     pub fn set_title(&self, title: &str) -> Result<(), Error> {
@@ -328,9 +402,17 @@ fn save(
     let title = document.title();
     let body = document.body().to_string();
     connection.execute(
-        "INSERT INTO documents (workspace, resource, state, title) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (workspace, resource) DO UPDATE SET state = excluded.state, title = excluded.title",
-        params![workspace.0.to_vec(), resource.0.to_vec(), document.snapshot()?, title],
+        "INSERT INTO documents (workspace, resource, state, title, kind, parent) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (workspace, resource) DO UPDATE SET
+           state = excluded.state, title = excluded.title, kind = excluded.kind, parent = excluded.parent",
+        params![
+            workspace.0.to_vec(),
+            resource.0.to_vec(),
+            document.snapshot()?,
+            title,
+            document.kind(),
+            document.parent().map(|parent| parent.0.to_vec())
+        ],
     )?;
     connection.execute(
         "DELETE FROM search WHERE workspace = ?1 AND resource = ?2",

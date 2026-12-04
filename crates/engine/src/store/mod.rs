@@ -28,14 +28,18 @@ impl DatabaseKey {
         &self.0
     }
 
-    /// The `PRAGMA key` statement that applies the key as a raw key.
-    fn pragma(&self) -> Zeroizing<String> {
+    fn hex(&self) -> Zeroizing<String> {
         let mut hex = Zeroizing::new(String::with_capacity(64));
         for byte in self.0.iter() {
             hex.push(char::from_digit(u32::from(byte >> 4), 16).expect("digit"));
             hex.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("digit"));
         }
-        Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex.as_str()))
+        hex
+    }
+
+    /// The `PRAGMA key` statement that applies the key as a raw key.
+    fn pragma(&self) -> Zeroizing<String> {
+        Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", self.hex().as_str()))
     }
 }
 
@@ -131,6 +135,37 @@ impl Store {
     /// The connection, for reads.
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// Copies the database to a new file at `path`, encrypted with `key`.
+    /// The file must not exist yet.
+    pub fn export(&self, path: &Path, key: &DatabaseKey) -> Result<(), StoreError> {
+        if path.exists() {
+            return Err(StoreError::Sqlite(rusqlite::Error::InvalidPath(
+                path.to_owned(),
+            )));
+        }
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| StoreError::Sqlite(rusqlite::Error::InvalidPath(path.to_owned())))?;
+        let hex = key.hex();
+        let attach = Zeroizing::new(format!(
+            "ATTACH DATABASE ?1 AS export KEY \"x'{}'\"",
+            hex.as_str()
+        ));
+        self.connection.execute(&attach, [path_text])?;
+        let exported = self
+            .connection
+            .query_row("SELECT sqlcipher_export('export')", [], |_| Ok(()))
+            .and_then(|()| {
+                self.connection.execute_batch(&format!(
+                    "PRAGMA export.user_version = {};",
+                    schema::SCHEMA_VERSION
+                ))
+            });
+        self.connection.execute_batch("DETACH DATABASE export;")?;
+        exported?;
+        Ok(())
     }
 
     /// The schema version of the database.

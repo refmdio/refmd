@@ -7,17 +7,19 @@
 use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
-use phoenix_channel_client::{ConnectionConfig, SubscriptionEvent};
+use futures::future::BoxFuture;
+use phoenix_channel_client::{ConnectionConfig, SocketStatus, SubscriptionEvent};
 use phoenix_channel_runtime::{Payload, ReplyStatus};
 use phoenix_channel_runtime_native::{
-    NativeChannel, NativeJoinPayloadLoader, NativeRuntimeError, NativeSocket,
+    NativeChannel, NativeConnectionConfigLoader, NativeJoinPayloadLoader, NativeOptions,
+    NativeRuntimeError, NativeSocket, NativeSocketStatusChanges, NativeTransportOptions,
 };
-use refmd_protocol::sync::ObjectBatch;
-use refmd_protocol::wire::{decode, encode};
+use refmd_protocol::sync::{AnyObject, ObjectBatch};
+use refmd_protocol::wire::{Id, decode, encode};
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
-use crate::{Engine, Error, Scope, outbox};
+use crate::{Changes, Engine, Error, Scope, outbox};
 
 /// A failure of the connection.
 #[derive(Debug)]
@@ -62,6 +64,25 @@ pub enum Sent {
     Rejected(String),
 }
 
+/// Something that happened in a joined scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopeEvent {
+    /// Objects were stored and evaluated.
+    Ingested(Changes),
+    /// The scope has caught up with the server.
+    CaughtUp,
+    /// The account's workspaces, from the account channel (sync, section
+    /// 4.2).
+    Workspaces(Vec<Id>),
+    /// Account log records of a workspace's principals were added.
+    AccountRecords(Changes),
+    /// The server closed the channel, for example after a removal.
+    Closed,
+}
+
+/// Obtains a fresh socket token for each connection attempt.
+pub type TokenLoader = Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
+
 /// A connection to one server for one account.
 pub struct Client {
     socket: NativeSocket,
@@ -73,6 +94,7 @@ pub struct JoinedScope {
     pub scope: Scope,
     channel: NativeChannel,
     caught_up: watch::Receiver<bool>,
+    reply: serde_json::Value,
 }
 
 impl Client {
@@ -88,9 +110,56 @@ impl Client {
         Ok(Self { socket, engine })
     }
 
+    /// Connects to the socket at `url`, obtaining a socket token from
+    /// `tokens` for every connection attempt, so that reconnections after the
+    /// token expires succeed.
+    pub async fn connect_with(
+        url: &str,
+        tokens: TokenLoader,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        engine: Arc<Mutex<Engine>>,
+    ) -> Result<Self, ClientError> {
+        let loader: NativeConnectionConfigLoader = Arc::new(move |_| {
+            let tokens = tokens.clone();
+            async move {
+                let token = tokens().await?;
+                Ok(ConnectionConfig::default().auth_token(token))
+            }
+            .boxed()
+        });
+        let mut options = NativeOptions::default();
+        if let Some(tls) = tls {
+            options = options.transport(NativeTransportOptions::default().tls_config(tls));
+        }
+        let socket = NativeSocket::spawn_with_loader(url, loader, options)?;
+        socket.connect().await?;
+        Ok(Self { socket, engine })
+    }
+
+    /// The socket's status, which changes as it disconnects and reconnects.
+    pub fn status_changes(&self) -> NativeSocketStatusChanges {
+        self.socket.status_changes()
+    }
+
+    /// Whether the socket is connected now.
+    pub fn connected(&self) -> bool {
+        self.socket.status() == SocketStatus::Connected
+    }
+
     /// Joins the channel of `scope`, catching up from the engine's cursor on
     /// every join, and ingests the objects it receives.
     pub async fn join(&self, scope: Scope) -> Result<JoinedScope, ClientError> {
+        let (events, _) = mpsc::unbounded_channel();
+        self.join_with_events(scope, events).await
+    }
+
+    /// Joins the channel of `scope` like [`Client::join`], and reports what
+    /// happens in it on `events`.
+    pub async fn join_with_events(
+        &self,
+        scope: Scope,
+        events: mpsc::UnboundedSender<(Scope, ScopeEvent)>,
+    ) -> Result<JoinedScope, ClientError> {
         let engine = self.engine.clone();
         let loader: NativeJoinPayloadLoader = Arc::new(move |_| {
             let cursor = engine
@@ -104,14 +173,23 @@ impl Client {
             .channel_with_loader(topic(scope), loader)
             .await?;
         let mut objects = channel.subscribe("objects");
-        channel.join().await.map_err(|_| ClientError::Forbidden)?;
+        let mut workspaces = channel.subscribe("workspaces");
+        let mut records = channel.subscribe("account_records");
+        let mut removed = channel.subscribe("removed");
+        let reply = channel.join().await.map_err(|_| ClientError::Forbidden)?;
 
         let (caught_up_sender, caught_up) = watch::channel(false);
         let engine = self.engine.clone();
+        let sender = events.clone();
         tokio::spawn(async move {
             while let Ok(event) = objects.next().await {
-                let SubscriptionEvent::Message(payload) = event else {
-                    continue;
+                let payload = match event {
+                    SubscriptionEvent::Message(payload) => payload,
+                    SubscriptionEvent::ChannelClosed(_) => {
+                        let _ = sender.send((scope, ScopeEvent::Closed));
+                        continue;
+                    }
+                    _ => continue,
                 };
                 let Some(bytes) = binary(&payload) else {
                     continue;
@@ -121,10 +199,44 @@ impl Client {
                 };
                 let ingested = engine
                     .lock()
-                    .map(|mut engine| engine.ingest(scope, &batch).is_ok())
-                    .unwrap_or(false);
-                if ingested && batch.caught_up {
-                    let _ = caught_up_sender.send(true);
+                    .map_err(|_| ())
+                    .and_then(|mut engine| engine.ingest(scope, &batch).map_err(|_| ()));
+                if let Ok(changes) = ingested {
+                    let _ = sender.send((scope, ScopeEvent::Ingested(changes)));
+                    if batch.caught_up {
+                        let _ = caught_up_sender.send(true);
+                        let _ = sender.send((scope, ScopeEvent::CaughtUp));
+                    }
+                }
+            }
+        });
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = workspaces.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(list) = json_payload(&payload).map(|value| workspace_list(&value))
+                {
+                    let _ = sender.send((scope, ScopeEvent::Workspaces(list)));
+                }
+            }
+        });
+        let engine = self.engine.clone();
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = records.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(batch) =
+                        binary(&payload).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+                    && let Ok(changes) = add_records(&engine, &batch)
+                {
+                    let _ = sender.send((scope, ScopeEvent::AccountRecords(changes)));
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Ok(event) = removed.next().await {
+                if matches!(event, SubscriptionEvent::Message(_)) {
+                    let _ = events.send((scope, ScopeEvent::Closed));
                 }
             }
         });
@@ -132,6 +244,7 @@ impl Client {
             scope,
             channel,
             caught_up,
+            reply: json_payload(&reply).unwrap_or(serde_json::Value::Null),
         })
     }
 
@@ -184,11 +297,59 @@ impl Client {
         Ok(results)
     }
 
+    /// Requests the records of `account` from sequence number `from` on, on a
+    /// joined workspace, and adds them to the engine (sync, section 4.3).
+    pub async fn request_account_records(
+        &self,
+        joined: &JoinedScope,
+        account: Id,
+        from: u64,
+    ) -> Result<Changes, ClientError> {
+        let mut request = account.0.to_vec();
+        request.extend_from_slice(&from.to_be_bytes());
+        let reply = joined
+            .channel
+            .call("account_records", Payload::Binary(request))
+            .await?;
+        if reply.status != ReplyStatus::Ok {
+            return Err(ClientError::Forbidden);
+        }
+        let Some(batch) =
+            reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+        else {
+            return Ok(Changes::default());
+        };
+        Ok(add_records(&self.engine, &batch)?)
+    }
+
+    /// Leaves the channel of a joined scope.
+    pub async fn leave(&self, joined: JoinedScope) -> Result<(), ClientError> {
+        joined.channel.leave().await?;
+        Ok(())
+    }
+
     /// Disconnects and stops the connection's worker.
     pub async fn shutdown(self) -> Result<(), ClientError> {
         self.socket.shutdown().await?;
         Ok(())
     }
+}
+
+/// Adds the account records of a batch to the engine.
+fn add_records(engine: &Arc<Mutex<Engine>>, batch: &ObjectBatch) -> Result<Changes, Error> {
+    let mut engine = engine.lock().map_err(|_| Error::Internal("engine lock"))?;
+    let mut changes = Changes::default();
+    for stored in &batch.objects {
+        if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
+            let account = record.tbs.account;
+            let before = engine.account_log(&account).map(|log| log.sequence());
+            engine.add_account_record(account, &record)?;
+            if engine.account_log(&account).map(|log| log.sequence()) != before {
+                changes.accounts.insert(account);
+            }
+        }
+    }
+    Ok(changes)
 }
 
 impl JoinedScope {
@@ -200,6 +361,36 @@ impl JoinedScope {
             }
         }
     }
+
+    /// The server's reply to joining the scope.
+    pub fn reply(&self) -> &serde_json::Value {
+        &self.reply
+    }
+
+    /// The workspaces listed in the reply to joining an account channel.
+    pub fn workspaces(&self) -> Vec<Id> {
+        workspace_list(&self.reply)
+    }
+}
+
+/// The workspaces of a `{"workspaces": [...]}` object.
+pub fn workspace_list(value: &serde_json::Value) -> Vec<Id> {
+    value["workspaces"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_str().and_then(decode_id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn decode_id(text: &str) -> Option<Id> {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    Some(Id(Base64UrlUnpadded::decode_vec(text)
+        .ok()?
+        .try_into()
+        .ok()?))
 }
 
 /// The channel topic of a scope.
@@ -212,25 +403,30 @@ pub fn topic(scope: Scope) -> String {
 }
 
 fn base64url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 2);
-    for chunk in bytes.chunks(3) {
-        let value = chunk.iter().enumerate().fold(0u32, |acc, (index, byte)| {
-            acc | u32::from(*byte) << (16 - 8 * index)
-        });
-        for index in 0..=chunk.len() {
-            out.push(char::from(
-                ALPHABET[(value >> (18 - 6 * index) & 0x3f) as usize],
-            ));
-        }
-    }
-    out
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    Base64UrlUnpadded::encode_string(bytes)
 }
 
 fn binary(payload: &Payload) -> Option<&[u8]> {
     match payload {
         Payload::Binary(bytes) => Some(bytes),
         _ => None,
+    }
+}
+
+fn reply_binary(payload: &Payload) -> Option<&[u8]> {
+    match payload {
+        Payload::Binary(bytes) => Some(bytes),
+        Payload::Reply { response, .. } => reply_binary(response),
+        Payload::Json(_) => None,
+    }
+}
+
+fn json_payload(payload: &Payload) -> Option<serde_json::Value> {
+    match payload {
+        Payload::Json(value) => Some(value.clone()),
+        Payload::Reply { response, .. } => json_payload(response),
+        Payload::Binary(_) => None,
     }
 }
 
@@ -247,5 +443,12 @@ mod tests {
             topic(Scope::Workspace(Id([0; 16]))),
             "workspace:AAAAAAAAAAAAAAAAAAAAAA"
         );
+    }
+
+    #[test]
+    fn reads_workspace_lists() {
+        let value = json!({"workspaces": ["AAAAAAAAAAAAAAAAAAAAAA", "bad", 3]});
+        assert_eq!(workspace_list(&value), vec![Id([0; 16])]);
+        assert!(workspace_list(&serde_json::Value::Null).is_empty());
     }
 }

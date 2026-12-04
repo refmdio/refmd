@@ -1,0 +1,475 @@
+//! A signed-in session on native targets: the local store of one account on
+//! one server, its credentials, and a background loop that keeps the store
+//! synchronized (docs/sync.md, docs/storage.md).
+//!
+//! The session runs on its own thread with its own asynchronous runtime, so
+//! that an application's user interface only locks the engine for reads and
+//! local changes, calls [`Session::changed`] after a local change, and
+//! receives [`SessionEvent`]s.
+
+pub mod auth;
+pub mod http;
+pub mod profile;
+mod sync;
+
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use refmd_protocol::wire::{Id, Timestamp};
+use tokio::sync::{Notify, mpsc, oneshot};
+use zeroize::Zeroizing;
+
+pub use auth::{AuthError, Credentials, Server, SocketToken, Tokens};
+pub use profile::{Paths, Profile};
+
+use crate::keystore::{KeyStorage, KeyStorageError, load_or_create};
+use crate::store::{DatabaseKey, Store};
+use crate::{Changes, Engine, Error};
+
+/// The name of the stored refresh token.
+const REFRESH_TOKEN: &str = "oauth.refresh-token";
+
+/// A failure of a session.
+#[derive(Debug)]
+pub enum SessionError {
+    Auth(AuthError),
+    Engine(Error),
+    Keys(KeyStorageError),
+    Io(std::io::Error),
+    /// The server binds the user to an account whose keys are not on this
+    /// device; adding a device to an existing account needs another device
+    /// of the account.
+    OtherDevice(Id),
+    /// The connection failed.
+    Connection(String),
+}
+
+impl core::fmt::Display for SessionError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Auth(error) => write!(formatter, "{error}"),
+            Self::Engine(error) => write!(formatter, "{error}"),
+            Self::Keys(error) => write!(formatter, "{error}"),
+            Self::Io(error) => write!(formatter, "{error}"),
+            Self::OtherDevice(_) => formatter.write_str(
+                "this user's account was created on another device, which must add this device",
+            ),
+            Self::Connection(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+impl From<AuthError> for SessionError {
+    fn from(error: AuthError) -> Self {
+        Self::Auth(error)
+    }
+}
+
+impl From<Error> for SessionError {
+    fn from(error: Error) -> Self {
+        Self::Engine(error)
+    }
+}
+
+impl From<crate::store::StoreError> for SessionError {
+    fn from(error: crate::store::StoreError) -> Self {
+        Self::Engine(Error::Store(error))
+    }
+}
+
+impl From<rusqlite::Error> for SessionError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Engine(Error::from(error))
+    }
+}
+
+impl From<KeyStorageError> for SessionError {
+    fn from(error: KeyStorageError) -> Self {
+        Self::Keys(error)
+    }
+}
+
+impl From<std::io::Error> for SessionError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// What a session needs from its platform.
+#[derive(Clone)]
+pub struct SessionOptions {
+    pub paths: Paths,
+    pub keys: Arc<dyn KeyStorage + Send + Sync>,
+    /// The OAuth client, [`auth::DESKTOP_CLIENT`] or [`auth::CLI_CLIENT`].
+    pub client: &'static str,
+}
+
+/// The state of the connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncStatus {
+    Connecting,
+    Online,
+    /// Not connected; the session retries on its own.
+    Offline(String),
+    /// The sign-in expired; the user must sign in again.
+    SignedOut,
+}
+
+/// Something the user interface may need to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    Status(SyncStatus),
+    /// The local state changed.
+    Changed(Changes),
+    /// The server rejected a local change with this reason.
+    Rejected(String),
+}
+
+/// Runs a future on a runtime of its own, for callers without one.
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> Result<T, SessionError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(runtime.block_on(future))
+}
+
+/// A sign-in waiting for the user to complete it in the browser.
+pub struct SignIn {
+    url: String,
+    result: oneshot::Receiver<Result<SignedIn, SessionError>>,
+}
+
+impl SignIn {
+    /// Starts signing in to `server`: listens on a loopback address and
+    /// returns the URL to open in the system browser.
+    pub fn begin(options: SessionOptions, server: Server) -> Result<Self, SessionError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let authorization =
+            runtime.block_on(auth::Authorization::begin(&server, options.client))?;
+        let url = authorization.url().to_owned();
+        let (sender, result) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("refmd-sign-in".into())
+            .spawn(move || {
+                let outcome = runtime.block_on(async move {
+                    let tokens = authorization.finish().await?;
+                    SignedIn::with_tokens(options, server, tokens).await
+                });
+                let _ = sender.send(outcome);
+            })?;
+        Ok(Self { url, result })
+    }
+
+    /// The URL to open in the system browser.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Waits until the user has signed in.
+    pub async fn finish(self) -> Result<SignedIn, SessionError> {
+        self.result
+            .await
+            .map_err(|_| SessionError::Connection("the sign-in was interrupted".into()))?
+    }
+}
+
+/// A signed-in user, before the session opens.
+pub struct SignedIn {
+    options: SessionOptions,
+    server: Server,
+    refresh: Arc<Mutex<Option<Zeroizing<String>>>>,
+    credentials: Arc<Credentials>,
+    account: Option<Id>,
+}
+
+impl SignedIn {
+    async fn with_tokens(
+        options: SessionOptions,
+        server: Server,
+        tokens: Tokens,
+    ) -> Result<Self, SessionError> {
+        let refresh = Arc::new(Mutex::new(
+            tokens
+                .refresh_token()
+                .map(|token| Zeroizing::new(token.to_owned())),
+        ));
+        let latest = refresh.clone();
+        let credentials = Arc::new(Credentials::new(
+            server.clone(),
+            options.client,
+            tokens,
+            move |token| {
+                if let Ok(mut latest) = latest.lock() {
+                    *latest = Some(Zeroizing::new(token.to_owned()));
+                }
+            },
+        ));
+        let token = credentials.socket_token().await?;
+        Ok(Self {
+            options,
+            server,
+            refresh,
+            credentials,
+            account: token.account,
+        })
+    }
+
+    /// The server.
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// The account the server binds the user to, if the user has created
+    /// one.
+    pub fn account(&self) -> Option<Id> {
+        self.account
+    }
+
+    /// Whether this device holds the user's account.
+    pub fn has_account_here(&self) -> bool {
+        self.account
+            .is_some_and(|account| self.options.paths.database(&self.server, &account).exists())
+    }
+
+    /// Opens the session of the user's account on this device.
+    pub fn open(self) -> Result<Session, SessionError> {
+        let account = self.account.ok_or(Error::NoAccount)?;
+        if !self.has_account_here() {
+            return Err(SessionError::OtherDevice(account));
+        }
+        let store = open_store(&self.options, &self.server, &account)?;
+        Session::start(
+            self.options,
+            self.server,
+            account,
+            store,
+            self.credentials,
+            self.refresh,
+        )
+    }
+
+    /// Creates the user's account on this device, as its first device, and
+    /// opens its session. Returns the recovery key, which is shown to the user
+    /// once and never stored.
+    pub fn create_account(
+        self,
+        created: Timestamp,
+    ) -> Result<(Session, Zeroizing<String>), SessionError> {
+        if let Some(account) = self.account {
+            return Err(SessionError::OtherDevice(account));
+        }
+        // The account's identifier names its database, so the account is
+        // created in memory first and then written to its file.
+        let mut engine = Engine::open(Store::open_in_memory(&DatabaseKey::generate()?)?)?;
+        let created = engine.create_account(created)?;
+        let account = created.account;
+        let path = self.options.paths.database(&self.server, &account);
+        std::fs::create_dir_all(path.parent().expect("server directory"))?;
+        let name = Paths::key_name(&self.server, &account);
+        let key = load_or_create(&*self.options.keys, &name)?;
+        engine.store().export(&path, &key)?;
+        drop(engine);
+        let store = Store::open(&path, &key)?;
+        let session = Session::start(
+            self.options,
+            self.server,
+            account,
+            store,
+            self.credentials,
+            self.refresh,
+        )?;
+        Ok((session, created.recovery_key))
+    }
+}
+
+impl From<getrandom::Error> for SessionError {
+    fn from(_: getrandom::Error) -> Self {
+        Self::Engine(Error::Internal("the random number generator failed"))
+    }
+}
+
+fn open_store(
+    options: &SessionOptions,
+    server: &Server,
+    account: &Id,
+) -> Result<Store, SessionError> {
+    let name = Paths::key_name(server, account);
+    let key = options
+        .keys
+        .load(&name)?
+        .ok_or_else(|| KeyStorageError("the database key is missing".into()))?;
+    Ok(Store::open(&options.paths.database(server, account), &key)?)
+}
+
+/// Opens the session of a profile held on this device with its stored
+/// refresh token, without opening a browser.
+pub fn resume(options: SessionOptions, profile: &Profile) -> Result<Session, SessionError> {
+    let server = Server::parse(&profile.server).map_err(SessionError::Connection)?;
+    let store = open_store(&options, &server, &profile.account)?;
+    let refresh_token = crate::secrets::get(store.connection(), REFRESH_TOKEN)?
+        .and_then(|token| String::from_utf8(token.to_vec()).ok())
+        .ok_or(AuthError::SignedOut)?;
+    let refresh = Arc::new(Mutex::new(Some(Zeroizing::new(refresh_token.clone()))));
+    let latest = refresh.clone();
+    let credentials = Arc::new(Credentials::new(
+        server.clone(),
+        options.client,
+        Tokens::from_refresh_token(&refresh_token),
+        move |token| {
+            if let Ok(mut latest) = latest.lock() {
+                *latest = Some(Zeroizing::new(token.to_owned()));
+            }
+        },
+    ));
+    Session::start(
+        options,
+        server,
+        profile.account,
+        store,
+        credentials,
+        refresh,
+    )
+}
+
+/// The open session of one account on one server.
+pub struct Session {
+    engine: Arc<Mutex<Engine>>,
+    server: Server,
+    account: Id,
+    options: SessionOptions,
+    wake: Arc<Notify>,
+    stop: Arc<Notify>,
+    events: Option<mpsc::UnboundedReceiver<SessionEvent>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    fn start(
+        options: SessionOptions,
+        server: Server,
+        account: Id,
+        store: Store,
+        credentials: Arc<Credentials>,
+        refresh: Arc<Mutex<Option<Zeroizing<String>>>>,
+    ) -> Result<Self, SessionError> {
+        let engine = Arc::new(Mutex::new(Engine::open(store)?));
+        options.paths.remember(&Profile {
+            server: server.origin(),
+            account,
+        })?;
+        let wake = Arc::new(Notify::new());
+        let stop = Arc::new(Notify::new());
+        let (sender, events) = mpsc::unbounded_channel();
+        let context = sync::Context {
+            engine: engine.clone(),
+            server: server.clone(),
+            account,
+            credentials,
+            refresh,
+            wake: wake.clone(),
+            stop: stop.clone(),
+            events: sender,
+        };
+        context.persist_refresh_token();
+        let thread = std::thread::Builder::new()
+            .name("refmd-sync".into())
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                runtime.block_on(sync::run(context));
+            })?;
+        Ok(Self {
+            engine,
+            server,
+            account,
+            options,
+            wake,
+            stop,
+            events: Some(events),
+            thread: Some(thread),
+        })
+    }
+
+    /// The engine, shared with the synchronization loop.
+    pub fn engine(&self) -> &Arc<Mutex<Engine>> {
+        &self.engine
+    }
+
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    pub fn account(&self) -> Id {
+        self.account
+    }
+
+    /// The session's events. They can be taken once.
+    pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<SessionEvent>> {
+        self.events.take()
+    }
+
+    /// Tells the synchronization loop that local changes are waiting to be
+    /// sent.
+    pub fn changed(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Stops synchronizing, deletes this device's data and database key, and
+    /// forgets the profile (docs/storage.md, section 7).
+    pub fn sign_out(mut self) -> Result<(), SessionError> {
+        self.stop_thread();
+        let path = self.options.paths.database(&self.server, &self.account);
+        drop(std::mem::replace(
+            &mut self.engine,
+            Arc::new(Mutex::new(Engine::open(Store::open_in_memory(
+                &DatabaseKey::generate()?,
+            )?)?)),
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        self.options
+            .keys
+            .delete(&Paths::key_name(&self.server, &self.account))?;
+        self.options.paths.forget(&Profile {
+            server: self.server.origin(),
+            account: self.account,
+        })?;
+        Ok(())
+    }
+
+    fn stop_thread(&mut self) {
+        self.stop.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop_thread();
+    }
+}
+
+/// Runs `future` on a runtime of its own; for callers outside any runtime.
+pub fn run_blocking<T>(future: impl std::future::Future<Output = T>) -> Result<T, SessionError> {
+    block_on(future)
+}
+
+#[cfg(test)]
+mod tests;

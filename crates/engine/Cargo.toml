@@ -15,13 +15,43 @@ zeroize = "1.9.2"
 # SQLCipher: bundled with vendored OpenSSL on native targets, and compiled to
 # WebAssembly with LibTomCrypt in the browser (docs/storage.md, section 1).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64ct = { version = "1.8.3", features = ["alloc"] }
+dirs = "6.0.0"
 futures = "0.3.34"
 phoenix-channel-client = "0.1.2"
 phoenix-channel-runtime = "0.1.2"
 phoenix-channel-runtime-native = "0.1.2"
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
 serde_json = "1.0.154"
-tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
+sha2 = { version = "0.11.3", default-features = false }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+url = "2.5.9"
+webpki-roots = "0.26.11"
+
+# The platform credential store for database keys (docs/storage.md, section 2).
+keyring-core = { version = "1.1.0", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"], optional = true }
+
+[features]
+# Stores database keys in the Keychain, the Windows Credential Manager, or the
+# Secret Service, falling back to a file readable only by the user.
+platform-keys = [
+    "dep:keyring-core",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rusqlite = { version = "0.43.0", default-features = false, features = ["ffi-sqlite-wasm-rs"] }

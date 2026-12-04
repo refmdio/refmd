@@ -11,10 +11,16 @@ pub mod document;
 pub mod engine;
 pub mod keystore;
 pub mod outbox;
+#[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
+pub mod platform_keys;
+pub mod queries;
 pub mod secrets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod session;
 pub mod store;
 
-pub use engine::Engine;
+pub use engine::{Changes, Engine};
+pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
 use refmd_protocol::wire::Id;
 
 /// An account or a workspace (sync, section 3.2).

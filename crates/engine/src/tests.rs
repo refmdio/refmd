@@ -315,4 +315,150 @@ mod collaboration {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].2, "Plan");
     }
+
+    #[test]
+    fn a_member_learns_logs_lists_documents_and_sees_changes() {
+        let mut server = Server::default();
+        let mut alice = engine();
+        let mut bob = engine();
+        let a = alice.create_account(1).unwrap();
+        let b = bob.create_account(1).unwrap();
+        server.flush(&mut alice, Scope::Account(a.account));
+        server.flush(&mut bob, Scope::Account(b.account));
+
+        let workspace = alice.create_workspace("Team notes", 2).unwrap();
+        server.flush(&mut alice, Scope::Workspace(workspace));
+        server.catch_up(&mut alice, workspace);
+        let workspaces = alice.workspaces().unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].name.as_deref(), Some("Team notes"));
+
+        for record in &b.submission.objects {
+            if let Ok(AnyObject::AccountRecord(record)) = record.parse() {
+                alice.add_account_record(b.account, &record).unwrap();
+            }
+        }
+        let bob_log = alice.account_log(&b.account).unwrap().clone();
+        let editor = alice
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+        let folder = alice
+            .create_document(workspace, "Projects", crate::document::KIND_FOLDER, None, 4)
+            .unwrap();
+        let document = alice
+            .create_document(
+                workspace,
+                "Plan",
+                crate::document::KIND_MARKDOWN,
+                Some(folder),
+                4,
+            )
+            .unwrap();
+        // A document this device created is editable before the server
+        // returns its keys.
+        assert!(
+            alice
+                .set_document_text(workspace, document, "Hello wörld", 5)
+                .unwrap()
+        );
+        assert!(
+            !alice
+                .set_document_text(workspace, document, "Hello wörld", 5)
+                .unwrap()
+        );
+        server.flush(&mut alice, Scope::Workspace(workspace));
+        server.catch_up(&mut alice, workspace);
+
+        // Bob catches up before he holds Alice's account log: everything
+        // waits, and the engine names the log it needs.
+        let changes = bob.ingest_all(&server, workspace);
+        assert!(changes.documents.is_empty());
+        assert_eq!(bob.missing_accounts(workspace).unwrap(), vec![a.account]);
+        for record in &a.submission.objects {
+            if let Ok(AnyObject::AccountRecord(record)) = record.parse() {
+                bob.add_account_record(a.account, &record).unwrap();
+            }
+        }
+        let changes = bob.retry_pending(workspace).unwrap();
+        assert!(changes.workspaces.contains(&workspace));
+        assert!(changes.documents.contains(&(workspace, document)));
+        assert!(bob.missing_accounts(workspace).unwrap().is_empty());
+        assert_eq!(
+            bob.document_text(workspace, document).unwrap(),
+            "Hello wörld"
+        );
+        assert_eq!(
+            bob.workspaces().unwrap()[0].name.as_deref(),
+            Some("Team notes")
+        );
+
+        let documents = bob.documents(workspace).unwrap();
+        let plan = documents
+            .iter()
+            .find(|entry| entry.resource == document)
+            .unwrap();
+        assert_eq!(plan.title, "Plan");
+        assert_eq!(plan.kind, crate::document::KIND_MARKDOWN);
+        assert_eq!(plan.parent, Some(folder));
+        let projects = documents
+            .iter()
+            .find(|entry| entry.resource == folder)
+            .unwrap();
+        assert_eq!(projects.kind, crate::document::KIND_FOLDER);
+
+        // Bob's edit reaches Alice and is reported as a document change.
+        assert!(
+            bob.set_document_text(workspace, document, "Hello, wörld!", 6)
+                .unwrap()
+        );
+        bob.rename_document(workspace, document, "Plan B", 6)
+            .unwrap();
+        server.flush(&mut bob, Scope::Workspace(workspace));
+        let changes = alice.ingest_all(&server, workspace);
+        assert!(changes.documents.contains(&(workspace, document)));
+        assert_eq!(
+            alice.document_text(workspace, document).unwrap(),
+            "Hello, wörld!"
+        );
+        assert_eq!(alice.search("wörld").unwrap()[0].title, "Plan B");
+        assert_eq!(alice.search("pl").unwrap()[0].resource, document);
+        assert!(alice.search("").unwrap().is_empty());
+    }
+
+    impl Engine {
+        /// Ingests every object of a workspace after this engine's cursor.
+        fn ingest_all(&mut self, server: &Server, workspace: Id) -> crate::Changes {
+            let cursor = self.cursor(Scope::Workspace(workspace)).unwrap();
+            let objects: Vec<StoredObject> = server.workspaces[&workspace]
+                .1
+                .iter()
+                .filter(|stored| stored.position > cursor)
+                .cloned()
+                .collect();
+            self.ingest(
+                Scope::Workspace(workspace),
+                &ObjectBatch {
+                    objects,
+                    caught_up: true,
+                },
+            )
+            .unwrap()
+        }
+    }
+
+    #[test]
+    fn splices_change_only_the_differing_span() {
+        use crate::document::splice;
+        assert_eq!(splice("abc", "abc"), None);
+        assert_eq!(splice("abc", "abXc"), Some((2, 0, "X")));
+        assert_eq!(splice("hello world", "hello"), Some((5, 6, "")));
+        assert_eq!(splice("wörld", "würld"), Some((1, 2, "ü")));
+        assert_eq!(splice("aaa", "aa"), Some((2, 1, "")));
+        assert_eq!(splice("", "日本"), Some((0, 0, "日本")));
+    }
 }

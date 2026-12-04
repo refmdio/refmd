@@ -1,7 +1,7 @@
 //! The engine of one account on one server: verified logs, workspace views,
 //! keys, and the objects exchanged with the server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use refmd_protocol::account::{AccountLog, AccountRecord};
 use refmd_protocol::authorization::{
@@ -31,6 +31,32 @@ pub enum Status {
     Pending = 0,
     Accepted = 1,
     Rejected = 2,
+}
+
+/// What a change to the engine's state affects, so that views refresh only
+/// what changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Accounts whose verified logs grew.
+    pub accounts: BTreeSet<Id>,
+    /// Workspaces whose authorization state, keys, or settings changed.
+    pub workspaces: BTreeSet<Id>,
+    /// Documents whose collaborative state changed, as (workspace, resource).
+    pub documents: BTreeSet<(Id, Id)>,
+}
+
+impl Changes {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.accounts.is_empty() && self.workspaces.is_empty() && self.documents.is_empty()
+    }
+
+    /// Adds the changes of `other`.
+    pub fn extend(&mut self, other: Changes) {
+        self.accounts.extend(other.accounts);
+        self.workspaces.extend(other.workspaces);
+        self.documents.extend(other.documents);
+    }
 }
 
 /// The engine of one account on one server.
@@ -70,6 +96,26 @@ impl Engine {
     /// The view of a workspace.
     pub fn workspace(&self, workspace: &Id) -> Option<&WorkspaceView> {
         self.workspaces.get(workspace)
+    }
+
+    /// The workspaces this device holds a verified view of.
+    pub fn workspace_ids(&self) -> Vec<Id> {
+        self.workspaces.keys().copied().collect()
+    }
+
+    /// Evaluates one stored object of a scope again.
+    pub(crate) fn evaluate_scope_object(
+        &mut self,
+        scope: Scope,
+        object: &refmd_protocol::sync::Object,
+        changes: &mut Changes,
+    ) -> Result<Status, Error> {
+        match scope {
+            Scope::Account(account) => self.evaluate_account_object(account, object, changes),
+            Scope::Workspace(workspace) => {
+                self.evaluate_workspace_object(workspace, object, changes)
+            }
+        }
     }
 
     /// Creates the account of this device (sync, section 11.1).
@@ -302,17 +348,21 @@ impl Engine {
     }
 
     /// Stores and evaluates the objects of a batch received from the server
-    /// for `scope`, then advances the scope's cursor (sync, section 4.1).
-    pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<(), Error> {
+    /// for `scope`, then advances the scope's cursor (sync, section 4.1), and
+    /// reports what changed.
+    pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<Changes, Error> {
         let (kind, id) = scope.key();
+        let mut changes = Changes::default();
         for stored in &batch.objects {
             let status = match scope {
-                Scope::Account(account) => self.evaluate_account_object(account, &stored.object)?,
+                Scope::Account(account) => {
+                    self.evaluate_account_object(account, &stored.object, &mut changes)?
+                }
                 Scope::Workspace(workspace) => {
-                    self.evaluate_workspace_object(workspace, &stored.object)?
+                    self.evaluate_workspace_object(workspace, &stored.object, &mut changes)?
                 }
             };
-            let resource = None::<Vec<u8>>;
+            let resource = object_resource(&stored.object);
             self.store.transaction(|transaction| -> Result<(), Error> {
                 transaction.execute(
                     "INSERT OR IGNORE INTO objects (scope_kind, scope_id, position, object_type, object, stored_at, resource, status)
@@ -324,7 +374,7 @@ impl Engine {
                         stored.object.object_type.value(),
                         encode(&stored.object),
                         stored.stored as i64,
-                        resource,
+                        resource.map(|resource| resource.0.to_vec()),
                         status as i64
                     ],
                 )?;
@@ -336,7 +386,7 @@ impl Engine {
                 Ok(())
             })?;
         }
-        Ok(())
+        Ok(changes)
     }
 
     /// The cursor of a scope: the last position stored locally.
@@ -358,9 +408,17 @@ impl Engine {
         &mut self,
         account: Id,
         object: &refmd_protocol::sync::Object,
+        changes: &mut Changes,
     ) -> Result<Status, Error> {
         match object.parse() {
-            Ok(AnyObject::AccountRecord(record)) => self.add_account_record(account, &record),
+            Ok(AnyObject::AccountRecord(record)) => {
+                let before = self.accounts.get(&account).map(AccountLog::sequence);
+                let status = self.add_account_record(account, &record)?;
+                if self.accounts.get(&account).map(AccountLog::sequence) != before {
+                    changes.accounts.insert(account);
+                }
+                Ok(status)
+            }
             Ok(_) => Ok(Status::Accepted),
             Err(_) => Ok(Status::Rejected),
         }
@@ -399,6 +457,7 @@ impl Engine {
         &mut self,
         workspace: Id,
         object: &refmd_protocol::sync::Object,
+        changes: &mut Changes,
     ) -> Result<Status, Error> {
         let submission = Submission {
             objects: vec![object.clone()],
@@ -422,11 +481,28 @@ impl Engine {
             return Ok(Status::Pending);
         }
         match object.parse() {
-            Ok(AnyObject::WorkspaceKeyDelivery(delivery)) => {
-                self.receive_workspace_key(workspace, &delivery)?
+            Ok(AnyObject::AuthorizationEntry(_)) => {
+                changes.workspaces.insert(workspace);
             }
-            Ok(AnyObject::ResourceKeys(keys)) => self.receive_resource_keys(workspace, &keys)?,
-            Ok(AnyObject::UpdateBatch(batch)) => self.receive_update_batch(workspace, &batch)?,
+            Ok(AnyObject::WorkspaceKeyDelivery(delivery)) => {
+                let received = self.receive_workspace_key(workspace, &delivery)?;
+                if received {
+                    changes.workspaces.insert(workspace);
+                }
+            }
+            Ok(AnyObject::ResourceKeys(keys)) => {
+                for resource in self.receive_resource_keys(workspace, &keys)? {
+                    changes.documents.insert((workspace, resource));
+                }
+            }
+            Ok(AnyObject::UpdateBatch(batch)) => {
+                let imported = self.receive_update_batch(workspace, &batch)?;
+                if imported {
+                    changes
+                        .documents
+                        .insert((workspace, batch.tbs.header.resource));
+                }
+            }
             _ => {}
         }
         Ok(Status::Accepted)
@@ -438,19 +514,19 @@ impl Engine {
         &mut self,
         workspace: Id,
         delivery: &refmd_protocol::keys::WorkspaceKeyDelivery,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let Some(account) = account::account_id(&self.store)? else {
-            return Ok(());
+            return Ok(false);
         };
         let context = delivery.tbs.context;
         if context.recipient_account != account {
-            return Ok(());
+            return Ok(false);
         }
         let Some(view) = self.workspaces.get(&workspace) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(check) = view.log().current().epoch_key_check(context.epoch).copied() else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(sender) = view.directory().accounts.values().find_map(|log| {
             log.certificate_at(
@@ -458,17 +534,17 @@ impl Engine {
                 delivery.tbs.signer.account_sequence,
             )
         }) else {
-            return Ok(());
+            return Ok(false);
         };
         let connection = self.store.connection();
         let (Some(generation), Some(seed)) = (
             secrets::get_u32(connection, name::ENCRYPTION_GENERATION)?,
             secrets::get(connection, name::ENCRYPTION_SEED)?,
         ) else {
-            return Ok(());
+            return Ok(false);
         };
         if generation != context.encryption_generation {
-            return Ok(());
+            return Ok(false);
         }
         let key = refmd_protocol::suite::kem::DecapsulationKey::from_seed(
             refmd_protocol::suite::KemSuite::MlKem1024HkdfSha384Aes256Gcm,
@@ -477,7 +553,7 @@ impl Engine {
         if let Ok(workspace_key) =
             open_workspace_key(delivery, &context, &check, &sender.signing_key, &key)
         {
-            connection.execute(
+            let inserted = connection.execute(
                 "INSERT OR IGNORE INTO workspace_keys (workspace, epoch, key) VALUES (?1, ?2, ?3)",
                 params![
                     workspace.0.to_vec(),
@@ -485,8 +561,9 @@ impl Engine {
                     workspace_key.to_vec()
                 ],
             )?;
+            return Ok(inserted > 0);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The key of a workspace epoch held by this device.
@@ -561,13 +638,19 @@ impl Engine {
         edit: impl FnOnce(&crate::document::Document) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let (keys, signer) = self.content_signer(workspace)?;
-        let versions = self.workspaces[&workspace]
-            .resource_keys(&resource)
-            .ok_or(Error::NoWorkspace)?;
-        let current = versions
-            .current_at(signer.authorization.sequence)
-            .ok_or(Error::NoWorkspace)?
-            .version;
+        // A resource this device created is usable before the server has
+        // returned its key batch.
+        let current = match self.workspaces[&workspace].resource_keys(&resource) {
+            Some(versions) => {
+                versions
+                    .current_at(signer.authorization.sequence)
+                    .ok_or(Error::NoWorkspace)?
+                    .version
+            }
+            None => self
+                .latest_local_key_version(workspace, resource)?
+                .ok_or(Error::NoWorkspace)?,
+        };
         let key =
             crate::document::resource_key(self.store.connection(), workspace, resource, current)?
                 .ok_or(Error::NoWorkspace)?;
@@ -600,6 +683,37 @@ impl Engine {
         })
     }
 
+    /// Replaces the body of a document with `text`, queuing only the span
+    /// that changed. Returns whether anything changed.
+    pub fn set_document_text(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        text: &str,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        if self.document_text(workspace, resource)? == text {
+            return Ok(false);
+        }
+        self.edit_document(workspace, resource, created, |document| {
+            document.replace_body(text).map(|_| ())
+        })?;
+        Ok(true)
+    }
+
+    /// Renames a document or folder.
+    pub fn rename_document(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        title: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.edit_document(workspace, resource, created, |document| {
+            document.set_title(title)
+        })
+    }
+
     /// The body of a document as stored on this device.
     pub fn document_text(&self, workspace: Id, resource: Id) -> Result<String, Error> {
         let (_, certificate, _, _) = self.identity()?;
@@ -616,11 +730,12 @@ impl Engine {
         &mut self,
         workspace: Id,
         keys: &refmd_protocol::keys::ResourceKeys,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Id>, Error> {
         let epoch = keys.batch.tbs.epoch;
         let Some(workspace_key) = self.workspace_key(workspace, epoch)? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
+        let mut resources = Vec::new();
         for item in &keys.items {
             if let Ok(key) = item.unwrap_key(workspace, &workspace_key) {
                 crate::document::store_resource_key(
@@ -630,9 +745,10 @@ impl Engine {
                     item.version,
                     &key,
                 )?;
+                resources.push(item.resource);
             }
         }
-        Ok(())
+        Ok(resources)
     }
 
     /// Imports an admitted update batch of another sender.
@@ -640,11 +756,11 @@ impl Engine {
         &mut self,
         workspace: Id,
         batch: &refmd_protocol::content::UpdateBatch,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let header = &batch.tbs.header;
         let (_, own_certificate, _, _) = self.identity()?;
         if header.signer.certificate == own_certificate {
-            return Ok(());
+            return Ok(false);
         }
         let Some(key) = crate::document::resource_key(
             self.store.connection(),
@@ -653,21 +769,20 @@ impl Engine {
             header.key_version,
         )?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(view) = self.workspaces.get(&workspace) else {
-            return Ok(());
+            return Ok(false);
         };
         let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
         let Ok(signer) = context.signer(&header.signer) else {
-            return Ok(());
+            return Ok(false);
         };
         let signing_key = signer.signing_key.clone();
         let connection = self.store.connection();
         let mut document =
             crate::document::load(connection, workspace, header.resource, &own_certificate)?;
-        crate::document::import(connection, &mut document, batch, &signing_key, &key)?;
-        Ok(())
+        crate::document::import(connection, &mut document, batch, &signing_key, &key)
     }
 }
 
@@ -687,6 +802,15 @@ impl Engine {
             ));
         }
         Ok(roles)
+    }
+
+    /// Decrypts workspace metadata with the metadata key of its epoch.
+    pub(crate) fn decrypt_workspace_metadata(
+        &self,
+        workspace: Id,
+        metadata: &EncryptedMetadata,
+    ) -> Result<Vec<u8>, Error> {
+        self.decrypt_metadata(workspace, metadata)
     }
 
     /// Decrypts workspace metadata with the metadata key of its epoch.
@@ -781,6 +905,17 @@ impl Engine {
             )?;
             Ok(())
         })
+    }
+}
+
+/// The resource a content object belongs to, for the local index.
+fn object_resource(object: &refmd_protocol::sync::Object) -> Option<Id> {
+    match object.parse().ok()? {
+        AnyObject::UpdateBatch(batch) => Some(batch.tbs.header.resource),
+        AnyObject::Snapshot(snapshot) => Some(snapshot.tbs.header.resource),
+        AnyObject::AttachmentManifest(manifest) => Some(manifest.tbs.header.resource),
+        AnyObject::CommentEvent(event) => Some(event.tbs.header.resource),
+        _ => None,
     }
 }
 

@@ -1,0 +1,334 @@
+//! Reads that the user interface needs, and the re-evaluation of objects that
+//! waited for other logs.
+
+use std::collections::BTreeSet;
+
+use refmd_protocol::authorization::{Operation, PrivateSettings};
+use refmd_protocol::sync::{AnyObject, Object};
+use refmd_protocol::wire::{Id, decode};
+use rusqlite::{OptionalExtension, params};
+
+use crate::engine::{Changes, Status};
+use crate::{Engine, Error, Scope, account, outbox};
+
+/// A workspace this account belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceSummary {
+    pub workspace: Id,
+    /// The workspace's name, once this device holds the key that decrypts it.
+    pub name: Option<String>,
+}
+
+/// A document or folder of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentSummary {
+    pub resource: Id,
+    pub title: String,
+    pub kind: String,
+    pub parent: Option<Id>,
+}
+
+/// A search hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub workspace: Id,
+    pub resource: Id,
+    pub title: String,
+}
+
+impl Engine {
+    /// The account of this device, once it exists.
+    pub fn account(&self) -> Result<Option<Id>, Error> {
+        account::account_id(self.store())
+    }
+
+    /// The workspaces whose latest verified state has this account as a
+    /// member, by name.
+    pub fn workspaces(&self) -> Result<Vec<WorkspaceSummary>, Error> {
+        let Some(account) = self.account()? else {
+            return Ok(Vec::new());
+        };
+        let mut workspaces: Vec<WorkspaceSummary> = self
+            .workspace_ids()
+            .into_iter()
+            .filter(|workspace| {
+                self.workspace(workspace)
+                    .is_some_and(|view| view.log().current().members().contains_key(&account))
+            })
+            .map(|workspace| WorkspaceSummary {
+                workspace,
+                name: self.workspace_name(workspace),
+            })
+            .collect();
+        workspaces.sort_by(|a, b| a.name.cmp(&b.name).then(a.workspace.cmp(&b.workspace)));
+        Ok(workspaces)
+    }
+
+    /// The name of a workspace, decrypted from its settings.
+    pub fn workspace_name(&self, workspace: Id) -> Option<String> {
+        let view = self.workspace(&workspace)?;
+        let metadata = view.log().current().settings().private_settings.clone();
+        let plaintext = self.decrypt_workspace_metadata(workspace, &metadata).ok()?;
+        let settings: PrivateSettings = decode(&plaintext).ok()?;
+        String::from_utf8(settings.name).ok()
+    }
+
+    /// The documents and folders of a workspace stored on this device, by
+    /// title.
+    pub fn documents(&self, workspace: Id) -> Result<Vec<DocumentSummary>, Error> {
+        let mut statement = self.store().connection().prepare(
+            "SELECT resource, title, kind, parent FROM documents
+             WHERE workspace = ?1 AND trashed_at IS NULL
+             ORDER BY title COLLATE NOCASE, resource",
+        )?;
+        let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+            ))
+        })?;
+        let mut documents = Vec::new();
+        for row in rows {
+            let (resource, title, kind, parent) = row?;
+            let Ok(resource) = resource.try_into() else {
+                continue;
+            };
+            documents.push(DocumentSummary {
+                resource: Id(resource),
+                title,
+                kind,
+                parent: parent.and_then(|parent| parent.try_into().ok()).map(Id),
+            });
+        }
+        Ok(documents)
+    }
+
+    /// Searches the titles and bodies of every document on this device.
+    pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
+        if query.chars().count() < 3 {
+            // The trigram index matches substrings of three or more
+            // characters; shorter queries match titles only.
+            return self.search_titles(query);
+        }
+        Ok(crate::document::search(self.store().connection(), query)?
+            .into_iter()
+            .map(|(workspace, resource, title)| SearchHit {
+                workspace,
+                resource,
+                title,
+            })
+            .collect())
+    }
+
+    fn search_titles(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.store().connection().prepare(
+            "SELECT workspace, resource, title FROM documents
+             WHERE trashed_at IS NULL AND instr(lower(title), lower(?1)) > 0
+             ORDER BY title COLLATE NOCASE LIMIT 50",
+        )?;
+        let rows = statement.query_map([query], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut hits = Vec::new();
+        for row in rows {
+            let (workspace, resource, title) = row?;
+            if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
+                hits.push(SearchHit {
+                    workspace: Id(workspace),
+                    resource: Id(resource),
+                    title,
+                });
+            }
+        }
+        Ok(hits)
+    }
+
+    /// The scopes with submissions waiting in the outbox.
+    pub fn scopes_with_outbox(&self) -> Result<Vec<Scope>, Error> {
+        let mut statement = self
+            .store()
+            .connection()
+            .prepare("SELECT DISTINCT scope_kind, scope_id FROM outbox ORDER BY scope_kind")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut scopes = Vec::new();
+        for row in rows {
+            let (kind, id) = row?;
+            let Ok(id) = id.try_into() else { continue };
+            scopes.push(match kind {
+                0 => Scope::Account(Id(id)),
+                _ => Scope::Workspace(Id(id)),
+            });
+        }
+        Ok(scopes)
+    }
+
+    /// Whether a scope has submissions waiting in the outbox.
+    pub fn has_outbox(&self, scope: Scope) -> Result<bool, Error> {
+        Ok(!outbox::pending(self.store().connection(), scope)?.is_empty())
+    }
+
+    /// The workspaces this device has stored objects or queued submissions
+    /// for, whether or not it has verified their logs yet.
+    pub fn known_workspaces(&self) -> Result<Vec<Id>, Error> {
+        let mut known: BTreeSet<Id> = self.workspace_ids().into_iter().collect();
+        let mut statement = self.store().connection().prepare(
+            "SELECT scope_id FROM cursors WHERE scope_kind = 1
+             UNION SELECT scope_id FROM outbox WHERE scope_kind = 1",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        for row in rows {
+            if let Ok(id) = row?.try_into() {
+                known.insert(Id(id));
+            }
+        }
+        Ok(known.into_iter().collect())
+    }
+
+    /// The accounts that a workspace's authorization entries name and whose
+    /// logs this device does not hold, so that it can request them.
+    pub fn missing_accounts(&self, workspace: Id) -> Result<Vec<Id>, Error> {
+        let mut missing = BTreeSet::new();
+        for (_, object, _) in self.stored_objects(workspace, Some(16))? {
+            if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse() {
+                let mut accounts = vec![entry.tbs.author_account];
+                match &entry.tbs.operation {
+                    Operation::AddMember(operation) => accounts.push(operation.account),
+                    Operation::ChangeMemberRole(operation) => accounts.push(operation.account),
+                    Operation::RemoveMember(operation) => accounts.push(operation.account),
+                    _ => {}
+                }
+                missing.extend(
+                    accounts
+                        .into_iter()
+                        .filter(|account| self.account_log(account).is_none()),
+                );
+            }
+        }
+        Ok(missing.into_iter().collect())
+    }
+
+    /// The accounts whose logs a workspace's principals need, with the number
+    /// of records this device holds for each.
+    pub fn principal_record_counts(&self, workspace: Id) -> Vec<(Id, u64)> {
+        self.workspace(&workspace)
+            .map(|view| {
+                view.directory()
+                    .accounts
+                    .keys()
+                    .map(|account| {
+                        let count = self
+                            .account_log(account)
+                            .map_or(0, |log| log.sequence() + 1);
+                        (*account, count)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Evaluates again, in order, the objects of a workspace that waited for
+    /// account logs or earlier objects, until no more are accepted.
+    pub fn retry_pending(&mut self, workspace: Id) -> Result<Changes, Error> {
+        let mut changes = Changes::default();
+        loop {
+            let pending = self.stored_objects_with_status(workspace, Status::Pending)?;
+            if pending.is_empty() {
+                break;
+            }
+            let mut progressed = false;
+            for (position, object) in pending {
+                let status =
+                    self.evaluate_scope_object(Scope::Workspace(workspace), &object, &mut changes)?;
+                if status != Status::Pending {
+                    progressed = true;
+                    self.store().connection().execute(
+                        "UPDATE objects SET status = ?1 WHERE scope_kind = 1 AND scope_id = ?2 AND position = ?3",
+                        params![status as i64, workspace.0.to_vec(), position as i64],
+                    )?;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        Ok(changes)
+    }
+
+    fn stored_objects_with_status(
+        &self,
+        workspace: Id,
+        status: Status,
+    ) -> Result<Vec<(u64, Object)>, Error> {
+        let mut statement = self.store().connection().prepare(
+            "SELECT position, object FROM objects
+             WHERE scope_kind = 1 AND scope_id = ?1 AND status = ?2 ORDER BY position",
+        )?;
+        let rows = statement.query_map(params![workspace.0.to_vec(), status as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut objects = Vec::new();
+        for row in rows {
+            let (position, bytes) = row?;
+            objects.push((position as u64, decode(&bytes)?));
+        }
+        Ok(objects)
+    }
+
+    fn stored_objects(
+        &self,
+        workspace: Id,
+        object_type: Option<u16>,
+    ) -> Result<Vec<(u64, Object, i64)>, Error> {
+        let mut statement = self.store().connection().prepare(
+            "SELECT position, object, status FROM objects
+             WHERE scope_kind = 1 AND scope_id = ?1 AND (?2 IS NULL OR object_type = ?2)
+             ORDER BY position",
+        )?;
+        let rows = statement.query_map(
+            params![workspace.0.to_vec(), object_type.map(i64::from)],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        let mut objects = Vec::new();
+        for row in rows {
+            let (position, bytes, status) = row?;
+            objects.push((position as u64, decode(&bytes)?, status));
+        }
+        Ok(objects)
+    }
+
+    /// The highest key version of a resource held on this device.
+    pub(crate) fn latest_local_key_version(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<Option<u64>, Error> {
+        Ok(self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT max(version) FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
+                params![workspace.0.to_vec(), resource.0.to_vec()],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .map(|version| version as u64))
+    }
+}
