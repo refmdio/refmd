@@ -25,6 +25,9 @@ use super::editor::{DocumentEditor, EditorEvent};
 use super::members::{MembersEvent, MembersPanel};
 use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
 
+mod tree_views;
+pub use tree_views::Place;
+
 pub enum WorkbenchEvent {
     /// The user signed out; the window returns to the sign-in screen.
     SignedOut,
@@ -48,6 +51,9 @@ pub struct Workbench {
     /// The folder new documents go to.
     folder: Option<Id>,
     editor: Option<Entity<DocumentEditor>>,
+    /// What the main area shows when no document is open.
+    place: Place,
+    folder_name: Entity<InputState>,
     search: Entity<InputState>,
     results: Vec<(SearchHit, SharedString)>,
     name: Entity<InputState>,
@@ -65,6 +71,7 @@ impl Workbench {
     pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search documents"));
         let name = cx.new(|cx| InputState::new(window, cx));
+        let folder_name = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.update_results(cx),
@@ -78,6 +85,11 @@ impl Workbench {
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.commit_name(window, cx);
+                }
+            }),
+            cx.subscribe_in(&folder_name, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.rename_folder(window, cx);
                 }
             }),
         ];
@@ -103,6 +115,8 @@ impl Workbench {
             documents: Vec::new(),
             folder: None,
             editor: None,
+            place: Place::Nothing,
+            folder_name,
             search,
             results: Vec::new(),
             name,
@@ -256,6 +270,7 @@ impl Workbench {
             self.workspace = Some(workspace);
             self.folder = None;
             self.editor = None;
+            self.place = Place::Nothing;
         }
         self.refresh_lists(cx);
     }
@@ -279,11 +294,11 @@ impl Workbench {
             return;
         };
         if document.kind == KIND_FOLDER {
-            self.folder = Some(resource);
-            cx.notify();
+            self.show_folder(resource, window, cx);
             return;
         }
         self.save_editor(cx);
+        self.place = Place::Nothing;
         self.folder = document.parent;
         let backend = self.backend.clone();
         let editor = cx.new(|cx| {
@@ -623,9 +638,21 @@ impl Workbench {
         let document_actions = {
             let this = this.clone();
             move |_: &mut Window, _: &mut App| {
-                let (folder, document, members) = (this.clone(), this.clone(), this.clone());
+                let (folder, document, members, trash) =
+                    (this.clone(), this.clone(), this.clone(), this.clone());
                 h_flex()
                     .gap_1()
+                    .child(
+                        Button::new("open-trash")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Delete)
+                            .tooltip("Trash")
+                            .accessibility_label("Trash")
+                            .on_click(move |_, _, cx| {
+                                trash.update(cx, |this, cx| this.show_trash(cx)).ok();
+                            }),
+                    )
                     .child(
                         Button::new("open-members")
                             .ghost()
@@ -700,7 +727,18 @@ impl Workbench {
             return self.render_results(cx);
         }
         if let Some(editor) = &self.editor {
-            return editor.clone().into_any_element();
+            return v_flex()
+                .size_full()
+                .child(self.render_document_bar(cx))
+                .child(div().flex_1().min_h_0().child(editor.clone()))
+                .into_any_element();
+        }
+        match self.place {
+            Place::Folder(folder) if self.documents.iter().any(|d| d.resource == folder) => {
+                return self.render_folder(folder, cx);
+            }
+            Place::Trash => return self.render_trash(cx),
+            _ => {}
         }
         let this = cx.entity().downgrade();
         let (title, description, button): (&str, &str, Option<(&str, bool)>) =

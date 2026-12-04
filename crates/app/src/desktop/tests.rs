@@ -597,3 +597,138 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
         1
     );
 }
+
+#[gpui_kit::test]
+fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
+    use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (folder, plan) = {
+        let mut engine = engine.lock().unwrap();
+        let folder = engine
+            .create_document(workspace, "Projects", KIND_FOLDER, None, 3)
+            .unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        (folder, plan)
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    let parent = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .documents()
+                .iter()
+                .find(|document| document.resource == plan)
+                .and_then(|document| document.parent)
+        })
+    };
+
+    // Move the open document into the folder.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("move-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("move-target", 1usize)).label(),
+            Some("Projects")
+        );
+        window.click(("move-target", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(parent(cx), Some(folder));
+
+    // Rename the folder from its view.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(folder, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("folder-name", cx);
+        window.press("ctrl-a", cx);
+        window.input("Archive", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| {
+        workbench
+            .read(cx)
+            .documents()
+            .iter()
+            .any(|document| document.title == "Archive")
+    }));
+
+    // Trash the folder: the document beneath it goes with it.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("trash-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-trash", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("restore-document", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(parent(cx), Some(folder));
+
+    // Trash the document and delete it permanently after confirmation.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("trash-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| workbench.show_trash(cx));
+        window.render_frame(cx);
+        window.click(("purge-document", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let events: Vec<String> = engine
+        .lock()
+        .unwrap()
+        .pending_requests()
+        .unwrap()
+        .into_iter()
+        .map(|request| request.event)
+        .collect();
+    assert_eq!(events.last().map(String::as_str), Some("purge"));
+}
