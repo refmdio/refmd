@@ -1,0 +1,244 @@
+# Threat Model and Security Claims
+
+This document defines what RefMD protects, against whom, and what it does not
+protect. The cryptographic protocol and algorithm specifications must satisfy
+every claim stated here, and must not be described as providing protection that
+this document lists as not protected.
+
+## 1. System Model
+
+### 1.1 Components
+
+- **Client.** The native desktop application or the web application running in
+  a browser. Clients perform all encryption, decryption, signing, and
+  signature verification of protected content.
+- **Server.** Stores encrypted content and encrypted key material, relays
+  changes between clients, enforces access control and resource limits, and
+  serves the web application. The server never receives plaintext of protected
+  content or the keys that decrypt it.
+- **Storage.** The database, object storage, and backups used by the server.
+- **Operator.** Whoever runs the server and its storage, including the owner of
+  a self-hosted deployment.
+
+### 1.2 Principals
+
+- **Account.** A registered user. Account authentication, by password or an
+  external identity provider, grants access to the service. It never grants
+  the ability to decrypt protected content.
+- **Account identity key.** A signing key generated on a client and controlled
+  by the account. It certifies the account's devices.
+- **Device.** One client installation with its own signing and decryption keys,
+  certified by its account's identity key. Automation clients, such as
+  command-line tools and agents, are devices whose certificates restrict their
+  permissions.
+- **Workspace.** A set of folders and documents together with its members. A
+  workspace's authorization history begins with a signed creation record.
+- **Member.** An account admitted to a workspace by a member who holds the
+  permission to do so.
+- **Share link.** A grant to a document or folder whose secret is carried in the
+  fragment of a URL. A share link defines a permission, an expiry, and a limit
+  on the number of guests it may create.
+- **Guest invitation.** A share link limited to a single guest and carrying a
+  display name.
+- **Guest.** A temporary principal without an account. A guest is created when a
+  browser opens a share link or a guest invitation. Each guest holds its own
+  keys and a certificate, issued under the share link's secret, that limits
+  the guest to the link's resources, permission, and lifetime.
+- **Publication.** An explicit action by an authorized member that makes a
+  document readable by anyone as plaintext.
+
+### 1.3 Protected Content
+
+- Document bodies and titles.
+- Folder names and the folder hierarchy.
+- Attachments.
+- Data derived from the above, including edit history, snapshots, search
+  indexes, and previews.
+
+### 1.4 Data Visible to the Server
+
+- Identifiers of workspaces, folders, documents, accounts, devices, and guests.
+- Which principals can access which resources, with which permissions and
+  expiry times.
+- Sizes and timing of encrypted objects and requests, and network addresses.
+- Account authentication data, such as email addresses and credentials.
+- Published documents, which are plaintext by design.
+
+## 2. Adversaries
+
+| ID | Adversary | Capabilities |
+| --- | --- | --- |
+| A1 | Network attacker | Observes, records, modifies, and injects network traffic. |
+| A2 | Storage compromise | Obtains a copy of the database, object storage, or backups. |
+| A3 | Curious operator | Reads everything the server stores and receives while following the protocol. |
+| A4 | Malicious server | Deviates from the protocol: alters, injects, replays, withholds, reorders, or deletes data, and presents different views to different clients. |
+| A5 | Removed principal | A former member, a revoked device, or a guest whose link or certificate has been revoked or has expired. |
+| A6 | Malicious authorized principal | A member, device, or guest acting against other principals within its own permissions. |
+| A7 | Compromised endpoint | Malware or an attacker with control of an unlocked client device. |
+| A8 | Future decryption adversary | Records ciphertext today to decrypt it later with a quantum computer or improved cryptanalysis. |
+| A9 | Link holder | Anyone who obtains a share link or guest invitation. |
+
+## 3. Security Claims
+
+Each claim states whether the protection is **prevented** by cryptography or
+**detected** by clients.
+
+### C1. Content confidentiality — prevented
+
+Adversaries A1 through A4 cannot obtain protected content or the keys that
+decrypt it. Clients encrypt keys only to principals and devices whose
+admission and certification they have verified under C3. This claim does not
+extend to web clients running code supplied by a malicious server (N6).
+
+### C2. Content and authorization integrity — prevented
+
+Every change to protected content, and every change to membership,
+permissions, devices, guests, and share links, is signed by a device or guest
+of a principal authorized to make that change. Clients reject changes that are
+unsigned, carry an invalid signature, or exceed the signer's permissions.
+Adversaries A1 through A4 cannot forge or alter such changes. A malicious
+server can still withhold, delay, or reorder them (N1).
+
+### C3. Membership and device integrity — prevented, with first-use trust
+
+The server cannot add a member, guest, or device, or extend a permission,
+without a signature chain that clients verify back to the workspace's creation
+record and to the account identity keys involved. Clients verify each other
+account's identity key on first use and allow users to confirm it by comparing
+a verification code over a separate channel. Clients warn when an account's
+identity key changes. Until a user confirms an identity, a malicious server
+can substitute that account's identity key at first contact (N8).
+
+### C4. Fork and rollback detection — detected
+
+Each client records the latest authorization state it has verified and binds
+a digest of that state into the changes it signs. A client that receives an
+authorization state older than one it has already verified, or a signed change
+that refers to a state inconsistent with its own, reports the conflict and
+stops sending keys to newly added principals until the conflict is resolved.
+A malicious server that presents diverging views is detected once clients
+holding different views exchange signed changes. The protocol does not
+prevent such divergence, and does not guarantee freshness to a client that
+has never verified any state of the workspace (N12).
+
+### C5. Secrecy after removal — prevented
+
+Removing a member, revoking a device, or revoking or expiring a share link or
+guest moves every affected resource to new keys that are not made available to
+the removed principal. A removed principal cannot decrypt content written after
+this transition. Until the transition completes, the server stops serving the
+removed principal, but that restriction is not a cryptographic guarantee.
+Content and keys obtained before removal remain exposed (N5).
+
+### C6. Share links — prevented, for holders of the link
+
+The share link secret is placed in the URL fragment and is never sent to the
+server by conforming clients. The server cannot read the linked content. Anyone
+who holds the link is authorized by design (N9) and can become a guest within
+the link's limits. Revoking a link or an individual guest follows C5.
+
+### C7. Long-term confidentiality and authenticity — prevented
+
+All public-key cryptography that protects the confidentiality or authenticity
+of protected content, keys, membership, devices, and guests uses post-quantum
+algorithms standardized by NIST. A post-quantum algorithm may be combined with a
+classical algorithm, but no claim in this document depends solely on
+elliptic-curve or RSA cryptography. Data recorded by adversary A8 does not
+become decryptable through progress against elliptic-curve or RSA problems.
+Transport connections use TLS 1.3 with hybrid post-quantum key exchange as an
+additional layer. No claim depends on transport security.
+
+### C8. Algorithm agility
+
+Every encrypted or signed object identifies the algorithm suite that produced
+it. New suites can be introduced, and existing suites retired, without
+reinterpreting data produced under another suite.
+
+### C9. Recovery
+
+An account's secrets can be restored on a new device only through an existing
+device that the user confirms, or through a recovery key generated and shown
+on a client. The server and the operator cannot restore them. If an account
+loses all of its devices and its recovery key, content that only that account
+could decrypt is permanently unrecoverable. Guests have no recovery. A guest
+whose browser data is lost ceases to exist, and the browser may create a new
+guest only if the share link is still valid.
+
+## 4. Not Protected
+
+- **N1. Availability.** A malicious server can delete, withhold, delay, or
+  reorder data and can deny service.
+- **N2. Metadata.** The data listed in section 1.4 and inferences drawn from
+  traffic analysis.
+- **N3. Compromised endpoints.** Malware, screen capture, clipboard access,
+  input methods, and accessibility tools on a device that holds keys.
+- **N4. Authorized principals.** A principal can read, copy, export, and share
+  everything it is permitted to access.
+- **N5. Previously obtained data.** Content and keys obtained before a removal.
+  Existing ciphertext is not re-encrypted when keys change.
+- **N6. Web application code.** Browser clients execute code served by the
+  server. A malicious server or a compromised web origin can serve code that
+  extracts keys or plaintext. Native clients installed from signed releases do
+  not depend on code served at run time.
+- **N7. Forward secrecy of stored content.** A compromised device exposes all
+  content that the device can decrypt, including history. Recovery from a
+  compromise consists of revoking the device under C5.
+- **N8. Unconfirmed identities.** Substitution of an account's identity key at
+  first contact, for accounts whose identity a user has not confirmed.
+- **N9. Leaked share links.** Anyone who obtains a share link before it is
+  revoked or expires.
+- **N10. Published documents.** Publication makes a document plaintext by
+  design.
+- **N11. Recovery key compromise.** Possession of an account's recovery key is
+  equivalent to control of the account's secrets.
+- **N12. First-contact freshness.** A client that has never verified any state
+  of a workspace can be shown an older authorization state.
+
+## 5. Assumptions
+
+- Clients obtain randomness from the operating system's cryptographically
+  secure random number generator, or from the browser's equivalent.
+- Device keys at rest are protected to the extent provided by the platform's
+  key storage, such as the system keychain, credential store, or a browser's
+  non-extractable keys.
+- Users confirm identities over a separate channel when they need protection
+  against first-contact substitution.
+- The cryptographic algorithms in use meet their standardized security goals.
+
+## 6. Out of Scope
+
+This document does not address:
+
+- Key transparency logs or external witnesses.
+- The update mechanism for native clients.
+- Audit logging of activity within an organization.
+- Plugins or other third-party code with network access.
+- Plaintext export or synchronization other than publication, such as Git.
+- Forward secrecy or post-compromise security for live collaboration traffic.
+- Account authentication mechanisms, which are specified separately.
+
+## 7. Rationale
+
+**No forward secrecy claim for stored content.** Collaborative documents keep
+their history readable by every current member. A device that can read a
+document can therefore read the stored snapshots and history of that document,
+and per-message forward secrecy would protect only edits that never reach
+storage. Revoking a compromised device and moving to new keys (C5) is the
+recovery that matters for this kind of data.
+
+**Detection rather than prevention of forks.** Preventing a server from
+presenting different views requires parties outside the server's control, such
+as independent witnesses or transparency logs. Many deployments, including
+self-hosted ones, have no such parties. Binding authorization state into signed
+changes lets clients detect divergence whenever they interact.
+
+**Post-quantum public-key cryptography only.** Content stored by the service
+must remain confidential for years, and signatures on membership and devices
+form the root of trust for every key delivery. Public guidance issued in
+December 2026 calls for an immediate transition from elliptic-curve and RSA
+cryptography to the NIST post-quantum standards
+([NSA](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/),
+[NCSC](https://www.ncsc.gov.uk/news/ncsc-advises-urgent-action-on-migration-to-post-quantum-cryptography)).
+Current analysis of the module-lattice standards finds no practical attack and
+recommends the highest security level each application can support
+([CIRG](https://cirg.org/statements/1/)).
