@@ -519,7 +519,7 @@ impl PluginManager {
 
     fn spawn(&self, runtime: Arc<Runtime>, plugin: &Installed) -> Worker {
         let (jobs, receiver) = channel::<Job>();
-        let engine = self.engine.clone();
+        let engine = Arc::downgrade(&self.engine);
         let notices = self.notices.clone();
         let wrote = self.wrote.clone();
         let module = plugin.module.clone();

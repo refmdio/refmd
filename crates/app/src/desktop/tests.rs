@@ -1405,6 +1405,17 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     for position in 0..4 {
         click(cx, format!("grant-{index}-{position}"));
     }
+    // The sheet scrolls to the rest of the plugin's settings.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "plugins-panel",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-600.))),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
     click(cx, format!("plugin-workspace-{index}-0"));
     // The repository's server, which together with reading documents lets
     // the plugin send their text there: the client asks first.

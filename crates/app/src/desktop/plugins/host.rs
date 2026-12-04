@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use base64ct::{Base64, Encoding as _};
 use futures::channel::mpsc::UnboundedSender;
@@ -29,9 +29,22 @@ pub struct Notice {
     pub body: String,
 }
 
+/// The engine, for the length of one host function.
+struct Shared(Arc<Mutex<Engine>>);
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Engine> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 /// The services of one plugin instance.
 pub struct HostServices {
-    engine: Arc<Mutex<Engine>>,
+    /// Held weakly, so that the engine is closed by the interface's thread
+    /// and never by a plugin's thread, which may outlive it at exit.
+    engine: Weak<Mutex<Engine>>,
     /// The workspaces whose documents the user lets the plugin read and
     /// change.
     workspaces: BTreeSet<Id>,
@@ -85,7 +98,7 @@ fn path(documents: &BTreeMap<Id, DocumentSummary>, document: &DocumentSummary) -
 
 impl HostServices {
     pub fn new(
-        engine: Arc<Mutex<Engine>>,
+        engine: Weak<Mutex<Engine>>,
         workspaces: BTreeSet<Id>,
         notices: UnboundedSender<Notice>,
         wrote: Arc<AtomicBool>,
@@ -99,10 +112,11 @@ impl HostServices {
         }
     }
 
-    fn engine(&self) -> MutexGuard<'_, Engine> {
+    fn engine(&self) -> Result<Shared, PluginError> {
         self.engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .upgrade()
+            .map(Shared)
+            .ok_or_else(|| PluginError::failed("the account is closed"))
     }
 
     /// A workspace whose documents the plugin may use.
@@ -135,7 +149,8 @@ impl HostServices {
     }
 
     fn summary(&self, workspace: Id, resource: Id) -> Result<DocumentSummary, PluginError> {
-        self.engine()
+        self.engine()?
+            .lock()
             .documents(workspace)
             .map_err(engine_error)?
             .into_iter()
@@ -166,7 +181,8 @@ impl Services for HostServices {
         let mut out = Vec::new();
         for workspace in self.listed(workspace)? {
             let documents: BTreeMap<Id, DocumentSummary> = self
-                .engine()
+                .engine()?
+                .lock()
                 .documents(workspace)
                 .map_err(engine_error)?
                 .into_iter()
@@ -190,7 +206,8 @@ impl Services for HostServices {
         let mut out = Vec::new();
         for workspace in self.listed(workspace)? {
             let documents: BTreeMap<Id, DocumentSummary> = self
-                .engine()
+                .engine()?
+                .lock()
                 .documents(workspace)
                 .map_err(engine_error)?
                 .into_iter()
@@ -216,7 +233,8 @@ impl Services for HostServices {
             return Err(PluginError::new("not_found", "a folder has no text"));
         }
         let text = self
-            .engine()
+            .engine()?
+            .lock()
             .document_text(workspace, resource)
             .map_err(engine_error)?;
         Ok(json!({
@@ -240,7 +258,8 @@ impl Services for HostServices {
         }
         let parent = parent(request, workspace)?;
         let title = request["title"].as_str().unwrap_or_default();
-        let mut engine = self.engine();
+        let shared = self.engine()?;
+        let mut engine = shared.lock();
         let resource = engine
             .create_document(workspace, title, kind, parent, now())
             .map_err(engine_error)?;
@@ -261,7 +280,8 @@ impl Services for HostServices {
         let parent = parent(request, workspace)?;
         let title = request["title"].as_str().unwrap_or_default();
         let resource = self
-            .engine()
+            .engine()?
+            .lock()
             .create_document(workspace, title, KIND_FOLDER, parent, now())
             .map_err(engine_error)?;
         self.wrote();
@@ -275,7 +295,8 @@ impl Services for HostServices {
         if summary.kind == KIND_FOLDER {
             return Err(PluginError::invalid("a folder has no text"));
         }
-        let mut engine = self.engine();
+        let shared = self.engine()?;
+        let mut engine = shared.lock();
         let text = match edit.get("text").and_then(Value::as_str) {
             Some(text) => text.to_owned(),
             None => {
@@ -310,7 +331,8 @@ impl Services for HostServices {
     fn data_get(&mut self, plugin: &str, place: &Value) -> Result<Value, PluginError> {
         let (workspace, place) = self.place(place)?;
         let stored = self
-            .engine()
+            .engine()?
+            .lock()
             .plugin_data(workspace, place, plugin)
             .map_err(engine_error)?;
         Ok(stored
@@ -326,7 +348,8 @@ impl Services for HostServices {
     ) -> Result<Value, PluginError> {
         let (workspace, place) = self.place(place)?;
         let text = (!value.is_null()).then(|| value.to_string());
-        self.engine()
+        self.engine()?
+            .lock()
             .set_plugin_data(workspace, place, plugin, text.as_deref(), now())
             .map_err(engine_error)?;
         self.wrote();
@@ -390,7 +413,8 @@ impl Services for HostServices {
 
     fn credential_get(&mut self, plugin: &str, name: &str) -> Result<Value, PluginError> {
         let value = self
-            .engine()
+            .engine()?
+            .lock()
             .plugin_secret(plugin, name)
             .map_err(engine_error)?;
         Ok(value.map(Value::String).unwrap_or(Value::Null))
@@ -402,7 +426,8 @@ impl Services for HostServices {
         name: &str,
         value: Option<&str>,
     ) -> Result<Value, PluginError> {
-        self.engine()
+        self.engine()?
+            .lock()
             .set_plugin_secret(plugin, name, value)
             .map_err(engine_error)?;
         Ok(Value::Null)

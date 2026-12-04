@@ -41,6 +41,8 @@ pub struct PluginsPanel {
     /// The address of a plugin to install.
     address: Entity<InputState>,
     downloading: bool,
+    /// The plugin whose access, settings, and commands are shown.
+    expanded: Option<String>,
 }
 
 impl EventEmitter<PluginsEvent> for PluginsPanel {}
@@ -76,6 +78,7 @@ impl PluginsPanel {
             message: None,
             address,
             downloading: false,
+            expanded: None,
         };
         panel.refresh(window, cx);
         panel
@@ -143,6 +146,10 @@ impl PluginsPanel {
 
     fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         self.manager.set_enabled(id, enabled);
+        // A plugin just turned on is shown with what it can be granted.
+        if enabled {
+            self.expanded = Some(id.to_owned());
+        }
         // The renderers in the preview follow their plugin.
         let renderers = Renderers::global(cx);
         if let Some(plugin) = self.manager.plugin(id) {
@@ -498,6 +505,14 @@ impl PluginsPanel {
                 .iter()
                 .any(|capability| matches!(capability, Capability::Network(_)));
         let toggle_id = id.clone();
+        let expanded = self.expanded.as_deref() == Some(id.as_str());
+        let has_details = enabled
+            && (!plugin.manifest.capabilities.is_empty()
+                || !plugin.commands().is_empty()
+                || !plugin.manifest.contributes.tasks.is_empty()
+                || !plugin.official);
+        let open = enabled && expanded;
+        let details_id = id.clone();
         v_flex()
             .id(("plugin", index))
             .gap_2()
@@ -539,7 +554,25 @@ impl PluginsPanel {
                     .text_sm()
                     .text_color(muted),
             )
-            .when(enabled && !plugin.commands().is_empty(), |this| {
+            .when(has_details || !plugin.official, |this| {
+                this.child(
+                    h_flex().child(
+                        Button::new(SharedString::from(format!("plugin-details-{index}")))
+                            .ghost()
+                            .xsmall()
+                            .label(if expanded { "Hide Settings" } else { "Settings…" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.expanded = if this.expanded.as_deref() == Some(&details_id) {
+                                    None
+                                } else {
+                                    Some(details_id.clone())
+                                };
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .when(open && !plugin.commands().is_empty(), |this| {
                 this.child(h_flex().gap_2().flex_wrap().children(plugin.commands().into_iter().enumerate().map(
                     |(position, (command, title))| {
                         let id = id.clone();
@@ -555,7 +588,7 @@ impl PluginsPanel {
                     },
                 )))
             })
-            .when(enabled && (!fixed.is_empty() || user_network), |this| {
+            .when(open && (!fixed.is_empty() || user_network), |this| {
                 this.child(Label::new("Access on this device").text_sm().font_weight(FontWeight::SEMIBOLD))
                     .children(fixed.into_iter().enumerate().map(|(position, capability)| {
                         let plugin = plugin.clone();
@@ -568,7 +601,20 @@ impl PluginsPanel {
                             }))
                     }))
             })
-            .when(enabled && user_network, |this| {
+            .when(open && documents, |this| {
+                this.child(Label::new("Workspaces it may use").text_sm())
+                    .children(self.workspaces.iter().enumerate().map(|(position, (workspace, name))| {
+                        let (id, workspace) = (id.clone(), workspace.clone());
+                        Checkbox::new(SharedString::from(format!("plugin-workspace-{index}-{position}")))
+                            .label(name.clone())
+                            .checked(plugin.record.workspaces.contains(&workspace))
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.manager.set_workspace(&id, &workspace, *checked);
+                                this.reload(cx);
+                            }))
+                    }))
+            })
+            .when(open && user_network, |this| {
                 let input = self.origins.get(&id).cloned();
                 let adding = plugin.clone();
                 this.child(Label::new("Servers it may connect to").text_sm())
@@ -609,19 +655,6 @@ impl PluginsPanel {
                         )
                     })
             })
-            .when(enabled && documents, |this| {
-                this.child(Label::new("Workspaces it may use").text_sm())
-                    .children(self.workspaces.iter().enumerate().map(|(position, (workspace, name))| {
-                        let (id, workspace) = (id.clone(), workspace.clone());
-                        Checkbox::new(SharedString::from(format!("plugin-workspace-{index}-{position}")))
-                            .label(name.clone())
-                            .checked(plugin.record.workspaces.contains(&workspace))
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.manager.set_workspace(&id, &workspace, *checked);
-                                this.reload(cx);
-                            }))
-                    }))
-            })
             .when(exposes, |this| {
                 this.child(
                     Label::new(
@@ -634,7 +667,7 @@ impl PluginsPanel {
             .when_some(self.settings.get(&id).cloned().filter(|_| {
                 // Renderers have no settings; plugins with commands or tasks
                 // may.
-                enabled
+                open
                     && (!plugin.official
                         || !plugin.commands().is_empty()
                         || !plugin.manifest.contributes.tasks.is_empty())
@@ -655,7 +688,7 @@ impl PluginsPanel {
                     ),
                 )
             })
-            .when(!plugin.official, |this| {
+            .when(!plugin.official && expanded, |this| {
                 let plugin = plugin.clone();
                 let source = plugin.record.source.clone();
                 this.child(
