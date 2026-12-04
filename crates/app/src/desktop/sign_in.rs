@@ -248,7 +248,7 @@ impl SignInView {
             .gap_4()
             .child(heading("Continue in your browser"))
             .child(muted(
-                "Sign in on the page that opened in your browser. RefMD continues when you're done.",
+                "Sign in on the page that opened in your browser, then allow RefMD to use your account. RefMD continues when you're done.",
                 cx,
             ))
             .child(

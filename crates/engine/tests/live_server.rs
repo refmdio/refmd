@@ -248,8 +248,76 @@ fn signs_in_creates_an_account_and_synchronizes() {
     assert!(!engine.workspaces().unwrap()[0].pending);
 }
 
-/// The `Location` header of a redirect.
+/// The `Location` header of the redirect to the loopback address: after the
+/// consent page, when the server asks for consent, by approving it.
 async fn location(url: &url::Url, cookie: &str) -> String {
+    let mut url = url.clone();
+    let (headers, body) = loop {
+        let (status, headers, body) = raw_get(&url, cookie).await;
+        if status == 200 {
+            break (headers, body);
+        }
+        let next = url
+            .join(&header(&headers, "location").expect("a redirect"))
+            .unwrap();
+        if next.path() == "/oauth/callback" {
+            return next.to_string();
+        }
+        url = next;
+    };
+    let url = &url;
+    // The consent page: approve with its first form.
+    // The value of the first input named `name`, whatever the order of its
+    // attributes.
+    let field = |name: &str| -> String {
+        let marker = format!("name=\"{name}\"");
+        let at = body.find(&marker).expect("a consent field");
+        let tag_start = body[..at].rfind('<').unwrap();
+        let tag_end = body[at..].find('>').unwrap() + at;
+        let tag = &body[tag_start..tag_end];
+        let start = tag.find("value=\"").expect("a value") + 7;
+        let end = tag[start..].find('"').unwrap() + start;
+        tag[start..end].replace("&amp;", "&")
+    };
+    let csrf = field("_csrf_token");
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("_csrf_token", &csrf)
+        .append_pair("digest", &field("digest"))
+        .append_pair("return_to", &field("return_to"))
+        .append_pair("decision", "approve")
+        .finish();
+    let cookie = header(&headers, "set-cookie")
+        .map(|value| value.split(';').next().unwrap_or("").to_owned())
+        .unwrap_or_else(|| cookie.to_owned());
+    let consent = url.join("/oauth/consent").unwrap();
+    let (status, headers, _) = raw_request(&consent, &cookie, "POST", Some(&form)).await;
+    assert_eq!(status, 302, "consent");
+    let next = url.join(&header(&headers, "location").unwrap()).unwrap();
+    if next.host_str() == Some("127.0.0.1") && next.path() == "/oauth/callback" {
+        return next.to_string();
+    }
+    let (_, headers, _) = raw_get(&next, &cookie).await;
+    header(&headers, "location").expect("a redirect to the loopback address")
+}
+
+fn header(headers: &str, name: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        line.split_once(':')
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim().to_owned())
+    })
+}
+
+async fn raw_get(url: &url::Url, cookie: &str) -> (u16, String, String) {
+    raw_request(url, cookie, "GET", None).await
+}
+
+async fn raw_request(
+    url: &url::Url,
+    cookie: &str,
+    method: &str,
+    form: Option<&str>,
+) -> (u16, String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut socket = tokio::net::TcpStream::connect((
         url.host_str().unwrap(),
@@ -257,21 +325,25 @@ async fn location(url: &url::Url, cookie: &str) -> String {
     ))
     .await
     .unwrap();
+    let body = form.unwrap_or("");
+    let target = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
     let request = format!(
-        "GET {}?{} HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
-        url.path(),
-        url.query().unwrap_or(""),
-        url.host_str().unwrap()
+        "{method} {target} HTTP/1.1\r\nHost: {}:{}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        url.host_str().unwrap(),
+        url.port_or_known_default().unwrap(),
+        body.len()
     );
     socket.write_all(request.as_bytes()).await.unwrap();
     let mut response = String::new();
     socket.read_to_string(&mut response).await.unwrap();
-    response
-        .lines()
-        .find_map(|line| {
-            line.split_once(':')
-                .filter(|(name, _)| name.eq_ignore_ascii_case("location"))
-                .map(|(_, value)| value.trim().to_owned())
-        })
-        .expect("a redirect")
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(0);
+    (status, head.to_owned(), body.to_owned())
 }
