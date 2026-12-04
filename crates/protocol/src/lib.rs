@@ -8,5 +8,6 @@
 
 pub mod account;
 pub mod authorization;
+pub mod keys;
 pub mod suite;
 pub mod wire;
