@@ -68,6 +68,10 @@ impl Document {
         let doc = LoroDoc::new();
         doc.set_peer_id(peer)
             .map_err(|_| Error::Internal("peer id"))?;
+        // Changes carry their time, for the document's history, and edits
+        // within two minutes form one version.
+        doc.set_record_timestamp(true);
+        doc.set_change_merge_interval(120);
         Ok(Self {
             doc,
             peer,
@@ -79,8 +83,36 @@ impl Document {
         let doc = LoroDoc::from_snapshot(state).map_err(|_| Error::Internal("document state"))?;
         doc.set_peer_id(peer)
             .map_err(|_| Error::Internal("peer id"))?;
+        doc.set_record_timestamp(true);
+        doc.set_change_merge_interval(120);
         let sent = doc.oplog_vv();
         Ok(Self { doc, peer, sent })
+    }
+
+    /// The changes of the document, as (peer, last operation counter,
+    /// seconds since the Unix epoch or 0 if unrecorded, Lamport time).
+    pub fn changes(&self) -> Vec<(u64, i32, i64, u32)> {
+        let frontiers = self.doc.oplog_frontiers();
+        let ids: Vec<loro::ID> = frontiers.iter().collect();
+        let mut changes = Vec::new();
+        let _ = self.doc.travel_change_ancestors(&ids, &mut |change| {
+            changes.push((
+                change.id.peer,
+                change.id.counter + change.len as i32 - 1,
+                change.timestamp,
+                change.lamport,
+            ));
+            std::ops::ControlFlow::Continue(())
+        });
+        changes
+    }
+
+    /// The text as it was right after the change ending at `peer`'s operation
+    /// `counter`, with everything that change depended on.
+    pub fn body_at(&self, peer: u64, counter: i32) -> Option<String> {
+        let frontiers = loro::Frontiers::from_id(loro::ID::new(peer, counter));
+        let past = self.doc.fork_at(&frontiers).ok()?;
+        Some(past.get_text(BODY).to_string())
     }
 
     /// The Markdown text.
