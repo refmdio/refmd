@@ -18,6 +18,19 @@ pub struct ServerRequest {
     pub resource: Id,
 }
 
+impl ServerRequest {
+    /// The operation the request names.
+    pub fn operation(&self) -> Option<refmd_protocol::sync::ServerOperation> {
+        use refmd_protocol::sync::ServerOperation;
+        match self.event.as_str() {
+            "trash" => Some(ServerOperation::Trash),
+            "restore" => Some(ServerOperation::Restore),
+            "purge" => Some(ServerOperation::Purge),
+            _ => None,
+        }
+    }
+}
+
 impl Engine {
     /// Moves a document or folder into the folder `parent`, or to the top
     /// level. A folder cannot move into itself or a folder beneath it.
@@ -173,6 +186,29 @@ impl Engine {
             }
         }
         Ok(restored)
+    }
+
+    /// Signs a request for an operation the server enforces, at `created`,
+    /// with this device's signer in the latest verified state (wire format,
+    /// section 8.8). `content` is the publication hash for `publish`.
+    pub fn sign_server_request(
+        &self,
+        workspace: Id,
+        resource: Id,
+        operation: refmd_protocol::sync::ServerOperation,
+        content: Option<refmd_protocol::wire::Hash>,
+        created: Timestamp,
+    ) -> Result<refmd_protocol::sync::ServerRequest, Error> {
+        let (keys, signer) = self.content_signer_pub(workspace)?;
+        Ok(refmd_protocol::sync::ServerRequestContent {
+            workspace,
+            resource,
+            operation,
+            created,
+            content: content.unwrap_or(refmd_protocol::wire::Hash::ZERO),
+            signer,
+        }
+        .sign(&keys.signing)?)
     }
 
     /// The requests that wait to be sent to the server, oldest first.

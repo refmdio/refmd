@@ -85,6 +85,16 @@ fn moves_trashes_restores_and_purges_documents() {
         .map(|request| request.event)
         .collect();
     assert_eq!(events, ["restore", "trash", "purge"]);
+    // Each request is signed by this device when it is sent.
+    let request = &alice.pending_requests().unwrap()[2];
+    let signed = alice
+        .sign_server_request(workspace, plan, request.operation().unwrap(), None, 9)
+        .unwrap();
+    assert_eq!(
+        signed.tbs.operation,
+        refmd_protocol::sync::ServerOperation::Purge
+    );
+    assert_eq!((signed.tbs.resource, signed.tbs.created), (plan, 9));
 
     // Moves survive synchronization, and a purged resource is forgotten.
     server.sync(&mut alice).unwrap();
