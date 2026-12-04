@@ -28,6 +28,8 @@ config :refmd, RefmdWeb.Endpoint,
 # In test we don't send emails
 config :refmd, Refmd.Mailer, adapter: Swoosh.Adapters.Test
 
+config :refmd, :token_signing_secret, "test-only-token-signing-secret-0123456789abcdef"
+
 # Disable swoosh api client as it is only required for production adapters
 config :swoosh, :api_client, false
 

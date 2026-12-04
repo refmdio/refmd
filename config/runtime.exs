@@ -62,6 +62,39 @@ if config_env() == :prod do
   # want to use a different value for prod and you most likely don't want
   # to check this value into version control, so we use an environment
   # variable instead.
+  config :refmd,
+         :token_signing_secret,
+         System.get_env("TOKEN_SIGNING_SECRET") ||
+           raise("""
+           environment variable TOKEN_SIGNING_SECRET is missing.
+           You can generate one by calling: mix phx.gen.secret
+           """)
+
+  login_methods =
+    case System.get_env("REFMD_LOGIN_METHODS") do
+      nil ->
+        [:password, :email_code, :passkey]
+
+      value ->
+        value
+        |> String.split(",", trim: true)
+        |> Enum.map(&String.trim/1)
+        |> Enum.map(&String.to_existing_atom/1)
+    end
+
+  config :refmd, Refmd.Accounts,
+    login_methods: login_methods,
+    registration:
+      if(System.get_env("REFMD_REGISTRATION") == "invite_only", do: :invite_only, else: :open)
+
+  if issuer = System.get_env("REFMD_OIDC_BASE_URL") do
+    config :refmd, :oidc,
+      base_url: issuer,
+      client_id: System.fetch_env!("REFMD_OIDC_CLIENT_ID"),
+      client_secret: System.fetch_env!("REFMD_OIDC_CLIENT_SECRET"),
+      redirect_uri: System.fetch_env!("REFMD_OIDC_REDIRECT_URI")
+  end
+
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||
       raise """

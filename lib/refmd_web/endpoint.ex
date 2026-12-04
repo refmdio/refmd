@@ -13,7 +13,7 @@ defmodule RefmdWeb.Endpoint do
   ]
 
   socket "/socket", RefmdWeb.UserSocket,
-    websocket: [max_frame_size: 16 * 1024 * 1024],
+    websocket: [max_frame_size: 16 * 1024 * 1024, auth_token: true],
     longpoll: false
 
   socket "/live", Phoenix.LiveView.Socket,

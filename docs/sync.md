@@ -24,11 +24,26 @@ depends on the order in which the server delivers it.
 
 | Client | Authentication | Socket credential |
 | --- | --- | --- |
-| Web client of an account | Session cookie after login | A short-lived socket token obtained over HTTPS with the session |
-| Native or command-line client | OAuth 2.0 access token (RFC 8252, with PKCE) | The access token |
+| Web client of an account | Session cookie after login | A socket token obtained with the session |
+| Native or command-line client | OAuth 2.0 access token (RFC 8252, with PKCE) | A socket token obtained with the access token |
 | Guest | Link access token, then guest registration (section 9) | A guest token issued at registration |
 
-The server authenticates accounts and guests, not devices. Every key a device
+Users log in with the methods the operator enables: a password, a one-time code
+sent by email, an OpenID Connect provider, or a passkey. An operator can also
+issue a one-time login code from the server's command line to a user who has
+lost every method. Login grants access to the service only, never the ability
+to decrypt protected content.
+
+A client obtains a socket token with `POST /api/socket-token`, authenticated by
+the session cookie or by an `Authorization: Bearer` access token. The reply is
+`{"token": ..., "account": ...}`, where `account` is the identifier of the
+account bound to the user (section 11.1), encoded as base64url without padding,
+or `null`. A socket token is valid for one hour and names the user. The client
+presents it as the WebSocket subprotocol `base64url.bearer.phx.` followed by the
+token encoded as base64url without padding, or as the `token` query parameter.
+The socket carries the account bound to the user when it connects.
+
+The server authenticates users and guests, not devices. Every key a device
 uses is certified in its account log, and every structure it signs names its
 certificate, so the server needs no device credential to enforce access.
 
@@ -160,8 +175,8 @@ Clients push the following events and receive a reply to each.
 | `resource` | `struct { Id resource; } ResourceRequest` | An `ObjectBatch` of every retained object of the resource |
 | `ack` | `struct { uint64 position; } Acknowledgment` | `{}` |
 
-`account_records` serves the account log of any principal of the workspace,
-and of an account being invited (section 11.3). When a principal's account log
+`account_records` serves the account log of any principal of the workspace.
+The log of an account being invited is returned by the lookup of section 11.3. When a principal's account log
 grows, the server pushes the new records on the workspace channels as
 `account_records` events with the same payload as the reply. `resource` lets a
 client open a document before its catch-up reaches it. `ack` acknowledges
@@ -336,6 +351,20 @@ channel, in one submission: the authority record, its device certificate, the
 account encryption key record, the recovery key record, and the recovery
 backup.
 
+A user is bound to at most one account identifier, and an account identifier to
+at most one user:
+
+- A user without a binding may join the account channel of a new identifier:
+  one that has no stored objects and is bound to no user. The first submission
+  the server stores on that channel binds the user to the identifier.
+- A bound user joins only the channel of its own account, except that it may
+  join a new identifier with the join payload `{"reset": true}` to reset its
+  account (key hierarchy, section 2.7). The first stored submission then binds
+  the user to the new identifier instead.
+- Workspace and resource channels admit only sockets that carry an account.
+  After the binding changes, the client obtains a new socket token and
+  reconnects.
+
 ### 11.2 Adding a device
 
 The new device logs in to the account and joins the account channel. Then:
@@ -358,17 +387,25 @@ of the account log.
 
 ### 11.3 Inviting a member
 
-A member holding `manage_members` looks up an account by email address over
-HTTPS. The server returns the account identifier and its account log, and the
-inviting client shows the identity verification code for the user to confirm
-when needed. The client then submits the entry that adds the member, together
-with the delivery of the current workspace key to the member's account
-encryption key.
+A member looks up an account by email address with
+`GET /api/accounts?email=...`, which returns `{"account": ..., "log": ...}`,
+where `log` is an `ObjectBatch` of the account's log records encoded as
+base64, or 404 if no user with that address is bound to an account. The client
+verifies the log and shows the identity verification code for the user to
+confirm when needed. It then submits the
+entry that adds the member, together with the delivery of the current workspace
+key to the member's account encryption key.
 
-An invitation to an email address without an account is held by the server,
-which emails the invitee. When the invitee creates an account, the server
-notifies the inviting member's devices, and the first of them to come online
-adds the member.
+An invitation to an email address without an account is sent with
+`POST /api/invitations` and the JSON body `{"email": ..., "workspace": ...}`.
+The server holds it and emails the invitee. When the invitee's first client
+creates its account, the server pushes an `invitation_accepted` event with the
+email address, the new account identifier, and the workspace to the inviting
+account's channel, and repeats it whenever that account joins its channel until
+a device sends `dismiss_invitation` with the email address and the workspace.
+The first device to come online adds the member. When registration is
+restricted to invited users, a pending invitation also admits its email address
+to register.
 
 ## 12. Attachments
 

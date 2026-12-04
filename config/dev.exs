@@ -59,6 +59,9 @@ config :refmd, RefmdWeb.Endpoint,
 # Enable dev routes for dashboard and mailbox
 config :refmd, dev_routes: true
 
+# Signs login tokens and keys login code hashes. Not for production use.
+config :refmd, :token_signing_secret, "dev-only-token-signing-secret-0123456789abcdef"
+
 # Do not include metadata nor timestamps in development logs
 config :logger, :default_formatter, format: "[$level] $message\n"
 

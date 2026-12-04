@@ -1,0 +1,112 @@
+defmodule RefmdWeb.AccountBindingTest do
+  use RefmdWeb.ChannelCase, async: false
+
+  import Refmd.AccountsFixtures
+
+  alias Refmd.Accounts
+  alias RefmdWeb.{SocketToken, UserSocket}
+
+  setup do
+    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    [owner_creation, member_creation | _] = scenario["steps"]
+
+    %{
+      owner: Base.decode64!(scenario["owner"]),
+      member: Base.decode64!(scenario["member"]),
+      owner_creation: Base.decode64!(owner_creation["submission"]),
+      member_creation: Base.decode64!(member_creation["submission"])
+    }
+  end
+
+  defp id64(id), do: Base.url_encode64(id, padding: false)
+
+  defp connect!(user) do
+    {:ok, socket} = connect(UserSocket, %{"token" => SocketToken.issue(user)})
+    socket
+  end
+
+  defp submit(channel, submission) do
+    ref = push(channel, "submit", {:binary, submission})
+    assert_reply ref, status, body
+    {status, body}
+  end
+
+  test "accepts the token from the authentication subprotocol" do
+    user = user_fixture()
+    token = SocketToken.issue(user)
+    assert {:ok, socket} = connect(UserSocket, %{}, connect_info: %{auth_token: token})
+    assert socket.assigns.user_id == user.id
+    assert socket.assigns.account == nil
+    assert :error = connect(UserSocket, %{}, connect_info: %{auth_token: "forged"})
+  end
+
+  test "a new user creates its account scope and is bound to it", context do
+    %{owner: owner, owner_creation: creation} = context
+    user = user_fixture()
+    socket = connect!(user)
+
+    assert {:error, %{reason: "forbidden"}} =
+             subscribe_and_join(socket, "workspace:" <> id64(owner), %{})
+
+    {:ok, _, channel} = subscribe_and_join(socket, "account:" <> id64(owner), %{})
+    assert {:ok, %{positions: [1 | _]}} = submit(channel, creation)
+    assert {:ok, %{account_id: ^owner}} = Accounts.get_user(user.id)
+
+    # The scope is now bound: another user cannot claim it, and the user's
+    # next connection carries the account.
+    other = connect!(user_fixture())
+
+    assert {:error, %{reason: "forbidden"}} =
+             subscribe_and_join(other, "account:" <> id64(owner), %{})
+
+    assert connect!(user).assigns.account == owner
+  end
+
+  test "a bound user joins only its own account, unless it resets", context do
+    %{owner: owner, member: member, member_creation: member_creation} = context
+    user = bound_user_fixture(owner)
+    socket = connect!(user)
+
+    assert {:error, %{reason: "forbidden"}} =
+             subscribe_and_join(socket, "account:" <> id64(member), %{})
+
+    {:ok, _, channel} =
+      subscribe_and_join(socket, "account:" <> id64(member), %{"reset" => true})
+
+    assert {:ok, %{positions: _}} = submit(channel, member_creation)
+    assert {:ok, %{account_id: ^member}} = Accounts.get_user(user.id)
+  end
+
+  test "a failed first submission binds nothing" do
+    user = user_fixture()
+    account = :crypto.strong_rand_bytes(16)
+    {:ok, _, channel} = subscribe_and_join(connect!(user), "account:" <> id64(account), %{})
+    assert {:error, %{reason: "invalid"}} = submit(channel, <<1, 2, 3>>)
+    assert {:ok, %{account_id: nil}} = Accounts.get_user(user.id)
+  end
+
+  test "inviting accounts learn when an invited address creates its account", context do
+    %{owner: owner, member: member, member_creation: member_creation} = context
+    inviter = connect!(bound_user_fixture(owner))
+    {:ok, _, _} = subscribe_and_join(inviter, "account:" <> id64(owner), %{})
+
+    workspace = :crypto.strong_rand_bytes(16)
+    {:ok, _} = Accounts.Invitations.invite("invitee@example.com", owner, workspace)
+    assert Accounts.Invitations.pending?("invitee@example.com")
+
+    invitee = user_fixture("invitee@example.com")
+    {:ok, _, channel} = subscribe_and_join(connect!(invitee), "account:" <> id64(member), %{})
+    assert {:ok, _} = submit(channel, member_creation)
+
+    member64 = id64(member)
+    workspace64 = id64(workspace)
+
+    assert_push "invitation_accepted", %{
+      email: "invitee@example.com",
+      account: ^member64,
+      workspace: ^workspace64
+    }
+
+    refute Accounts.Invitations.pending?("invitee@example.com")
+  end
+end

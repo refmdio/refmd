@@ -16,7 +16,12 @@ defmodule RefmdWeb.WorkspaceChannel do
   @authorization_entry 16
   @account_record 1
 
+  # A user whose first client has not yet created its account has no
+  # workspaces.
   @impl true
+  def join("workspace:" <> _encoded, _params, %{assigns: %{account: nil}}),
+    do: {:error, %{reason: "forbidden"}}
+
   def join("workspace:" <> encoded, params, socket) do
     account = socket.assigns.account
 

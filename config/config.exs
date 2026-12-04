@@ -55,9 +55,15 @@ config :spark,
     "Ash.Domain": [section_order: [:resources, :policies, :authorization, :domain, :execution]]
   ]
 
+# Login methods and the registration policy (docs/sync.md, section 11).
+# OpenID Connect also needs `config :refmd, :oidc, ...`.
+config :refmd, Refmd.Accounts,
+  login_methods: [:password, :email_code, :passkey],
+  registration: :open
+
 config :refmd,
   ecto_repos: [Refmd.Repo],
-  ash_domains: [Refmd.Sync],
+  ash_domains: [Refmd.Sync, Refmd.Accounts],
   generators: [timestamp_type: :utc_datetime]
 
 # Configure the endpoint

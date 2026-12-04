@@ -12,7 +12,12 @@ defmodule RefmdWeb.ResourceChannel do
 
   @per_second 20
 
+  # A user whose first client has not yet created its account has no
+  # workspaces.
   @impl true
+  def join("resource:" <> _encoded, _params, %{assigns: %{account: nil}}),
+    do: {:error, %{reason: "forbidden"}}
+
   def join("resource:" <> encoded, _params, socket) do
     with [workspace64, resource64] <- String.split(encoded, ":"),
          {:ok, workspace} <- ScopeStream.decode_id(workspace64),

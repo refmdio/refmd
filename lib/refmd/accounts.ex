@@ -1,0 +1,27 @@
+defmodule Refmd.Accounts do
+  @moduledoc """
+  Server accounts and login (`docs/sync.md`, sections 2 and 11).
+
+  A user signs in with one of the login methods the operator enables, and is
+  bound to the identifier of the protocol account that the user's first client
+  creates. Login grants access to the service only; it never grants the
+  ability to decrypt protected content.
+  """
+
+  use Ash.Domain, otp_app: :refmd
+
+  resources do
+    resource Refmd.Accounts.User do
+      define :get_user, action: :read, get_by: [:id]
+      define :get_user_by_email, action: :by_email, args: [:email]
+      define :get_user_by_account, action: :by_account, args: [:account_id]
+      define :bind_account, action: :bind_account, args: [:account_id]
+      define :register_without_password, action: :register_without_password, args: [:email]
+    end
+
+    resource Refmd.Accounts.Token
+    resource Refmd.Accounts.UserIdentity
+    resource Refmd.Accounts.Invitation
+    resource Refmd.Accounts.LoginCode
+  end
+end
