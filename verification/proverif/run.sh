@@ -101,7 +101,10 @@ for analysis in "${analyses[@]}"; do
     continue
   fi
   printf '%s\n' "$out" | grep '^RESULT' || true
-  got=$(printf '%s\n' "$out" | grep '^RESULT' | grep -oE ' is (true|false|cannot be proved)' \
+  # A failed injective query is followed by "RESULT (but ...)", the verdict of
+  # its non-injective form, which is not a query of its own.
+  got=$(printf '%s\n' "$out" | grep '^RESULT' | grep -v '^RESULT (but ' \
+    | grep -oE ' is (true|false|cannot be proved)' \
     | sed -e 's/ is //' -e 's/cannot be proved/unknown/' | xargs)
   if [ "$got" != "$expected" ]; then
     echo "$(basename "$analysis"): expected verdicts: $expected" >&2

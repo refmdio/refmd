@@ -1,0 +1,87 @@
+(*****************************************************************)
+(* The checks of server_requests.pv are necessary: the same        *)
+(* scenario with two servers that each omit one. The first accepts *)
+(* a signer valid in the state the request refers to instead of    *)
+(* the latest state, and performs requests signed with the revoked *)
+(* device R. The second records requests by their whole encoding,  *)
+(* signature included, and performs one request twice when the     *)
+(* attacker re-encodes its signature. ProVerif finds both attacks.  *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false *)
+
+free WORKSPACE, RESOURCE, OPERATION, CONTENT, ACCOUNT: bitstring.
+free CERTIFICATE_D, CERTIFICATE_R, ACCOUNT_SEQUENCE, AUTHORIZATION: bitstring.
+
+free SK_D: bitstring [private].
+free SK_R: bitstring.
+
+(* Devices valid in the latest state, and devices valid in some state that
+   a request may refer to, which includes the revoked device. *)
+table currentDevice(bitstring, bitstring, bitstring).
+table referencedDevice(bitstring, bitstring, bitstring).
+table permitted(bitstring, bitstring, bitstring).
+
+event Requested(bitstring, bitstring, bitstring, bitstring).
+event Recorded(bitstring, bitstring).
+event PerformedReferenced(bitstring, bitstring, bitstring, bitstring, bitstring).
+event PerformedEncoding(bitstring, bitstring, bitstring, bitstring, bitstring).
+
+restriction r: bitstring, s1: bitstring, s2: bitstring;
+  event(Recorded(r, s1)) && event(Recorded(r, s2)) ==> s1 = s2.
+
+letfun request(certificate: bitstring, created: bitstring, key: bitstring) =
+  refmd_protocol__sync_kw__request__Impl__sign(
+    refmd_protocol__sync_kw__request__ServerRequestContent__ServerRequestContent(
+      WORKSPACE, RESOURCE, OPERATION, created, CONTENT,
+      refmd_protocol__wire__types__Signer__Signer(certificate, ACCOUNT_SEQUENCE, AUTHORIZATION)),
+    key).
+
+query a: bitstring, d: bitstring, r: bitstring, o: bitstring, t: bitstring;
+  event(PerformedReferenced(a, d, r, o, t)) ==> event(Requested(d, r, o, t)).
+query a: bitstring, d: bitstring, r: bitstring, o: bitstring, t: bitstring;
+  inj-event(PerformedEncoding(a, d, r, o, t)) ==> inj-event(Requested(d, r, o, t)).
+
+let Device() =
+  new created: bitstring;
+  event Requested(CERTIFICATE_D, RESOURCE, OPERATION, created);
+  out(c, request(CERTIFICATE_D, created, SK_D)).
+
+(* Accepts a device valid in the referenced state. *)
+let ReferencedServer() =
+  in(c, signed: bitstring);
+  let refmd_protocol__sync_kw__request__ServerRequestContent__ServerRequestContent(
+    =WORKSPACE, resource, operation, created, content, signer) =
+    refmd_protocol__wire__types__Signed__Signed__tbs(signed) in
+  let certificate = refmd_protocol__wire__types__Signer__Signer__certificate(signer) in
+  get referencedDevice(=certificate, account, vk) in
+  get permitted(=certificate, =resource, =operation) in
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk),
+    refmd_protocol__wire__label__signature__SERVER_REQUEST(), signed) in
+  event PerformedReferenced(account, certificate, resource, operation, created).
+
+(* Records requests by their whole encoding. *)
+let EncodingServer() =
+  in(c, signed: bitstring);
+  let refmd_protocol__sync_kw__request__ServerRequestContent__ServerRequestContent(
+    =WORKSPACE, resource, operation, created, content, signer) =
+    refmd_protocol__wire__types__Signed__Signed__tbs(signed) in
+  let certificate = refmd_protocol__wire__types__Signer__Signer__certificate(signer) in
+  get currentDevice(=certificate, account, vk) in
+  get permitted(=certificate, =resource, =operation) in
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk),
+    refmd_protocol__wire__label__signature__SERVER_REQUEST(), signed) in
+  new run: bitstring;
+  event Recorded(signed, run);
+  event PerformedEncoding(account, certificate, resource, operation, created).
+
+process
+  insert currentDevice(CERTIFICATE_D, ACCOUNT, crypto__vk_of(SK_D));
+  insert referencedDevice(CERTIFICATE_D, ACCOUNT, crypto__vk_of(SK_D));
+  insert referencedDevice(CERTIFICATE_R, ACCOUNT, crypto__vk_of(SK_R));
+  insert permitted(CERTIFICATE_D, RESOURCE, OPERATION);
+  insert permitted(CERTIFICATE_R, RESOURCE, OPERATION);
+  ( !Device() | !ReferencedServer() | !EncodingServer() )

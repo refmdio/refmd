@@ -1,0 +1,100 @@
+(*****************************************************************)
+(* Requests for operations the server enforces (wire format,       *)
+(* section 8.8; authorization, section 2).                         *)
+(*                                                                 *)
+(* The honest device D of an account signs requests to move a      *)
+(* resource to the trash. The attacker controls the network and    *)
+(* holds the user's login, the signing key of R, a device of the    *)
+(* same account that has been revoked, and the signing key of X, a  *)
+(* restricted device of the account whose scope does not grant the *)
+(* operation. The server acts on a request whose signer is a device *)
+(* valid in the latest state of its account log and holds the      *)
+(* operation's permission in the latest authorization state: these *)
+(* are tables that only honest processes write, as the evaluation  *)
+(* of the logs produces them. The server records each request it   *)
+(* performs by its content, without the signature; the database's *)
+(* uniqueness of that record is a restriction. Time is abstract: the server keeps records for     *)
+(* longer than the window in which it accepts a request's creation *)
+(* time, so within the model records are never removed and the     *)
+(* window needs no check.                                          *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false true true false false *)
+
+free WORKSPACE, RESOURCE, OPERATION, CONTENT, ACCOUNT: bitstring.
+free CERTIFICATE_D, CERTIFICATE_R, CERTIFICATE_X, ACCOUNT_SEQUENCE, AUTHORIZATION: bitstring.
+
+free SK_D: bitstring [private].
+free SK_R: bitstring.
+free SK_X: bitstring.
+
+(* Devices valid in the latest state of their account log, with their
+   account and signing key, and the permissions their certificates hold in
+   the latest authorization state, after a restricted device's scope. *)
+table currentDevice(bitstring, bitstring, bitstring).
+table permitted(bitstring, bitstring, bitstring).
+
+event Requested(bitstring, bitstring, bitstring, bitstring).
+event Recorded(bitstring, bitstring).
+event Performed(bitstring, bitstring, bitstring, bitstring, bitstring).
+
+(* The record of a performed request is unique: no two runs of the server,
+   each named by a fresh value, record the same request. *)
+restriction r: bitstring, s1: bitstring, s2: bitstring;
+  event(Recorded(r, s1)) && event(Recorded(r, s2)) ==> s1 = s2.
+
+letfun request(certificate: bitstring, created: bitstring, key: bitstring) =
+  refmd_protocol__sync_kw__request__Impl__sign(
+    refmd_protocol__sync_kw__request__ServerRequestContent__ServerRequestContent(
+      WORKSPACE, RESOURCE, OPERATION, created, CONTENT,
+      refmd_protocol__wire__types__Signer__Signer(certificate, ACCOUNT_SEQUENCE, AUTHORIZATION)),
+    key).
+
+(* Sanity: the server performs the honest device's requests. *)
+query a: bitstring, r: bitstring, o: bitstring, t: bitstring;
+  event(Performed(a, CERTIFICATE_D, r, o, t)).
+
+(* The server performs only requests that a current device holding the
+   permission signed, for the resource, operation, and time it signed. *)
+query a: bitstring, d: bitstring, r: bitstring, o: bitstring, t: bitstring;
+  event(Performed(a, d, r, o, t)) ==> event(Requested(d, r, o, t)).
+
+(* Each signed request is performed at most once, however often the
+   attacker replays it. *)
+query a: bitstring, d: bitstring, r: bitstring, o: bitstring, t: bitstring;
+  inj-event(Performed(a, d, r, o, t)) ==> inj-event(Requested(d, r, o, t)).
+
+(* Sanity: the honest device makes requests, and the server records them. *)
+query t: bitstring; event(Requested(CERTIFICATE_D, RESOURCE, OPERATION, t)).
+query r: bitstring, s: bitstring; event(Recorded(r, s)).
+
+let Device() =
+  new created: bitstring;
+  event Requested(CERTIFICATE_D, RESOURCE, OPERATION, created);
+  out(c, request(CERTIFICATE_D, created, SK_D)).
+
+let Server() =
+  in(c, signed: bitstring);
+  let refmd_protocol__sync_kw__request__ServerRequestContent__ServerRequestContent(
+    =WORKSPACE, resource, operation, created, content, signer) =
+    refmd_protocol__wire__types__Signed__Signed__tbs(signed) in
+  let certificate = refmd_protocol__wire__types__Signer__Signer__certificate(signer) in
+  get currentDevice(=certificate, account, vk) in
+  get permitted(=certificate, =resource, =operation) in
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk),
+    refmd_protocol__wire__label__signature__SERVER_REQUEST(), signed) in
+  new run: bitstring;
+  event Recorded(refmd_protocol__wire__types__Signed__Signed__tbs(signed), run);
+  event Performed(account, certificate, resource, operation, created).
+
+process
+  insert currentDevice(CERTIFICATE_D, ACCOUNT, crypto__vk_of(SK_D));
+  insert currentDevice(CERTIFICATE_X, ACCOUNT, crypto__vk_of(SK_X));
+  insert permitted(CERTIFICATE_D, RESOURCE, OPERATION);
+  (* R held the permission before it was revoked; it is no longer a current
+     device. *)
+  insert permitted(CERTIFICATE_R, RESOURCE, OPERATION);
+  out(c, CERTIFICATE_R);
+  ( !Device() | !Server() )

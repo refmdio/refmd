@@ -467,7 +467,8 @@ mod view {
 
 #[test]
 fn server_requests_round_trip_and_reject_unknown_operations() {
-    let request = ServerRequestContent {
+    let key = crate::testing::signing_key();
+    let content = ServerRequestContent {
         workspace: Id([1; 16]),
         resource: Id([2; 16]),
         operation: ServerOperation::Withdraw,
@@ -481,9 +482,8 @@ fn server_requests_round_trip_and_reject_unknown_operations() {
                 entry: Hash([6; 48]),
             },
         },
-    }
-    .sign(&crate::testing::signing_key())
-    .unwrap();
+    };
+    let request = content.sign(&key).unwrap();
     let bytes = encode(&request);
     assert_eq!(decode::<ServerRequest>(&bytes).unwrap(), request);
     // The operation follows the two identifiers, as uint16.
@@ -491,6 +491,11 @@ fn server_requests_round_trip_and_reject_unknown_operations() {
     unknown[32..34].copy_from_slice(&9u16.to_be_bytes());
     assert!(decode::<ServerRequest>(&unknown).is_err());
     assert_ne!(server_request_hash(&request), Hash::ZERO);
+    // Signing is hedged: the same content signed again has another
+    // signature, and the same hash.
+    let again = content.sign(&key).unwrap();
+    assert_ne!(encode(&again), bytes);
+    assert_eq!(server_request_hash(&again), server_request_hash(&request));
 }
 
 mod large {

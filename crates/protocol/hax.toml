@@ -45,6 +45,8 @@ select-clauses = [
   "+refmd_protocol::account::recovery::*::key_pair",
   "+refmd_protocol::account::recovery::*::seal",
   "+refmd_protocol::account::recovery::*::open",
+  # Requests for operations the server enforces.
+  "+refmd_protocol::sync::request::*::sign",
   # Update batches and snapshots.
   "+refmd_protocol::content::batch::seal_update_batch",
   "+refmd_protocol::content::batch::open_update_batch",

@@ -209,6 +209,7 @@ loops over items are unrolled for batches of up to three items.
 | Share links and guests | `guests.pv` | Whoever signed link keys or a delivery, including a former member that holds a leaked link, a guest accepts only keys committed for their resource version; guest certificates of a link whose secret has not leaked come only from its guests; the keys of such a link and those delivered to its guests stay secret |
 | Revoking a device and replacing keys | `revocation.pv` | The remaining device accepts only the account secrets the revoking client sent, although the revoked device can seal secrets to it; a key accepted for the next epoch is the key recorded for it, although the revoked device's signatures verify; the revoked device obtains neither the new account secrets nor the key of the next epoch |
 | Recovery with the recovery key | `recovery.pv` | A new device accepts only the backup a device of the account sealed, although backups are not signed; the recovery key and the seeds in the backup stay secret |
+| Requests for operations the server enforces | `server_requests.pv` | The server performs only requests signed by a device that is valid in the latest state of its account log and holds the permission, although the attacker holds the user's login, a revoked device, and a device outside its scope; each request is performed at most once however often it is replayed, because the server records requests by their content rather than their signature |
 
 Each analysis also states reachability queries that must be refuted, so that a
 model in which the honest parties cannot complete fails the check, and files
@@ -220,7 +221,10 @@ as incomplete, or any verdict other than the expected one, fails the check.
 The evaluation of account and authorization logs is not translated: it is
 verified by the tests of section 6.1. The analyses represent its results, such
 as the devices whose signatures a state admits and the key checks it records,
-as tables that only honest parties write. Opening a guest key delivery and
+as tables that only honest parties write. The server's record of performed
+requests is unique, as the database ensures, and time is abstract: records
+outlive the window in which a request's creation time is accepted. Opening a
+guest key delivery and
 checking each of its keys against its resource key item are translated
 separately, and the loop that combines them is covered by tests.
 

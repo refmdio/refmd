@@ -940,8 +940,10 @@ valid in the referenced state and still valid in the latest verified state of
 its account log; its account holds, in the latest authorization state, `delete`
 for `trash` and `restore`, `purge` for `purge`, and `publish` for `publish` and
 `withdraw`, intersected with the scope of a restricted device; `created` is
-within five minutes of the server's clock; and the request's SHA-384 hash has
-not been accepted within the last ten minutes.
+within five minutes of the server's clock; and no request with the same
+`ServerRequestContent` has been accepted within the last ten minutes. The
+server recognizes a request by the SHA-384 hash of its `ServerRequestContent`,
+not of its signature.
 
 ## 9. Signers
 

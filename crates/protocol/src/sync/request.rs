@@ -43,10 +43,11 @@ impl ServerRequestContent {
     }
 }
 
-/// The SHA-384 hash of a request's encoding, by which the server recognizes a
-/// request it has already performed.
+/// The SHA-384 hash of a request's content, by which the server recognizes a
+/// request it has already performed. The signature is left out, so that a
+/// request is recognized however its signature is encoded.
 pub fn server_request_hash(request: &ServerRequest) -> Hash {
-    Hash(crate::suite::hash::sha384(&[&encode(request)]))
+    Hash(crate::suite::hash::sha384(&[&encode(&request.tbs)]))
 }
 
 /// The SHA-384 hash of a publication's Markdown text, for `content`.
