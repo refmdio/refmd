@@ -6,12 +6,19 @@ defmodule Refmd.Sync.Codec do
   """
 
   @max_object 8 * 1024 * 1024
+  @max_submission 16 * 1024 * 1024
+
+  @doc "The largest object and submission (`docs/sync.md`, section 13)."
+  def max_object, do: @max_object
+  def max_submission, do: @max_submission
 
   @typedoc "An object's type and the encoding of the structure it carries."
   @type object :: {non_neg_integer(), binary()}
 
   @doc "Splits an encoded `Submission` into its objects."
-  @spec decode_submission(binary()) :: {:ok, [object()]} | :error
+  @spec decode_submission(binary()) :: {:ok, [object()]} | :error | :too_large
+  def decode_submission(<<length::32, _::binary>>) when length > @max_submission, do: :too_large
+
   def decode_submission(<<length::32, body::binary-size(length)>>) when length > 0,
     do: decode_objects(body, [])
 
@@ -19,8 +26,11 @@ defmodule Refmd.Sync.Codec do
 
   defp decode_objects(<<>>, acc), do: {:ok, Enum.reverse(acc)}
 
+  defp decode_objects(<<_type::16, length::32, _::binary>>, _acc) when length > @max_object,
+    do: :too_large
+
   defp decode_objects(<<type::16, length::32, bytes::binary-size(length), rest::binary>>, acc)
-       when length in 1..@max_object,
+       when length > 0,
        do: decode_objects(rest, [{type, bytes} | acc])
 
   defp decode_objects(_, _), do: :error

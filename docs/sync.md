@@ -80,6 +80,26 @@ client secret.
 Access tokens are JSON Web Tokens signed by the server with ML-DSA-87
 (RFC 9964), valid for 15 minutes, and accepted only by the server's own API.
 
+### 2.2 Server information
+
+`GET /api/server` needs no authentication and returns what a client needs
+before signing in or creating a workspace:
+
+```
+{
+  "protocol": 1,
+  "login_methods": ["password", "email_code", "oidc", "passkey"],
+  "registration": "open" | "invite_only",
+  "retention": {
+    "trash_days": {"min": 1, "max": 365, "default": 30},
+    "history_days": {"min": 1, "max": 3650, "default": 365}
+  },
+  "quotas": {"workspace_bytes": null | n, "account_bytes": null | n},
+  "limits": {"object_bytes": 8388608, "submission_bytes": 16777216,
+             "attachment_bytes": 104857600}
+}
+```
+
 ## 3. Stored Objects
 
 ### 3.1 Encoding
@@ -323,8 +343,10 @@ deleted object keeps its position, scope, and header sequence number, so that
 a replayed copy is still recognized.
 
 The server computes the base snapshot with the core, as clients do. Retention
-periods are set in the workspace settings, within bounds and defaults set by
-the operator.
+periods are set in the workspace settings. The operator sets bounds and
+defaults, which clients read from the server information (section 2.2) and use
+when they create a workspace; the server applies a workspace's period clamped
+to the bounds in force when retention runs.
 
 ### 8.4 Trash and publication
 

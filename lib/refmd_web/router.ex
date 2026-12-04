@@ -70,6 +70,7 @@ defmodule RefmdWeb.Router do
     pipe_through :public_api
 
     post "/guests", GuestController, :register
+    get "/server", ServerController, :show
   end
 
   scope "/api", RefmdWeb do

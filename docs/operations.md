@@ -36,6 +36,7 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_STORAGE_DIR` | The attachment directory, `/var/lib/refmd/storage` by default |
 | `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory |
 | `REFMD_PUBLICATION_URL` | A separate origin, such as `https://pages.example.com`, from which published pages are served; it must reach the same server |
+| `REFMD_TRASH_RETENTION_DAYS`, `REFMD_HISTORY_RETENTION_DAYS` | Bounds and default of the retention periods that workspaces choose, as `MIN:MAX:DEFAULT`; `1:365:30` and `1:3650:365` by default |
 | `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13) |
 | `REFMD_BEHIND_PROXY` | `true` when a reverse proxy appends the client address to `x-forwarded-for`, which rate limits then use |
 | `POOL_SIZE` | Database connections, 10 by default |

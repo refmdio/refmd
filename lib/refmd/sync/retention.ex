@@ -23,6 +23,30 @@ defmodule Refmd.Sync.Retention do
   @day_ms 24 * 60 * 60 * 1000
   @message_days 30
 
+  @default_bounds %{
+    trash_days: %{min: 1, max: 365, default: 30},
+    history_days: %{min: 1, max: 3650, default: 365}
+  }
+
+  @doc """
+  The operator's bounds and defaults of retention periods, from
+  `config :refmd, Refmd.Sync.Retention, trash_days: %{min:, max:, default:},
+  history_days: ...`.
+  """
+  def bounds do
+    configured = Map.new(Application.get_env(:refmd, __MODULE__, []))
+
+    Map.merge(@default_bounds, configured, fn _key, default, value ->
+      Map.merge(default, Map.new(value))
+    end)
+  end
+
+  @doc "A workspace's period, clamped to the operator's bounds."
+  def period(kind, days) do
+    %{min: min, max: max} = Map.fetch!(bounds(), kind)
+    days |> max(min) |> min(max)
+  end
+
   @impl Oban.Worker
   def perform(_job) do
     run(DateTime.utc_now())
@@ -44,8 +68,10 @@ defmodule Refmd.Sync.Retention do
   defp run_workspace(workspace, now) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace) do
       state = Protocol.workspace_view_state(view)
-      history_cutoff = DateTime.add(now, -state.history_retention_days * @day_ms, :millisecond)
-      trash_cutoff = DateTime.add(now, -state.trash_retention_days * @day_ms, :millisecond)
+      history_days = period(:history_days, state.history_retention_days)
+      trash_days = period(:trash_days, state.trash_retention_days)
+      history_cutoff = DateTime.add(now, -history_days * @day_ms, :millisecond)
+      trash_cutoff = DateTime.add(now, -trash_days * @day_ms, :millisecond)
 
       for resource <- resources_with_snapshots(workspace) do
         compact(view, workspace, resource, history_cutoff)

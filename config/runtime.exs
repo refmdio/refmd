@@ -174,6 +174,24 @@ if config_env() == :prod do
   # x-forwarded-for.
   config :refmd, :behind_proxy, System.get_env("REFMD_BEHIND_PROXY") in ~w(true 1)
 
+  # Retention bounds and defaults in days, as MIN:MAX:DEFAULT.
+  bounds = fn name ->
+    with value when is_binary(value) <- System.get_env(name),
+         [min, max, default] <- value |> String.split(":") |> Enum.map(&String.to_integer/1) do
+      %{min: min, max: max, default: default}
+    else
+      _ -> nil
+    end
+  end
+
+  config :refmd,
+         Refmd.Sync.Retention,
+         [
+           trash_days: bounds.("REFMD_TRASH_RETENTION_DAYS"),
+           history_days: bounds.("REFMD_HISTORY_RETENTION_DAYS")
+         ]
+         |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+
   # Storage quotas in mebibytes; unset means unlimited.
   megabytes = fn name ->
     case System.get_env(name) do

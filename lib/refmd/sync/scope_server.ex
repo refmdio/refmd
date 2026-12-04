@@ -78,6 +78,7 @@ defmodule Refmd.Sync.ScopeServer do
   defp decode(submission) do
     case Codec.decode_submission(submission) do
       {:ok, objects} -> {:ok, objects}
+      :too_large -> {:error, rejection(:too_large, 0, nil)}
       :error -> {:error, rejection(:invalid, 0, nil)}
     end
   end
