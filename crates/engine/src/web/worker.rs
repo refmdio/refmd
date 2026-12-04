@@ -1,0 +1,343 @@
+//! The engine's dedicated worker: it holds the store and the session of the
+//! signed-in user and answers the requests of the user interface
+//! ([`super::messages`]).
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use js_sys::Date;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
+
+use super::http::{self, TokenError};
+use super::keys;
+use super::messages::{
+    Call, Document, Hit, Reply, Request, Start, Status, WorkerMessage, Workspace, decode_id,
+    encode_id,
+};
+use super::opfs;
+use super::session::{SessionEvent, WebSession};
+use crate::store::{DatabaseKey, Store};
+use crate::{Engine, Error, Id};
+
+thread_local! {
+    static SESSION: RefCell<Option<WebSession>> = const { RefCell::new(None) };
+}
+
+/// The current time in milliseconds since the Unix epoch.
+fn now() -> u64 {
+    Date::now() as u64
+}
+
+fn scope() -> Result<DedicatedWorkerGlobalScope, JsValue> {
+    js_sys::global()
+        .dyn_into::<DedicatedWorkerGlobalScope>()
+        .map_err(JsValue::from)
+}
+
+fn post(message: &WorkerMessage) {
+    if let (Ok(scope), Ok(text)) = (scope(), serde_json::to_string(message)) {
+        let _ = scope.post_message(&JsValue::from_str(&text));
+    }
+}
+
+/// The database file of an account.
+fn database(account: &Id) -> String {
+    format!("/{}.db", encode_id(account))
+}
+
+/// The name of the database key of an account.
+fn key_name(account: &Id) -> String {
+    encode_id(account)
+}
+
+/// Starts answering requests. Call once, from the worker's entry point.
+pub fn start() -> Result<(), JsValue> {
+    let scope = scope()?;
+    let handler = Closure::<dyn FnMut(MessageEvent)>::new(|event: MessageEvent| {
+        let Some(text) = event.data().as_string() else {
+            return;
+        };
+        let Ok(request) = serde_json::from_str::<Request>(&text) else {
+            return;
+        };
+        spawn_local(async move {
+            let result = answer(request.call).await;
+            post(&WorkerMessage::Response {
+                id: request.id,
+                result,
+            });
+        });
+    });
+    scope.set_onmessage(Some(handler.as_ref().unchecked_ref()));
+    handler.forget();
+    post(&WorkerMessage::Ready);
+    Ok(())
+}
+
+fn engine_error(error: Error) -> String {
+    error.to_string()
+}
+
+fn id(text: &str) -> Result<Id, String> {
+    decode_id(text).ok_or_else(|| "invalid identifier".to_owned())
+}
+
+/// Runs `body` with the open session's engine.
+fn with_engine<T>(body: impl FnOnce(&mut Engine) -> Result<T, Error>) -> Result<T, String> {
+    SESSION.with(|session| {
+        let session = session.borrow();
+        let session = session.as_ref().ok_or("no session is open")?;
+        let result = body(&mut session.engine().borrow_mut()).map_err(engine_error);
+        Ok::<_, String>(result)
+    })?
+}
+
+/// Tells the session that local changes wait to be sent.
+fn changed() {
+    SESSION.with(|session| {
+        if let Some(session) = session.borrow().as_ref() {
+            session.changed();
+        }
+    });
+}
+
+async fn answer(call: Call) -> Result<Reply, String> {
+    match call {
+        Call::Start => start_session().await.map(|start| Reply::Started { start }),
+        Call::CreateAccount => create_account().await,
+        Call::Workspaces => with_engine(|engine| {
+            Ok(Reply::Workspaces {
+                workspaces: engine
+                    .workspaces()?
+                    .into_iter()
+                    .map(|workspace| Workspace {
+                        id: encode_id(&workspace.workspace),
+                        name: workspace.name,
+                        pending: workspace.pending,
+                    })
+                    .collect(),
+            })
+        }),
+        Call::Documents { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| {
+                Ok(Reply::Documents {
+                    documents: engine
+                        .documents(workspace)?
+                        .into_iter()
+                        .map(|document| Document {
+                            id: encode_id(&document.resource),
+                            title: document.title,
+                            kind: document.kind,
+                            parent: document.parent.as_ref().map(encode_id),
+                        })
+                        .collect(),
+                })
+            })
+        }
+        Call::DocumentText {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| {
+                Ok(Reply::Text {
+                    text: engine.document_text(workspace, resource)?,
+                })
+            })
+        }
+        Call::Search { query } => with_engine(|engine| {
+            Ok(Reply::Hits {
+                hits: engine
+                    .search(&query)?
+                    .into_iter()
+                    .map(|hit| Hit {
+                        workspace: encode_id(&hit.workspace),
+                        resource: encode_id(&hit.resource),
+                        title: hit.title,
+                    })
+                    .collect(),
+            })
+        }),
+        Call::CreateWorkspace { name } => {
+            let workspace = with_engine(|engine| engine.create_workspace(&name, now()))?;
+            changed();
+            Ok(Reply::Created {
+                id: encode_id(&workspace),
+            })
+        }
+        Call::CreateDocument {
+            workspace,
+            title,
+            kind,
+            parent,
+        } => {
+            let workspace = id(&workspace)?;
+            let parent = parent.as_deref().map(id).transpose()?;
+            let resource = with_engine(|engine| {
+                engine.create_document(workspace, &title, &kind, parent, now())
+            })?;
+            changed();
+            Ok(Reply::Created {
+                id: encode_id(&resource),
+            })
+        }
+        Call::SetText {
+            workspace,
+            resource,
+            text,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            if with_engine(|engine| engine.set_document_text(workspace, resource, &text, now()))? {
+                changed();
+            }
+            Ok(Reply::Done)
+        }
+        Call::Rename {
+            workspace,
+            resource,
+            title,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| engine.rename_document(workspace, resource, &title, now()))?;
+            changed();
+            Ok(Reply::Done)
+        }
+        Call::SignOut => sign_out().await.map(|()| Reply::Done),
+    }
+}
+
+/// Opens the session of the signed-in user if this browser holds its
+/// account.
+async fn start_session() -> Result<Start, String> {
+    if let Some(account) =
+        SESSION.with(|session| session.borrow().as_ref().map(WebSession::account))
+    {
+        return Ok(Start::Open {
+            account: encode_id(&account),
+        });
+    }
+    opfs::install().await?;
+    let token = match http::socket_token().await {
+        Ok(token) => token,
+        Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
+        Err(error) => return Err(error.to_string()),
+    };
+    let account = match token.account {
+        Some(account) => account,
+        // An account created here whose first submission has not been stored
+        // yet is not bound to the user; its session binds it.
+        None => match local_accounts().await?.as_slice() {
+            [account] => *account,
+            _ => return Ok(Start::NeedsAccount),
+        },
+    };
+    let path = database(&account);
+    if !opfs::exists(&path) {
+        return Ok(Start::OtherDevice);
+    }
+    let Some(key) = keys::load(&key_name(&account))
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(Start::OtherDevice);
+    };
+    let store = Store::open(&PathBuf::from(path), &key).map_err(|error| error.to_string())?;
+    let engine = Engine::open(store).map_err(engine_error)?;
+    open(engine, account);
+    Ok(Start::Open {
+        account: encode_id(&account),
+    })
+}
+
+/// The accounts whose databases this browser holds.
+async fn local_accounts() -> Result<Vec<Id>, String> {
+    Ok(opfs_names()?
+        .iter()
+        .filter_map(|name| name.strip_prefix('/')?.strip_suffix(".db"))
+        .filter_map(decode_id)
+        .collect())
+}
+
+fn opfs_names() -> Result<Vec<String>, String> {
+    opfs::names()
+}
+
+fn open(engine: Engine, account: Id) {
+    let engine = Rc::new(RefCell::new(engine));
+    let session = WebSession::start(
+        engine,
+        account,
+        Rc::new(|event| {
+            post(&match event {
+                SessionEvent::Status(status) => WorkerMessage::Status { status },
+                SessionEvent::Changed(changes) => WorkerMessage::changed(&changes),
+                SessionEvent::Rejected(reason) => WorkerMessage::Rejected { reason },
+            });
+        }),
+    );
+    SESSION.with(|slot| *slot.borrow_mut() = Some(session));
+}
+
+/// Creates the user's account in this browser, as its first device.
+async fn create_account() -> Result<Reply, String> {
+    if SESSION.with(|session| session.borrow().is_some()) {
+        return Err(Error::AccountExists.to_string());
+    }
+    opfs::install().await?;
+    match http::socket_token().await {
+        Ok(token) if token.account.is_some() => {
+            return Err("this user's account was created on another device".into());
+        }
+        Ok(_) => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    // The account's identifier names its database, so the account is created
+    // in memory first and then written to its file.
+    let memory = DatabaseKey::generate().map_err(|error| error.to_string())?;
+    let mut engine =
+        Engine::open(Store::open_in_memory(&memory).map_err(|error| error.to_string())?)
+            .map_err(engine_error)?;
+    let created = engine.create_account(now()).map_err(engine_error)?;
+    let account = created.account;
+    let key = keys::load_or_create(&key_name(&account))
+        .await
+        .map_err(|error| error.to_string())?;
+    opfs::reserve(2).await?;
+    let path = PathBuf::from(database(&account));
+    engine
+        .store()
+        .export(&path, &key)
+        .map_err(|error| error.to_string())?;
+    drop(engine);
+    let store = Store::open(&path, &key).map_err(|error| error.to_string())?;
+    let engine = Engine::open(store).map_err(engine_error)?;
+    open(engine, account);
+    Ok(Reply::AccountCreated {
+        account: encode_id(&account),
+        recovery_key: created.recovery_key.to_string(),
+    })
+}
+
+/// Stops synchronizing and deletes this browser's data and key of the
+/// account (docs/storage.md, section 7).
+async fn sign_out() -> Result<(), String> {
+    let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
+        return Ok(());
+    };
+    let account = session.account();
+    session.stop();
+    drop(session);
+    opfs::remove(&database(&account))?;
+    keys::delete(&key_name(&account))
+        .await
+        .map_err(|error| error.to_string())?;
+    post(&WorkerMessage::Status {
+        status: Status::SignedOut,
+    });
+    Ok(())
+}

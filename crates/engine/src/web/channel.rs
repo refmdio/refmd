@@ -1,0 +1,361 @@
+//! The connection to the server from the web client's worker (sync, sections
+//! 2 to 6). It behaves like the native client: it joins the channel of each
+//! scope with the engine's cursor, ingests the objects the server pushes, and
+//! sends the outbox of a scope in order.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use futures::channel::mpsc;
+use futures::future::LocalBoxFuture;
+use phoenix_channel_client::{
+    Channel, ConnectionConfig, Endpoint, Options, Socket, SocketStatus, SocketStatusChanges,
+    SubscriptionEvent,
+};
+use phoenix_channel_runtime::{Payload, ReplyStatus};
+use phoenix_channel_runtime_web::{WebConnector, WebTimer};
+use refmd_protocol::sync::{AnyObject, ObjectBatch};
+use refmd_protocol::wire::{Id, decode, encode};
+use serde_json::json;
+use wasm_bindgen_futures::spawn_local;
+
+use super::messages::{decode_id, encode_id};
+use crate::{Changes, Engine, Error, Scope, outbox};
+
+/// A failure of the connection.
+#[derive(Debug)]
+pub enum ClientError {
+    Connection(String),
+    Engine(Error),
+    /// The server refused to let this account join the scope.
+    Forbidden,
+}
+
+impl core::fmt::Display for ClientError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Connection(error) => write!(formatter, "connection: {error}"),
+            Self::Engine(error) => write!(formatter, "{error}"),
+            Self::Forbidden => formatter.write_str("forbidden"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+impl From<phoenix_channel_client::ClientError> for ClientError {
+    fn from(error: phoenix_channel_client::ClientError) -> Self {
+        Self::Connection(error.to_string())
+    }
+}
+
+impl From<Error> for ClientError {
+    fn from(error: Error) -> Self {
+        Self::Engine(error)
+    }
+}
+
+/// The outcome of sending one queued submission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// Stored at these positions.
+    Stored(Vec<u64>),
+    /// Rejected with the server's reason; the submission stays queued.
+    Rejected(String),
+}
+
+/// Something that happened in a joined scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopeEvent {
+    /// Objects were stored and evaluated.
+    Ingested(Changes),
+    /// The scope has caught up with the server.
+    CaughtUp,
+    /// The account's workspaces, from the account channel.
+    Workspaces(Vec<Id>),
+    /// Account log records of a workspace's principals were added.
+    AccountRecords(Changes),
+    /// The server closed the channel, for example after a removal.
+    Closed,
+}
+
+/// Obtains a fresh socket token for each connection attempt.
+pub type TokenLoader = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<String, String>>>;
+
+/// The engine shared by the worker's tasks.
+pub type SharedEngine = Rc<RefCell<Engine>>;
+
+/// A connection to the server for one account.
+pub struct Client {
+    socket: Socket,
+    engine: SharedEngine,
+}
+
+/// A joined scope.
+pub struct JoinedScope {
+    pub scope: Scope,
+    channel: Channel,
+    reply: serde_json::Value,
+}
+
+impl Client {
+    /// Connects to the socket at `url`, obtaining a socket token from
+    /// `tokens` for every connection attempt.
+    pub async fn connect(
+        url: &str,
+        tokens: TokenLoader,
+        engine: SharedEngine,
+    ) -> Result<Self, ClientError> {
+        let endpoint = Endpoint::new(url)
+            .map_err(|error| ClientError::Connection(error.to_string()))?
+            .connection_config_loader(Rc::new(move |_| {
+                let tokens = tokens.clone();
+                Box::pin(async move { Ok(ConnectionConfig::default().auth_token(tokens().await?)) })
+            }));
+        // The server accepts only WebSocket connections, which carry binary
+        // frames.
+        let connector = WebConnector::from_endpoint(endpoint);
+        let (socket, driver) = Socket::new(connector, WebTimer, Options::default());
+        spawn_local(driver);
+        socket.connect().await?;
+        Ok(Self { socket, engine })
+    }
+
+    /// The socket's status, which changes as it disconnects and reconnects.
+    pub fn status_changes(&self) -> SocketStatusChanges {
+        self.socket.status_changes()
+    }
+
+    /// Whether the socket is connected now.
+    pub fn connected(&self) -> bool {
+        self.socket.status() == SocketStatus::Connected
+    }
+
+    /// Joins the channel of `scope`, catching up from the engine's cursor on
+    /// every join, ingests the objects it receives, and reports what happens
+    /// on `events`.
+    pub async fn join(
+        &self,
+        scope: Scope,
+        events: mpsc::UnboundedSender<(Scope, ScopeEvent)>,
+    ) -> Result<JoinedScope, ClientError> {
+        let engine = self.engine.clone();
+        let loader: phoenix_channel_client::JoinPayloadLoader = Rc::new(move |_| {
+            let cursor = engine.borrow().cursor(scope).unwrap_or(0);
+            Box::pin(async move { Ok(json!({ "after": cursor })) })
+        });
+        let channel = self.socket.channel(topic(scope), loader)?;
+        let mut objects = channel.subscribe("objects")?;
+        let mut workspaces = channel.subscribe("workspaces")?;
+        let mut records = channel.subscribe("account_records")?;
+        let mut removed = channel.subscribe("removed")?;
+        let reply = channel.join().await.map_err(|_| ClientError::Forbidden)?;
+
+        let engine = self.engine.clone();
+        let sender = events.clone();
+        spawn_local(async move {
+            while let Some(event) = objects.next().await {
+                let payload = match event {
+                    SubscriptionEvent::Message(payload) => payload,
+                    SubscriptionEvent::ChannelClosed(_) => {
+                        let _ = sender.unbounded_send((scope, ScopeEvent::Closed));
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let Some(batch) =
+                    binary(&payload).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+                else {
+                    continue;
+                };
+                let ingested = engine.borrow_mut().ingest(scope, &batch);
+                if let Ok(changes) = ingested {
+                    let _ = sender.unbounded_send((scope, ScopeEvent::Ingested(changes)));
+                    if batch.caught_up {
+                        let _ = sender.unbounded_send((scope, ScopeEvent::CaughtUp));
+                    }
+                }
+            }
+        });
+        let sender = events.clone();
+        spawn_local(async move {
+            while let Some(event) = workspaces.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(list) = json_payload(&payload).map(|value| workspace_list(&value))
+                {
+                    let _ = sender.unbounded_send((scope, ScopeEvent::Workspaces(list)));
+                }
+            }
+        });
+        let engine = self.engine.clone();
+        let sender = events.clone();
+        spawn_local(async move {
+            while let Some(event) = records.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(batch) =
+                        binary(&payload).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+                    && let Ok(changes) = add_records(&engine, &batch)
+                {
+                    let _ = sender.unbounded_send((scope, ScopeEvent::AccountRecords(changes)));
+                }
+            }
+        });
+        spawn_local(async move {
+            while let Some(event) = removed.next().await {
+                if matches!(event, SubscriptionEvent::Message(_)) {
+                    let _ = events.unbounded_send((scope, ScopeEvent::Closed));
+                }
+            }
+        });
+        Ok(JoinedScope {
+            scope,
+            channel,
+            reply: json_payload(&reply).unwrap_or(serde_json::Value::Null),
+        })
+    }
+
+    /// Sends the queued submissions of a joined scope in order.
+    pub async fn flush(&self, joined: &JoinedScope) -> Result<Vec<Sent>, ClientError> {
+        let queued = outbox::pending(self.engine.borrow().store().connection(), joined.scope)
+            .map_err(Error::from)?;
+        let mut results = Vec::new();
+        for item in queued {
+            let reply = joined
+                .channel
+                .call("submit", Payload::Binary(encode(&item.submission)))
+                .await?;
+            match reply.status {
+                ReplyStatus::Ok => {
+                    let positions = reply
+                        .deserialize::<serde_json::Value>()
+                        .ok()
+                        .and_then(|value| value.get("positions").cloned())
+                        .and_then(|value| serde_json::from_value::<Vec<u64>>(value).ok())
+                        .unwrap_or_default();
+                    outbox::remove(self.engine.borrow().store().connection(), item.id)
+                        .map_err(Error::from)?;
+                    results.push(Sent::Stored(positions));
+                }
+                ReplyStatus::Error => {
+                    let reason = reply
+                        .deserialize::<serde_json::Value>()
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("reason")
+                                .and_then(|reason| reason.as_str().map(str::to_owned))
+                        })
+                        .unwrap_or_else(|| "invalid".to_owned());
+                    results.push(Sent::Rejected(reason));
+                    // Later submissions may depend on this one.
+                    break;
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    /// Requests the records of `account` from sequence number `from` on, on a
+    /// joined workspace, and adds them to the engine (sync, section 4.2).
+    pub async fn request_account_records(
+        &self,
+        joined: &JoinedScope,
+        account: Id,
+        from: u64,
+    ) -> Result<Changes, ClientError> {
+        let mut request = account.0.to_vec();
+        request.extend_from_slice(&from.to_be_bytes());
+        let reply = joined
+            .channel
+            .call("account_records", Payload::Binary(request))
+            .await?;
+        if reply.status != ReplyStatus::Ok {
+            return Err(ClientError::Forbidden);
+        }
+        let Some(batch) =
+            reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+        else {
+            return Ok(Changes::default());
+        };
+        Ok(add_records(&self.engine, &batch)?)
+    }
+
+    /// Leaves the channel of a joined scope.
+    pub async fn leave(&self, joined: JoinedScope) -> Result<(), ClientError> {
+        joined.channel.leave().await?;
+        Ok(())
+    }
+
+    /// Disconnects and stops the connection's driver.
+    pub async fn shutdown(self) -> Result<(), ClientError> {
+        self.socket.shutdown().await?;
+        Ok(())
+    }
+}
+
+/// Adds the account records of a batch to the engine.
+fn add_records(engine: &SharedEngine, batch: &ObjectBatch) -> Result<Changes, Error> {
+    let mut engine = engine.borrow_mut();
+    let mut changes = Changes::default();
+    for stored in &batch.objects {
+        if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
+            let account = record.tbs.account;
+            let before = engine.account_log(&account).map(|log| log.sequence());
+            engine.add_account_record(account, &record)?;
+            if engine.account_log(&account).map(|log| log.sequence()) != before {
+                changes.accounts.insert(account);
+            }
+        }
+    }
+    Ok(changes)
+}
+
+impl JoinedScope {
+    /// The workspaces listed in the reply to joining an account channel.
+    pub fn workspaces(&self) -> Vec<Id> {
+        workspace_list(&self.reply)
+    }
+}
+
+/// The workspaces of a `{"workspaces": [...]}` object.
+fn workspace_list(value: &serde_json::Value) -> Vec<Id> {
+    value["workspaces"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_str().and_then(decode_id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The channel topic of a scope.
+pub fn topic(scope: Scope) -> String {
+    match scope {
+        Scope::Account(id) => format!("account:{}", encode_id(&id)),
+        Scope::Workspace(id) => format!("workspace:{}", encode_id(&id)),
+    }
+}
+
+fn binary(payload: &Payload) -> Option<&[u8]> {
+    match payload {
+        Payload::Binary(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+fn reply_binary(payload: &Payload) -> Option<&[u8]> {
+    match payload {
+        Payload::Binary(bytes) => Some(bytes),
+        Payload::Reply { response, .. } => reply_binary(response),
+        Payload::Json(_) => None,
+    }
+}
+
+fn json_payload(payload: &Payload) -> Option<serde_json::Value> {
+    match payload {
+        Payload::Json(value) => Some(value.clone()),
+        Payload::Reply { response, .. } => json_payload(response),
+        Payload::Binary(_) => None,
+    }
+}

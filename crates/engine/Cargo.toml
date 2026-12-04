@@ -58,8 +58,55 @@ platform-keys = [
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rusqlite = { version = "0.43.0", default-features = false, features = ["ffi-sqlite-wasm-rs"] }
 sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen", "sqlcipher"] }
+# The web client (docs/storage.md, section 3): the database in the origin
+# private file system, keys wrapped with WebCrypto, and the server connection
+# from a dedicated worker.
+base64ct = { version = "1.8.3", features = ["alloc"] }
+futures = "0.3.34"
+gloo-timers = { version = "0.4.1", features = ["futures"] }
+js-sys = "0.3.107"
+phoenix-channel-client = "0.1.2"
+phoenix-channel-runtime = "0.1.2"
+phoenix-channel-runtime-web = "0.1.2"
+rsqlite-vfs = "0.2.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sqlite-wasm-vfs = { version = "0.3.0", features = ["sahpool"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = [
+    "AesGcmParams",
+    "Crypto",
+    "CryptoKey",
+    "DedicatedWorkerGlobalScope",
+    "DomException",
+    "DomStringList",
+    "Headers",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    "IdbVersionChangeEvent",
+    "MessageEvent",
+    "Request",
+    "RequestCredentials",
+    "RequestInit",
+    "Response",
+    "StorageManager",
+    "SubtleCrypto",
+    "WorkerGlobalScope",
+    "WorkerLocation",
+    "WorkerNavigator",
+] }
 
-[dev-dependencies]
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.80"
+
+# The native tests use files and sockets.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.23.0"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "time"] }
 url = "2.5.9"

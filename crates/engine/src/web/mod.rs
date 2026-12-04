@@ -1,0 +1,12 @@
+//! The web client's engine (docs/storage.md, section 3): the store in the
+//! origin private file system, database keys wrapped with WebCrypto, the
+//! connection to the server, and the dedicated worker that runs them for the
+//! user interface.
+
+pub mod channel;
+pub mod http;
+pub mod keys;
+pub mod messages;
+pub mod opfs;
+pub mod session;
+pub mod worker;

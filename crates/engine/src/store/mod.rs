@@ -176,5 +176,6 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+// The unit tests use files; the web client is tested in tests/web.rs.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

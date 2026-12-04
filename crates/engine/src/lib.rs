@@ -22,11 +22,13 @@ pub mod session;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 pub use engine::{Changes, Engine};
+pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
 pub use members::{Intent, MemberSummary, Rebuilt};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
-pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
 pub use refmd_protocol::wire::Id;
 
 /// An account or a workspace (sync, section 3.2).
@@ -108,5 +110,6 @@ impl From<refmd_protocol::suite::Error> for Error {
     }
 }
 
-#[cfg(test)]
+// The unit tests use files; the web client is tested in tests/web.rs.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
