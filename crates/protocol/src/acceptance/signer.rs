@@ -134,6 +134,23 @@ impl ValidSigner<'_> {
     pub fn is_full_device(&self) -> bool {
         matches!(self.kind, SignerKind::FullDevice)
     }
+
+    /// Whether the signer is a full device of a member in `state`.
+    pub fn is_member_full_device(&self, state: &WorkspaceState) -> bool {
+        self.is_full_device() && self.is_member(state)
+    }
+
+    /// Whether the signer may act in the workspace of `state` at all: a
+    /// restricted device only in a workspace its scope names (authorization,
+    /// section 6). Full devices and guests are not limited by a scope.
+    pub fn in_scope(&self, state: &WorkspaceState) -> bool {
+        match self.kind {
+            SignerKind::RestrictedDevice(scope) => scope
+                .iter()
+                .any(|entry| entry.workspace == state.workspace()),
+            SignerKind::FullDevice | SignerKind::Guest => true,
+        }
+    }
 }
 
 /// The permissions of a guest at a link's level (authorization, section 5).

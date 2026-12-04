@@ -331,22 +331,7 @@ impl WorkspaceView {
                 summary.recipient_guest = Some(hash);
             }
             AnyObject::GuestProfile(profile) => {
-                let certificate = self
-                    .directory
-                    .guests
-                    .get(&profile.tbs.guest_certificate)
-                    .ok_or(Rejection::Pending)?;
-                if certificate.tbs.link != profile.tbs.link
-                    || profile.tbs.workspace != self.workspace()
-                {
-                    return Err(Rejection::Invalid);
-                }
-                crate::wire::ops::verify_signed(
-                    &certificate.tbs.signing_key,
-                    crate::wire::label::signature::GUEST_PROFILE,
-                    profile,
-                )
-                .map_err(|_| Rejection::Invalid)?;
+                Context::new(&self.log, &self.directory).accept_guest_profile(profile)?;
                 summary.link = Some(profile.tbs.link);
                 summary.signer_certificate = Some(profile.tbs.guest_certificate);
             }
@@ -503,10 +488,6 @@ impl WorkspaceView {
         let hash = guest_certificate_hash(&certificate);
         self.directory.guests.insert(hash, certificate);
         hash
-    }
-
-    fn workspace(&self) -> Id {
-        self.log.current().workspace()
     }
 }
 

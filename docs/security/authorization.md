@@ -234,16 +234,45 @@ structures depend on them.
 
 | Structure | Conditions |
 | --- | --- |
-| Resource key item, in a batch | The principal holds `edit` for the resource, or is a member while the resource needs a new key version (section 8); the batch's epoch is the current epoch; the version follows the resource's previous accepted version |
-| Link key items | The principal is a member; the link is not revoked; each wrapped key matches its resource key item |
-| Workspace key delivery | The sender and the recipient are members; the epoch exists; the key matches the epoch's key check |
-| Guest key delivery | The sender is a member; the link is not revoked; each key matches its resource key item |
+| Resource key item, in a batch | The batch's epoch is the current epoch; the version follows the resource's previous accepted version; and the signer is allowed by the table below |
+| Link key items | The link is not revoked; each wrapped key matches its resource key item; and the signer is allowed by the table below |
+| Workspace key delivery | The recipient is a member; the epoch exists; the key matches the epoch's key check |
+| Guest key delivery | The link is not revoked; each key matches its resource key item |
 | Restricted device delivery | Signed by a full device of the same account; every key matches its workspace key check or resource key item |
 | Audit key delivery | The sender and the recipient hold `view_audit`; the seed generates the recorded key of its generation |
-| Audit entry | The principal is a member or a guest; the generation is current |
-| Notification | The sender's principal and the recipient are principals of the workspace |
+| Audit entry | The generation is current |
+| Notification | The recipient is a member |
+| Guest profile | Signed with the key of a guest certificate of the same link; the link is not revoked in the latest verified state |
 
 Presence messages are accepted only under the resource's current key version.
+
+**Signers of each structure.** Each signed structure is accepted only from the
+signers below, in addition to the conditions above and, for content changes,
+rules 1 to 4. "Within scope" means that the restricted device's certificate
+names the workspace, and, where a permission is named, grants it for the
+resource (section 6). A guest acts only while its link is not revoked, and on
+content only under key versions that the link's key items wrap (section 5).
+
+| Structure | Full device of a member | Restricted device of a member | Guest |
+| --- | --- | --- | --- |
+| Authorization log entry | As the operation permits (section 4) | As the operation permits, never key replacement, audit keys, or operations reserved to owners | Never |
+| Resource key item, first version of a resource | With `edit` for the resource | With `edit` for the resource, within scope | Never |
+| Resource key item, later version | With `edit` for the resource, or while the resource needs a new key version | Never | Never |
+| Link key items | Yes | For resources with `edit` within scope | Never |
+| Workspace key delivery | Yes | Never | Never |
+| Guest key delivery | Yes | Never | Never |
+| Audit key delivery | With `view_audit` | Never | Never |
+| Restricted device delivery | From its own account only | Never | Never |
+| Update batch, snapshot, attachment | With `edit` for the resource | With `edit` for the resource, within scope | At the edit level |
+| Comment event | With `comment` for the resource | With `comment` for the resource, within scope | At the comment or edit level |
+| Audit entry | Yes | Within scope | Yes |
+| Notification | Yes | Within scope | Yes |
+| Guest profile | Never | Never | The guest of the certificate |
+
+Resource keys are wrapped under the workspace key, which guests never hold,
+and creating a later version replaces a key, which restricted devices cannot
+do; deliveries distribute keys as part of their replacement and of adding
+principals, which only full devices perform.
 
 **Server checks.** The server evaluates the same rules with the shared core
 before storing entries and changes, and refuses those that fail. Clients do not

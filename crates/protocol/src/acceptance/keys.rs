@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::AcceptError;
-use super::signer::{Context, Directory, ValidSigner};
+use super::signer::{Context, Directory, SignerKind, ValidSigner};
 use crate::account::DeviceKind;
 use crate::authorization::{Accounts, Permission, WorkspaceState};
 use crate::content::{AuditEntry, Notification};
 use crate::keys::{
-    AuditKeyDelivery, GuestKeyDelivery, LinkKeys, ResourceKeyBatch, ResourceKeyExcerpt,
-    ResourceKeyItem, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery, verify_link_keys,
+    AuditKeyDelivery, GuestCertificate, GuestKeyDelivery, GuestProfile, LinkKeys, ResourceKeyBatch,
+    ResourceKeyExcerpt, ResourceKeyItem, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery,
+    verify_link_keys,
 };
 use crate::wire::label::signature as label;
 use crate::wire::ops::verify_signed;
@@ -155,13 +156,27 @@ impl<D: Directory> Context<'_, D> {
     }
 
     /// Evaluates link keys: their signer is a member, and the link exists and
-    /// is not revoked, in the referenced state. The wrapped keys are checked by
-    /// the guests that unwrap them.
+    /// is not revoked, in the referenced state; a restricted device wraps only
+    /// keys of resources for which its scope grants `edit`. The wrapped keys
+    /// are checked by the guests that unwrap them.
     pub fn accept_link_keys(&self, record: &LinkKeys) -> Result<ValidSigner<'_>, AcceptError> {
         let content = &record.tbs;
         self.check_workspace(content.workspace)?;
         let signer = self.signer(&content.signer)?;
-        if !signer.is_member(signer.state) {
+        let state = signer.state;
+        let allowed = match signer.kind {
+            SignerKind::FullDevice => signer.is_member(state),
+            SignerKind::RestrictedDevice(_) => {
+                signer.is_member(state)
+                    && content.items.iter().all(|item| {
+                        signer
+                            .permissions(state, Some(item.resource))
+                            .contains(Permission::Edit)
+                    })
+            }
+            SignerKind::Guest => false,
+        };
+        if !allowed {
             return Err(AcceptError::Forbidden);
         }
         if !signer
@@ -250,11 +265,22 @@ impl<D: Directory> Context<'_, D> {
         {
             return Err(AcceptError::Invalid);
         }
+        // Resource keys are wrapped under the workspace key, which guests
+        // never hold: only members create versions. A full device creates
+        // any version with `edit`, and the next version of a resource that
+        // needs one (section 8) as any member; a restricted device creates
+        // only the first version of a resource within its scope, because it
+        // cannot replace keys (authorization, section 6).
         let edits = signer
             .permissions(state, Some(keys.resource))
             .contains(Permission::Edit);
-        let replaces = signer.is_member(state) && keys.needs_new_version(state);
-        if !(edits || replaces) {
+        let allowed = signer.is_member(state)
+            && match signer.kind {
+                SignerKind::FullDevice => edits || keys.needs_new_version(state),
+                SignerKind::RestrictedDevice(_) => item.version == 0 && edits,
+                SignerKind::Guest => false,
+            };
+        if !allowed {
             return Err(AcceptError::Forbidden);
         }
         Ok(KeyVersion {
@@ -275,7 +301,7 @@ impl<D: Directory> Context<'_, D> {
         self.check_workspace(content.context.workspace)?;
         let signer = self.signer(&content.signer)?;
         let state = signer.state;
-        if !signer.is_member(state)
+        if !signer.is_member_full_device(state)
             || !state
                 .members()
                 .contains_key(&content.context.recipient_account)
@@ -302,7 +328,7 @@ impl<D: Directory> Context<'_, D> {
         self.check_workspace(context.workspace)?;
         let signer = self.signer(&content.signer)?;
         let state = signer.state;
-        if !signer.is_member(state)
+        if !signer.is_member_full_device(state)
             || !state
                 .links()
                 .get(&context.link)
@@ -335,9 +361,10 @@ impl<D: Directory> Context<'_, D> {
         let recipient_holds = state
             .member_permissions(&content.context.recipient_account)
             .is_some_and(|permissions| permissions.contains(Permission::ViewAudit));
-        if !signer
-            .permissions(state, None)
-            .contains(Permission::ViewAudit)
+        if !signer.is_member_full_device(state)
+            || !signer
+                .permissions(state, None)
+                .contains(Permission::ViewAudit)
             || !recipient_holds
         {
             return Err(AcceptError::Forbidden);
@@ -356,7 +383,7 @@ impl<D: Directory> Context<'_, D> {
         let context = &entry.tbs.context;
         self.check_workspace(context.workspace)?;
         let signer = self.signer(&context.signer)?;
-        if !signer.is_principal(signer.state) {
+        if !signer.is_principal(signer.state) || !signer.in_scope(signer.state) {
             return Err(AcceptError::Forbidden);
         }
         if signer.state.audit_key().map(|(generation, _)| generation)
@@ -379,6 +406,7 @@ impl<D: Directory> Context<'_, D> {
         self.check_workspace(context.workspace)?;
         let signer = self.signer(&context.signer)?;
         if !signer.is_principal(signer.state)
+            || !signer.in_scope(signer.state)
             || !signer
                 .state
                 .members()
@@ -389,6 +417,37 @@ impl<D: Directory> Context<'_, D> {
         verify_signed(signer.signing_key, label::NOTIFICATION, notification)
             .map_err(|_| AcceptError::InvalidSignature)?;
         Ok(signer)
+    }
+}
+
+impl<D: Directory> Context<'_, D> {
+    /// Evaluates a guest profile: it is signed by the guest of a known guest
+    /// certificate of the same link, and the link is not revoked in the latest
+    /// verified state. Returns the guest's certificate.
+    pub fn accept_guest_profile(
+        &self,
+        profile: &GuestProfile,
+    ) -> Result<&GuestCertificate, AcceptError> {
+        let content = &profile.tbs;
+        self.check_workspace(content.workspace)?;
+        let certificate = self
+            .directory
+            .guest_certificate(&content.guest_certificate)
+            .ok_or(AcceptError::Pending)?;
+        if certificate.tbs.link != content.link || certificate.tbs.workspace != content.workspace {
+            return Err(AcceptError::Invalid);
+        }
+        if !self
+            .latest()
+            .links()
+            .get(&content.link)
+            .is_some_and(|link| !link.revoked())
+        {
+            return Err(AcceptError::Forbidden);
+        }
+        verify_signed(&certificate.tbs.signing_key, label::GUEST_PROFILE, profile)
+            .map_err(|_| AcceptError::InvalidSignature)?;
+        Ok(certificate)
     }
 }
 

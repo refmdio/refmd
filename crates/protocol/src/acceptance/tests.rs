@@ -42,13 +42,31 @@ fn resource_key(
     version: u64,
     author: (&TestAccount, &TestDevice),
 ) -> ResourceKeys {
+    resource_key_by(
+        workspace,
+        log,
+        resource,
+        version,
+        signer(author.0, author.1, log),
+        author.1,
+    )
+}
+
+fn resource_key_by(
+    workspace: &Workspace,
+    log: &AuthorizationLog,
+    resource: Id,
+    version: u64,
+    signer: Signer,
+    device: &TestDevice,
+) -> ResourceKeys {
     let key = resource_key_bytes(version);
     let previous = version.checked_sub(1).map(resource_key_bytes);
     NewResourceKeys {
         workspace: workspace.workspace,
         epoch: log.current().epoch(),
         workspace_key: &WORKSPACE_KEY,
-        signer: signer(author.0, author.1, log),
+        signer,
         keys: vec![NewResourceKey {
             resource,
             version,
@@ -58,7 +76,7 @@ fn resource_key(
         wrap_generation: 0,
         chain_generation: 0,
     }
-    .sign(&author.1.key)
+    .sign(&device.key)
     .unwrap()
 }
 
@@ -891,4 +909,578 @@ fn presence_is_accepted_only_under_the_current_key_version() {
         accept_presence(&old, &keys, fixture.log.current()),
         Err(AcceptError::WrongKeyVersion)
     );
+}
+
+/// Which principals may sign each structure (authorization, section 7): full
+/// devices of members, restricted devices within their scope, and guests of a
+/// link that covers the resource.
+mod principals {
+    use super::*;
+    use crate::content::{
+        AuditContext, AuditOperation, AuditRecord, CommentBody, CommentEventType, NotificationBody,
+        NotificationContext, NotificationType, seal_attachment, seal_audit_entry,
+        seal_comment_event, seal_notification,
+    };
+
+    type Accept<'a> = &'a dyn Fn(Signer, &TestDevice) -> Option<AcceptError>;
+
+    struct Principals {
+        fixture: Fixture,
+        directory: Verified,
+        link: Id,
+        secrets: LinkSecrets,
+        certificate: GuestCertificate,
+        guest: TestDevice,
+        /// A restricted device of the editor scoped to another workspace.
+        outside: TestDevice,
+        /// A restricted device of the editor scoped to the resource, with
+        /// `edit` and `comment`.
+        scoped: TestDevice,
+        /// A restricted device of the editor with `edit` in the workspace.
+        workspace_wide: TestDevice,
+        /// A restricted device of the owner with every permission.
+        owner_restricted: TestDevice,
+        audit: kem::DecapsulationKey,
+    }
+
+    impl Principals {
+        fn new() -> Self {
+            let mut fixture = Fixture::new();
+            let workspace = fixture.workspace.workspace;
+            let audit =
+                kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
+            let entry = fixture.workspace.entry(
+                &fixture.owner.0,
+                &fixture.owner.1,
+                Operation::SetAuditKey(SetAuditKey {
+                    generation: 0,
+                    key: KemPublicKey(audit.encapsulation_key()),
+                }),
+            );
+            fixture.workspace.apply(&mut fixture.log, entry).unwrap();
+
+            let link = Id::random().unwrap();
+            let secrets = LinkSecrets::derive(&[8; 32], &LinkId { workspace, link }).unwrap();
+            let entry = fixture.workspace.entry(
+                &fixture.owner.0,
+                &fixture.owner.1,
+                Operation::CreateShareLink(CreateShareLink {
+                    link,
+                    resource: fixture.resource,
+                    level: ShareLevel::Edit,
+                    expires: None,
+                    guest_limit: None,
+                    grant_key: SignaturePublicKey(secrets.grant_key.verifying_key()),
+                    access_token: secrets.access_token_hash(),
+                    invitee_name: None,
+                }),
+            );
+            fixture.workspace.apply(&mut fixture.log, entry).unwrap();
+
+            let guest_key = signing_key();
+            let certificate = GuestCertificateContent {
+                workspace,
+                link,
+                guest: Id::random().unwrap(),
+                signing_key: SignaturePublicKey(guest_key.verifying_key()),
+                encryption_key: kem_public(),
+                level: ShareLevel::Edit,
+                expires: None,
+            }
+            .sign(&secrets.grant_key)
+            .unwrap();
+
+            let scope = |workspace: Id, resource: Option<Id>, permissions: Permissions| {
+                DeviceKind::Restricted(vec![ScopeEntry {
+                    workspace,
+                    resource,
+                    permissions,
+                }])
+            };
+            let outside =
+                fixture
+                    .editor
+                    .0
+                    .device(scope(Id::random().unwrap(), None, Permissions::ALL));
+            let scoped = fixture.editor.0.device(scope(
+                workspace,
+                Some(fixture.resource),
+                Permissions::of(&[Permission::Edit, Permission::Comment]),
+            ));
+            let workspace_wide = fixture.editor.0.device(scope(
+                workspace,
+                None,
+                Permissions::of(&[Permission::Edit]),
+            ));
+            let owner_restricted = fixture
+                .owner
+                .0
+                .device(scope(workspace, None, Permissions::ALL));
+            fixture.workspace.know(&fixture.editor.0);
+            fixture.workspace.know(&fixture.owner.0);
+            let mut directory = verified(&fixture.workspace);
+            let hash = directory.add_guest(certificate.clone());
+            let guest = TestDevice {
+                key: guest_key,
+                certificate: hash,
+                device: Id::random().unwrap(),
+            };
+            Self {
+                fixture,
+                directory,
+                link,
+                secrets,
+                certificate,
+                guest,
+                outside,
+                scoped,
+                workspace_wide,
+                owner_restricted,
+                audit,
+            }
+        }
+
+        fn context(&self) -> Context<'_, Verified> {
+            Context::new(&self.fixture.log, &self.directory)
+        }
+
+        fn guest_signer(&self) -> Signer {
+            Signer {
+                certificate: self.guest.certificate,
+                account_sequence: 0,
+                authorization: self.fixture.log.current_ref(),
+            }
+        }
+
+        fn editor_signer(&self, device: &TestDevice) -> Signer {
+            signer(&self.fixture.editor.0, device, &self.fixture.log)
+        }
+
+        fn owner_signer(&self, device: &TestDevice) -> Signer {
+            signer(&self.fixture.owner.0, device, &self.fixture.log)
+        }
+
+        /// Link keys of the link for `resource`, signed by `signer`.
+        fn link_keys(&self, resource: Id, signer: Signer, device: &TestDevice) -> LinkKeys {
+            let input = [LinkKeyInput {
+                resource,
+                version: 0,
+                key: &resource_key_bytes(0),
+            }];
+            wrap_link_keys(
+                self.fixture.workspace.workspace,
+                self.link,
+                &input,
+                &self.secrets.wrapping_key,
+                signer,
+                0,
+                &device.key,
+            )
+            .unwrap()
+        }
+
+        /// The resource's versions with the owner's link keys.
+        fn keys(&self) -> ResourceKeyVersions {
+            let owner = &self.fixture.owner.1;
+            let wrapping = self.link_keys(self.fixture.resource, self.owner_signer(owner), owner);
+            versions(
+                &self.context(),
+                self.fixture.resource,
+                &self.fixture.records,
+                &[wrapping],
+            )
+            .unwrap()
+        }
+
+        fn resource_key(
+            &self,
+            resource: Id,
+            version: u64,
+            signer: Signer,
+            device: &TestDevice,
+        ) -> ResourceKeys {
+            resource_key_by(
+                &self.fixture.workspace,
+                &self.fixture.log,
+                resource,
+                version,
+                signer,
+                device,
+            )
+        }
+
+        /// Evaluates one more version of the fixture's resource.
+        fn next_version(
+            &self,
+            signer: Signer,
+            device: &TestDevice,
+        ) -> Result<ResourceKeyVersions, (usize, AcceptError)> {
+            let records = [
+                self.fixture.records[0].clone(),
+                self.resource_key(self.fixture.resource, 1, signer, device),
+            ];
+            versions(&self.context(), self.fixture.resource, &records, &[])
+        }
+
+        /// Evaluates the first version of a new resource.
+        fn first_version(
+            &self,
+            signer: Signer,
+            device: &TestDevice,
+        ) -> Result<ResourceKeyVersions, (usize, AcceptError)> {
+            let resource = Id::random().unwrap();
+            let records = [self.resource_key(resource, 0, signer, device)];
+            versions(&self.context(), resource, &records, &[])
+        }
+    }
+
+    const FORBIDDEN: AcceptError = AcceptError::Forbidden;
+
+    #[test]
+    fn only_members_create_resource_key_versions_and_restricted_devices_only_first_ones() {
+        let p = Principals::new();
+        let editor = &p.fixture.editor.1;
+        // A guest with an edit link creates no versions, for its resource or
+        // for any other.
+        let guest = p.guest_signer();
+        assert_eq!(p.next_version(guest, &p.guest).unwrap_err(), (1, FORBIDDEN));
+        assert_eq!(
+            p.first_version(guest, &p.guest).unwrap_err(),
+            (0, FORBIDDEN)
+        );
+        // A restricted device outside its scope creates none.
+        let outside = p.editor_signer(&p.outside);
+        assert_eq!(
+            p.first_version(outside, &p.outside).unwrap_err(),
+            (0, FORBIDDEN)
+        );
+        // Within its scope it creates first versions only.
+        let wide = p.editor_signer(&p.workspace_wide);
+        assert!(p.first_version(wide, &p.workspace_wide).is_ok());
+        assert_eq!(
+            p.next_version(wide, &p.workspace_wide).unwrap_err(),
+            (1, FORBIDDEN)
+        );
+        let scoped = p.editor_signer(&p.scoped);
+        assert_eq!(
+            p.next_version(scoped, &p.scoped).unwrap_err(),
+            (1, FORBIDDEN)
+        );
+        assert_eq!(
+            p.first_version(scoped, &p.scoped).unwrap_err(),
+            (0, FORBIDDEN),
+            "a new resource is outside a scope that names another resource"
+        );
+        // A full device of an editor creates both.
+        let full = p.editor_signer(editor);
+        assert!(p.first_version(full, editor).is_ok());
+        assert!(p.next_version(full, editor).is_ok());
+    }
+
+    #[test]
+    fn link_keys_come_from_members_within_their_scope() {
+        let p = Principals::new();
+        let context = p.context();
+        let resource = p.fixture.resource;
+        let other = Id::random().unwrap();
+        let accept = |record: LinkKeys| context.accept_link_keys(&record).map(|_| ()).err();
+        let editor = &p.fixture.editor.1;
+        assert_eq!(
+            accept(p.link_keys(resource, p.guest_signer(), &p.guest)),
+            Some(FORBIDDEN)
+        );
+        let outside = p.editor_signer(&p.outside);
+        assert_eq!(
+            accept(p.link_keys(resource, outside, &p.outside)),
+            Some(FORBIDDEN)
+        );
+        let scoped = p.editor_signer(&p.scoped);
+        assert_eq!(accept(p.link_keys(resource, scoped, &p.scoped)), None);
+        assert_eq!(
+            accept(p.link_keys(other, scoped, &p.scoped)),
+            Some(FORBIDDEN)
+        );
+        assert_eq!(
+            accept(p.link_keys(other, p.editor_signer(editor), editor)),
+            None
+        );
+    }
+
+    #[test]
+    fn key_deliveries_come_from_full_devices_of_members() {
+        let p = Principals::new();
+        let context = p.context();
+        let workspace = p.fixture.workspace.workspace;
+        let recipient =
+            kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
+        let recipient_key = KemPublicKey(recipient.encapsulation_key());
+        let editor = &p.fixture.editor.1;
+        let owner = &p.fixture.owner.1;
+
+        let workspace_key = |signer: Signer, device: &TestDevice| {
+            let delivery = deliver_workspace_key(
+                WorkspaceKeyContext {
+                    workspace,
+                    epoch: 0,
+                    recipient_account: p.fixture.owner.0.account,
+                    encryption_generation: 0,
+                },
+                &WORKSPACE_KEY,
+                &recipient_key,
+                signer,
+                &device.key,
+            )
+            .unwrap();
+            context.accept_workspace_key_delivery(&delivery).err()
+        };
+        assert_eq!(workspace_key(p.guest_signer(), &p.guest), Some(FORBIDDEN));
+        let wide = p.editor_signer(&p.workspace_wide);
+        assert_eq!(workspace_key(wide, &p.workspace_wide), Some(FORBIDDEN));
+        assert_eq!(workspace_key(p.editor_signer(editor), editor), None);
+
+        let guest_keys = |signer: Signer, device: &TestDevice| {
+            let keys = GuestKeys {
+                items: vec![GuestKeyItem {
+                    resource: p.fixture.resource,
+                    version: 0,
+                    key: zeroize::Zeroizing::new(resource_key_bytes(0)),
+                }],
+            };
+            let delivery = deliver_guest_keys(
+                GuestKeyContext {
+                    workspace,
+                    link: p.link,
+                    guest_certificate: p.guest.certificate,
+                },
+                &keys,
+                &p.certificate,
+                signer,
+                &device.key,
+            )
+            .unwrap();
+            context
+                .accept_guest_key_delivery(&delivery)
+                .map(|_| ())
+                .err()
+        };
+        assert_eq!(guest_keys(p.guest_signer(), &p.guest), Some(FORBIDDEN));
+        assert_eq!(
+            guest_keys(p.editor_signer(&p.scoped), &p.scoped),
+            Some(FORBIDDEN)
+        );
+        assert_eq!(guest_keys(p.editor_signer(editor), editor), None);
+
+        let audit_key = |signer: Signer, device: &TestDevice| {
+            let delivery = deliver_audit_key(
+                AuditKeyContext {
+                    workspace,
+                    audit_generation: 0,
+                    recipient_account: p.fixture.owner.0.account,
+                    encryption_generation: 0,
+                },
+                p.audit.seed(),
+                &recipient_key,
+                signer,
+                &device.key,
+            )
+            .unwrap();
+            context
+                .accept_audit_key_delivery(&delivery)
+                .map(|_| ())
+                .err()
+        };
+        assert_eq!(audit_key(p.guest_signer(), &p.guest), Some(FORBIDDEN));
+        let restricted = p.owner_signer(&p.owner_restricted);
+        assert_eq!(audit_key(restricted, &p.owner_restricted), Some(FORBIDDEN));
+        assert_eq!(audit_key(p.owner_signer(owner), owner), None);
+    }
+
+    #[test]
+    fn audit_entries_and_notifications_need_a_scope_in_the_workspace() {
+        let p = Principals::new();
+        let context = p.context();
+        let workspace = p.fixture.workspace.workspace;
+        let audit_key = KemPublicKey(p.audit.encapsulation_key());
+        let recipient = kem_public();
+        let editor = &p.fixture.editor.1;
+
+        let audit_entry = |signer: Signer, device: &TestDevice| {
+            let entry = seal_audit_entry(
+                AuditContext {
+                    workspace,
+                    audit_generation: 0,
+                    signer,
+                },
+                &AuditRecord {
+                    operation: AuditOperation::Create,
+                    resource: p.fixture.resource,
+                    time: 0,
+                },
+                &audit_key,
+                &device.key,
+            )
+            .unwrap();
+            context.accept_audit_entry(&entry).map(|_| ()).err()
+        };
+        let notification = |signer: Signer, device: &TestDevice| {
+            let notification = seal_notification(
+                NotificationContext {
+                    workspace,
+                    recipient_account: p.fixture.owner.0.account,
+                    encryption_generation: 0,
+                    signer,
+                },
+                &NotificationBody {
+                    kind: NotificationType::Mention,
+                    workspace,
+                    resource: p.fixture.resource,
+                    comment: None,
+                    excerpt: Vec::new(),
+                },
+                &recipient,
+                &device.key,
+            )
+            .unwrap();
+            context.accept_notification(&notification).map(|_| ()).err()
+        };
+        for accept in [&audit_entry as Accept<'_>, &notification] {
+            assert_eq!(
+                accept(p.editor_signer(&p.outside), &p.outside),
+                Some(FORBIDDEN)
+            );
+            assert_eq!(accept(p.editor_signer(&p.scoped), &p.scoped), None);
+            assert_eq!(accept(p.guest_signer(), &p.guest), None);
+            assert_eq!(accept(p.editor_signer(editor), editor), None);
+        }
+    }
+
+    #[test]
+    fn guest_profiles_need_their_guest_and_a_live_link() {
+        let mut p = Principals::new();
+        let version = ResourceVersion {
+            workspace: p.fixture.workspace.workspace,
+            resource: p.fixture.resource,
+            version: 0,
+        };
+        let profile =
+            guest_profile(&p.certificate, &version, &[3; 32], "Guest", 0, &p.guest.key).unwrap();
+        assert!(p.context().accept_guest_profile(&profile).is_ok());
+        let forged = guest_profile(
+            &p.certificate,
+            &version,
+            &[3; 32],
+            "Guest",
+            0,
+            &p.outside.key,
+        )
+        .unwrap();
+        assert_eq!(
+            p.context().accept_guest_profile(&forged).err(),
+            Some(AcceptError::InvalidSignature)
+        );
+        let entry = p.fixture.workspace.entry(
+            &p.fixture.owner.0,
+            &p.fixture.owner.1,
+            Operation::RevokeShareLink(RevokeShareLink { link: p.link }),
+        );
+        p.fixture
+            .workspace
+            .apply(&mut p.fixture.log, entry)
+            .unwrap();
+        assert_eq!(
+            p.context().accept_guest_profile(&profile).err(),
+            Some(FORBIDDEN)
+        );
+    }
+
+    #[test]
+    fn content_changes_need_the_permission_within_scope_or_link() {
+        let p = Principals::new();
+        let context = p.context();
+        let keys = p.keys();
+        let resource = p.fixture.resource;
+        let workspace = &p.fixture.workspace;
+        let editor = &p.fixture.editor.1;
+        let owner = &p.fixture.owner.1;
+        let change_header = |signer: Signer| header(workspace, resource, 0, signer, 0);
+
+        let update = |signer: Signer, device: &TestDevice| {
+            let change = batch(change_header(signer), device);
+            context
+                .accept_update_batch(&change, &keys, None)
+                .map(|_| ())
+                .err()
+        };
+        let snapshot_by = |signer: Signer, device: &TestDevice| {
+            let change = snapshot(change_header(signer), Vec::new(), device);
+            context
+                .accept_snapshot(&change, &keys, None)
+                .map(|_| ())
+                .err()
+        };
+        let attachment = |signer: Signer, device: &TestDevice| {
+            let sealed = seal_attachment(
+                change_header(signer),
+                Id::random().unwrap(),
+                b"image",
+                &resource_key_bytes(0),
+                0,
+                &device.key,
+            )
+            .unwrap();
+            context
+                .accept_attachment(&sealed.manifest, &keys, None)
+                .map(|_| ())
+                .err()
+        };
+        let comment = |signer: Signer, device: &TestDevice| {
+            let event = seal_comment_event(
+                change_header(signer),
+                CommentEventType::Post,
+                Id::random().unwrap(),
+                Some(&CommentBody {
+                    thread: Id::random().unwrap(),
+                    anchor: Vec::new(),
+                    text: b"note".to_vec(),
+                }),
+                &resource_key_bytes(0),
+                0,
+                &device.key,
+            )
+            .unwrap();
+            context
+                .accept_comment_event(&event, None, &keys, None)
+                .map(|_| ())
+                .err()
+        };
+        for accept in [&update as Accept<'_>, &snapshot_by, &attachment, &comment] {
+            assert_eq!(
+                accept(p.editor_signer(&p.outside), &p.outside),
+                Some(FORBIDDEN)
+            );
+            assert_eq!(accept(p.editor_signer(&p.scoped), &p.scoped), None);
+            assert_eq!(accept(p.guest_signer(), &p.guest), None);
+            assert_eq!(accept(p.editor_signer(editor), editor), None);
+        }
+
+        // Another resource is outside both the resource-scoped device and the
+        // guest's link.
+        let other = Id::random().unwrap();
+        let record = p.resource_key(other, 0, p.owner_signer(owner), owner);
+        let other_keys = versions(&context, other, &[record], &[]).unwrap();
+        let other_update = |signer: Signer, device: &TestDevice| {
+            let change = batch(header(workspace, other, 0, signer, 0), device);
+            context
+                .accept_update_batch(&change, &other_keys, None)
+                .map(|_| ())
+                .err()
+        };
+        assert_eq!(
+            other_update(p.editor_signer(&p.scoped), &p.scoped),
+            Some(FORBIDDEN)
+        );
+        assert_eq!(other_update(p.guest_signer(), &p.guest), Some(FORBIDDEN));
+        let wide = p.editor_signer(&p.workspace_wide);
+        assert_eq!(other_update(wide, &p.workspace_wide), None);
+    }
 }
