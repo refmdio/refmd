@@ -39,3 +39,6 @@ npm-debug.log
 /target/
 /priv/static/rekindle/
 /dist/rekindle/
+
+# Ignore NIF libraries built by Rustler.
+/priv/native/

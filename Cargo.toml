@@ -1,6 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/app"]
+members = ["crates/*", "native/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
 
 [profile.dev]
 debug = "limited"

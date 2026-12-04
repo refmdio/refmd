@@ -41,7 +41,7 @@ defmodule Refmd.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      {:rekindle, "~> 0.1"},
+      {:rekindle, "~> 0.1.16"},
       {:sourceror, "~> 1.8", only: [:dev, :test]},
       {:ash_phoenix, "~> 2.0"},
       {:ash_postgres, "~> 2.0"},
@@ -78,7 +78,8 @@ defmodule Refmd.MixProject do
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.2.0"},
-      {:bandit, "~> 1.5"}
+      {:bandit, "~> 1.5"},
+      {:rustler, "~> 0.38.0", runtime: false}
     ]
   end
 

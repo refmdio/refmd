@@ -26,3 +26,6 @@ required-features = ["web"]
 name = "desktop"
 path = "src/bin/desktop.rs"
 required-features = ["desktop"]
+
+[lints]
+workspace = true
