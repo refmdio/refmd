@@ -7,17 +7,22 @@ defmodule Refmd.Sync.Publications do
   require Ash.Query
 
   alias Refmd.Protocol
-  alias Refmd.Sync.{Publication, Scopes}
+  alias Refmd.Sync.{Publication, ServerRequests}
 
-  # The bit of `publish` in a permission set.
-  @publish 7
   @max_markdown 4 * 1024 * 1024
   @max_html 8 * 1024 * 1024
 
-  @doc "Publishes or republishes a document; returns its public slug."
-  def publish(account, workspace, resource, title, markdown)
+  @doc """
+  Publishes or republishes a document under a signed `publish` request whose
+  content hash is the Markdown's; returns its public slug.
+  """
+  def publish(request, title, markdown)
       when byte_size(markdown) <= @max_markdown and byte_size(title) <= 1024 do
-    with :ok <- authorize(account, workspace),
+    hash = :crypto.hash(:sha384, markdown)
+    matches = fn %{content: content} -> if content == hash, do: :ok, else: {:error, :invalid} end
+
+    with {:ok, %{workspace: workspace, resource: resource}} <-
+           ServerRequests.accept(request, [:publish], matches),
          html = Protocol.render_markdown(markdown),
          # Rendering can expand some input many times over.
          :ok <- if(byte_size(html) <= @max_html, do: :ok, else: {:error, :too_large}) do
@@ -44,7 +49,7 @@ defmodule Refmd.Sync.Publications do
     end
   end
 
-  def publish(_account, _workspace, _resource, _title, _markdown), do: {:error, :too_large}
+  def publish(_request, _title, _markdown), do: {:error, :too_large}
 
   @doc "Deletes the publication of a resource that is purged."
   def delete_resource(workspace, resource) do
@@ -55,9 +60,10 @@ defmodule Refmd.Sync.Publications do
     :ok
   end
 
-  @doc "Withdraws a publication."
-  def withdraw(account, workspace, resource) do
-    with :ok <- authorize(account, workspace) do
+  @doc "Withdraws a publication under a signed `withdraw` request."
+  def withdraw(request) do
+    with {:ok, %{workspace: workspace, resource: resource}} <-
+           ServerRequests.accept(request, [:withdraw]) do
       case find(workspace, resource) do
         nil -> {:error, :not_found}
         publication -> Ash.destroy(publication, authorize?: false)
@@ -74,18 +80,5 @@ defmodule Refmd.Sync.Publications do
     Publication
     |> Ash.Query.filter(workspace == ^workspace and resource == ^resource)
     |> Ash.read_one!(authorize?: false)
-  end
-
-  defp authorize(account, workspace) do
-    with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
-         {_, _, permissions} <-
-           Enum.find(Protocol.workspace_view_state(view).members, fn {member, _, _} ->
-             member == account
-           end),
-         true <- Bitwise.band(permissions, Bitwise.bsl(1, @publish)) != 0 do
-      :ok
-    else
-      _ -> {:error, :forbidden}
-    end
   end
 end

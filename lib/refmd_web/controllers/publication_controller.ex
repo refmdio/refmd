@@ -9,16 +9,10 @@ defmodule RefmdWeb.PublicationController do
 
   alias Refmd.Sync.Publications
 
-  def publish(conn, %{
-        "workspace" => workspace,
-        "resource" => resource,
-        "title" => title,
-        "markdown" => markdown
-      })
-      when is_binary(title) and is_binary(markdown) do
-    with {:ok, workspace} <- id(workspace),
-         {:ok, resource} <- id(resource),
-         {:ok, slug} <- Publications.publish(account(conn), workspace, resource, title, markdown) do
+  def publish(conn, %{"request" => request, "title" => title, "markdown" => markdown})
+      when is_binary(request) and is_binary(title) and is_binary(markdown) do
+    with {:ok, request} <- Base.decode64(request),
+         {:ok, slug} <- Publications.publish(request, title, markdown) do
       json(conn, %{slug: slug, url: public_url(slug)})
     else
       error -> failure(conn, error)
@@ -27,15 +21,16 @@ defmodule RefmdWeb.PublicationController do
 
   def publish(conn, _params), do: failure(conn, :invalid)
 
-  def withdraw(conn, %{"workspace" => workspace, "resource" => resource}) do
-    with {:ok, workspace} <- id(workspace),
-         {:ok, resource} <- id(resource),
-         {:ok, _} <- wrap(Publications.withdraw(account(conn), workspace, resource)) do
+  def withdraw(conn, %{"request" => request}) when is_binary(request) do
+    with {:ok, request} <- Base.decode64(request),
+         {:ok, _} <- wrap(Publications.withdraw(request)) do
       send_resp(conn, 204, "")
     else
       error -> failure(conn, error)
     end
   end
+
+  def withdraw(conn, _params), do: failure(conn, :invalid)
 
   def show(conn, %{"slug" => slug}) do
     with true <- publication_host?(conn),
@@ -92,21 +87,13 @@ defmodule RefmdWeb.PublicationController do
     base <> "/p/" <> slug
   end
 
-  defp account(conn), do: conn.assigns.current_user.account_id
-
   defp wrap({:ok, value}), do: {:ok, value}
   defp wrap(:ok), do: {:ok, nil}
   defp wrap(error), do: error
 
-  defp id(encoded) do
-    case Base.url_decode64(encoded, padding: false) do
-      {:ok, <<_::128>> = id} -> {:ok, id}
-      _ -> {:error, :invalid}
-    end
-  end
-
-  defp failure(conn, {:error, :forbidden}),
-    do: conn |> put_status(403) |> json(%{error: "forbidden"})
+  defp failure(conn, {:error, reason})
+       when reason in [:forbidden, :expired, :invalid_signer, :replayed, :deleted],
+       do: conn |> put_status(403) |> json(%{error: to_string(reason)})
 
   defp failure(conn, {:error, :not_found}),
     do: conn |> put_status(404) |> json(%{error: "not_found"})

@@ -740,6 +740,7 @@ mod scenario {
         NewResourceKeys, WorkspaceKeyContext, deliver_workspace_key, wrap_link_keys,
     };
     use crate::suite::{KemSuite, kem};
+    use crate::sync::{ServerOperation, ServerRequestContent, publication_hash};
     use crate::testing::*;
     use crate::wire::label::signature as label;
     use crate::wire::{KemPublicKey, SignaturePublicKey, Signer};
@@ -1056,6 +1057,37 @@ mod scenario {
         .sign(&secrets.grant_key)
         .unwrap();
 
+        // Server requests signed by the member's and the owner's devices, at a
+        // fixed time that the server's tests use as their clock.
+        let requested = 1_800_000_000_000;
+        let request = |account: &TestAccount, device: &TestDevice, operation, content: Hash| {
+            let request = ServerRequestContent {
+                workspace: workspace.workspace,
+                resource,
+                operation,
+                created: requested,
+                content,
+                signer: signer(account, device, &log),
+            }
+            .sign(&device.key)
+            .unwrap();
+            b64(&encode(&request))
+        };
+        let published = b"# Published\n";
+        let requests = serde_json::json!({
+            "created": requested,
+            "markdown": b64(published),
+            "member_trash": request(&member.0, &member.1, ServerOperation::Trash, Hash::ZERO),
+            "member_purge": request(&member.0, &member.1, ServerOperation::Purge, Hash::ZERO),
+            "owner_trash": request(&owner.0, &owner.1, ServerOperation::Trash, Hash::ZERO),
+            "owner_restore": request(&owner.0, &owner.1, ServerOperation::Restore, Hash::ZERO),
+            "owner_purge": request(&owner.0, &owner.1, ServerOperation::Purge, Hash::ZERO),
+            "owner_purge_again": request(&owner.0, &owner.1, ServerOperation::Purge, Hash::ZERO),
+            "owner_publish": request(&owner.0, &owner.1, ServerOperation::Publish, publication_hash(published)),
+            "owner_withdraw": request(&owner.0, &owner.1, ServerOperation::Withdraw, Hash::ZERO),
+            "member_publish": request(&member.0, &member.1, ServerOperation::Publish, publication_hash(published)),
+        });
+
         // A later record of the owner's account log: a second device.
         owner.0.device(DeviceKind::Full);
         steps.push(step(
@@ -1075,6 +1107,7 @@ mod scenario {
             "snapshot": snapshot,
             "access_token": b64(secrets.access_token.as_slice()),
             "guest_certificate": b64(&encode(&guest_certificate)),
+            "requests": requests,
             "steps": steps,
         });
         std::fs::write(path, serde_json::to_string_pretty(&scenario).unwrap()).unwrap();

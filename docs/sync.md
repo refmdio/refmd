@@ -369,10 +369,15 @@ to the bounds in force when retention runs.
 Trash state is part of a resource's encrypted metadata. A client that moves a
 resource to the trash or restores it also reports this to the server, so that
 the server can apply the trash retention period: the `trash` and `restore`
-events on the workspace channel carry `struct { Id resource; } ResourceRequest`
-and are accepted from members holding `delete` in the server's latest state.
-The `purge` event, with the same payload, deletes a resource in the trash at
-once and is accepted from members holding `purge`. Each reply is `{}`.
+events on the workspace channel carry a `ServerRequest` (wire format, section
+8.8) for that operation, signed by a device holding `delete`. The `purge`
+event, with a `purge` request signed by a device holding `purge`, deletes a
+resource in the trash at once. Each reply is `{}`, or an error whose reason is
+`forbidden`, `expired`, `invalid_signer`, `replayed`, `pending`, or `invalid`.
+The server accepts a request only from a device valid in its latest account
+log and authorization state, within five minutes of the request's creation
+time, and only once: it keeps the hashes of accepted requests for ten
+minutes.
 
 The server pushes the workspace's trash markers to every member as a
 `trash_state` event when it joins and whenever they change:
@@ -387,10 +392,13 @@ Publication is an explicit upload of a document's Markdown text as plaintext
 over HTTPS, by a member holding `publish`:
 
 ```
-POST /api/publications   { "workspace", "resource", "title", "markdown" }
-                         -> { "slug", "url" }
-DELETE /api/publications/{workspace}/{resource}
+POST /api/publications            { "request", "title", "markdown" } -> { "slug", "url" }
+POST /api/publications/withdraw   { "request" }                      -> 204
 ```
+
+`request` is a base64-encoded `ServerRequest` for `publish`, whose `content`
+is the SHA-384 hash of the Markdown's UTF-8 bytes, or for `withdraw`; it names
+the workspace and resource and must be signed by a device holding `publish`.
 
 Embedded images are included in the Markdown as `data:` URLs. The server
 renders the Markdown with the core, without raw HTML, and serves the result at

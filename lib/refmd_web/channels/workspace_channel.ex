@@ -141,24 +141,27 @@ defmodule RefmdWeb.WorkspaceChannel do
     {:reply, {:ok, {:binary, Codec.encode_batch(objects, complete?)}}, socket}
   end
 
-  # Trash state for the trash retention period (docs/sync.md, section 8.4).
-  # Permission bits: delete is bit 1, purge is bit 2.
-  def handle_in(event, {:binary, <<resource::binary-size(16)>>}, socket)
-      when event in ["trash", "restore", "purge"] do
+  # Trash state for the trash retention period (docs/sync.md, section 8.4),
+  # changed only by requests signed by a device holding the permission.
+  def handle_in(event, {:binary, request}, socket) when event in ["trash", "restore", "purge"] do
     {:workspace, workspace} = socket.assigns.scope
-    bit = if event == "purge", do: 2, else: 1
+    operation = String.to_existing_atom(event)
 
-    cond do
-      not permitted?(workspace, socket.assigns.account, bit) ->
-        {:reply, {:error, %{reason: "forbidden"}}, socket}
+    case Refmd.Sync.ServerRequests.accept(request, [operation]) do
+      {:ok, %{workspace: ^workspace, account: account, resource: resource}} ->
+        if resource?(workspace, resource) do
+          apply_trash(event, workspace, resource, account)
+          Phoenix.PubSub.broadcast(Refmd.PubSub, trash_topic(workspace), :trash_state)
+          {:reply, {:ok, %{}}, socket}
+        else
+          {:reply, {:error, %{reason: "invalid"}}, socket}
+        end
 
-      not resource?(workspace, resource) ->
+      {:ok, _other_workspace} ->
         {:reply, {:error, %{reason: "invalid"}}, socket}
 
-      true ->
-        apply_trash(event, workspace, resource, socket.assigns.account)
-        Phoenix.PubSub.broadcast(Refmd.PubSub, trash_topic(workspace), :trash_state)
-        {:reply, {:ok, %{}}, socket}
+      {:error, reason} ->
+        {:reply, {:error, %{reason: to_string(reason)}}, socket}
     end
   end
 
@@ -198,18 +201,6 @@ defmodule RefmdWeb.WorkspaceChannel do
       end)
 
     push(socket, "trash_state", %{trashed: trashed})
-  end
-
-  defp permitted?(workspace, account, bit) do
-    with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
-         {_, _, permissions} <-
-           Enum.find(Protocol.workspace_view_state(view).members, fn {member, _, _} ->
-             member == account
-           end) do
-      Bitwise.band(permissions, Bitwise.bsl(1, bit)) != 0
-    else
-      _ -> false
-    end
   end
 
   defp apply_trash("trash", workspace, resource, account) do

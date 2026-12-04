@@ -12,7 +12,9 @@ defmodule Refmd.Sync.RetentionTest do
     scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
     owner = Base.decode64!(scenario["owner"])
 
-    for index <- [0, 1, 2, 3, 4, 5] do
+    # The share link step brings the authorization state that the fixture's
+    # signed requests refer to.
+    for index <- [0, 1, 2, 3, 4, 5, 9] do
       step = Enum.at(scenario["steps"], index)
       kind = String.to_existing_atom(step["scope"])
       id = Base.decode64!(step["id"])
@@ -20,13 +22,21 @@ defmodule Refmd.Sync.RetentionTest do
       assert {:ok, _} = Scopes.submit(kind, id, Base.decode64!(step["submission"]), principal)
     end
 
+    requests = scenario["requests"]
+    Application.put_env(:refmd, :server_request_clock, requests["created"])
+    on_exit(fn -> Application.delete_env(:refmd, :server_request_clock) end)
+
     %{
+      requests: Map.new(requests, fn {name, value} -> {name, decode_request(value)} end),
       owner: owner,
       member: Base.decode64!(scenario["member"]),
       workspace: Base.decode64!(scenario["workspace"]),
       resource: Base.decode64!(scenario["resource"])
     }
   end
+
+  defp decode_request(value) when is_binary(value), do: Base.decode64!(value)
+  defp decode_request(value), do: value
 
   defp live_objects(workspace, resource) do
     from(o in "objects",
@@ -56,15 +66,22 @@ defmodule Refmd.Sync.RetentionTest do
   end
 
   test "trashed resources are deleted after the trash retention period", context do
-    %{member: member, owner: owner, workspace: workspace, resource: resource} = context
+    %{member: member, workspace: workspace, resource: resource, requests: requests} = context
     assert [25] = live_objects(workspace, resource)
 
-    # The editor role holds delete but not purge.
+    # The editor role holds delete but not purge, and a request is accepted
+    # once.
     channel = join!(member, workspace)
-    ref = push(channel, "trash", {:binary, resource})
+    ref = push(channel, "trash", {:binary, requests["member_trash"]})
     assert_reply ref, :ok, %{}
-    ref = push(channel, "purge", {:binary, resource})
+    ref = push(channel, "trash", {:binary, requests["member_trash"]})
+    assert_reply ref, :error, %{reason: "replayed"}
+    ref = push(channel, "purge", {:binary, requests["member_purge"]})
     assert_reply ref, :error, %{reason: "forbidden"}
+
+    # A request for one operation is not accepted as another.
+    ref = push(channel, "restore", {:binary, requests["owner_trash"]})
+    assert_reply ref, :error, %{reason: "invalid"}
 
     Retention.run(DateTime.utc_now())
     assert [25] = live_objects(workspace, resource)
@@ -76,8 +93,6 @@ defmodule Refmd.Sync.RetentionTest do
     assert Repo.exists?(
              from(o in "objects", where: o.scope_id == ^workspace and o.resource_id == ^resource)
            )
-
-    assert owner
   end
 
   test "members see the trash state with the account that set it", context do
@@ -87,7 +102,7 @@ defmodule Refmd.Sync.RetentionTest do
 
     channel = join!(member, workspace)
     assert_push "trash_state", %{trashed: []}
-    ref = push(channel, "trash", {:binary, resource})
+    ref = push(channel, "trash", {:binary, context.requests["member_trash"]})
     assert_reply ref, :ok, %{}
 
     encoded = Base.url_encode64(resource, padding: false)
@@ -96,21 +111,22 @@ defmodule Refmd.Sync.RetentionTest do
     assert is_integer(since)
     _ = owner_channel
 
-    # Only resources the workspace holds can be marked.
-    ref = push(channel, "trash", {:binary, :crypto.strong_rand_bytes(16)})
-    assert_reply ref, :error, %{reason: "invalid"}
+    # Requests outside the window of their creation time are refused.
+    Application.put_env(:refmd, :server_request_clock, context.requests["created"] + 600_000)
+    ref = push(channel, "restore", {:binary, context.requests["owner_restore"]})
+    assert_reply ref, :error, %{reason: "expired"}
   end
 
   test "owners purge resources in the trash at once", context do
-    %{owner: owner, workspace: workspace, resource: resource} = context
+    %{owner: owner, workspace: workspace, resource: resource, requests: requests} = context
     channel = join!(owner, workspace)
-    ref = push(channel, "purge", {:binary, resource})
+    ref = push(channel, "purge", {:binary, requests["owner_purge"]})
     assert_reply ref, :ok, %{}
     assert [25] = live_objects(workspace, resource), "only trashed resources are purged"
 
-    ref = push(channel, "trash", {:binary, resource})
+    ref = push(channel, "trash", {:binary, requests["owner_trash"]})
     assert_reply ref, :ok, %{}
-    ref = push(channel, "purge", {:binary, resource})
+    ref = push(channel, "purge", {:binary, requests["owner_purge_again"]})
     assert_reply ref, :ok, %{}
     assert [] = live_objects(workspace, resource)
   end

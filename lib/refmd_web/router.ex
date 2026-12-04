@@ -81,7 +81,7 @@ defmodule RefmdWeb.Router do
     post "/socket-token", ApiController, :socket_token
 
     post "/publications", PublicationController, :publish
-    delete "/publications/:workspace/:resource", PublicationController, :withdraw
+    post "/publications/withdraw", PublicationController, :withdraw
 
     put "/workspaces/:workspace/attachments/:attachment/chunks/:index",
         AttachmentController,

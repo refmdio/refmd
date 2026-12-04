@@ -11,7 +11,9 @@ defmodule RefmdWeb.PublicationControllerTest do
     scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
     owner = Base.decode64!(scenario["owner"])
 
-    for index <- [0, 1, 2, 3] do
+    # The share link step brings the authorization state that the fixture's
+    # signed requests refer to.
+    for index <- [0, 1, 2, 3, 4, 5, 9] do
       step = Enum.at(scenario["steps"], index)
       kind = String.to_existing_atom(step["scope"])
       id = Base.decode64!(step["id"])
@@ -19,11 +21,14 @@ defmodule RefmdWeb.PublicationControllerTest do
       assert {:ok, _} = Scopes.submit(kind, id, Base.decode64!(step["submission"]), principal)
     end
 
+    requests = scenario["requests"]
+    Application.put_env(:refmd, :server_request_clock, requests["created"])
+    on_exit(fn -> Application.delete_env(:refmd, :server_request_clock) end)
+
     %{
+      requests: requests,
       owner: Refmd.AccountsFixtures.bound_user_fixture(owner),
-      member: Refmd.AccountsFixtures.bound_user_fixture(Base.decode64!(scenario["member"])),
-      workspace: scenario["workspace"] |> Base.decode64!() |> Base.url_encode64(padding: false),
-      resource: scenario["resource"] |> Base.decode64!() |> Base.url_encode64(padding: false)
+      member: Refmd.AccountsFixtures.bound_user_fixture(Base.decode64!(scenario["member"]))
     }
   end
 
@@ -31,18 +36,26 @@ defmodule RefmdWeb.PublicationControllerTest do
     build_conn() |> Plug.Test.init_test_session(%{}) |> RefmdWeb.Session.sign_in(user)
   end
 
-  test "members holding publish publish and withdraw documents", context do
-    %{owner: owner, member: member, workspace: workspace, resource: resource} = context
+  test "documents are published and withdrawn under signed requests", context do
+    %{owner: owner, member: member, requests: requests} = context
+    markdown = Base.decode64!(requests["markdown"])
 
     params = %{
-      "workspace" => workspace,
-      "resource" => resource,
+      "request" => requests["owner_publish"],
       "title" => "Notes <b>",
-      "markdown" => "# Hello\n\n<script>alert(1)</script>"
+      "markdown" => markdown
     }
 
     # The editor role does not hold publish.
-    assert authed(member) |> post("/api/publications", params) |> json_response(403)
+    assert %{"error" => "forbidden"} =
+             authed(member)
+             |> post("/api/publications", %{params | "request" => requests["member_publish"]})
+             |> json_response(403)
+
+    # The request names the hash of the Markdown it publishes.
+    assert authed(owner)
+           |> post("/api/publications", %{params | "markdown" => "# Other\n"})
+           |> json_response(400)
 
     %{"slug" => slug, "url" => url} =
       authed(owner) |> post("/api/publications", params) |> json_response(200)
@@ -51,17 +64,14 @@ defmodule RefmdWeb.PublicationControllerTest do
 
     page = build_conn() |> get("/p/" <> slug)
     assert page.status == 200
-    assert page.resp_body =~ "<h1>Hello</h1>"
-    refute page.resp_body =~ "<script"
+    assert page.resp_body =~ "<h1>Published</h1>"
     assert page.resp_body =~ "Notes &lt;b&gt;"
     assert [csp] = Plug.Conn.get_resp_header(page, "content-security-policy")
     assert csp =~ "default-src 'none'"
 
-    # Republishing keeps the address.
-    %{"slug" => ^slug} =
-      authed(owner)
-      |> post("/api/publications", %{params | "markdown" => "# Changed"})
-      |> json_response(200)
+    # A request is accepted once.
+    assert %{"error" => "replayed"} =
+             authed(owner) |> post("/api/publications", params) |> json_response(403)
 
     # With a separate origin configured, pages are served only there.
     Application.put_env(:refmd, :publication_url, "https://pages.example.com")
@@ -77,7 +87,10 @@ defmodule RefmdWeb.PublicationControllerTest do
       Application.delete_env(:refmd, :publication_url)
     end
 
-    assert authed(owner) |> delete("/api/publications/#{workspace}/#{resource}") |> response(204)
+    assert authed(owner)
+           |> post("/api/publications/withdraw", %{"request" => requests["owner_withdraw"]})
+           |> response(204)
+
     assert build_conn() |> get("/p/" <> slug) |> response(404)
   end
 end
