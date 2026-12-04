@@ -153,6 +153,41 @@ if config_env() == :prod do
         "ash keyset signing"
       )
 
+  # Attachment chunks: S3-compatible storage when a bucket is configured,
+  # otherwise the local file system under REFMD_STORAGE_DIR.
+  if bucket = System.get_env("REFMD_S3_BUCKET") do
+    config :refmd, Refmd.Storage,
+      adapter: Refmd.Storage.S3,
+      endpoint: System.fetch_env!("REFMD_S3_ENDPOINT"),
+      bucket: bucket,
+      region: System.get_env("REFMD_S3_REGION", "us-east-1"),
+      prefix: System.get_env("REFMD_S3_PREFIX"),
+      access_key_id: System.fetch_env!("REFMD_S3_ACCESS_KEY_ID"),
+      secret_access_key: System.fetch_env!("REFMD_S3_SECRET_ACCESS_KEY")
+  else
+    config :refmd, Refmd.Storage,
+      adapter: Refmd.Storage.Local,
+      root: System.get_env("REFMD_STORAGE_DIR", "/var/lib/refmd/storage")
+  end
+
+  # Published pages are served from this origin when it is set, for example
+  # https://pages.example.com, pointing at the same server.
+  if publication_url = System.get_env("REFMD_PUBLICATION_URL") do
+    config :refmd, :publication_url, publication_url
+  end
+
+  # Mail: SMTP when a relay is configured.
+  if relay = System.get_env("REFMD_SMTP_RELAY") do
+    config :refmd, Refmd.Mailer,
+      adapter: Swoosh.Adapters.SMTP,
+      relay: relay,
+      port: String.to_integer(System.get_env("REFMD_SMTP_PORT", "587")),
+      username: System.get_env("REFMD_SMTP_USERNAME"),
+      password: System.get_env("REFMD_SMTP_PASSWORD"),
+      tls: :always,
+      auth: :if_available
+  end
+
   # ## SSL Support
   #
   # To get SSL working, you will need to add the `https` key
