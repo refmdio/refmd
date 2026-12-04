@@ -71,6 +71,8 @@ pub enum Call {
     /// Deletes this browser's data of the account (docs/storage.md, section
     /// 7).
     SignOut,
+    /// Asks the tab that has the store open to release it, then starts.
+    TakeOver,
 }
 
 /// The state of the signed-in user in this browser.
@@ -86,6 +88,8 @@ pub enum Start {
     OtherDevice,
     /// The session is open.
     Open { account: String },
+    /// Another tab of this browser has the store open.
+    OpenElsewhere,
 }
 
 /// A workspace for display.
@@ -178,6 +182,8 @@ pub enum WorkerMessage {
     Rejected {
         reason: String,
     },
+    /// Another tab took the store over; this worker has stopped.
+    Released,
 }
 
 impl WorkerMessage {

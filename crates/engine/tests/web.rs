@@ -130,3 +130,14 @@ fn messages_round_trip_as_json() {
         message
     );
 }
+
+#[wasm_bindgen_test]
+async fn one_worker_at_a_time_holds_the_store() {
+    use refmd_engine::web::tabs;
+    assert!(tabs::acquire(false).await.unwrap());
+    assert!(tabs::held());
+    tabs::release();
+    assert!(!tabs::held());
+    assert!(tabs::acquire(true).await.unwrap());
+    tabs::release();
+}

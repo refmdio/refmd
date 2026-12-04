@@ -9,4 +9,5 @@ pub mod keys;
 pub mod messages;
 pub mod opfs;
 pub mod session;
+pub mod tabs;
 pub mod worker;

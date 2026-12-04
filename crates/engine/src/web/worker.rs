@@ -18,8 +18,8 @@ use super::messages::{
     Call, Document, Hit, Reply, Request, Start, Status, WorkerMessage, Workspace, decode_id,
     encode_id,
 };
-use super::opfs;
 use super::session::{SessionEvent, WebSession};
+use super::{opfs, tabs};
 use crate::store::{DatabaseKey, Store};
 use crate::{Engine, Error, Id};
 
@@ -56,7 +56,7 @@ fn key_name(account: &Id) -> String {
 
 /// Starts answering requests. Call once, from the worker's entry point.
 pub fn start() -> Result<(), JsValue> {
-    let scope = scope()?;
+    let global = scope()?;
     let handler = Closure::<dyn FnMut(MessageEvent)>::new(|event: MessageEvent| {
         let Some(text) = event.data().as_string() else {
             return;
@@ -72,8 +72,20 @@ pub fn start() -> Result<(), JsValue> {
             });
         });
     });
-    scope.set_onmessage(Some(handler.as_ref().unchecked_ref()));
+    global.set_onmessage(Some(handler.as_ref().unchecked_ref()));
     handler.forget();
+    // Another tab asks for the store: stop and close this worker, which
+    // releases the file handles and the lock.
+    let _ = tabs::listen(|| {
+        if let Some(session) = SESSION.with(|session| session.borrow_mut().take()) {
+            session.stop();
+        }
+        tabs::release();
+        post(&WorkerMessage::Released);
+        if let Ok(scope) = scope() {
+            scope.close();
+        }
+    });
     post(&WorkerMessage::Ready);
     Ok(())
 }
@@ -107,7 +119,15 @@ fn changed() {
 
 async fn answer(call: Call) -> Result<Reply, String> {
     match call {
-        Call::Start => start_session().await.map(|start| Reply::Started { start }),
+        Call::Start => start_session(false)
+            .await
+            .map(|start| Reply::Started { start }),
+        Call::TakeOver => {
+            tabs::request_release()?;
+            start_session(true)
+                .await
+                .map(|start| Reply::Started { start })
+        }
         Call::CreateAccount => create_account().await,
         Call::Workspaces => with_engine(|engine| {
             Ok(Reply::Workspaces {
@@ -212,14 +232,18 @@ async fn answer(call: Call) -> Result<Reply, String> {
 }
 
 /// Opens the session of the signed-in user if this browser holds its
-/// account.
-async fn start_session() -> Result<Start, String> {
+/// account. Unless `wait` is set, another tab holding the store is reported
+/// instead of waited for.
+async fn start_session(wait: bool) -> Result<Start, String> {
     if let Some(account) =
         SESSION.with(|session| session.borrow().as_ref().map(WebSession::account))
     {
         return Ok(Start::Open {
             account: encode_id(&account),
         });
+    }
+    if !tabs::acquire(wait).await? {
+        return Ok(Start::OpenElsewhere);
     }
     opfs::install().await?;
     let token = match http::socket_token().await {
@@ -287,6 +311,9 @@ fn open(engine: Engine, account: Id) {
 async fn create_account() -> Result<Reply, String> {
     if SESSION.with(|session| session.borrow().is_some()) {
         return Err(Error::AccountExists.to_string());
+    }
+    if !tabs::acquire(false).await? {
+        return Err("your notes are open in another tab".into());
     }
     opfs::install().await?;
     match http::socket_token().await {

@@ -25,9 +25,13 @@ use workbench::{WebWorkbench, WorkbenchEvent, failure};
 enum Screen {
     Starting,
     SignedOut,
-    NeedsAccount { creating: bool },
+    NeedsAccount {
+        creating: bool,
+    },
     RecoveryKey(SharedString),
     OtherDevice,
+    /// Another tab of this browser has the notes open.
+    OpenElsewhere,
     Failed(SharedString),
     Workbench(Entity<WebWorkbench>),
 }
@@ -50,22 +54,7 @@ impl WebShell {
         };
         match Bridge::start() {
             Ok(bridge) => {
-                if let Some(mut events) = bridge.take_events() {
-                    shell
-                        ._tasks
-                        .push(cx.spawn_in(window, async move |this, cx| {
-                            while let Some(message) = events.next().await {
-                                if this
-                                    .update_in(cx, |this, window, cx| {
-                                        this.on_worker_message(message, window, cx)
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                        }));
-                }
+                shell.listen(&bridge, window, cx);
                 shell.bridge = Some(bridge);
                 shell.start(window, cx);
             }
@@ -81,14 +70,57 @@ impl WebShell {
         self.bridge.clone()
     }
 
+    /// Starts a new engine worker, after the previous one stopped.
+    fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The previous worker's report stream ends when its bridge is dropped.
+        match Bridge::start() {
+            Ok(bridge) => {
+                self.listen(&bridge, window, cx);
+                self.bridge = Some(bridge);
+            }
+            Err(error) => {
+                self.bridge = None;
+                self.screen = Screen::Failed(format!("The engine couldn't start: {error}.").into());
+            }
+        }
+    }
+
+    /// Forwards the worker's reports to this view.
+    fn listen(&mut self, bridge: &Rc<Bridge>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut events) = bridge.take_events() {
+            self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while let Some(message) = events.next().await {
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            this.on_worker_message(message, window, cx)
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
     /// Opens the signed-in user's account, or shows what is needed first.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_start(Call::Start, window, cx);
+    }
+
+    /// Asks the tab that has the notes open to release them, then opens them
+    /// here.
+    fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_start(Call::TakeOver, window, cx);
+    }
+
+    fn request_start(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge() else {
             return;
         };
         self.screen = Screen::Starting;
         cx.notify();
-        let request = bridge.call(Call::Start);
+        let request = bridge.call(call);
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
@@ -108,6 +140,9 @@ impl WebShell {
                     Ok(Reply::Started {
                         start: Start::OtherDevice,
                     }) => Screen::OtherDevice,
+                    Ok(Reply::Started {
+                        start: Start::OpenElsewhere,
+                    }) => Screen::OpenElsewhere,
                     Ok(_) => Screen::Failed("The engine answered unexpectedly.".into()),
                     Err(error) => {
                         Screen::Failed(format!("Couldn't open your notes: {error}.").into())
@@ -188,6 +223,14 @@ impl WebShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let WorkerMessage::Released = message {
+            // Another tab took the notes over; this tab's engine has stopped.
+            self._subscriptions.clear();
+            self.screen = Screen::OpenElsewhere;
+            self.restart_engine(window, cx);
+            cx.notify();
+            return;
+        }
         let Screen::Workbench(workbench) = &self.screen else {
             return;
         };
@@ -214,7 +257,7 @@ impl WebShell {
                     cx,
                 );
             }
-            WorkerMessage::Ready | WorkerMessage::Response { .. } => {}
+            WorkerMessage::Ready | WorkerMessage::Response { .. } | WorkerMessage::Released => {}
         }
     }
 }
@@ -316,6 +359,18 @@ impl Render for WebShell {
                 Button::new("sign-out-other")
                     .label("Sign Out")
                     .on_click(|_, _, _| bridge::end_server_session()),
+            )
+            .into_any_element(),
+            Screen::OpenElsewhere => panel(
+                "Your notes are open in another tab",
+                "Notes can be open in one tab of this browser at a time. Use them here instead, or return to the other tab.",
+                cx,
+            )
+            .child(
+                Button::new("use-here")
+                    .primary()
+                    .label("Use Here")
+                    .on_click(cx.listener(|this, _, window, cx| this.take_over(window, cx))),
             )
             .into_any_element(),
             Screen::Failed(message) => panel("Something went wrong", message, cx)
