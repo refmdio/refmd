@@ -46,12 +46,17 @@ this document lists as not protected.
   the guest to the link's resources, permission, and lifetime.
 - **Publication.** An explicit action by an authorized member that makes a
   document readable by anyone as plaintext.
+- **Plugin.** Third-party or official code that runs inside a client, isolated
+  from the application, with only the capabilities a user grants it.
 
 ### 1.3 Protected Content
 
-- Document bodies and titles.
+- Document bodies, titles, and tags.
 - Folder names and the folder hierarchy.
-- Attachments.
+- Attachments and comments.
+- Presence information, such as other editors' cursors and selections.
+- Audit log activity entries, and notification content that describes
+  protected content.
 - Data derived from the above, including edit history, snapshots, search
   indexes, and previews.
 
@@ -60,6 +65,7 @@ this document lists as not protected.
 - Identifiers of workspaces, folders, documents, accounts, devices, and guests.
 - Which principals can access which resources, with which permissions and
   expiry times.
+- Which principal requests which resource, and when.
 - Sizes and timing of encrypted objects and requests, and network addresses.
 - Account authentication data, such as email addresses and credentials.
 - Published documents, which are plaintext by design.
@@ -80,8 +86,8 @@ this document lists as not protected.
 
 ## 3. Security Claims
 
-Each claim states whether the protection is **prevented** by cryptography or
-**detected** by clients.
+Each claim states whether the protection is **prevented** by cryptography,
+**detected** by clients, or **enforced** by the client software.
 
 ### C1. Content confidentiality — prevented
 
@@ -164,6 +170,15 @@ could decrypt is permanently unrecoverable. Guests have no recovery. A guest
 whose browser data is lost ceases to exist, and the browser may create a new
 guest only if the share link is still valid.
 
+### C10. Plugin confinement — enforced
+
+A plugin runs isolated from the application, from other plugins, and from the
+device's keys. It can read or change protected content, and can contact a
+network origin, only through capabilities that a user has granted to it. A
+plugin never receives private keys or symmetric keys. Protected content leaves
+end-to-end encryption through a plugin only when a user has granted that plugin
+both access to the content and access to a network origin (N13).
+
 ## 4. Not Protected
 
 - **N1. Availability.** A malicious server can delete, withhold, delay, or
@@ -187,12 +202,17 @@ guest only if the share link is still valid.
   first contact, for accounts whose identity a user has not confirmed.
 - **N9. Leaked share links.** Anyone who obtains a share link before it is
   revoked or expires.
-- **N10. Published documents.** Publication makes a document plaintext by
-  design.
+- **N10. Published and exported content.** Publication makes a document
+  plaintext on the server by design. Export writes plaintext files outside the
+  application.
 - **N11. Recovery key compromise.** Possession of an account's recovery key is
   equivalent to control of the account's secrets.
 - **N12. First-contact freshness.** A client that has never verified any state
   of a workspace can be shown an older authorization state.
+- **N13. Granted plugins.** A plugin can misuse the capabilities a user grants
+  to it. A plugin granted both access to content and access to a network
+  origin, such as a Git synchronization plugin, can send that content to the
+  origin.
 
 ## 5. Assumptions
 
@@ -211,9 +231,6 @@ This document does not address:
 
 - Key transparency logs or external witnesses.
 - The update mechanism for native clients.
-- Audit logging of activity within an organization.
-- Plugins or other third-party code with network access.
-- Plaintext export or synchronization other than publication, such as Git.
 - Forward secrecy or post-compromise security for live collaboration traffic.
 - Account authentication mechanisms, which are specified separately.
 
