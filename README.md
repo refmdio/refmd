@@ -16,6 +16,11 @@ RefMD is under active development and is not ready for use.
 - [Cryptographic algorithms](docs/crypto/algorithms.md)
 - [Key hierarchy](docs/crypto/key-hierarchy.md)
 - [Wire format](docs/crypto/wire-format.md)
+- [Synchronization](docs/sync.md)
+- [Local storage](docs/storage.md)
+- [Plugins](docs/plugins.md)
+- [Command-line client](docs/cli.md)
+- [Operating a server](docs/operations.md)
 
 ## Development
 
@@ -38,6 +43,12 @@ Open <http://localhost:4000> for the web client. Run the desktop client with:
 
 ```sh
 mix rekindle.dev desktop
+```
+
+Build the official plugins, which the desktop client bundles:
+
+```sh
+(cd plugins && cargo build --release --target wasm32-unknown-unknown)
 ```
 
 Run the tests and checks:
