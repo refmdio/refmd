@@ -12,12 +12,18 @@ defmodule RefmdWeb.Endpoint do
     same_site: "Lax"
   ]
 
+  # Phoenix reads `auth_token` only as a top-level socket option; clients
+  # send their token in the `base64url.bearer.phx.` subprotocol.
   socket "/socket", RefmdWeb.UserSocket,
-    websocket: [max_frame_size: 16 * 1024 * 1024, auth_token: true],
+    auth_token: true,
+    websocket: [max_frame_size: 16 * 1024 * 1024],
     longpoll: false
 
+  # Phoenix reads `auth_token` only as a top-level socket option; clients
+  # send their token in the `base64url.bearer.phx.` subprotocol.
   socket "/guest_socket", RefmdWeb.GuestSocket,
-    websocket: [max_frame_size: 16 * 1024 * 1024, auth_token: true],
+    auth_token: true,
+    websocket: [max_frame_size: 16 * 1024 * 1024],
     longpoll: false
 
   socket "/live", Phoenix.LiveView.Socket,
