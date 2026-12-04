@@ -615,7 +615,6 @@ struct {
     Id recipient_account;
     uint32 encryption_generation;
 } AuditKeyContext;
-```
 
 struct {
     ScopedKeysContext context;
@@ -638,6 +637,7 @@ struct {
 Signed AuditKeyDeliveryContent AuditKeyDelivery;  /* label refmd.v1.audit-key,
                                                      signed by a member holding
                                                      view_audit */
+```
 
 ## 8. Content
 
