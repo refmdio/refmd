@@ -25,8 +25,10 @@ const RETRY_DELAYS: [Duration; 6] = [
     Duration::from_secs(60),
 ];
 
-/// Rejection reasons after which the same submission may be accepted later.
-const RETRYABLE: [&str; 1] = ["pending"];
+/// Rejection reasons after which the same submission may be accepted later
+/// (sync, section 6): the state it refers to is not stored yet, or storage
+/// is freed.
+const RETRYABLE: [&str; 2] = ["pending", "quota"];
 
 pub(super) struct Context {
     pub engine: Arc<Mutex<Engine>>,
