@@ -170,6 +170,10 @@ if config_env() == :prod do
       root: System.get_env("REFMD_STORAGE_DIR", "/var/lib/refmd/storage")
   end
 
+  # Behind a reverse proxy, rate limits use the address it appends to
+  # x-forwarded-for.
+  config :refmd, :behind_proxy, System.get_env("REFMD_BEHIND_PROXY") in ~w(true 1)
+
   # Storage quotas in mebibytes; unset means unlimited.
   megabytes = fn name ->
     case System.get_env(name) do

@@ -1,6 +1,780 @@
-//! The RefMD command-line client, which acts as a restricted device of an
-//! account for automation.
+//! The RefMD command-line client (`docs/cli.md`).
+//!
+//! It is a device of its own, with its own database, keys, and sign-in. It
+//! reads and changes workspaces through the client engine, synchronizing with
+//! the server around each command.
 
-fn main() {
-    println!("refmd {}", env!("CARGO_PKG_VERSION"));
+mod commands;
+mod error;
+mod files;
+mod path;
+mod remote;
+
+use std::io::{IsTerminal, Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand};
+use refmd_engine::Engine;
+use refmd_engine::document::KIND_FOLDER;
+use refmd_engine::keystore::KeyStorage;
+use refmd_engine::platform_keys::PlatformKeyStorage;
+use refmd_engine::session::auth::{self, Server, encode_id};
+use refmd_engine::session::{Paths, Profile, SessionOptions, SignIn, http, resume, run_blocking};
+use refmd_engine::store::Store;
+use serde_json::{Value, json};
+
+use crate::commands::{Report, now};
+use crate::error::{CliError, ErrorKind};
+use crate::path::{Path, Target};
+use crate::remote::{Offline, Online, Remote};
+
+/// The credential store service of the command-line client's database keys.
+const KEY_SERVICE: &str = "RefMD command line";
+
+#[derive(Parser)]
+#[command(name = "refmd", version, about = "The RefMD command-line client")]
+struct Cli {
+    #[command(flatten)]
+    global: Global,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args)]
+struct Global {
+    /// The server, such as `https://refmd.example`. Defaults to the most
+    /// recently used one.
+    #[arg(long, global = true, env = "REFMD_SERVER")]
+    server: Option<String>,
+
+    /// The directory of this client's databases and settings.
+    #[arg(long, global = true, env = "REFMD_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+
+    /// Prints results and errors as JSON.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// How long to wait for the server, in seconds.
+    #[arg(long, global = true, default_value_t = 60)]
+    timeout: u64,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Signs in to the server through the browser.
+    Login(Browser),
+    /// Signs out and deletes this device's data.
+    Logout {
+        /// Deletes changes that have not been sent yet.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Shows the accounts on this device and what waits to be sent.
+    Status,
+    /// Manages the account.
+    #[command(subcommand)]
+    Account(AccountCommand),
+    /// Sends local changes and receives the server's.
+    Sync,
+    /// Lists or creates workspaces.
+    #[command(subcommand)]
+    Workspace(WorkspaceCommand),
+    /// Lists workspaces, or the contents of a workspace or folder.
+    Ls {
+        path: Option<String>,
+        /// Shows kinds and identifiers.
+        #[arg(short, long)]
+        long: bool,
+        /// Lists folders' contents too.
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Prints a document's text.
+    Cat {
+        path: String,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Edits a document in $VISUAL or $EDITOR.
+    Edit {
+        path: String,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Replaces a document's text with standard input or a file, creating the
+    /// document if it does not exist.
+    Write {
+        path: String,
+        /// Reads the text from this file instead of standard input.
+        #[arg(short, long)]
+        file: Option<PathBuf>,
+        /// Creates missing folders.
+        #[arg(short, long)]
+        parents: bool,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Creates a folder.
+    Mkdir {
+        path: String,
+        /// Creates missing folders and accepts an existing one.
+        #[arg(short, long)]
+        parents: bool,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Searches titles and text on this device.
+    Search {
+        query: String,
+        /// Searches only this workspace.
+        #[arg(short, long)]
+        workspace: Option<String>,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Writes documents as Markdown files into a directory.
+    Export {
+        path: String,
+        directory: PathBuf,
+        /// Overwrites existing files.
+        #[arg(long)]
+        force: bool,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Imports Markdown files and directories into a workspace or folder.
+    Import {
+        source: PathBuf,
+        path: String,
+        /// Replaces documents with the same title.
+        #[arg(long)]
+        overwrite: bool,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Publishes a document as a public web page, as plaintext.
+    Publish {
+        path: String,
+        /// Withdraws the publication instead.
+        #[arg(long)]
+        withdraw: bool,
+    },
+}
+
+#[derive(Args)]
+struct Browser {
+    /// Prints the sign-in address without opening a browser.
+    #[arg(long)]
+    no_browser: bool,
+}
+
+/// Options of commands that only read.
+#[derive(Args)]
+struct Read_ {
+    /// Synchronizes with the server first.
+    #[arg(long)]
+    sync: bool,
+}
+
+/// Options of commands that change workspaces.
+#[derive(Args)]
+struct Change {
+    /// Keeps the change on this device; it is sent by the next command that
+    /// synchronizes.
+    #[arg(long)]
+    offline: bool,
+}
+
+#[derive(Subcommand)]
+enum AccountCommand {
+    /// Signs in and creates the account, with this client as its first
+    /// device.
+    Create(Browser),
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCommand {
+    /// Lists the workspaces.
+    List {
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Creates a workspace.
+    Create {
+        name: String,
+        #[command(flatten)]
+        change: Change,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let json = cli.global.json;
+    match run(cli) {
+        Ok(report) => {
+            print_report(&report, json);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json {
+                let value =
+                    json!({ "error": { "kind": error.kind.name(), "message": error.message } });
+                eprintln!("{value}");
+            } else {
+                eprintln!("refmd: {error}");
+            }
+            error.kind.exit_code()
+        }
+    }
+}
+
+fn print_report(report: &Report, json: bool) {
+    for warning in &report.warnings {
+        if json {
+            eprintln!("{}", json!({ "warning": warning }));
+        } else {
+            eprintln!("refmd: {warning}");
+        }
+    }
+    let mut stdout = std::io::stdout().lock();
+    let _ = if json {
+        writeln!(stdout, "{}", report.json)
+    } else if report.raw {
+        stdout.write_all(report.text.as_bytes())
+    } else if report.text.is_empty() {
+        Ok(())
+    } else {
+        writeln!(stdout, "{}", report.text)
+    };
+}
+
+/// The settings shared by every command.
+struct Context {
+    options: SessionOptions,
+    server: Option<String>,
+    timeout: Duration,
+}
+
+impl Context {
+    fn new(global: &Global) -> Result<Self, CliError> {
+        let root = match &global.data_dir {
+            Some(directory) => directory.clone(),
+            None => dirs::data_local_dir()
+                .ok_or_else(|| CliError::failure("no data directory; use --data-dir"))?
+                .join("refmd-cli"),
+        };
+        let paths = Paths::at(root);
+        let keys: Arc<dyn KeyStorage + Send + Sync> = Arc::new(PlatformKeyStorage::new(
+            KEY_SERVICE,
+            Some(paths.key_directory()),
+        ));
+        Ok(Self {
+            options: SessionOptions {
+                paths,
+                keys,
+                client: auth::CLI_CLIENT,
+            },
+            server: global.server.clone(),
+            timeout: Duration::from_secs(global.timeout),
+        })
+    }
+
+    /// The server named by `--server`, for signing in.
+    fn server_to_sign_in(&self) -> Result<Server, CliError> {
+        let text = self
+            .server
+            .clone()
+            .or_else(|| {
+                self.options
+                    .paths
+                    .profiles()
+                    .first()
+                    .map(|profile| profile.server.clone())
+            })
+            .ok_or_else(|| CliError::usage("give the server with --server"))?;
+        Server::parse(&text).map_err(CliError::usage)
+    }
+
+    /// The signed-in account to use: the one on `--server`, or the most
+    /// recently used.
+    fn profile(&self) -> Result<Profile, CliError> {
+        let profiles = self.options.paths.profiles();
+        let profile = match &self.server {
+            Some(text) => {
+                let origin = Server::parse(text).map_err(CliError::usage)?.origin();
+                profiles
+                    .into_iter()
+                    .find(|profile| profile.server == origin)
+            }
+            None => profiles.into_iter().next(),
+        };
+        profile.ok_or_else(|| CliError::signed_out("not signed in; run `refmd login`"))
+    }
+
+    /// Opens the engine of a profile without connecting.
+    fn open_offline(&self, profile: &Profile) -> Result<Offline, CliError> {
+        let server = Server::parse(&profile.server).map_err(CliError::failure)?;
+        let key = self
+            .options
+            .keys
+            .load(&Paths::key_name(&server, &profile.account))
+            .map_err(|error| CliError::failure(error.to_string()))?
+            .ok_or_else(|| {
+                CliError::signed_out("this device's data key is missing; run `refmd login`")
+            })?;
+        let store = Store::open(
+            &self.options.paths.database(&server, &profile.account),
+            &key,
+        )
+        .map_err(|error| CliError::failure(error.to_string()))?;
+        Ok(Offline::new(Engine::open(store)?))
+    }
+
+    /// Opens the session of a profile, which synchronizes in the background.
+    fn open_online(&self, profile: &Profile) -> Result<Online, CliError> {
+        Online::new(resume(self.options.clone(), profile)?, self.timeout)
+    }
+
+    /// Opens the engine for a command that only reads.
+    fn reader(&self, read: &Read_) -> Result<Box<dyn Remote>, CliError> {
+        let profile = self.profile()?;
+        if read.sync {
+            let mut online = self.open_online(&profile)?;
+            let warnings = online.sync()?;
+            print_warnings(&warnings);
+            Ok(Box::new(online))
+        } else {
+            Ok(Box::new(self.open_offline(&profile)?))
+        }
+    }
+
+    /// Opens the engine for a command that changes workspaces: synchronized
+    /// first, unless offline.
+    fn writer(&self, change: &Change) -> Result<Box<dyn Remote>, CliError> {
+        let profile = self.profile()?;
+        if change.offline {
+            return Ok(Box::new(self.open_offline(&profile)?));
+        }
+        let mut online = self.open_online(&profile)?;
+        print_warnings(&online.sync()?);
+        Ok(Box::new(online))
+    }
+}
+
+fn print_warnings(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("refmd: {warning}");
+    }
+}
+
+/// Runs a changing command and sends its change.
+fn change(
+    context: &Context,
+    options: &Change,
+    command: impl FnOnce(&dyn Remote) -> Result<Report, CliError>,
+) -> Result<Report, CliError> {
+    let mut remote = context.writer(options)?;
+    let mut report = command(&*remote)?;
+    report.warnings.extend(remote.sync()?);
+    if options.offline {
+        report
+            .warnings
+            .push("the change is kept on this device until the next synchronization".into());
+    }
+    Ok(report)
+}
+
+fn run(cli: Cli) -> Result<Report, CliError> {
+    let context = Context::new(&cli.global)?;
+    match cli.command {
+        Command::Login(browser) => login(&context, &browser),
+        Command::Account(AccountCommand::Create(browser)) => create_account(&context, &browser),
+        Command::Logout { force } => logout(&context, force),
+        Command::Status => status(&context),
+        Command::Sync => {
+            let mut online = context.open_online(&context.profile()?)?;
+            let warnings = online.sync()?;
+            let pending = online.lock()?.scopes_with_outbox()?.len();
+            let mut report = Report {
+                text: "Synchronized".into(),
+                json: json!({ "synchronized": true, "waiting_scopes": pending }),
+                ..Report::default()
+            };
+            report.warnings = warnings;
+            Ok(report)
+        }
+        Command::Workspace(WorkspaceCommand::List { read }) => {
+            commands::workspace_list(&*context.reader(&read)?)
+        }
+        Command::Workspace(WorkspaceCommand::Create {
+            name,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::workspace_create(remote, &name)
+        }),
+        Command::Ls {
+            path,
+            long,
+            recursive,
+            read,
+        } => commands::ls(&*context.reader(&read)?, path.as_deref(), long, recursive),
+        Command::Cat { path, read } => commands::cat(&*context.reader(&read)?, &path),
+        Command::Edit {
+            path,
+            change: options,
+        } => change(&context, &options, |remote| {
+            commands::edit(remote, &path, run_editor)
+        }),
+        Command::Write {
+            path,
+            file,
+            parents,
+            change: options,
+        } => {
+            let text = match file {
+                Some(file) => std::fs::read_to_string(&file)
+                    .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?,
+                None => {
+                    if std::io::stdin().is_terminal() {
+                        eprintln!(
+                            "refmd: reading the text from standard input; end it with Ctrl-D"
+                        );
+                    }
+                    let mut text = String::new();
+                    std::io::stdin().read_to_string(&mut text)?;
+                    text
+                }
+            };
+            change(&context, &options, |remote| {
+                commands::write(remote, &path, &text, parents)
+            })
+        }
+        Command::Mkdir {
+            path,
+            parents,
+            change: options,
+        } => change(&context, &options, |remote| {
+            commands::mkdir(remote, &path, parents)
+        }),
+        Command::Search {
+            query,
+            workspace,
+            read,
+        } => commands::search(&*context.reader(&read)?, &query, workspace.as_deref()),
+        Command::Export {
+            path,
+            directory,
+            force,
+            read,
+        } => commands::export(&*context.reader(&read)?, &path, &directory, force),
+        Command::Import {
+            source,
+            path,
+            overwrite,
+            change: options,
+        } => change(&context, &options, |remote| {
+            commands::import(remote, &source, &path, overwrite)
+        }),
+        Command::Publish { path, withdraw } => publish(&context, &path, withdraw),
+    }
+}
+
+/// Opens `url` in the system browser, or tells the user to.
+fn open_browser(url: &str, browser: &Browser) {
+    eprintln!("refmd: to sign in, open this address in a browser:\n\n  {url}\n");
+    if browser.no_browser {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let opened = std::process::Command::new("open").arg(url).status();
+    #[cfg(target_os = "windows")]
+    let opened = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let opened = std::process::Command::new("xdg-open").arg(url).status();
+    if !opened.is_ok_and(|status| status.success()) {
+        eprintln!("refmd: could not open a browser; open the address above yourself");
+    }
+}
+
+fn sign_in(
+    context: &Context,
+    browser: &Browser,
+) -> Result<refmd_engine::session::SignedIn, CliError> {
+    let server = context.server_to_sign_in()?;
+    let sign_in = SignIn::begin(context.options.clone(), server)?;
+    open_browser(sign_in.url(), browser);
+    Ok(run_blocking(sign_in.finish())??)
+}
+
+/// `login`.
+fn login(context: &Context, browser: &Browser) -> Result<Report, CliError> {
+    let signed_in = sign_in(context, browser)?;
+    let server = signed_in.server().origin();
+    let Some(account) = signed_in.account() else {
+        return Err(CliError::signed_out(format!(
+            "this user has no account yet; run `refmd account create --server {server}`"
+        )));
+    };
+    let mut online = Online::new(signed_in.open()?, context.timeout)?;
+    let warnings = online.sync()?;
+    let mut report = Report {
+        text: format!("Signed in to {server} as @{}", encode_id(&account)),
+        json: json!({ "server": server, "account": encode_id(&account) }),
+        ..Report::default()
+    };
+    report.warnings = warnings;
+    Ok(report)
+}
+
+/// `account create`.
+fn create_account(context: &Context, browser: &Browser) -> Result<Report, CliError> {
+    let signed_in = sign_in(context, browser)?;
+    let server = signed_in.server().origin();
+    if signed_in.has_account_here() {
+        return Err(CliError::failure(
+            "the account already exists on this device",
+        ));
+    }
+    let (session, recovery_key) = signed_in.create_account(now())?;
+    let account = session.account();
+    let mut online = Online::new(session, context.timeout)?;
+    let warnings = online.sync()?;
+    let mut report = Report {
+        text: format!(
+            "Created account @{} on {server}.\n\n\
+             Recovery key, shown only now. Write it down and keep it safe; it is needed to\n\
+             add devices without this one and to recover the account:\n\n  {}\n",
+            encode_id(&account),
+            recovery_key.as_str()
+        ),
+        json: json!({
+            "server": server,
+            "account": encode_id(&account),
+            "recovery_key": recovery_key.as_str(),
+        }),
+        ..Report::default()
+    };
+    report.warnings = warnings;
+    Ok(report)
+}
+
+/// `logout`.
+fn logout(context: &Context, force: bool) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let waiting = context
+        .open_offline(&profile)
+        .and_then(|offline| Ok(offline.lock()?.scopes_with_outbox()?.len()))
+        .unwrap_or(0);
+    if waiting > 0 && !force {
+        return Err(CliError::usage(
+            "changes on this device have not been sent; run `refmd sync` first, or use --force to delete them",
+        ));
+    }
+    resume(context.options.clone(), &profile)?.sign_out()?;
+    Ok(Report {
+        text: format!(
+            "Signed out of {} and deleted this device's data",
+            profile.server
+        ),
+        json: json!({ "server": profile.server, "account": encode_id(&profile.account) }),
+        ..Report::default()
+    })
+}
+
+/// `status`.
+fn status(context: &Context) -> Result<Report, CliError> {
+    let profiles = context.options.paths.profiles();
+    if profiles.is_empty() {
+        return Ok(Report {
+            text: "Not signed in".into(),
+            json: json!({ "profiles": [] }),
+            ..Report::default()
+        });
+    }
+    let mut lines = Vec::new();
+    let mut entries = Vec::new();
+    for (index, profile) in profiles.iter().enumerate() {
+        let details = context.open_offline(profile).and_then(|offline| {
+            let engine = offline.lock()?;
+            Ok((
+                engine.workspaces()?.len(),
+                engine.scopes_with_outbox()?.len(),
+            ))
+        });
+        let current = if index == 0 { " (default)" } else { "" };
+        let mut entry = json!({
+            "server": profile.server,
+            "account": encode_id(&profile.account),
+            "default": index == 0,
+        });
+        match details {
+            Ok((workspaces, waiting)) => {
+                lines.push(format!(
+                    "{} @{}{current}: {workspaces} workspace(s), {waiting} scope(s) with changes to send",
+                    profile.server,
+                    encode_id(&profile.account)
+                ));
+                entry["workspaces"] = json!(workspaces);
+                entry["waiting_scopes"] = json!(waiting);
+            }
+            Err(error) => {
+                lines.push(format!(
+                    "{} @{}{current}: {error}",
+                    profile.server,
+                    encode_id(&profile.account)
+                ));
+                entry["error"] = json!(error.message);
+            }
+        }
+        entries.push(entry);
+    }
+    Ok(Report {
+        text: lines.join("\n"),
+        json: json!({ "profiles": entries }),
+        ..Report::default()
+    })
+}
+
+/// `publish`: uploads the document's Markdown text to the server, which
+/// serves it as a public page (sync, section 8.4).
+fn publish(context: &Context, target: &str, withdraw: bool) -> Result<Report, CliError> {
+    let mut online = context.open_online(&context.profile()?)?;
+    let mut warnings = online.sync()?;
+    let (workspace, item, text) = {
+        let engine = online.lock()?;
+        match path::resolve(&engine, &Path::parse(target)?)? {
+            Target::Item { workspace, item } if item.kind != KIND_FOLDER => {
+                let text = engine.document_text(workspace, item.resource)?;
+                (workspace, item, text)
+            }
+            _ => return Err(CliError::usage(format!("{target} is not a document"))),
+        }
+    };
+    let session = online.session();
+    let token = run_blocking(session.credentials().access_token())??;
+    let authorization = format!("Bearer {}", token.as_str());
+    let base = session.server().url().clone();
+    let (workspace_text, resource_text) = (encode_id(&workspace), encode_id(&item.resource));
+    let response = if withdraw {
+        let url = base
+            .join(&format!(
+                "/api/publications/{workspace_text}/{resource_text}"
+            ))
+            .map_err(|error| CliError::failure(error.to_string()))?;
+        run_blocking(http::request(
+            "DELETE",
+            &url,
+            &[
+                ("Authorization", &authorization),
+                ("Accept", "application/json"),
+            ],
+            None,
+        ))?
+    } else {
+        let url = base
+            .join("/api/publications")
+            .map_err(|error| CliError::failure(error.to_string()))?;
+        let body = json!({
+            "workspace": workspace_text,
+            "resource": resource_text,
+            "title": item.title,
+            "markdown": text,
+        })
+        .to_string();
+        run_blocking(http::request(
+            "POST",
+            &url,
+            &[
+                ("Authorization", &authorization),
+                ("Accept", "application/json"),
+            ],
+            Some(("application/json", body.as_bytes())),
+        ))?
+    }
+    .map_err(|error| CliError::new(ErrorKind::Offline, error.to_string()))?;
+    let answer = response.json().unwrap_or(Value::Null);
+    let report = match (withdraw, response.status) {
+        (true, 204) => Report {
+            text: format!("Withdrew the publication of {target}"),
+            json: json!({ "withdrawn": true }),
+            ..Report::default()
+        },
+        (false, 200) => Report {
+            text: format!(
+                "Published {target} as plaintext at {}",
+                answer["url"].as_str().unwrap_or_default()
+            ),
+            json: answer,
+            ..Report::default()
+        },
+        (_, 401) => {
+            return Err(CliError::signed_out(
+                "the sign-in has expired; run `refmd login`",
+            ));
+        }
+        (_, 403) => {
+            return Err(CliError::failure(
+                "you are not allowed to publish in this workspace",
+            ));
+        }
+        (_, 404) => return Err(CliError::not_found(format!("{target} is not published"))),
+        (_, status) => {
+            let reason = answer["error"].as_str().unwrap_or("unexpected answer");
+            return Err(CliError::failure(format!(
+                "the server answered {status}: {reason}"
+            )));
+        }
+    };
+    warnings.extend(report.warnings.iter().cloned());
+    Ok(Report { warnings, ..report })
+}
+
+/// Opens the text in the user's editor in a file readable only by the user,
+/// and returns the edited text. The file is deleted afterwards.
+fn run_editor(text: &str) -> Result<String, CliError> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| {
+            if cfg!(windows) {
+                "notepad".into()
+            } else {
+                "vi".into()
+            }
+        });
+    let mut parts = editor.split_whitespace();
+    let program = parts
+        .next()
+        .ok_or_else(|| CliError::usage("set $VISUAL or $EDITOR"))?;
+    let directory = std::env::temp_dir().join(format!("refmd-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let file = directory.join("document.md");
+    let result = (|| {
+        std::fs::write(&file, text)?;
+        let status = std::process::Command::new(program)
+            .args(parts)
+            .arg(&file)
+            .status()?;
+        if !status.success() {
+            return Err(CliError::failure(format!(
+                "{editor} exited with {status}; nothing was changed"
+            )));
+        }
+        Ok(std::fs::read_to_string(&file)?)
+    })();
+    let _ = std::fs::remove_dir_all(&directory);
+    result
 }

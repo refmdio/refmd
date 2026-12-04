@@ -424,6 +424,16 @@ impl Credentials {
         &self.server
     }
 
+    /// An access token for the server's HTTP API, refreshed first when it has
+    /// expired.
+    pub async fn access_token(&self) -> Result<Zeroizing<String>, AuthError> {
+        let mut tokens = self.tokens.lock().await;
+        if tokens.expired() {
+            self.renew(&mut tokens).await?;
+        }
+        Ok(tokens.access.clone())
+    }
+
     /// Obtains a socket token, refreshing the access token first when it has
     /// expired or the server refuses it.
     pub async fn socket_token(&self) -> Result<SocketToken, AuthError> {

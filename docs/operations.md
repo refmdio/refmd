@@ -37,6 +37,7 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory |
 | `REFMD_PUBLICATION_URL` | A separate origin, such as `https://pages.example.com`, from which published pages are served; it must reach the same server |
 | `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13) |
+| `REFMD_BEHIND_PROXY` | `true` when a reverse proxy appends the client address to `x-forwarded-for`, which rate limits then use |
 | `POOL_SIZE` | Database connections, 10 by default |
 
 Serving published pages from a separate origin keeps their content away from
@@ -55,6 +56,11 @@ of the previous release keeps working while they run.
 
 Retention runs daily at 03:17 UTC as a background job (synchronization,
 section 8.3).
+
+Sign-in, registration, login codes, token requests, invitations, and guest
+registration are rate limited per client address and per email address. The
+counters are kept in memory on each node, so with several nodes each limit
+applies per node.
 
 ## 4. Backups
 

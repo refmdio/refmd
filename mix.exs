@@ -58,6 +58,7 @@ defmodule Refmd.MixProject do
       {:attesto_phoenix, "~> 5.0"},
       {:ash_postgres, "~> 2.0"},
       {:oban, "~> 2.24"},
+      {:hammer, "~> 7.6"},
       {:ash_oban, "~> 0.10"},
       {:ash, "~> 3.0"},
       {:phoenix, "~> 1.8.17"},

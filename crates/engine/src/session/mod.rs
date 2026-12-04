@@ -342,6 +342,7 @@ pub struct Session {
     engine: Arc<Mutex<Engine>>,
     server: Server,
     account: Id,
+    credentials: Arc<Credentials>,
     options: SessionOptions,
     wake: Arc<Notify>,
     stop: Arc<Notify>,
@@ -370,7 +371,7 @@ impl Session {
             engine: engine.clone(),
             server: server.clone(),
             account,
-            credentials,
+            credentials: credentials.clone(),
             refresh,
             wake: wake.clone(),
             stop: stop.clone(),
@@ -392,6 +393,7 @@ impl Session {
             engine,
             server,
             account,
+            credentials,
             options,
             wake,
             stop,
@@ -411,6 +413,11 @@ impl Session {
 
     pub fn account(&self) -> Id {
         self.account
+    }
+
+    /// The signed-in credentials, for requests to the server's HTTP API.
+    pub fn credentials(&self) -> &Arc<Credentials> {
+        &self.credentials
     }
 
     /// The session's events. They can be taken once.
