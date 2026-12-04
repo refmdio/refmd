@@ -33,7 +33,7 @@ of holding a share link. All other operations require the permissions below.
 | `share` | Creating share links and guest invitations within one's own permissions, and changing or revoking those one created | Clients |
 | `manage_sharing` | Revoking share links and guests created by others | Clients |
 | `publish` | Publishing documents as plaintext web pages and withdrawing publications | Server |
-| `view_audit` | Reading the workspace audit log | Keys |
+| `view_audit` | Reading the workspace audit log; recording a new audit key | Keys |
 | `manage_members` | Inviting and removing members; assigning roles within one's own permissions; replacing workspace keys | Clients |
 | `manage_roles` | Creating, changing, and deleting roles within one's own permissions | Clients |
 | `manage_workspace` | Changing workspace settings, such as its name and retention periods | Clients |
@@ -140,6 +140,7 @@ entries. The operations are:
 - defining, changing, and deleting a role;
 - creating, changing, and revoking a share link; revoking a guest;
 - replacing workspace keys;
+- recording a new audit key;
 - changing workspace settings;
 - deleting the workspace.
 
