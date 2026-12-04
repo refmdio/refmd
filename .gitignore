@@ -35,3 +35,7 @@ refmd-*.tar
 npm-debug.log
 /assets/node_modules/
 
+/.rekindle/
+/target/
+/priv/static/rekindle/
+/dist/rekindle/

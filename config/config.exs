@@ -6,6 +6,7 @@
 
 # General application configuration
 import Config
+config :refmd, Rekindle, plugin: Rekindle.Plugin.GPUI, targets: [web: [], desktop: []]
 
 # These enable behaviors that will become the default in the next major
 # version of Ash. Setting them now opts your application into the new

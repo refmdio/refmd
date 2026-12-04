@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = ["crates/app"]
+
+[profile.dev]
+debug = "limited"
+
+[profile.release]
+lto = "thin"

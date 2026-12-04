@@ -1,5 +1,6 @@
 defmodule RefmdWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :refmd
+  plug Plug.Static, at: "/rekindle", from: {Rekindle.Phoenix, :public_root, [:refmd]}, gzip: false
 
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.
@@ -33,6 +34,7 @@ defmodule RefmdWeb.Endpoint do
     socket "/phoenix/live_reload/socket", Phoenix.LiveReloader.Socket
     plug Phoenix.LiveReloader
     plug Phoenix.CodeReloader
+    plug Rekindle.DevServer, otp_app: :refmd
     plug AshPhoenix.Plug.CheckCodegenStatus
     plug Phoenix.Ecto.CheckRepoStatus, otp_app: :refmd
   end

@@ -41,6 +41,7 @@ defmodule Refmd.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
+      {:rekindle, "~> 0.1"},
       {:sourceror, "~> 1.8", only: [:dev, :test]},
       {:ash_phoenix, "~> 2.0"},
       {:ash_postgres, "~> 2.0"},
@@ -93,14 +94,25 @@ defmodule Refmd.MixProject do
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ash.setup --quiet", "test"],
-      "assets.setup": ["tailwind.install --if-missing", "esbuild.install --if-missing"],
-      "assets.build": ["compile", "tailwind refmd", "esbuild refmd"],
+      "assets.setup": [
+        "tailwind.install --if-missing",
+        "esbuild.install --if-missing",
+        "rekindle.setup"
+      ],
+      "assets.build": ["compile", "tailwind refmd", "esbuild refmd", "rekindle.build web"],
       "assets.deploy": [
+        "rekindle.build web --release",
         "tailwind refmd --minify",
         "esbuild refmd --minify",
         "phx.digest"
       ],
-      precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]
+      precommit: [
+        "compile --warnings-as-errors",
+        "deps.unlock --unused",
+        "format",
+        "test",
+        "rekindle.check"
+      ]
     ]
   end
 end

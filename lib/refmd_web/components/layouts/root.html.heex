@@ -36,8 +36,33 @@
         });
       })();
     </script>
+    <style data-rust-ui="gpui">
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      body > canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+        outline: none;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+    </style>
   </head>
   <body>
-    {@inner_content}
+    <script type="module" src={Rekindle.Phoenix.web_entry_path(RefmdWeb.Endpoint)}>
+    </script>
   </body>
 </html>
