@@ -190,6 +190,10 @@ impl Workbench {
             }
             SessionEvent::Changed(changes) => self.apply_changes(&changes, window, cx),
             SessionEvent::Enrollment(_) | SessionEvent::CaughtUp => {}
+            SessionEvent::Warning(message) => window.push_notification(message, cx),
+            SessionEvent::InvitationAccepted(invitation) => {
+                self.prompt_invitation(invitation, window, cx)
+            }
             SessionEvent::Rejected(reason) => {
                 window.push_notification(
                     format!("The server didn't accept a change ({reason}). It was not saved."),
@@ -466,6 +470,56 @@ impl Workbench {
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |_, cx| cx.emit(WorkbenchEvent::SignedOut)).ok();
+                    true
+                })
+        });
+    }
+
+    /// Asks whether to add an invited address's new account, after the
+    /// member compared its safety number; "Not Now" leaves it waiting in the
+    /// members sheet.
+    pub fn prompt_invitation(
+        &mut self,
+        invitation: refmd_engine::AcceptedInvitation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let code = self
+            .backend
+            .engine()
+            .safety_number(invitation.account)
+            .unwrap_or_else(|| "unavailable".to_owned());
+        let workspace = self
+            .workspaces
+            .iter()
+            .find(|summary| summary.workspace == invitation.workspace)
+            .map(workspace_name)
+            .unwrap_or_default();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let invitation = invitation.clone();
+            alert
+                .title(format!("{} joined RefMD", invitation.email))
+                .description(format!(
+                    "Add them to {workspace}? First compare this safety number with them in person or on a call: {code}"
+                ))
+                .confirm()
+                .ok_text("Add to Workspace")
+                .cancel_text("Not Now")
+                .on_ok(move |_, window, cx| {
+                    let invitation = invitation.clone();
+                    this.update(cx, |this, cx| {
+                        let result = this.backend.engine().settle_invitation(&invitation, true, now());
+                        match result {
+                            Ok(()) => {
+                                this.backend.changed();
+                                this.refresh_lists(cx);
+                            }
+                            Err(error) => window.push_notification(describe(&error), cx),
+                        }
+                    })
+                    .ok();
                     true
                 })
         });

@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_engine::Permission;
 use refmd_engine::session::api::Invited;
-use refmd_engine::{Id, Intent, MemberSummary};
+use refmd_engine::{AcceptedInvitation, Id, Intent, MemberSummary};
 
 use super::backend::{Backend, describe, now};
 
@@ -35,6 +35,11 @@ pub struct MembersPanel {
     email: Entity<InputState>,
     invite_role: usize,
     message: Option<(SharedString, bool)>,
+    /// An account found for an invited address, waiting for the member to
+    /// confirm its identity: email, account, role.
+    confirming: Option<(String, Id, Id)>,
+    /// Invited addresses that created accounts, waiting for confirmation.
+    accepted: Vec<AcceptedInvitation>,
     busy: bool,
     _task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -65,6 +70,8 @@ impl MembersPanel {
             email,
             invite_role: 0,
             message: None,
+            confirming: None,
+            accepted: Vec::new(),
             busy: false,
             _task: None,
             _subscriptions: vec![subscription],
@@ -79,6 +86,15 @@ impl MembersPanel {
 
     pub fn members(&self) -> &[MemberSummary] {
         &self.members
+    }
+
+    /// The account waiting for identity confirmation, if any.
+    pub fn confirming(&self) -> Option<Id> {
+        self.confirming.as_ref().map(|(_, account, _)| *account)
+    }
+
+    pub fn accepted(&self) -> &[AcceptedInvitation] {
+        &self.accepted
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -113,6 +129,12 @@ impl MembersPanel {
         self.can_manage = engine
             .permissions(self.workspace)
             .is_some_and(|permissions| permissions.contains(Permission::ManageMembers));
+        self.accepted = engine
+            .accepted_invitations()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|invitation| invitation.workspace == self.workspace)
+            .collect();
         drop(engine);
         if self
             .selected
@@ -175,33 +197,15 @@ impl MembersPanel {
         self.busy = false;
         self.message = Some(match result {
             Ok(Invited::Account(account)) => {
-                let added = {
-                    let mut engine = self.backend.engine();
-                    let _ = engine.remember_member_email(account, &email);
-                    if engine
-                        .members(self.workspace)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|member| member.account == account)
-                    {
-                        Ok(false)
-                    } else {
-                        engine
-                            .change_members(
-                                self.workspace,
-                                Intent::AddMember { account, role },
-                                now(),
-                            )
-                            .map(|()| true)
-                    }
-                };
-                match added {
-                    Ok(true) => {
-                        self.backend.changed();
-                        (format!("Added {email}.").into(), false)
-                    }
-                    Ok(false) => (format!("{email} is already a member.").into(), false),
-                    Err(error) => (describe(&error).into(), true),
+                let member = self.members.iter().any(|member| member.account == account);
+                if member {
+                    (format!("{email} is already a member.").into(), false)
+                } else {
+                    // The server says which account the address belongs to;
+                    // the member confirms its identity before it is added.
+                    self.confirming = Some((email.clone(), account, role));
+                    self.refresh(cx);
+                    return;
                 }
             }
             Ok(Invited::Pending) => {
@@ -220,6 +224,77 @@ impl MembersPanel {
             Err(error) => (format!("Couldn't invite {email}: {error}.").into(), true),
         });
         self.refresh(cx);
+    }
+
+    /// Adds the account waiting for confirmation, after the member compared
+    /// the safety number.
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Some((email, account, role)) = self.confirming.take() else {
+            return;
+        };
+        let result = {
+            let mut engine = self.backend.engine();
+            let _ = engine.remember_member_email(account, &email);
+            engine.change_members(self.workspace, Intent::AddMember { account, role }, now())
+        };
+        self.message = Some(match result {
+            Ok(()) => {
+                self.backend.changed();
+                (format!("Added {email}.").into(), false)
+            }
+            Err(error) => (describe(&error).into(), true),
+        });
+        self.refresh(cx);
+    }
+
+    fn settle(&mut self, invitation: AcceptedInvitation, add: bool, cx: &mut Context<Self>) {
+        let result = self
+            .backend
+            .engine()
+            .settle_invitation(&invitation, add, now());
+        self.message = Some(match result {
+            Ok(()) => {
+                self.backend.changed();
+                if add {
+                    (format!("Added {}.", invitation.email).into(), false)
+                } else {
+                    (format!("Declined {}.", invitation.email).into(), false)
+                }
+            }
+            Err(error) => (describe(&error).into(), true),
+        });
+        self.refresh(cx);
+    }
+
+    /// The identity check of an account: its safety number and what to do
+    /// with it.
+    fn render_identity(&self, email: &str, account: Id, cx: &App) -> impl IntoElement {
+        let code = self
+            .backend
+            .engine()
+            .safety_number(account)
+            .unwrap_or_else(|| "unavailable".to_owned());
+        v_flex()
+            .gap_2()
+            .child(
+                Label::new(format!(
+                    "Compare this safety number with {email} in person or on a call. Add them only if it matches theirs."
+                ))
+                .text_sm(),
+            )
+            .child(
+                div()
+                    .id("safety-number")
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(code.clone()))
+                    .test_support()
+                    .p_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(code),
+            )
     }
 
     fn change(&mut self, intent: Intent, cx: &mut Context<Self>) {
@@ -403,6 +478,89 @@ impl Render for MembersPanel {
                                     .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
                             ),
                         ),
+                )
+            })
+            .when_some(self.confirming.clone(), |this, (email, account, _)| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Label::new(format!("Confirm {email}"))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(self.render_identity(&email, account, cx))
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("cancel-invite")
+                                        .ghost()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirming = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("confirm-invite")
+                                        .primary()
+                                        .label("Add to Workspace")
+                                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                                ),
+                        ),
+                )
+            })
+            .when(self.can_manage && !self.accepted.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .child(Label::new("Waiting to be added").font_weight(FontWeight::SEMIBOLD))
+                        .children(self.accepted.iter().enumerate().map(|(index, invitation)| {
+                            let add = invitation.clone();
+                            let decline = invitation.clone();
+                            v_flex()
+                                .id(("accepted", index))
+                                .gap_2()
+                                .p_3()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .child(Label::new(format!(
+                                    "{} created an account",
+                                    invitation.email
+                                )))
+                                .child(self.render_identity(
+                                    &invitation.email,
+                                    invitation.account,
+                                    cx,
+                                ))
+                                .child(
+                                    h_flex()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(
+                                            Button::new(("decline-invited", index))
+                                                .ghost()
+                                                .label("Decline")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.settle(decline.clone(), false, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("add-invited", index))
+                                                .primary()
+                                                .label("Add to Workspace")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.settle(add.clone(), true, cx)
+                                                })),
+                                        ),
+                                )
+                        })),
                 )
             })
             .when_some(self.message.clone(), |this, (message, error)| {

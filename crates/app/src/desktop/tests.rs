@@ -517,6 +517,19 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     let panel = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
+    // Bob is added only after his safety number is shown and confirmed.
+    assert_eq!(cx.read(|cx| panel.read(cx).confirming()), Some(b));
+    let expected = alice.lock().unwrap().safety_number(b).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("safety-number").label(),
+            Some(expected.as_str())
+        );
+        window.click("confirm-invite", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| panel.read(cx).message().map(str::to_owned)),
         Some("Added bob@example.com.".to_owned())
@@ -586,9 +599,10 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(member(cx).is_none());
-    let engine = alice.lock().unwrap();
     assert_eq!(
-        engine
+        alice
+            .lock()
+            .unwrap()
             .workspace(&workspace)
             .unwrap()
             .log()
@@ -596,6 +610,46 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
             .epoch(),
         1
     );
+
+    // An invited address that created an account waits for confirmation.
+    let dave = shared.engine();
+    let d = dave.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&dave);
+    learn(&alice, &dave);
+    alice
+        .lock()
+        .unwrap()
+        .record_accepted_invitation(&refmd_engine::AcceptedInvitation {
+            email: "dave@example.com".into(),
+            account: d,
+            workspace,
+        })
+        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+        window.render_frame(cx);
+        window.click(("add-invited", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| panel.read(cx).accepted().is_empty()));
+    assert!(member_of(&alice, workspace, d));
+}
+
+fn member_of(
+    engine: &Arc<Mutex<Engine>>,
+    workspace: refmd_engine::Id,
+    account: refmd_engine::Id,
+) -> bool {
+    engine
+        .lock()
+        .unwrap()
+        .workspace(&workspace)
+        .unwrap()
+        .log()
+        .current()
+        .members()
+        .contains_key(&account)
 }
 
 #[gpui_kit::test]
