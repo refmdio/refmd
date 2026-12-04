@@ -1,0 +1,43 @@
+(*****************************************************************)
+(* Abstract models of RefMD's cryptographic layer.                *)
+(*                                                                 *)
+(* The `replace_body` attributes in crates/protocol (under         *)
+(* `cfg(hax)`) express the wire operations with the primitives of  *)
+(* lib/cryptolib.pvl and the symbols declared here. Load this file *)
+(* after the hax libraries and before the extracted model.         *)
+(*****************************************************************)
+
+(* `LabeledInput(L, X)` (wire format, section 3.1). The model of a structure's
+   encoding is the structure itself: decoding is canonical, each label is used
+   with one structure type, and the encoding of a structure is injective, so
+   distinct inputs of every operation stay distinct. *)
+fun refmd__labeled(bitstring, bitstring): bitstring [data].
+
+(* A field read by a decoder. Writers and readers of fields are not part of
+   the protocol models, which encode and decode whole structures with
+   `refmd__encode` and `refmd__decode`. *)
+fun refmd__reader_value(bitstring): bitstring.
+
+(* `encode` and `decode` of a whole structure (wire format, section 1): the
+   encoding is public and canonical decoding inverts it. *)
+fun refmd__encode(bitstring): bitstring [data].
+reduc forall x: bitstring; refmd__decode(refmd__encode(x)) = x.
+
+(* The twelve-digit enrollment code (wire format, section 5.1). The symbolic
+   model treats it as collision-free; that a 40-bit code resists the attacker
+   rests on the commitment, which binds the existing device's nonce before
+   the attacker sees it, and is not captured here. *)
+fun refmd__short_code(bitstring): bitstring.
+
+(* Suite identifiers carried by signatures and ciphertexts. *)
+const refmd__signature_suite: bitstring.
+const refmd__kem_suite: bitstring.
+const refmd__content_suite: bitstring.
+
+(* The derivation label of sender keys, `refmd.v1.sender-key`. *)
+const refmd__sender_key_label: bitstring.
+
+(* Identities in the model: `Zeroizing::new` only erases memory on drop, and
+   viewing an array as a slice does not change its bytes. *)
+letfun zeroize__Impl_22__new_kw(x: bitstring) = x.
+letfun core__array__Impl_23__as_slice(x: bitstring) = x.

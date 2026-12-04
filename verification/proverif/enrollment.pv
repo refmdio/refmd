@@ -1,0 +1,112 @@
+(*****************************************************************)
+(* Adding a device with an existing full device, and the transfer *)
+(* of the account secrets (key hierarchy, section 2.5; wire       *)
+(* format, sections 5.1 and 5.2).                                  *)
+(*                                                                 *)
+(* The new device publishes its request only after it receives the *)
+(* existing device's commitment. The existing device reveals its   *)
+(* nonce after it receives the request, both devices display the   *)
+(* twelve-digit code of the transcript, and the user compares the  *)
+(* two displays: the existing device proceeds only if the code it  *)
+(* computed equals the one the new device displays. The attacker   *)
+(* controls the network and the server, sees both displays, and    *)
+(* may run its own devices and requests.                           *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false true true true true *)
+
+free ACCOUNT, DEVICE_N, CERTIFICATE_E: bitstring.
+free IDENTITY_KEY, SEQUENCE, LAST, AUTHORITY_GENERATION, ENCRYPTION_GENERATION: bitstring.
+free DEVICES, CERTIFICATES, ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS: bitstring.
+
+(* The account secrets: the seeds of the device certification key and of
+   the account encryption key, held by the existing full device. *)
+free CERTIFICATION_SEED: bitstring [private].
+free ENCRYPTION_SEED: bitstring [private].
+
+(* What the user sees: the code a device displays. The attacker reads the
+   displays but cannot change them. *)
+free display: channel [private].
+
+event Requested(bitstring, bitstring).
+event Certified(bitstring, bitstring).
+event SecretsSent(bitstring, bitstring).
+event SecretsReceived(bitstring, bitstring).
+
+(* The account log both devices have verified. *)
+letfun accountLog() =
+  refmd_protocol__account__log__AccountLog__AccountLog(
+    ACCOUNT, IDENTITY_KEY, SEQUENCE, LAST, AUTHORITY_GENERATION,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(CERTIFICATION_SEED)),
+    DEVICES, CERTIFICATES,
+    Some(refmd_protocol__account__log__GenerationKey__GenerationKey(
+      ENCRYPTION_GENERATION,
+      refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENCRYPTION_SEED)))),
+    ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS).
+
+letfun transcriptCode(request: bitstring, reveal: bitstring) =
+  refmd_protocol__account__enrollment__Impl_3__code(
+    refmd_protocol__account__enrollment__EnrollmentTranscript__EnrollmentTranscript(request, reveal)).
+
+(* A genuine new device completes the enrollment. *)
+query a: bitstring, b: bitstring; event(SecretsReceived(a, b)).
+
+(* The existing device certifies a request. *)
+query a: bitstring, b: bitstring; event(Certified(a, b)).
+
+(* The existing device certifies only the keys of a new device whose code the
+   user compared, not keys of the attacker's choosing. *)
+query signing: bitstring, encryption: bitstring;
+  event(Certified(signing, encryption)) ==> event(Requested(signing, encryption)).
+
+(* A new device accepts only the account secrets that the existing device
+   sent: the transfer does not authenticate the sender, and the check against
+   the account log does. *)
+query a: bitstring, b: bitstring; event(SecretsReceived(a, b)) ==> event(SecretsSent(a, b)).
+
+(* The account secrets stay secret. *)
+query attacker(CERTIFICATION_SEED).
+query attacker(ENCRYPTION_SEED).
+
+let NewDevice() =
+  new signingKey: bitstring;
+  new encryptionKey: bitstring;
+  let signing = refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(signingKey)) in
+  let encryption = refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(encryptionKey)) in
+  in(c, commitment: bitstring);
+  let request = refmd_protocol__account__enrollment__Impl__new_kw(ACCOUNT, DEVICE_N, signing, encryption) in
+  event Requested(signing, encryption);
+  out(c, request);
+  in(c, reveal: bitstring);
+  if refmd_protocol__account__enrollment__Impl_2__commitment(reveal) = commitment then
+  let code = transcriptCode(request, reveal) in
+  out(c, code);
+  out(display, code);
+  in(c, sealed: bitstring);
+  let secrets = refmd_protocol__account__secrets__Impl_1__open(DEVICE_N, encryptionKey, sealed, accountLog()) in
+  event SecretsReceived(
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets),
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets)).
+
+let ExistingDevice() =
+  let reveal = refmd_protocol__account__enrollment__Impl_2__new_kw(CERTIFICATE_E) in
+  out(c, refmd_protocol__account__enrollment__Impl_2__commitment(reveal));
+  in(c, request: bitstring);
+  out(c, reveal);
+  let code = transcriptCode(request, reveal) in
+  out(c, code);
+  in(display, shown: bitstring);
+  if shown = code then
+  let signing = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__signing_key(request) in
+  let encryption = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__encryption_key(request) in
+  let device = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__device(request) in
+  event Certified(signing, encryption);
+  let secrets = refmd_protocol__account__secrets__AccountSecrets__AccountSecrets(
+    AUTHORITY_GENERATION, CERTIFICATION_SEED, ENCRYPTION_GENERATION, ENCRYPTION_SEED) in
+  event SecretsSent(CERTIFICATION_SEED, ENCRYPTION_SEED);
+  out(c, refmd_protocol__account__secrets__Impl_1__seal(
+    secrets, ACCOUNT, device, refmd_protocol__wire__types__KemPublicKey__KemPublicKey__0(encryption))).
+
+process
+  !NewDevice() | !ExistingDevice()

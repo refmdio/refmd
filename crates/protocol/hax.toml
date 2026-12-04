@@ -1,0 +1,30 @@
+# Protocol models for ProVerif, checked by verification/proverif/run.sh.
+#
+# The cryptographic layer (suites, wire operations, labels) has abstract
+# models in the source, as `hax_lib` attributes under `cfg(hax)`, so only the
+# protocol steps selected below are extracted as code.
+
+[scenario.protocol]
+backend = "proverif"
+select-clauses = [
+  "-**",
+  # Workspace key deliveries and the workspace key chain.
+  "+refmd_protocol::keys::workspace::deliver_workspace_key",
+  "+refmd_protocol::keys::workspace::open_workspace_key",
+  "+refmd_protocol::keys::workspace::chain_workspace_key",
+  "+refmd_protocol::keys::workspace::unchain_workspace_key",
+  "+refmd_protocol::keys::derived::workspace_key_check",
+  # Device enrollment and the transfer of account secrets.
+  "+refmd_protocol::account::enrollment::*::new",
+  "+refmd_protocol::account::enrollment::*::hash",
+  "+refmd_protocol::account::enrollment::*::code",
+  "+refmd_protocol::account::enrollment::*::matches",
+  "+refmd_protocol::account::enrollment::*::commitment",
+  "+refmd_protocol::account::secrets::*::seal",
+  "+refmd_protocol::account::secrets::*::open",
+  # Update batches and snapshots.
+  "+refmd_protocol::content::batch::seal_update_batch",
+  "+refmd_protocol::content::batch::open_update_batch",
+  "+refmd_protocol::content::batch::seal_snapshot",
+  "+refmd_protocol::content::batch::open_snapshot",
+]

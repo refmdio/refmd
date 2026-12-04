@@ -1,0 +1,55 @@
+(*****************************************************************)
+(* The binding between a header's certificate and the signing key  *)
+(* is necessary: the analysis of content.pv repeated with a reader *)
+(* that accepts a batch signed by any certified device. A member   *)
+(* then makes content appear to come from another device, and      *)
+(* ProVerif finds the attack.                                       *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false *)
+
+free WORKSPACE, RESOURCE, KEY_VERSION, GENERATION: bitstring.
+free CERTIFICATE_S, CERTIFICATE_M, ACCOUNT_SEQUENCE, AUTHORIZATION: bitstring.
+
+free SK_S: bitstring [private].
+free SK_M: bitstring.
+free RK: bitstring.
+
+table device(bitstring, bitstring).
+
+event SealedBatch(bitstring, bitstring, bitstring).
+event OpenedBatch(bitstring, bitstring, bitstring).
+
+letfun signerCertificate(h: bitstring) =
+  refmd_protocol__wire__types__Signer__Signer__certificate(
+    refmd_protocol__content__header__ContentHeader__ContentHeader__signer(h)).
+
+query h: bitstring, p: bitstring;
+  event(OpenedBatch(CERTIFICATE_S, h, p)) ==> event(SealedBatch(CERTIFICATE_S, h, p)).
+
+let Writer() =
+  new update: bitstring;
+  new sequence: bitstring;
+  let h = refmd_protocol__content__header__ContentHeader__ContentHeader(
+    WORKSPACE, RESOURCE, KEY_VERSION,
+    refmd_protocol__wire__types__Signer__Signer(CERTIFICATE_S, ACCOUNT_SEQUENCE, AUTHORIZATION),
+    sequence) in
+  event SealedBatch(CERTIFICATE_S, h, update);
+  out(c, refmd_protocol__content__batch__seal_update_batch(h, RK, update, GENERATION, SK_S)).
+
+(* Looks up a certified device without comparing its certificate with the
+   header's. *)
+let BatchReader() =
+  in(c, batch: bitstring);
+  let h = refmd_protocol__content__batch__UpdateBatchContent__UpdateBatchContent__header(
+    refmd_protocol__wire__types__Signed__Signed__tbs(batch)) in
+  get device(certificate, vk) in
+  let update = refmd_protocol__content__batch__open_update_batch(
+    batch, refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk), RK) in
+  event OpenedBatch(signerCertificate(h), h, update).
+
+process
+  insert device(CERTIFICATE_S, crypto__vk_of(SK_S));
+  insert device(CERTIFICATE_M, crypto__vk_of(SK_M));
+  ( !Writer() | !BatchReader() )

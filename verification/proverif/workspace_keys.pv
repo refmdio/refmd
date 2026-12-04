@@ -1,0 +1,121 @@
+(*****************************************************************)
+(* Workspace key deliveries, the key check, and key replacement   *)
+(* after a member is removed (key hierarchy, sections 5.1, 5.4).  *)
+(*                                                                 *)
+(* The attacker controls the network and the server, holds the     *)
+(* device signing key and account encryption key of a member M,    *)
+(* and so receives the workspace key of epoch 1. M is then         *)
+(* removed: epoch 2 is created with a new workspace key, delivered *)
+(* only to the honest member R, and chained to epoch 1. The        *)
+(* recipient accepts deliveries signed by any device it knows, M's *)
+(* included, even for epoch 2.                                     *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false true true true false *)
+
+free WORKSPACE, EPOCH_1, EPOCH_2, ACCOUNT_R, ACCOUNT_M, GENERATION: bitstring.
+free CERTIFICATE_S, SEQUENCE_S, AUTHORIZATION_S: bitstring.
+
+(* Long-term keys. S is an honest device of a member; R an honest member
+   account; M a member whose device and account keys the attacker holds. *)
+free SK_S: bitstring [private].
+free AK_R: bitstring [private].
+free SK_M: bitstring.
+free AK_M: bitstring.
+
+(* Workspace keys of the two epochs. *)
+free WK_1: bitstring [private].
+free WK_2: bitstring [private].
+
+(* The key checks recorded in the authorization log. The log is
+   authenticated by the authorization specification and is modelled as a
+   table that only honest processes write. *)
+table keyCheck(bitstring, bitstring, bitstring).
+(* Device signing keys certified in the account logs of members. *)
+table memberDevice(bitstring).
+
+event Committed(bitstring, bitstring, bitstring).
+event Delivered(bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring).
+event Unchained(bitstring, bitstring).
+
+letfun context(epoch: bitstring, account: bitstring) =
+  refmd_protocol__keys__workspace__WorkspaceKeyContext__WorkspaceKeyContext(
+    WORKSPACE, epoch, account, GENERATION).
+
+letfun workspaceEpoch(epoch: bitstring) =
+  refmd_protocol__keys__derived__WorkspaceEpoch__WorkspaceEpoch(WORKSPACE, epoch).
+
+letfun signer() =
+  refmd_protocol__wire__types__Signer__Signer(CERTIFICATE_S, SEQUENCE_S, AUTHORIZATION_S).
+
+(* The recipient accepts a delivery for an epoch of the log, signed by any
+   certified member device. *)
+query vk: bitstring, ctx: bitstring, k: bitstring; event(Accepted(vk, ctx, k)).
+
+(* After accepting the key of epoch 2, the recipient recovers the key of
+   epoch 1 from the chain. *)
+query k: bitstring; event(Unchained(EPOCH_2, k)).
+
+(* The key check: whoever signed the delivery, an accepted key is the key
+   recorded for its epoch. *)
+query w: bitstring, e: bitstring, a: bitstring, g: bitstring, vk: bitstring, k: bitstring;
+  event(Accepted(vk, refmd_protocol__keys__workspace__WorkspaceKeyContext__WorkspaceKeyContext(w, e, a, g), k))
+  ==> event(Committed(w, e, k)).
+
+(* A delivery accepted under the honest device's key was sent by that device,
+   for the same context and key. *)
+query ctx: bitstring, k: bitstring;
+  event(Accepted(crypto__vk_of(SK_S), ctx, k)) ==> event(Delivered(crypto__vk_of(SK_S), ctx, k)).
+
+(* The removed member does not obtain the key of the epoch after its
+   removal. *)
+query attacker(WK_2).
+
+(* Sanity: the attacker, as a member of epoch 1, obtains its key. *)
+query attacker(WK_1).
+
+let Sender(epoch: bitstring, key: bitstring, account: bitstring, recipient: bitstring) =
+  let ctx = context(epoch, account) in
+  event Delivered(crypto__vk_of(SK_S), ctx, key);
+  out(c, refmd_protocol__keys__workspace__deliver_workspace_key(
+    ctx, key, refmd_protocol__wire__types__KemPublicKey__KemPublicKey(recipient), signer(), SK_S)).
+
+let Creator() =
+  (* Epoch 1: R and M are members. *)
+  event Committed(WORKSPACE, EPOCH_1, WK_1);
+  insert keyCheck(WORKSPACE, EPOCH_1,
+    refmd_protocol__keys__derived__workspace_key_check(workspaceEpoch(EPOCH_1), WK_1));
+  (
+    Sender(EPOCH_1, WK_1, ACCOUNT_R, crypto__kem_pk(AK_R))
+  | Sender(EPOCH_1, WK_1, ACCOUNT_M, crypto__kem_pk(AK_M))
+  | (
+    (* Epoch 2, after M's removal: R alone receives the new key. *)
+    event Committed(WORKSPACE, EPOCH_2, WK_2);
+    insert keyCheck(WORKSPACE, EPOCH_2,
+      refmd_protocol__keys__derived__workspace_key_check(workspaceEpoch(EPOCH_2), WK_2));
+    out(c, refmd_protocol__keys__workspace__chain_workspace_key(
+      WK_2, workspaceEpoch(EPOCH_2), WK_1, CERTIFICATE_S, GENERATION));
+    Sender(EPOCH_2, WK_2, ACCOUNT_R, crypto__kem_pk(AK_R))
+  )).
+
+let Recipient() =
+  in(c, delivery: bitstring);
+  get keyCheck(=WORKSPACE, epoch, check) in
+  get memberDevice(vk) in
+  let key = refmd_protocol__keys__workspace__open_workspace_key(
+    delivery, context(epoch, ACCOUNT_R), check,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk), AK_R) in
+  event Accepted(vk, context(epoch, ACCOUNT_R), key);
+  if epoch = EPOCH_2 then
+  in(c, chained: bitstring);
+  let previous = refmd_protocol__keys__workspace__unchain_workspace_key(
+    key, workspaceEpoch(EPOCH_2), chained) in
+  event Unchained(EPOCH_2, previous).
+
+process
+  insert memberDevice(crypto__vk_of(SK_S));
+  insert memberDevice(crypto__vk_of(SK_M));
+  out(c, crypto__kem_pk(AK_R));
+  ( Creator() | !Recipient() )

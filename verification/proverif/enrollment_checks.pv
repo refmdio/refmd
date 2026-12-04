@@ -1,0 +1,60 @@
+(*****************************************************************)
+(* The checks of device enrollment are necessary: the analysis of  *)
+(* enrollment.pv repeated with a new device that accepts account   *)
+(* secrets without comparing them with the account log, and with   *)
+(* an existing device that certifies a request without the user    *)
+(* comparing the codes. ProVerif finds an attack on each.          *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false *)
+
+free ACCOUNT, DEVICE_N, CERTIFICATE_E: bitstring.
+free AUTHORITY_GENERATION, ENCRYPTION_GENERATION: bitstring.
+
+free CERTIFICATION_SEED: bitstring [private].
+free ENCRYPTION_SEED: bitstring [private].
+
+event Requested(bitstring, bitstring).
+event Certified(bitstring, bitstring).
+event SecretsSent(bitstring, bitstring).
+event SecretsReceived(bitstring, bitstring).
+
+query signing: bitstring, encryption: bitstring;
+  event(Certified(signing, encryption)) ==> event(Requested(signing, encryption)).
+query a: bitstring, b: bitstring; event(SecretsReceived(a, b)) ==> event(SecretsSent(a, b)).
+
+(* The transfer as it would be without the check against the account log:
+   open the sealed secrets for the context the device expects, and decode. *)
+let NewDevice() =
+  new signingKey: bitstring;
+  new encryptionKey: bitstring;
+  let signing = refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(signingKey)) in
+  let encryption = refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(encryptionKey)) in
+  let request = refmd_protocol__account__enrollment__Impl__new_kw(ACCOUNT, DEVICE_N, signing, encryption) in
+  event Requested(signing, encryption);
+  out(c, request);
+  in(c, sealed: bitstring);
+  let context = refmd_protocol__account__secrets__AccountSecretsContext__AccountSecretsContext(
+    ACCOUNT, DEVICE_N, AUTHORITY_GENERATION, ENCRYPTION_GENERATION) in
+  let secrets = refmd_protocol__wire__codec__decode(refmd_protocol__wire__ops__open(
+    encryptionKey, refmd_protocol__wire__label__hpke__ACCOUNT_SECRETS(), context, sealed)) in
+  event SecretsReceived(
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets),
+    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets)).
+
+(* An existing device that certifies whatever request it receives. *)
+let ExistingDevice() =
+  in(c, request: bitstring);
+  let signing = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__signing_key(request) in
+  let encryption = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__encryption_key(request) in
+  let device = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__device(request) in
+  event Certified(signing, encryption);
+  let secrets = refmd_protocol__account__secrets__AccountSecrets__AccountSecrets(
+    AUTHORITY_GENERATION, CERTIFICATION_SEED, ENCRYPTION_GENERATION, ENCRYPTION_SEED) in
+  event SecretsSent(CERTIFICATION_SEED, ENCRYPTION_SEED);
+  out(c, refmd_protocol__account__secrets__Impl_1__seal(
+    secrets, ACCOUNT, device, refmd_protocol__wire__types__KemPublicKey__KemPublicKey__0(encryption))).
+
+process
+  !NewDevice() | !ExistingDevice()

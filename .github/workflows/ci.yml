@@ -141,3 +141,28 @@ jobs:
 
       - name: Lint the client
         run: mix rekindle.check
+
+  protocol-verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # hax builds with its own toolchain, without the compilation cache.
+      RUSTC_WRAPPER: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            extra-substituters = https://hax.cachix.org
+            extra-trusted-public-keys = hax.cachix.org-1:Oe3CtQr+8tJqpb+QNErHccOgkoA11sMm4/D4KHxOkY8=
+
+      - name: Build hax and ProVerif
+        run: |
+          nix build --out-link "$RUNNER_TEMP/hax" github:cryspen/hax/cargo-hax-v0.5.0
+          nix build --out-link "$RUNNER_TEMP/proverif" nixpkgs#proverif
+          echo "CARGO_HAX=$RUNNER_TEMP/hax/bin/cargo-hax" >> "$GITHUB_ENV"
+          echo "PROVERIF=$RUNNER_TEMP/proverif/bin/proverif" >> "$GITHUB_ENV"
+
+      - name: Extract the protocol models and run the analyses
+        run: verification/proverif/run.sh

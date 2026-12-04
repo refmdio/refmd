@@ -166,26 +166,45 @@ only through an interface owned by the core.
 
 ### 6.2 Protocol Verification
 
-Every protocol in the [key hierarchy](crypto/key-hierarchy.md) is implemented
-in the Rust core as functions for the steps of each party, and is verified with
-ProVerif from that code:
-
-- adding a device and transferring account secrets;
-- delivering workspace keys and wrapping resource keys;
-- signing and verifying update batches and snapshots;
-- share links and guests;
-- revocation and key replacement;
-- recovery.
-
-hax translates these functions into ProVerif models. Cryptographic primitives
-are represented by ideal models, and analysis files state the claims of the
+The protocols of the [key hierarchy](crypto/key-hierarchy.md) are implemented
+in the Rust core as functions for the steps of each party. hax translates these
+functions into ProVerif models, and ProVerif checks the claims of the
 [threat model](security/threat-model.md) against an attacker that controls the
-network and the server. Continuous integration translates the code and runs the
-analyses on each change. An incomplete translation fails the check.
+network and the server. The analyses and the tooling are in
+`verification/proverif`.
+
+The cryptographic layer is not translated. The suites, the wire operations
+(*Hash*, *Derive*, *Sign*, *Verify*, *Seal*, *Encrypt*), and the labels carry
+abstract models as attributes in the source, compiled only when hax translates
+the crate. They express HPKE, ML-DSA-87, AES-256-GCM, and HKDF with the ideal
+primitives of hax's ProVerif library, and represent the encoding of a structure
+by the structure itself, which relies on canonical decoding and on each label
+being used with one structure type. The protocol steps that call them are
+translated from their code.
+
+| Protocol | Analysis | Claims |
+| --- | --- | --- |
+| Delivering workspace keys and replacing them after a member is removed | `workspace_keys.pv` | An accepted key is the key recorded for its epoch, whoever signed the delivery; deliveries are authenticated; a removed member does not obtain the key of a later epoch |
+| Adding a device and transferring account secrets | `enrollment.pv` | The existing device certifies only the keys of the device whose code the user compared; the new device accepts only the secrets the existing device sent; the secrets stay secret |
+| Signing and verifying update batches and snapshots | `content.pv` | Content accepted as written by a device was sealed by that device with the same header, even against members; content stays secret from non-members |
+
+Each analysis also states reachability queries that must be refuted, so that a
+model in which the honest parties cannot complete fails the check, and files
+named `*_checks.pv` repeat analyses without a protocol check to confirm that
+ProVerif finds the attack the check prevents. Continuous integration translates
+the code and runs every analysis on each change. A translation that hax reports
+as incomplete, or any verdict other than the expected one, fails the check.
+
+Wrapping resource keys, share links and guests, revocation of devices, and
+recovery are not yet analysed: their steps use loops, closures, and Merkle
+tree computations that the translation does not support, and need abstract
+models of their own.
 
 The models assume ideal cryptography. They do not cover the implementation of
 the primitives, side channels, the server, or the user interfaces, which rely on
-the testing in section 6.1.
+the testing in section 6.1. The twelve-digit enrollment code is modelled as
+free of collisions; its resistance to guessing rests on the commitment, which
+the symbolic model does not quantify.
 
 ### 6.3 Independent Review
 

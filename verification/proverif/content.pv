@@ -1,0 +1,105 @@
+(*****************************************************************)
+(* Signing and verifying update batches and snapshots (key        *)
+(* hierarchy, section 6; wire format, section 8.2).               *)
+(*                                                                 *)
+(* An honest device S seals update batches and snapshots of two    *)
+(* resources. The attacker controls the network and the server and *)
+(* holds the signing key of a member device M. M is a member, so    *)
+(* the attacker knows the key of the shared resource; the key of   *)
+(* the private resource it does not know. Readers look up the      *)
+(* signing key of the certificate named in a header among the      *)
+(* certified devices, as they do from the account logs.            *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false true true true true false *)
+
+free WORKSPACE, RESOURCE_SHARED, RESOURCE_PRIVATE, KEY_VERSION, GENERATION: bitstring.
+free CERTIFICATE_S, CERTIFICATE_M, ACCOUNT_SEQUENCE, AUTHORIZATION: bitstring.
+
+free SK_S: bitstring [private].
+free SK_M: bitstring.
+
+(* Resource keys: the attacker, as a member, knows the shared one. *)
+free RK_SHARED: bitstring.
+free RK_PRIVATE: bitstring [private].
+
+(* Update and document state written to the private resource. *)
+free UPDATE_PRIVATE: bitstring [private].
+free STATE_PRIVATE: bitstring [private].
+
+(* Certified devices: certificate hash and signing key. *)
+table device(bitstring, bitstring).
+
+event SealedBatch(bitstring, bitstring, bitstring).
+event OpenedBatch(bitstring, bitstring, bitstring).
+event SealedSnapshot(bitstring, bitstring, bitstring).
+event OpenedSnapshot(bitstring, bitstring, bitstring).
+
+letfun header(resource: bitstring, sequence: bitstring) =
+  refmd_protocol__content__header__ContentHeader__ContentHeader(
+    WORKSPACE, resource, KEY_VERSION,
+    refmd_protocol__wire__types__Signer__Signer(CERTIFICATE_S, ACCOUNT_SEQUENCE, AUTHORIZATION),
+    sequence).
+
+letfun signerCertificate(h: bitstring) =
+  refmd_protocol__wire__types__Signer__Signer__certificate(
+    refmd_protocol__content__header__ContentHeader__ContentHeader__signer(h)).
+
+(* Readers accept batches and snapshots of the honest device. *)
+query h: bitstring, p: bitstring; event(OpenedBatch(CERTIFICATE_S, h, p)).
+query h: bitstring, p: bitstring; event(OpenedSnapshot(CERTIFICATE_S, h, p)).
+
+(* A batch or snapshot accepted as written by S was sealed by S with the same
+   header and plaintext, even when the attacker knows the resource key. *)
+query h: bitstring, p: bitstring;
+  event(OpenedBatch(CERTIFICATE_S, h, p)) ==> event(SealedBatch(CERTIFICATE_S, h, p)).
+query h: bitstring, p: bitstring;
+  event(OpenedSnapshot(CERTIFICATE_S, h, p)) ==> event(SealedSnapshot(CERTIFICATE_S, h, p)).
+
+(* Content of a resource whose key the attacker does not hold stays secret. *)
+query attacker(UPDATE_PRIVATE).
+query attacker(STATE_PRIVATE).
+
+(* Sanity: the attacker, as a member, forges content in M's name, which is
+   accepted as M's. *)
+query h: bitstring, p: bitstring; event(OpenedBatch(CERTIFICATE_M, h, p)).
+
+let Writer(resource: bitstring, key: bitstring, update: bitstring, state: bitstring) =
+  new sequence: bitstring;
+  let h = header(resource, sequence) in
+  event SealedBatch(CERTIFICATE_S, h, update);
+  out(c, refmd_protocol__content__batch__seal_update_batch(h, key, update, GENERATION, SK_S));
+  new covers: bitstring;
+  new snapshotSequence: bitstring;
+  let hs = header(resource, snapshotSequence) in
+  event SealedSnapshot(CERTIFICATE_S, hs, state);
+  out(c, refmd_protocol__content__batch__seal_snapshot(hs, covers, key, state, GENERATION, SK_S)).
+
+let BatchReader(key: bitstring) =
+  in(c, batch: bitstring);
+  let h = refmd_protocol__content__batch__UpdateBatchContent__UpdateBatchContent__header(
+    refmd_protocol__wire__types__Signed__Signed__tbs(batch)) in
+  get device(=signerCertificate(h), vk) in
+  let update = refmd_protocol__content__batch__open_update_batch(
+    batch, refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk), key) in
+  event OpenedBatch(signerCertificate(h), h, update).
+
+let SnapshotReader(key: bitstring) =
+  in(c, snapshot: bitstring);
+  let h = refmd_protocol__content__batch__SnapshotContent__SnapshotContent__header(
+    refmd_protocol__wire__types__Signed__Signed__tbs(snapshot)) in
+  get device(=signerCertificate(h), vk) in
+  let state = refmd_protocol__content__batch__open_snapshot(
+    snapshot, refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk), key) in
+  event OpenedSnapshot(signerCertificate(h), h, state).
+
+process
+  insert device(CERTIFICATE_S, crypto__vk_of(SK_S));
+  insert device(CERTIFICATE_M, crypto__vk_of(SK_M));
+  (
+    (! new update: bitstring; new state: bitstring; Writer(RESOURCE_SHARED, RK_SHARED, update, state))
+  | Writer(RESOURCE_PRIVATE, RK_PRIVATE, UPDATE_PRIVATE, STATE_PRIVATE)
+  | !BatchReader(RK_SHARED) | !BatchReader(RK_PRIVATE)
+  | !SnapshotReader(RK_SHARED) | !SnapshotReader(RK_PRIVATE)
+  )
