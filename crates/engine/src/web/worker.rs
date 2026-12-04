@@ -19,7 +19,7 @@ use super::messages::{
     encode_id,
 };
 use super::session::{SessionEvent, WebSession};
-use super::{handlers, opfs, tabs};
+use super::{guest_worker, handlers, opfs, tabs};
 use crate::store::{DatabaseKey, Store};
 use crate::{Engine, Error, Id};
 
@@ -38,7 +38,7 @@ fn scope() -> Result<DedicatedWorkerGlobalScope, JsValue> {
         .map_err(JsValue::from)
 }
 
-fn post(message: &WorkerMessage) {
+pub(super) fn post(message: &WorkerMessage) {
     if let (Ok(scope), Ok(text)) = (scope(), serde_json::to_string(message)) {
         let _ = scope.post_message(&JsValue::from_str(&text));
     }
@@ -80,6 +80,7 @@ pub fn start() -> Result<(), JsValue> {
         if let Some(session) = SESSION.with(|session| session.borrow_mut().take()) {
             session.stop();
         }
+        guest_worker::stop();
         tabs::release();
         post(&WorkerMessage::Released);
         if let Ok(scope) = scope() {
@@ -141,6 +142,10 @@ pub(super) fn changed() {
 }
 
 async fn answer(call: Call) -> Result<Reply, String> {
+    // A guest of a share link answers the document requests itself.
+    if guest_worker::handles(&call) {
+        return guest_worker::answer(call).await;
+    }
     match call {
         Call::Start => start_session(false)
             .await

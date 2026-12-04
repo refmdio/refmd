@@ -207,6 +207,37 @@ pub enum Call {
         workspace: String,
         link: String,
     },
+
+    // Guests of share links (sync, section 9). While a link is open, the
+    // document requests read and change what it shares.
+    /// Opens the share link of this URL as its guest, registering the first
+    /// time, and answers with [`Reply::Guest`].
+    OpenLink {
+        url: String,
+    },
+    /// The open link's state, answered with [`Reply::Guest`].
+    GuestInfo,
+    /// Publishes the guest's display name to the people the link is shared
+    /// with.
+    SetDisplayName {
+        name: String,
+    },
+    /// Deletes this browser's copy of the open link.
+    LeaveLink,
+}
+
+/// The guest of an open share link.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guest {
+    pub workspace: String,
+    pub link: String,
+    /// The shared document or folder, once the link's state has arrived.
+    pub resource: Option<String>,
+    pub level: ShareLevel,
+    pub display_name: Option<String>,
+    /// The display names of the guests the shared resources are open to.
+    pub names: Vec<String>,
+    pub revoked: bool,
 }
 
 /// What a share link lets its holder do.
@@ -423,6 +454,9 @@ pub enum Reply {
     },
     Url {
         url: Option<String>,
+    },
+    Guest {
+        guest: Guest,
     },
 }
 

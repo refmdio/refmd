@@ -141,6 +141,15 @@ impl crate::web_backend::Transport for Bridge {
     }
 }
 
+/// The URL of the page if it is a share link, `/s/{workspace}/{link}` with
+/// the secret in its fragment.
+pub fn share_link() -> Option<String> {
+    let location = web_sys::window()?.location();
+    let path = location.pathname().ok()?;
+    let fragment = location.hash().ok()?;
+    (path.starts_with("/s/") && fragment.len() > 1).then(|| location.href().ok())?
+}
+
 /// The page's origin, such as `https://refmd.example`.
 pub fn origin() -> String {
     web_sys::window()

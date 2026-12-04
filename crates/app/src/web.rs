@@ -7,6 +7,7 @@
 
 mod bridge;
 mod enroll;
+mod guest;
 
 use std::rc::Rc;
 
@@ -20,6 +21,7 @@ use refmd_web_api::{Call, Enrolling, Reply, Start, Status, WorkerMessage};
 
 use bridge::Bridge;
 use enroll::{EnrollEvent, EnrollView};
+use guest::GuestView;
 
 use crate::shared::workbench::{Workbench, WorkbenchEvent};
 use crate::web_backend::{self, WebBackend};
@@ -46,6 +48,8 @@ enum Screen {
     OpenElsewhere,
     Failed(SharedString),
     Workbench(Entity<Workbench<Backend>>, Rc<Backend>),
+    /// What a share link shares, opened as its guest.
+    Guest(Entity<GuestView>),
 }
 
 /// The root view of the web client.
@@ -120,9 +124,40 @@ impl WebShell {
         }
     }
 
-    /// Opens the signed-in user's account, or shows what is needed first.
+    /// Opens the signed-in user's account, or shows what is needed first. A
+    /// share link's page opens what the link shares instead, as its guest.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_start(Call::Start, window, cx);
+        match bridge::share_link() {
+            Some(url) => self.open_link(url, window, cx),
+            None => self.request_start(Call::Start, window, cx),
+        }
+    }
+
+    fn open_link(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        self.screen = Screen::Starting;
+        cx.notify();
+        let request = bridge.call(Call::OpenLink { url });
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                this.screen = match result {
+                    Ok(Reply::Guest { guest }) => {
+                        let bridge = this.bridge.clone().expect("the engine started");
+                        let status = this.status.clone();
+                        let view = cx.new(|cx| GuestView::new(bridge, guest, status, window, cx));
+                        this.keep_storage(window, cx);
+                        Screen::Guest(view)
+                    }
+                    Ok(_) => Screen::Failed("The engine answered unexpectedly.".into()),
+                    Err(error) => Screen::Failed(error.into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Asks the tab that has the notes open to release them, then opens them
@@ -344,8 +379,13 @@ impl WebShell {
             return;
         }
         // The shared workbench shows the rest, signing in again included.
-        if let Screen::Workbench(_, backend) = &self.screen {
-            backend.report(message);
+        match &self.screen {
+            Screen::Workbench(_, backend) => backend.report(message),
+            Screen::Guest(view) => {
+                let view = view.clone();
+                view.update(cx, |view, cx| view.on_message(message, window, cx));
+            }
+            _ => {}
         }
     }
 }
@@ -482,6 +522,7 @@ impl Render for WebShell {
                 )
                 .into_any_element(),
             Screen::Workbench(view, _) => view.clone().into_any_element(),
+            Screen::Guest(view) => view.clone().into_any_element(),
         }
     }
 }

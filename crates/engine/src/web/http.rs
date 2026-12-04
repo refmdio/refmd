@@ -104,6 +104,19 @@ pub async fn request(
     path_and_query: &str,
     body: Option<(&str, &[u8])>,
 ) -> Result<Reply, TokenError> {
+    let reply = send(method, path_and_query, body).await?;
+    if reply.status == 401 || reply.status == 403 {
+        return Err(TokenError::SignedOut);
+    }
+    Ok(reply)
+}
+
+/// Sends a request to the page's origin and returns any answer.
+async fn send(
+    method: &str,
+    path_and_query: &str,
+    body: Option<(&str, &[u8])>,
+) -> Result<Reply, TokenError> {
     let init = RequestInit::new();
     init.set_method(method);
     init.set_credentials(RequestCredentials::SameOrigin);
@@ -118,9 +131,6 @@ pub async fn request(
     }
     let response = fetch(&request).await?;
     let status = response.status();
-    if status == 401 || status == 403 {
-        return Err(TokenError::SignedOut);
-    }
     let buffer = JsFuture::from(
         response
             .array_buffer()
@@ -258,4 +268,102 @@ impl From<JsValue> for TokenError {
     fn from(value: JsValue) -> Self {
         Self::Network(describe(&value))
     }
+}
+
+/// A share link's level and expiry, which the guest certificate states.
+pub struct LinkInfo {
+    pub level: crate::ShareLevel,
+    pub expires: Option<u64>,
+}
+
+/// Why a share link cannot be opened.
+fn link_error(reply: &Reply) -> String {
+    let reason = reply
+        .json()
+        .and_then(|json| json["error"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    match reason.as_str() {
+        "revoked" => "This link was turned off by the people who shared it.".to_owned(),
+        "expired" => "This link has expired.".to_owned(),
+        "full" => "This link has been opened by as many people as it allows.".to_owned(),
+        "not_found" => "This link doesn't exist, or it was copied incompletely.".to_owned(),
+        _ => format!("The server answered with status {}.", reply.status),
+    }
+}
+
+fn guest_body(workspace: Id, link: Id, access_token: &[u8; 32]) -> serde_json::Value {
+    use base64ct::Base64UrlUnpadded;
+    serde_json::json!({
+        "workspace": encode_id(&workspace),
+        "link": encode_id(&link),
+        "access_token": Base64UrlUnpadded::encode_string(access_token),
+    })
+}
+
+/// Asks for a share link's level and expiry (sync, section 9.1).
+pub async fn link_info(
+    workspace: Id,
+    link: Id,
+    access_token: &[u8; 32],
+) -> Result<LinkInfo, String> {
+    let body = guest_body(workspace, link, access_token).to_string();
+    let reply = send(
+        "POST",
+        "/api/guests/link",
+        Some(("application/json", body.as_bytes())),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(link_error(&reply));
+    }
+    let json = reply.json().ok_or_else(|| link_error(&reply))?;
+    let level = match json["level"].as_str() {
+        Some("view") => crate::ShareLevel::View,
+        Some("comment") => crate::ShareLevel::Comment,
+        Some("edit") => crate::ShareLevel::Edit,
+        _ => return Err(link_error(&reply)),
+    };
+    Ok(LinkInfo {
+        level,
+        expires: json["expires"].as_u64(),
+    })
+}
+
+/// Registers a guest certificate with a share link and returns the guest
+/// token (sync, section 9.1). A registered certificate registers again for a
+/// new token.
+pub async fn register_guest(
+    workspace: Id,
+    link: Id,
+    access_token: &[u8; 32],
+    certificate: &[u8],
+) -> Result<Zeroizing<String>, String> {
+    use base64ct::Base64UrlUnpadded;
+    let mut body = guest_body(workspace, link, access_token);
+    body["certificate"] = Base64UrlUnpadded::encode_string(certificate).into();
+    let body = body.to_string();
+    let reply = send(
+        "POST",
+        "/api/guests",
+        Some(("application/json", body.as_bytes())),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(link_error(&reply));
+    }
+    reply
+        .json()
+        .and_then(|json| {
+            json["token"]
+                .as_str()
+                .map(|token| Zeroizing::new(token.to_owned()))
+        })
+        .ok_or_else(|| link_error(&reply))
+}
+
+/// The URL of the server's guest socket.
+pub fn guest_socket_url() -> Result<String, String> {
+    Ok(socket_url()?.replacen("/socket", "/guest_socket", 1))
 }

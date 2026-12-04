@@ -1,0 +1,278 @@
+//! The engine worker as the guest of a share link: opening the link, its
+//! own store and key apart from any account, and the document requests
+//! answered from what the link shares.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use super::guest::{GuestSession, SharedGuest};
+use super::messages::{
+    Call, Document, Guest, Hit, Reply, ShareLevel, WorkerMessage, Workspace, decode_id, encode_id,
+};
+use super::session::{SessionEvent, now};
+use super::worker::{engine_error, post};
+use super::{http, keys, opfs, tabs};
+use crate::guest::{GuestEngine, LinkSecret};
+use crate::store::Store;
+use crate::{Error, Id};
+
+thread_local! {
+    static GUEST: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
+}
+
+/// Whether a share link is open in this worker.
+pub fn active() -> bool {
+    GUEST.with(|guest| guest.borrow().is_some())
+}
+
+/// The database file of a link's guest.
+fn database(workspace: Id, link: Id) -> String {
+    format!("/guest-{}-{}.db", encode_id(&workspace), encode_id(&link))
+}
+
+/// The name of the database key of a link's guest.
+fn key_name(workspace: Id, link: Id) -> String {
+    format!("guest.{}.{}", encode_id(&workspace), encode_id(&link))
+}
+
+fn with_guest<T>(body: impl FnOnce(&mut GuestEngine) -> Result<T, Error>) -> Result<T, String> {
+    GUEST.with(|guest| {
+        let guest = guest.borrow();
+        let guest = guest.as_ref().ok_or("no link is open")?;
+        let result = body(&mut guest.engine().borrow_mut()).map_err(engine_error);
+        Ok::<_, String>(result)
+    })?
+}
+
+fn changed() {
+    GUEST.with(|guest| {
+        if let Some(guest) = guest.borrow().as_ref() {
+            guest.changed();
+        }
+    });
+}
+
+fn level(level: crate::ShareLevel) -> ShareLevel {
+    match level {
+        crate::ShareLevel::View => ShareLevel::View,
+        crate::ShareLevel::Comment => ShareLevel::Comment,
+        crate::ShareLevel::Edit => ShareLevel::Edit,
+    }
+}
+
+fn id(text: &str) -> Result<Id, String> {
+    decode_id(text).ok_or_else(|| "invalid identifier".to_owned())
+}
+
+/// The state of the open link.
+fn info() -> Result<Reply, String> {
+    with_guest(|guest| {
+        let names = guest
+            .guest_names()?
+            .into_iter()
+            .filter(|(certificate, _)| *certificate != guest.certificate_hash())
+            .map(|(_, name)| name)
+            .collect();
+        Ok(Reply::Guest {
+            guest: Guest {
+                workspace: encode_id(&guest.workspace()),
+                link: encode_id(&guest.link()),
+                resource: guest.shared_resource().as_ref().map(encode_id),
+                level: level(guest.level()),
+                display_name: guest.display_name()?,
+                names,
+                revoked: guest.revoked(),
+            },
+        })
+    })
+}
+
+/// Opens the share link of `url` as its guest: registers it the first time,
+/// in a store of its own, and starts its session.
+async fn open_link(url: &str) -> Result<Reply, String> {
+    let link = LinkSecret::from_url(url).ok_or("This isn't a complete share link.")?;
+    if let Some(open) = GUEST.with(|guest| {
+        guest.borrow().as_ref().map(|guest| {
+            let engine = guest.engine().borrow();
+            (engine.workspace(), engine.link())
+        })
+    }) {
+        if open == (link.workspace, link.link) {
+            return info();
+        }
+        stop();
+    }
+    if !tabs::acquire(false).await? {
+        return Err("This link is open in another tab.".into());
+    }
+    opfs::install().await?;
+    let path = database(link.workspace, link.link);
+    let name = key_name(link.workspace, link.link);
+    let existing = match keys::load(&name).await.map_err(|error| error.to_string())? {
+        Some(key) if opfs::exists(&path) => Some(key),
+        _ => None,
+    };
+    let engine = match existing {
+        Some(key) => GuestEngine::open(
+            Store::open(&PathBuf::from(&path), &key).map_err(|error| error.to_string())?,
+        )
+        .map_err(engine_error)?,
+        None => {
+            let access_token = link.access_token().map_err(engine_error)?;
+            let info = http::link_info(link.workspace, link.link, &access_token).await?;
+            let key = keys::load_or_create(&name)
+                .await
+                .map_err(|error| error.to_string())?;
+            opfs::reserve(2).await?;
+            let store =
+                Store::open(&PathBuf::from(&path), &key).map_err(|error| error.to_string())?;
+            GuestEngine::create(store, &link, info.level, info.expires).map_err(engine_error)?
+        }
+    };
+    let engine: SharedGuest = Rc::new(RefCell::new(engine));
+    if engine.borrow().token().map_err(engine_error)?.is_none() {
+        super::guest::register(&engine).await?;
+    }
+    let session = GuestSession::start(
+        engine,
+        Rc::new(|event| {
+            post(&match event {
+                SessionEvent::Status(status) => WorkerMessage::Status { status },
+                SessionEvent::Changed(changes) => super::messages::changed(&changes),
+                SessionEvent::Rejected(reason) => WorkerMessage::Rejected { reason },
+                SessionEvent::Warning(message) => WorkerMessage::Warning { message },
+                _ => return,
+            });
+        }),
+    );
+    GUEST.with(|slot| *slot.borrow_mut() = Some(session));
+    info()
+}
+
+/// Stops the open link's session.
+pub fn stop() {
+    if let Some(session) = GUEST.with(|guest| guest.borrow_mut().take()) {
+        session.stop();
+    }
+}
+
+/// Deletes this browser's copy of the open link.
+async fn leave() -> Result<(), String> {
+    let Some(session) = GUEST.with(|guest| guest.borrow_mut().take()) else {
+        return Ok(());
+    };
+    let (workspace, link) = {
+        let engine = session.engine().borrow();
+        (engine.workspace(), engine.link())
+    };
+    session.stop();
+    drop(session);
+    opfs::remove(&database(workspace, link))?;
+    keys::delete(&key_name(workspace, link))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn document(summary: crate::DocumentSummary) -> Document {
+    Document {
+        id: encode_id(&summary.resource),
+        title: summary.title,
+        kind: summary.kind,
+        parent: summary.parent.as_ref().map(encode_id),
+        trashed: summary.trashed,
+    }
+}
+
+/// Whether the guest answers `call`: the link requests always, and the
+/// document requests while a link is open.
+pub fn handles(call: &Call) -> bool {
+    match call {
+        Call::OpenLink { .. } | Call::GuestInfo | Call::SetDisplayName { .. } | Call::LeaveLink => {
+            true
+        }
+        Call::Workspaces
+        | Call::Documents { .. }
+        | Call::DocumentText { .. }
+        | Call::SetText { .. }
+        | Call::Rename { .. }
+        | Call::Search { .. } => active(),
+        _ => false,
+    }
+}
+
+/// Answers a request as the guest of the open link.
+pub async fn answer(call: Call) -> Result<Reply, String> {
+    match call {
+        Call::OpenLink { url } => open_link(&url).await,
+        Call::GuestInfo => info(),
+        Call::SetDisplayName { name } => {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err("Enter a name.".into());
+            }
+            let result = with_guest(|guest| guest.set_display_name(&name, now()));
+            changed();
+            result.map(|()| Reply::Done)
+        }
+        Call::LeaveLink => leave().await.map(|()| Reply::Done),
+        Call::Workspaces => with_guest(|guest| {
+            Ok(Reply::Workspaces {
+                workspaces: vec![Workspace {
+                    id: encode_id(&guest.workspace()),
+                    name: None,
+                    pending: false,
+                }],
+            })
+        }),
+        Call::Documents { .. } => with_guest(|guest| {
+            Ok(Reply::Documents {
+                documents: guest.documents()?.into_iter().map(document).collect(),
+            })
+        }),
+        Call::DocumentText { resource, .. } => {
+            let resource = id(&resource)?;
+            with_guest(|guest| {
+                Ok(Reply::Text {
+                    text: guest.document_text(resource)?,
+                })
+            })
+        }
+        Call::SetText { resource, text, .. } => {
+            let resource = id(&resource)?;
+            let changed_text = with_guest(|guest| guest.set_document_text(resource, &text, now()))?;
+            if changed_text {
+                changed();
+            }
+            Ok(Reply::Done)
+        }
+        Call::Rename {
+            resource, title, ..
+        } => {
+            let resource = id(&resource)?;
+            let result = with_guest(|guest| guest.rename_document(resource, &title, now()));
+            changed();
+            result.map(|()| Reply::Done)
+        }
+        Call::Search { query } => {
+            let query = query.to_lowercase();
+            with_guest(|guest| {
+                let mut hits = Vec::new();
+                for summary in guest.documents()? {
+                    let text = guest.document_text(summary.resource)?;
+                    if summary.title.to_lowercase().contains(&query)
+                        || text.to_lowercase().contains(&query)
+                    {
+                        hits.push(Hit {
+                            workspace: encode_id(&guest.workspace()),
+                            resource: encode_id(&summary.resource),
+                            title: summary.title,
+                        });
+                    }
+                }
+                Ok(Reply::Hits { hits })
+            })
+        }
+        _ => Err("A guest of a link can't do this.".into()),
+    }
+}
