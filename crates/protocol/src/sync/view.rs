@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use super::object::{AnyObject, Object, ObjectType, Submission};
 use crate::acceptance::{AcceptError, Context, ResourceKeyVersions, Verified};
 use crate::account::AccountLog;
-use crate::authorization::{AuthorizationEntry, AuthorizationLog, EntryError};
+use crate::authorization::{AuthorizationEntry, AuthorizationLog, EntryError, Operation};
 use crate::content::ContentHeader;
 use crate::keys::{
     GuestCertificate, LinkKeys, ResourceKeyBatch, ResourceKeyItem, guest_certificate_hash,
@@ -71,6 +71,9 @@ pub struct Summary {
     /// The guest certificate the object is addressed to.
     pub recipient_guest: Option<Hash>,
     pub link: Option<Id>,
+    /// The accounts an authorization log entry names: its author and the
+    /// account it adds, changes, or removes.
+    pub accounts: Vec<Id>,
 }
 
 /// An admitted object.
@@ -107,6 +110,7 @@ pub struct WorkspaceView {
     resources: BTreeMap<Id, ResourceEntry>,
     link_keys: Vec<LinkKeys>,
     sequences: BTreeMap<(Id, Hash, u64), Hash>,
+    track_sequences: bool,
 }
 
 impl WorkspaceView {
@@ -127,7 +131,17 @@ impl WorkspaceView {
             resources: BTreeMap::new(),
             link_keys: Vec::new(),
             sequences: BTreeMap::new(),
+            track_sequences: true,
         })
+    }
+
+    /// Stops recording the header sequence numbers of content changes, for a
+    /// holder that detects repeated sequence numbers itself, such as the
+    /// server's database. Resubmissions are then not recognized here.
+    pub fn without_sequence_tracking(mut self) -> Self {
+        self.track_sequences = false;
+        self.sequences.clear();
+        self
     }
 
     /// The verified authorization log.
@@ -238,6 +252,16 @@ impl WorkspaceView {
                     })?;
                 undo.push(Undo::Entries(len));
                 summary.signer_certificate = Some(entry.tbs.author_certificate);
+                summary.accounts.push(entry.tbs.author_account);
+                match &entry.tbs.operation {
+                    Operation::AddMember(operation) => summary.accounts.push(operation.account),
+                    Operation::ChangeMemberRole(operation) => {
+                        summary.accounts.push(operation.account)
+                    }
+                    Operation::RemoveMember(operation) => summary.accounts.push(operation.account),
+                    _ => {}
+                }
+                summary.accounts.dedup();
             }
             AnyObject::ResourceKeys(keys) => {
                 let items: Vec<(ResourceKeyBatch, ResourceKeyItem)> = {
@@ -395,8 +419,8 @@ impl WorkspaceView {
         accept: impl FnOnce(&Context<'_, Verified>, &ResourceKeyVersions) -> Result<(), AcceptError>,
     ) -> Result<bool, Rejection> {
         let key = (header.resource, header.signer.certificate, header.sequence);
-        let digest = object_hash(object);
-        if let Some(stored) = self.sequences.get(&key) {
+        let digest = self.track_sequences.then(|| object_hash(object));
+        if let (Some(stored), Some(digest)) = (self.sequences.get(&key), digest) {
             return if *stored == digest {
                 Ok(true)
             } else {
@@ -409,8 +433,10 @@ impl WorkspaceView {
             .map(|entry| &entry.versions)
             .ok_or(Rejection::Pending)?;
         accept(&Context::new(&self.log, &self.directory), keys)?;
-        self.sequences.insert(key, digest);
-        undo.push(Undo::Sequence(key));
+        if let Some(digest) = digest {
+            self.sequences.insert(key, digest);
+            undo.push(Undo::Sequence(key));
+        }
         Ok(false)
     }
 

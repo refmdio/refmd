@@ -1,0 +1,448 @@
+defmodule Refmd.Sync.ScopeServer do
+  @moduledoc """
+  Serializes the submissions of one scope and holds its verified view.
+
+  Correctness does not depend on this process being unique across nodes: every
+  submission runs in a database transaction that takes an advisory lock on the
+  scope and first brings the view up to the scope's last stored position. The
+  view is a cache that is rebuilt from the stored objects whenever it may
+  differ from them.
+  """
+
+  use GenServer, restart: :transient
+
+  import Ecto.Query
+
+  alias Refmd.Protocol
+  alias Refmd.Repo
+  alias Refmd.Sync.{Codec, Scopes}
+
+  # Object types that change a view (docs/sync.md, section 3.1).
+  @account_record 1
+  @recovery_backup 2
+  @authorization_entry 16
+  @resource_keys 19
+  @link_keys 21
+  @guest_certificate 22
+  @workspace_state_types [@authorization_entry, @resource_keys, @link_keys, @guest_certificate]
+
+  @idle_timeout :timer.minutes(10)
+
+  defstruct [:kind, :id, :view, position: 0, accounts: MapSet.new()]
+
+  def start_link({kind, id}) do
+    GenServer.start_link(__MODULE__, {kind, id}, name: Scopes.via(kind, id))
+  end
+
+  @impl true
+  def init({kind, id}), do: {:ok, %__MODULE__{kind: kind, id: id}, @idle_timeout}
+
+  @impl true
+  def handle_call({:submit, submission, principal}, _from, state) do
+    {reply, state} = submit(state, submission, principal)
+    {:reply, reply, state, @idle_timeout}
+  end
+
+  def handle_call(:view, _from, state) do
+    case ensure_view(state) do
+      {:ok, state} -> {:reply, {:ok, state.view}, state, @idle_timeout}
+      {:error, reason} -> {:reply, {:error, reason}, %{state | view: nil}, @idle_timeout}
+    end
+  end
+
+  @impl true
+  def handle_info({:account_updated, account}, %{kind: :workspace, view: view} = state)
+      when view != nil do
+    with {:ok, account_view} <- Scopes.view(:account, account) do
+      Protocol.workspace_view_update_account(view, account_view)
+    end
+
+    {:noreply, state, @idle_timeout}
+  end
+
+  def handle_info({:account_updated, _}, state), do: {:noreply, state, @idle_timeout}
+  def handle_info(:timeout, state), do: {:stop, :normal, state}
+
+  ## Submissions
+
+  defp submit(state, submission, principal) do
+    with {:ok, objects} <- decode(submission),
+         :not_found <- existing_positions(state, objects) do
+      store(state, submission, objects, principal)
+    else
+      {:existing, positions} -> {{:ok, positions}, state}
+      {:error, _} = error -> {error, state}
+    end
+  end
+
+  defp decode(submission) do
+    case Codec.decode_submission(submission) do
+      {:ok, objects} -> {:ok, objects}
+      :error -> {:error, rejection(:invalid, 0, nil)}
+    end
+  end
+
+  # A resubmission of a stored submission is answered with its positions.
+  defp existing_positions(state, objects) do
+    digests = Enum.map(objects, &Codec.digest/1)
+
+    found =
+      from(o in "objects",
+        where: o.scope_kind == ^to_string(state.kind) and o.scope_id == ^state.id,
+        where: o.digest in ^digests,
+        select: {o.digest, o.position}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    if map_size(found) == length(digests) and digests != [] do
+      {:existing, Enum.map(digests, &Map.fetch!(found, &1))}
+    else
+      :not_found
+    end
+  end
+
+  defp store(state, submission, objects, principal, attempts \\ 3) do
+    # Everything that needs other processes happens before the transaction,
+    # which then only checks that no other node stored objects meanwhile.
+    with {:ok, state} <- ensure_view(state),
+         {:ok, creator} <- creator_view(state, principal) do
+      case transaction(state, submission, objects, creator) do
+        {:ok, {positions, state, admitted}} ->
+          state = track_accounts(state, admitted)
+          broadcast(state, positions, objects, admitted)
+          {{:ok, positions}, state}
+
+        {:error, {:rejected, %{reason: :pending}, state}} when attempts > 1 ->
+          # A principal's account log may have grown since the view was built.
+          refresh_accounts(state)
+          store(state, submission, objects, principal, attempts - 1)
+
+        {:error, {:rejected, rejection, state}} ->
+          {{:error, rejection}, state}
+
+        {:error, :stale} when attempts > 1 ->
+          store(state, submission, objects, principal, attempts - 1)
+
+        {:error, _} ->
+          # The view may hold objects that were not stored.
+          {{:error, rejection(:pending, 0, nil)}, reset(state)}
+      end
+    else
+      {:error, _} -> {{:error, rejection(:pending, 0, nil)}, reset(state)}
+    end
+  rescue
+    error in Postgrex.Error ->
+      reason = if unique_violation?(error), do: :duplicate, else: :invalid
+      {{:error, rejection(reason, 0, nil)}, reset(state)}
+  end
+
+  defp reset(state), do: %{state | view: nil, position: 0}
+
+  # The account view of the creator of a workspace that has no view yet.
+  defp creator_view(%{kind: :workspace, view: nil}, principal),
+    do: Scopes.view(:account, principal)
+
+  defp creator_view(_state, _principal), do: {:ok, nil}
+
+  defp transaction(state, submission, objects, creator) do
+    Repo.transaction(fn ->
+      lock(state)
+      last = last_position(state)
+      if last != state.position, do: Repo.rollback(:stale)
+
+      case evaluate(state, submission, creator) do
+        {:ok, admitted, state} ->
+          positions = insert(state, objects, admitted, last)
+          {positions, %{state | position: last + length(objects)}, admitted}
+
+        {:error, rejection, state} ->
+          Repo.rollback({:rejected, rejection, state})
+      end
+    end)
+  end
+
+  defp unique_violation?(%Postgrex.Error{postgres: %{code: :unique_violation}}), do: true
+  defp unique_violation?(_), do: false
+
+  defp lock(state) do
+    key = "#{state.kind}:#{Base.encode16(state.id)}"
+    Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key])
+  end
+
+  defp last_position(state) do
+    Repo.query!(
+      """
+      INSERT INTO scopes (kind, scope_id, last_position) VALUES ($1, $2, 0)
+      ON CONFLICT (kind, scope_id) DO UPDATE SET kind = EXCLUDED.kind
+      RETURNING last_position
+      """,
+      [to_string(state.kind), state.id]
+    ).rows
+    |> hd()
+    |> hd()
+  end
+
+  # Evaluates a submission against the view, creating the view of a new
+  # workspace from its creation entry and the account view of its creator.
+  defp evaluate(%{kind: :workspace, view: nil} = state, submission, creator) do
+    with {:ok, [{@authorization_entry, entry} | rest]} <- decode(submission),
+         {:ok, view} <-
+           Protocol.workspace_view_create(Codec.encode_object({@authorization_entry, entry}), [
+             creator
+           ]) do
+      state = %{state | view: view}
+
+      case rest do
+        [] ->
+          {:ok, [creation_summary(state)], state}
+
+        _ ->
+          case Protocol.workspace_view_apply(view, Codec.encode_submission(rest)) do
+            {:ok, admitted} ->
+              {:ok, [creation_summary(state) | admitted], state}
+
+            {:error, {reason, index, sequence}} ->
+              {:error, rejection(reason, index + 1, sequence), %{state | view: nil}}
+          end
+      end
+    else
+      {:ok, _} -> {:error, rejection(:pending, 0, nil), state}
+      {:error, {reason, index, sequence}} -> {:error, rejection(reason, index, sequence), state}
+      {:error, %{} = rejection} -> {:error, rejection, state}
+    end
+  end
+
+  defp evaluate(%{kind: :workspace} = state, submission, _creator) do
+    result(Protocol.workspace_view_apply(state.view, submission), state)
+  end
+
+  defp evaluate(%{kind: :account} = state, submission, _creator) do
+    result(Protocol.account_view_apply(state.view, submission), state)
+  end
+
+  defp result({:ok, admitted}, state), do: {:ok, admitted, state}
+
+  defp result({:error, {reason, index, sequence}}, state),
+    do: {:error, rejection(reason, index, sequence), state}
+
+  defp creation_summary(state) do
+    creator =
+      state.view
+      |> Protocol.workspace_view_state()
+      |> Map.fetch!(:members)
+      |> Enum.map(&elem(&1, 0))
+
+    %{
+      object_type: @authorization_entry,
+      resources: [],
+      signer_certificate: nil,
+      header_sequence: nil,
+      recipient_account: nil,
+      recipient_guest: nil,
+      link: nil,
+      existing: false,
+      accounts: creator
+    }
+  end
+
+  defp refresh_accounts(state) do
+    for account <- state.accounts do
+      with {:ok, account_view} <- Scopes.view(:account, account) do
+        Protocol.workspace_view_update_account(state.view, account_view)
+      end
+    end
+  end
+
+  defp insert(state, objects, admitted, last) do
+    now = DateTime.utc_now()
+
+    rows =
+      objects
+      |> Enum.zip(admitted)
+      |> Enum.with_index(1)
+      |> Enum.map(fn {{{type, bytes} = object, summary}, offset} ->
+        %{
+          scope_kind: to_string(state.kind),
+          scope_id: state.id,
+          position: last + offset,
+          object_type: type,
+          bytes: bytes,
+          digest: Codec.digest(object),
+          stored_at: now,
+          resource_ids: summary.resources,
+          resource_id: if(summary.header_sequence, do: List.first(summary.resources)),
+          signer_certificate: summary.signer_certificate,
+          header_sequence: summary.header_sequence,
+          recipient_account: summary.recipient_account,
+          recipient_guest: summary.recipient_guest,
+          link: summary.link,
+          account_ids: summary.accounts
+        }
+      end)
+
+    Repo.insert_all("objects", rows)
+
+    from(s in "scopes", where: s.kind == ^to_string(state.kind) and s.scope_id == ^state.id)
+    |> Repo.update_all(set: [last_position: last + length(objects)])
+
+    Enum.map(rows, & &1.position)
+  end
+
+  ## Views
+
+  defp ensure_view(state) do
+    last = current_position(state)
+    # A view ahead of the database holds objects that were never stored.
+    state = if state.view == nil or state.position > last, do: reset(state), else: state
+
+    case catch_up(state, last) do
+      {:ok, state} -> {:ok, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp current_position(state) do
+    from(s in "scopes",
+      where: s.kind == ^to_string(state.kind) and s.scope_id == ^state.id,
+      select: s.last_position
+    )
+    |> Repo.one()
+    |> Kernel.||(0)
+  end
+
+  # Applies the stored objects after the view's position, rebuilding the view
+  # from the start when it has none.
+  defp catch_up(%{position: position} = state, last)
+       when position >= last and (state.view != nil or state.kind == :workspace) and last > 0,
+       do: {:ok, state}
+
+  defp catch_up(%{kind: :workspace} = state, 0), do: {:ok, state}
+
+  defp catch_up(%{kind: :account} = state, last) do
+    state =
+      if state.view,
+        do: state,
+        else: %{state | view: Protocol.account_view_new(state.id), position: 0}
+
+    stored(state, [@account_record, @recovery_backup])
+    |> Enum.reduce_while({:ok, state}, fn {position, type, bytes}, {:ok, state} ->
+      case Protocol.account_view_apply(state.view, Codec.encode_submission([{type, bytes}])) do
+        {:ok, _} -> {:cont, {:ok, %{state | position: position}}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> finish(last)
+  end
+
+  defp catch_up(%{kind: :workspace} = state, last) do
+    objects = stored(state, @workspace_state_types)
+
+    state =
+      if state.view == nil do
+        accounts =
+          from(o in "objects",
+            where: o.scope_kind == "workspace" and o.scope_id == ^state.id,
+            select: o.account_ids
+          )
+          |> Repo.all()
+          |> List.flatten()
+          |> MapSet.new()
+
+        %{state | accounts: accounts}
+      else
+        state
+      end
+
+    Enum.each(state.accounts, &Phoenix.PubSub.subscribe(Refmd.PubSub, "account_log:" <> &1))
+
+    objects
+    |> Enum.reduce_while({:ok, state}, fn {position, type, bytes}, {:ok, state} ->
+      case apply_stored(state, type, bytes) do
+        {:ok, state} -> {:cont, {:ok, %{state | position: position}}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> finish(last)
+  end
+
+  defp finish({:ok, state}, last), do: {:ok, %{state | position: max(state.position, last)}}
+  defp finish(error, _last), do: error
+
+  defp apply_stored(%{view: nil} = state, @authorization_entry, bytes) do
+    account_views =
+      state.accounts
+      |> Enum.map(&Scopes.view(:account, &1))
+      |> Enum.flat_map(fn
+        {:ok, view} -> [view]
+        _ -> []
+      end)
+
+    case Protocol.workspace_view_create(
+           Codec.encode_object({@authorization_entry, bytes}),
+           account_views
+         ) do
+      {:ok, view} -> {:ok, %{state | view: view}}
+      error -> error
+    end
+  end
+
+  defp apply_stored(%{view: nil}, _type, _bytes), do: {:error, :missing_creation}
+
+  defp apply_stored(state, type, bytes) do
+    case Protocol.workspace_view_apply(state.view, Codec.encode_submission([{type, bytes}])) do
+      {:ok, _} -> {:ok, state}
+      error -> error
+    end
+  end
+
+  defp stored(state, types) do
+    from(o in "objects",
+      where: o.scope_kind == ^to_string(state.kind) and o.scope_id == ^state.id,
+      where: o.position > ^state.position and o.object_type in ^types,
+      order_by: o.position,
+      select: {o.position, o.object_type, o.bytes}
+    )
+    |> Repo.all()
+  end
+
+  ## Notifications
+
+  defp track_accounts(%{kind: :workspace} = state, admitted) do
+    new =
+      admitted
+      |> Enum.flat_map(& &1.accounts)
+      |> MapSet.new()
+      |> MapSet.difference(state.accounts)
+
+    Enum.each(new, &Phoenix.PubSub.subscribe(Refmd.PubSub, "account_log:" <> &1))
+    %{state | accounts: MapSet.union(state.accounts, new)}
+  end
+
+  defp track_accounts(state, _admitted), do: state
+
+  defp broadcast(state, positions, objects, admitted) do
+    stored_at = System.system_time(:millisecond)
+
+    entries =
+      [positions, objects, admitted]
+      |> Enum.zip()
+      |> Enum.map(fn {position, {type, bytes}, summary} ->
+        %{position: position, stored_at: stored_at, type: type, bytes: bytes, summary: summary}
+      end)
+
+    Phoenix.PubSub.broadcast(Refmd.PubSub, Scopes.topic(state.kind, state.id), {:stored, entries})
+
+    if state.kind == :account and Enum.any?(objects, fn {type, _} -> type == @account_record end) do
+      Phoenix.PubSub.broadcast(
+        Refmd.PubSub,
+        "account_log:" <> state.id,
+        {:account_updated, state.id}
+      )
+    end
+  end
+
+  defp rejection(reason, index, sequence) do
+    %{reason: reason, index: index, sequence: sequence}
+  end
+end

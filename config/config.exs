@@ -57,6 +57,7 @@ config :spark,
 
 config :refmd,
   ecto_repos: [Refmd.Repo],
+  ash_domains: [Refmd.Sync],
   generators: [timestamp_type: :utc_datetime]
 
 # Configure the endpoint

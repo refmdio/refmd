@@ -25,6 +25,7 @@ mod atoms {
         recipient_guest,
         link,
         existing,
+        accounts,
         object_type,
         sequence,
         epoch,
@@ -92,6 +93,11 @@ fn admitted<'a>(env: Env<'a>, admitted: &Admitted) -> NifResult<Term<'a>> {
         .iter()
         .map(|resource| binary(env, &resource.0))
         .collect();
+    let accounts: Vec<Term<'a>> = summary
+        .accounts
+        .iter()
+        .map(|account| binary(env, &account.0))
+        .collect();
     let pairs = [
         (
             atoms::object_type().encode(env),
@@ -116,6 +122,7 @@ fn admitted<'a>(env: Env<'a>, admitted: &Admitted) -> NifResult<Term<'a>> {
         ),
         (atoms::link().encode(env), optional_id(env, summary.link)),
         (atoms::existing().encode(env), admitted.existing.encode(env)),
+        (atoms::accounts().encode(env), accounts.encode(env)),
     ];
     Term::map_from_term_arrays(
         env,

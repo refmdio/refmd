@@ -526,3 +526,236 @@ mod account {
         assert_eq!(view.apply(&other), Err((0, Rejection::Invalid)));
     }
 }
+
+/// Writes the scenario that the server's tests replay, when
+/// `REFMD_SCENARIO` names the output file:
+///
+/// ```text
+/// REFMD_SCENARIO=test/fixtures/sync_scenario.json \
+///   cargo test -p refmd-protocol -- --ignored write_server_scenario
+/// ```
+mod scenario {
+    use base64ct::{Base64, Encoding};
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::account::*;
+    use crate::authorization::*;
+    use crate::content::{ContentHeader, seal_update_batch};
+    use crate::keys::{
+        NewResourceKey, NewResourceKeys, WorkspaceKeyContext, deliver_workspace_key,
+    };
+    use crate::suite::{KemSuite, kem};
+    use crate::testing::*;
+    use crate::wire::label::signature as label;
+    use crate::wire::{KemPublicKey, Signer};
+
+    fn b64(bytes: &[u8]) -> String {
+        Base64::encode_string(bytes)
+    }
+
+    /// Completes an account with its encryption key, recovery key, and
+    /// backup, and returns its creation submission.
+    fn create_account(account: &mut TestAccount) -> (Submission, kem::DecapsulationKey) {
+        let encryption =
+            kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
+        let recovery = RecoveryKey::generate()
+            .unwrap()
+            .key_pair(account.account)
+            .unwrap();
+        let certification = account.certification.clone_key();
+        account.push(
+            &certification,
+            label::ACCOUNT_ENCRYPTION_KEY,
+            AccountRecordBody::AccountEncryptionKey(KeyRecord {
+                generation: 0,
+                key: KemPublicKey(encryption.encapsulation_key()),
+            }),
+        );
+        account.push(
+            &certification,
+            label::RECOVERY_KEY,
+            AccountRecordBody::RecoveryKey(KeyRecord {
+                generation: 0,
+                key: KemPublicKey(recovery.encapsulation_key()),
+            }),
+        );
+        let secrets = AccountSecrets {
+            authority_generation: 0,
+            certification_seed: Zeroizing::new(
+                account.certification.seed().as_slice().try_into().unwrap(),
+            ),
+            encryption_generation: 0,
+            encryption_seed: Zeroizing::new(*encryption.seed()),
+        };
+        let backup = RecoveryBackupContent {
+            identity_seed: Zeroizing::new(account.identity.seed().as_slice().try_into().unwrap()),
+            secrets,
+        }
+        .seal(
+            RecoveryBackupContext {
+                account: account.account,
+                recovery_generation: 0,
+                backup_sequence: 1,
+            },
+            &recovery.encapsulation_key(),
+        )
+        .unwrap();
+        let mut objects: Vec<Object> = account
+            .records
+            .iter()
+            .map(|record| AnyObject::AccountRecord(record.clone()).to_object())
+            .collect();
+        objects.push(AnyObject::RecoveryBackup(backup).to_object());
+        (Submission { objects }, encryption)
+    }
+
+    fn step(scope: &str, id: Id, objects: Vec<Object>, expect: &str) -> serde_json::Value {
+        serde_json::json!({
+            "scope": scope,
+            "id": b64(&id.0),
+            "submission": b64(&encode(&Submission { objects })),
+            "expect": expect,
+        })
+    }
+
+    #[test]
+    #[ignore = "writes a fixture file"]
+    fn write_server_scenario() {
+        let Ok(path) = std::env::var("REFMD_SCENARIO") else {
+            return;
+        };
+        let mut owner = person();
+        let mut member = person();
+        let (owner_creation, _) = create_account(&mut owner.0);
+        let (member_creation, member_encryption) = create_account(&mut member.0);
+        let (mut workspace, mut log) = Workspace::create(&owner.0, &owner.1);
+        // The creation entry was signed before the key records; it refers to
+        // the account log state of the device certificate, which stays valid.
+        let mut steps = vec![
+            step("account", owner.0.account, owner_creation.objects, "ok"),
+            step("account", member.0.account, member_creation.objects, "ok"),
+            step(
+                "workspace",
+                workspace.workspace,
+                vec![AnyObject::AuthorizationEntry(workspace.entries[0].clone()).to_object()],
+                "ok",
+            ),
+        ];
+        workspace.know(&member.0);
+        let signer = |account: &TestAccount, device: &TestDevice, log: &AuthorizationLog| Signer {
+            certificate: device.certificate,
+            account_sequence: account.sequence(),
+            authorization: log.current_ref(),
+        };
+        let role = workspace.editor;
+        let add = workspace.entry(
+            &owner.0,
+            &owner.1,
+            Operation::AddMember(AddMember {
+                account: member.0.account,
+                identity_fingerprint: member.0.fingerprint(),
+                role,
+            }),
+        );
+        workspace.apply(&mut log, add.clone()).unwrap();
+        let context = WorkspaceKeyContext {
+            workspace: workspace.workspace,
+            epoch: 0,
+            recipient_account: member.0.account,
+            encryption_generation: 0,
+        };
+        let delivery = deliver_workspace_key(
+            context,
+            &[1; 32],
+            &KemPublicKey(member_encryption.encapsulation_key()),
+            signer(&owner.0, &owner.1, &log),
+            &owner.1.key,
+        )
+        .unwrap();
+        steps.push(step(
+            "workspace",
+            workspace.workspace,
+            vec![
+                AnyObject::AuthorizationEntry(add.clone()).to_object(),
+                AnyObject::WorkspaceKeyDelivery(delivery).to_object(),
+            ],
+            "ok",
+        ));
+
+        let resource = Id::random().unwrap();
+        let key = [5u8; 32];
+        let keys = NewResourceKeys {
+            workspace: workspace.workspace,
+            epoch: 0,
+            workspace_key: &[1; 32],
+            signer: signer(&member.0, &member.1, &log),
+            keys: vec![NewResourceKey {
+                resource,
+                version: 0,
+                key: &key,
+                previous: None,
+            }],
+            wrap_generation: 0,
+            chain_generation: 0,
+        }
+        .sign(&member.1.key)
+        .unwrap();
+        steps.push(step(
+            "workspace",
+            workspace.workspace,
+            vec![AnyObject::ResourceKeys(keys).to_object()],
+            "ok",
+        ));
+        let header = ContentHeader {
+            workspace: workspace.workspace,
+            resource,
+            key_version: 0,
+            signer: signer(&member.0, &member.1, &log),
+            sequence: 0,
+        };
+        let batch = AnyObject::UpdateBatch(
+            seal_update_batch(header, &key, b"# Notes", 0, &member.1.key).unwrap(),
+        )
+        .to_object();
+        steps.push(step(
+            "workspace",
+            workspace.workspace,
+            vec![batch.clone()],
+            "ok",
+        ));
+        steps.push(step(
+            "workspace",
+            workspace.workspace,
+            vec![batch],
+            "existing",
+        ));
+        // The entry again is a resubmission; another entry for the same
+        // position conflicts.
+        steps.push(step(
+            "workspace",
+            workspace.workspace,
+            vec![AnyObject::AuthorizationEntry(add.clone()).to_object()],
+            "existing",
+        ));
+        let mut stale = add.tbs.clone();
+        stale.created += 1;
+        let stale =
+            crate::wire::ops::signed(&owner.1.key, label::AUTHORIZATION_ENTRY, stale).unwrap();
+        steps.push(step(
+            "workspace",
+            workspace.workspace,
+            vec![AnyObject::AuthorizationEntry(stale).to_object()],
+            "conflict",
+        ));
+
+        let scenario = serde_json::json!({
+            "owner": b64(&owner.0.account.0),
+            "member": b64(&member.0.account.0),
+            "workspace": b64(&workspace.workspace.0),
+            "resource": b64(&resource.0),
+            "steps": steps,
+        });
+        std::fs::write(path, serde_json::to_string_pretty(&scenario).unwrap()).unwrap();
+    }
+}
