@@ -47,6 +47,22 @@ impl AuthorizationLog {
         Ok(())
     }
 
+    /// The number of verified entries.
+    pub fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    /// Whether the log has no entries, which a verified log never is.
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    /// Drops the entries after the first `len`, to undo entries applied
+    /// tentatively. The creation entry is always kept.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.states.truncate(len.max(1));
+    }
+
     /// The state after the latest entry.
     pub fn current(&self) -> &WorkspaceState {
         self.states

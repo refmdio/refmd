@@ -2,8 +2,10 @@
 //! exchange, and the messages that carry them.
 
 mod object;
+mod view;
 
 pub use object::*;
+pub use view::*;
 
 #[cfg(test)]
 mod tests;

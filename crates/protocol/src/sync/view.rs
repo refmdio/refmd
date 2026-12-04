@@ -1,0 +1,497 @@
+//! The verified state of a workspace, against which submitted and received
+//! objects are evaluated (sync, sections 6 and 7).
+
+use std::collections::BTreeMap;
+
+use super::object::{AnyObject, Object, ObjectType, Submission};
+use crate::acceptance::{AcceptError, Context, ResourceKeyVersions, Verified};
+use crate::account::AccountLog;
+use crate::authorization::{AuthorizationEntry, AuthorizationLog, EntryError};
+use crate::content::ContentHeader;
+use crate::keys::{
+    GuestCertificate, LinkKeys, ResourceKeyBatch, ResourceKeyItem, guest_certificate_hash,
+};
+use crate::wire::{Hash, Id, encode};
+
+/// Why a submission is rejected (sync, section 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejection {
+    /// An authorization log entry does not follow the last entry, whose
+    /// sequence number is given.
+    Conflict { sequence: u64 },
+    /// A content header repeats a sequence number with different bytes.
+    Duplicate,
+    /// The object refers to a state that is not stored.
+    Pending,
+    /// The signer is not entitled to the object.
+    Forbidden,
+    /// The object fails to decode or verify, or belongs elsewhere.
+    Invalid,
+}
+
+impl Rejection {
+    /// The reason of the reply.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Conflict { .. } => "conflict",
+            Self::Duplicate => "duplicate",
+            Self::Pending => "pending",
+            Self::Forbidden => "forbidden",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+impl From<AcceptError> for Rejection {
+    fn from(error: AcceptError) -> Self {
+        match error {
+            AcceptError::Pending => Self::Pending,
+            AcceptError::InvalidSigner
+            | AcceptError::StaleAccountState
+            | AcceptError::Forbidden
+            | AcceptError::Discarded
+            | AcceptError::Deleted => Self::Forbidden,
+            AcceptError::Conflict
+            | AcceptError::InvalidSignature
+            | AcceptError::WrongKeyVersion
+            | AcceptError::Invalid => Self::Invalid,
+        }
+    }
+}
+
+/// What the server records about an admitted object to store and deliver it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// The resources the object belongs to.
+    pub resources: Vec<Id>,
+    pub signer_certificate: Option<Hash>,
+    pub header_sequence: Option<u64>,
+    /// The account the object is addressed to.
+    pub recipient_account: Option<Id>,
+    /// The guest certificate the object is addressed to.
+    pub recipient_guest: Option<Hash>,
+    pub link: Option<Id>,
+}
+
+/// An admitted object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Admitted {
+    pub object_type: ObjectType,
+    pub summary: Summary,
+    /// The object repeats one already stored, with the same bytes.
+    pub existing: bool,
+}
+
+/// The accepted key items of a resource and the versions they produce.
+#[derive(Clone, Debug)]
+struct ResourceEntry {
+    items: Vec<(ResourceKeyBatch, ResourceKeyItem)>,
+    versions: ResourceKeyVersions,
+}
+
+/// A change made while evaluating a submission, to undo it on rejection.
+enum Undo {
+    Entries(usize),
+    Items(Id),
+    LinkKeys,
+    Guest(Hash),
+    Sequence((Id, Hash, u64)),
+    Versions(Id, ResourceKeyVersions),
+}
+
+/// The verified logs and key items of one workspace.
+#[derive(Clone, Debug)]
+pub struct WorkspaceView {
+    log: AuthorizationLog,
+    directory: Verified,
+    resources: BTreeMap<Id, ResourceEntry>,
+    link_keys: Vec<LinkKeys>,
+    sequences: BTreeMap<(Id, Hash, u64), Hash>,
+}
+
+impl WorkspaceView {
+    /// The view of a workspace from its creation entry, with the verified
+    /// account logs of its principals.
+    pub fn create(
+        entry: &AuthorizationEntry,
+        accounts: BTreeMap<Id, AccountLog>,
+    ) -> Result<Self, Rejection> {
+        let directory = Verified {
+            accounts,
+            guests: BTreeMap::new(),
+        };
+        let log = AuthorizationLog::create(entry, &directory).map_err(entry_rejection)?;
+        Ok(Self {
+            log,
+            directory,
+            resources: BTreeMap::new(),
+            link_keys: Vec::new(),
+            sequences: BTreeMap::new(),
+        })
+    }
+
+    /// The verified authorization log.
+    pub fn log(&self) -> &AuthorizationLog {
+        &self.log
+    }
+
+    /// The verified account logs and guest certificates.
+    pub fn directory(&self) -> &Verified {
+        &self.directory
+    }
+
+    /// The accepted key versions of a resource.
+    pub fn resource_keys(&self, resource: &Id) -> Option<&ResourceKeyVersions> {
+        self.resources.get(resource).map(|entry| &entry.versions)
+    }
+
+    /// Replaces the account log of `account` with a verified log that extends
+    /// the one held, and re-evaluates nothing else: acceptance of stored
+    /// objects never depends on later account records.
+    pub fn update_account(&mut self, log: AccountLog) {
+        self.directory.accounts.insert(log.account(), log);
+    }
+
+    /// Evaluates a submission without changing the view.
+    pub fn evaluate(
+        &mut self,
+        submission: &Submission,
+    ) -> Result<Vec<Admitted>, (usize, Rejection)> {
+        let mut undo = Vec::new();
+        let result = self.admit_all(submission, &mut undo);
+        self.undo(undo);
+        result
+    }
+
+    /// Evaluates a submission and, if every object is admitted, applies it.
+    /// A rejected submission leaves the view unchanged.
+    pub fn apply(&mut self, submission: &Submission) -> Result<Vec<Admitted>, (usize, Rejection)> {
+        let mut undo = Vec::new();
+        let result = self.admit_all(submission, &mut undo);
+        if result.is_err() {
+            self.undo(undo);
+        }
+        result
+    }
+
+    fn admit_all(
+        &mut self,
+        submission: &Submission,
+        undo: &mut Vec<Undo>,
+    ) -> Result<Vec<Admitted>, (usize, Rejection)> {
+        submission
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| {
+                self.admit(object, undo)
+                    .map_err(|rejection| (index, rejection))
+            })
+            .collect()
+    }
+
+    fn undo(&mut self, undo: Vec<Undo>) {
+        for change in undo.into_iter().rev() {
+            match change {
+                Undo::Entries(len) => self.log.truncate(len),
+                Undo::Items(resource) => {
+                    let entry = self.resources.get_mut(&resource).expect("resource");
+                    entry.items.pop();
+                    if entry.items.is_empty() {
+                        self.resources.remove(&resource);
+                    }
+                }
+                Undo::LinkKeys => {
+                    self.link_keys.pop();
+                }
+                Undo::Guest(hash) => {
+                    self.directory.guests.remove(&hash);
+                }
+                Undo::Sequence(key) => {
+                    self.sequences.remove(&key);
+                }
+                Undo::Versions(resource, versions) => {
+                    if let Some(entry) = self.resources.get_mut(&resource) {
+                        entry.versions = versions;
+                    }
+                }
+            }
+        }
+    }
+
+    fn admit(&mut self, object: &Object, undo: &mut Vec<Undo>) -> Result<Admitted, Rejection> {
+        let parsed = object.parse().map_err(|_| Rejection::Invalid)?;
+        let mut summary = Summary::default();
+        let mut existing = false;
+        match &parsed {
+            AnyObject::AuthorizationEntry(entry) => {
+                let len = self.log.len();
+                self.log
+                    .apply(entry, &self.directory)
+                    .map_err(|error| match error {
+                        EntryError::WrongSequence { .. } | EntryError::BrokenChain => {
+                            Rejection::Conflict {
+                                sequence: self.log.current().sequence(),
+                            }
+                        }
+                        other => entry_rejection(other),
+                    })?;
+                undo.push(Undo::Entries(len));
+                summary.signer_certificate = Some(entry.tbs.author_certificate);
+            }
+            AnyObject::ResourceKeys(keys) => {
+                let items: Vec<(ResourceKeyBatch, ResourceKeyItem)> = {
+                    let context = Context::new(&self.log, &self.directory);
+                    context.accept_resource_key_batch(keys)?;
+                    keys.items
+                        .iter()
+                        .map(|item| (keys.batch.clone(), item.clone()))
+                        .collect()
+                };
+                for (batch, item) in items {
+                    let resource = item.resource;
+                    summary.resources.push(resource);
+                    self.resources
+                        .entry(resource)
+                        .or_insert_with(|| ResourceEntry {
+                            items: Vec::new(),
+                            versions: ResourceKeyVersions {
+                                resource,
+                                versions: Vec::new(),
+                                links: BTreeMap::new(),
+                            },
+                        })
+                        .items
+                        .push((batch, item));
+                    undo.push(Undo::Items(resource));
+                    self.reevaluate(resource, undo)?;
+                }
+                summary.signer_certificate = Some(keys.batch.tbs.signer.certificate);
+            }
+            AnyObject::LinkKeys(record) => {
+                Context::new(&self.log, &self.directory).accept_link_keys(record)?;
+                self.link_keys.push(record.clone());
+                undo.push(Undo::LinkKeys);
+                let mut resources: Vec<Id> =
+                    record.tbs.items.iter().map(|item| item.resource).collect();
+                resources.dedup();
+                for resource in &resources {
+                    if self.resources.contains_key(resource) {
+                        self.reevaluate(*resource, undo)?;
+                    }
+                }
+                summary.resources = resources;
+                summary.link = Some(record.tbs.link);
+                summary.signer_certificate = Some(record.tbs.signer.certificate);
+            }
+            AnyObject::GuestCertificate(certificate) => {
+                self.check_guest_certificate(certificate)?;
+                let hash = self.add_guest(certificate.clone());
+                undo.push(Undo::Guest(hash));
+                summary.link = Some(certificate.tbs.link);
+                summary.recipient_guest = Some(hash);
+            }
+            AnyObject::GuestProfile(profile) => {
+                let certificate = self
+                    .directory
+                    .guests
+                    .get(&profile.tbs.guest_certificate)
+                    .ok_or(Rejection::Pending)?;
+                if certificate.tbs.link != profile.tbs.link
+                    || profile.tbs.workspace != self.workspace()
+                {
+                    return Err(Rejection::Invalid);
+                }
+                crate::wire::ops::verify_signed(
+                    &certificate.tbs.signing_key,
+                    crate::wire::label::signature::GUEST_PROFILE,
+                    profile,
+                )
+                .map_err(|_| Rejection::Invalid)?;
+                summary.link = Some(profile.tbs.link);
+                summary.signer_certificate = Some(profile.tbs.guest_certificate);
+            }
+            AnyObject::WorkspaceKeyDelivery(delivery) => {
+                Context::new(&self.log, &self.directory).accept_workspace_key_delivery(delivery)?;
+                summary.recipient_account = Some(delivery.tbs.context.recipient_account);
+                summary.signer_certificate = Some(delivery.tbs.signer.certificate);
+            }
+            AnyObject::AuditKeyDelivery(delivery) => {
+                Context::new(&self.log, &self.directory).accept_audit_key_delivery(delivery)?;
+                summary.recipient_account = Some(delivery.tbs.context.recipient_account);
+                summary.signer_certificate = Some(delivery.tbs.signer.certificate);
+            }
+            AnyObject::GuestKeyDelivery(delivery) => {
+                Context::new(&self.log, &self.directory).accept_guest_key_delivery(delivery)?;
+                summary.recipient_guest = Some(delivery.tbs.context.guest_certificate);
+                summary.link = Some(delivery.tbs.context.link);
+                summary.signer_certificate = Some(delivery.tbs.signer.certificate);
+            }
+            AnyObject::UpdateBatch(batch) => {
+                existing =
+                    self.admit_content(&batch.tbs.header, object, undo, |context, keys| {
+                        context.accept_update_batch(batch, keys, None).map(|_| ())
+                    })?;
+                content_summary(&mut summary, &batch.tbs.header);
+            }
+            AnyObject::Snapshot(snapshot) => {
+                existing =
+                    self.admit_content(&snapshot.tbs.header, object, undo, |context, keys| {
+                        context.accept_snapshot(snapshot, keys, None).map(|_| ())
+                    })?;
+                content_summary(&mut summary, &snapshot.tbs.header);
+            }
+            AnyObject::AttachmentManifest(manifest) => {
+                existing =
+                    self.admit_content(&manifest.tbs.header, object, undo, |context, keys| {
+                        context.accept_attachment(manifest, keys, None).map(|_| ())
+                    })?;
+                content_summary(&mut summary, &manifest.tbs.header);
+            }
+            AnyObject::CommentEvent(event) => {
+                // The author of the comment acted on is resolved by clients;
+                // the server checks the signer's permission to comment.
+                existing =
+                    self.admit_content(&event.tbs.header, object, undo, |context, keys| {
+                        let author = context.signer(&event.tbs.header.signer)?.principal;
+                        context
+                            .accept_comment_event(event, Some(author), keys, None)
+                            .map(|_| ())
+                    })?;
+                content_summary(&mut summary, &event.tbs.header);
+            }
+            AnyObject::AuditEntry(entry) => {
+                Context::new(&self.log, &self.directory).accept_audit_entry(entry)?;
+                summary.signer_certificate = Some(entry.tbs.context.signer.certificate);
+            }
+            AnyObject::Notification(notification) => {
+                Context::new(&self.log, &self.directory).accept_notification(notification)?;
+                summary.recipient_account = Some(notification.tbs.context.recipient_account);
+                summary.signer_certificate = Some(notification.tbs.context.signer.certificate);
+            }
+            AnyObject::ResourceKeyExcerpt(_)
+            | AnyObject::AccountRecord(_)
+            | AnyObject::RecoveryBackup(_)
+            | AnyObject::EnrollmentRequest(_)
+            | AnyObject::EnrollmentCommitment(_)
+            | AnyObject::EnrollmentReveal(_)
+            | AnyObject::AccountSecrets(_)
+            | AnyObject::ScopedKeysDelivery(_) => return Err(Rejection::Invalid),
+        }
+        Ok(Admitted {
+            object_type: object.object_type,
+            summary,
+            existing,
+        })
+    }
+
+    /// Admits a content change: its acceptance, and the uniqueness of its
+    /// header sequence number. Returns whether it repeats a stored object.
+    fn admit_content(
+        &mut self,
+        header: &ContentHeader,
+        object: &Object,
+        undo: &mut Vec<Undo>,
+        accept: impl FnOnce(&Context<'_, Verified>, &ResourceKeyVersions) -> Result<(), AcceptError>,
+    ) -> Result<bool, Rejection> {
+        let key = (header.resource, header.signer.certificate, header.sequence);
+        let digest = object_hash(object);
+        if let Some(stored) = self.sequences.get(&key) {
+            return if *stored == digest {
+                Ok(true)
+            } else {
+                Err(Rejection::Duplicate)
+            };
+        }
+        let keys = self
+            .resources
+            .get(&header.resource)
+            .map(|entry| &entry.versions)
+            .ok_or(Rejection::Pending)?;
+        accept(&Context::new(&self.log, &self.directory), keys)?;
+        self.sequences.insert(key, digest);
+        undo.push(Undo::Sequence(key));
+        Ok(false)
+    }
+
+    /// Evaluates the key items of a resource again after a change to its
+    /// items or to the link keys that cover it.
+    fn reevaluate(&mut self, resource: Id, undo: &mut Vec<Undo>) -> Result<(), Rejection> {
+        let entry = self.resources.get(&resource).expect("resource");
+        let context = Context::new(&self.log, &self.directory);
+        let verified: Vec<_> = entry
+            .items
+            .iter()
+            .map(|(batch, item)| crate::acceptance::VerifiedItem::trusted(batch, item))
+            .collect();
+        let versions = context
+            .accept_resource_keys(resource, &verified, &self.link_keys)
+            .map_err(|(_, _, error)| error)?;
+        let previous = std::mem::replace(
+            &mut self
+                .resources
+                .get_mut(&resource)
+                .expect("resource")
+                .versions,
+            versions,
+        );
+        undo.push(Undo::Versions(resource, previous));
+        Ok(())
+    }
+
+    fn check_guest_certificate(&self, certificate: &GuestCertificate) -> Result<(), Rejection> {
+        let state = self.log.current();
+        if certificate.tbs.workspace != state.workspace() {
+            return Err(Rejection::Invalid);
+        }
+        let link = state
+            .links()
+            .get(&certificate.tbs.link)
+            .ok_or(Rejection::Pending)?;
+        if link.revoked() {
+            return Err(Rejection::Forbidden);
+        }
+        if certificate.tbs.level != link.level {
+            return Err(Rejection::Invalid);
+        }
+        crate::keys::verify_guest_certificate(certificate, &link.grant_key)
+            .map_err(|_| Rejection::Invalid)
+    }
+
+    fn add_guest(&mut self, certificate: GuestCertificate) -> Hash {
+        let hash = guest_certificate_hash(&certificate);
+        self.directory.guests.insert(hash, certificate);
+        hash
+    }
+
+    fn workspace(&self) -> Id {
+        self.log.current().workspace()
+    }
+}
+
+fn content_summary(summary: &mut Summary, header: &ContentHeader) {
+    summary.resources = vec![header.resource];
+    summary.signer_certificate = Some(header.signer.certificate);
+    summary.header_sequence = Some(header.sequence);
+}
+
+/// A digest of an object's encoding, to recognize a resubmission.
+fn object_hash(object: &Object) -> Hash {
+    Hash(crate::suite::hash::sha384(&[&encode(object)]))
+}
+
+fn entry_rejection(error: EntryError) -> Rejection {
+    match error {
+        EntryError::UnknownAccountState => Rejection::Pending,
+        EntryError::NotMember
+        | EntryError::Forbidden
+        | EntryError::InvalidCertificate
+        | EntryError::AccountStateDecreased
+        | EntryError::NoOwner
+        | EntryError::Deleted => Rejection::Forbidden,
+        EntryError::WrongSequence { .. } | EntryError::BrokenChain => {
+            Rejection::Conflict { sequence: 0 }
+        }
+        _ => Rejection::Invalid,
+    }
+}

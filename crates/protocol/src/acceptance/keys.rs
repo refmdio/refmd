@@ -46,6 +46,11 @@ pub struct VerifiedItem<'a> {
 }
 
 impl<'a> VerifiedItem<'a> {
+    /// An item from a batch that was verified when it was admitted.
+    pub(crate) fn trusted(batch: &'a ResourceKeyBatch, item: &'a ResourceKeyItem) -> Self {
+        Self { batch, item }
+    }
+
     pub fn batch(&self) -> &'a ResourceKeyBatch {
         self.batch
     }

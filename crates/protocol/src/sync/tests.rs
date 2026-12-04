@@ -133,3 +133,256 @@ fn messages_round_trip_and_reject_non_canonical_inputs() {
     let ack = Acknowledgment { position: 3 };
     assert_eq!(decode::<Acknowledgment>(&encode(&ack)).unwrap(), ack);
 }
+
+mod view {
+    use super::*;
+    use crate::authorization::*;
+    use crate::content::{ContentHeader, seal_update_batch};
+    use crate::keys::{
+        NewResourceKey, NewResourceKeys, WorkspaceKeyContext, deliver_workspace_key,
+    };
+    use crate::testing::*;
+    use crate::wire::Signer;
+
+    fn object(value: AnyObject) -> Object {
+        value.to_object()
+    }
+
+    fn signer(account: &TestAccount, device: &TestDevice, log: &AuthorizationLog) -> Signer {
+        Signer {
+            certificate: device.certificate,
+            account_sequence: account.sequence(),
+            authorization: log.current_ref(),
+        }
+    }
+
+    struct Fixture {
+        owner: (TestAccount, TestDevice),
+        workspace: Workspace,
+        log: AuthorizationLog,
+        view: WorkspaceView,
+    }
+
+    fn fixture() -> Fixture {
+        let owner = person();
+        let (workspace, log) = Workspace::create(&owner.0, &owner.1);
+        let view =
+            WorkspaceView::create(&workspace.entries[0], workspace.accounts.clone()).unwrap();
+        Fixture {
+            owner,
+            workspace,
+            log,
+            view,
+        }
+    }
+
+    fn add(fixture: &mut Fixture, member: &TestAccount, role: Id) -> AuthorizationEntry {
+        fixture.workspace.know(member);
+        fixture.view.update_account(member.log());
+        let entry = fixture.workspace.entry(
+            &fixture.owner.0,
+            &fixture.owner.1,
+            Operation::AddMember(AddMember {
+                account: member.account,
+                identity_fingerprint: member.fingerprint(),
+                role,
+            }),
+        );
+        fixture
+            .workspace
+            .apply(&mut fixture.log, entry.clone())
+            .unwrap();
+        entry
+    }
+
+    #[test]
+    fn entries_and_deliveries_are_admitted_atomically() {
+        let mut fixture = fixture();
+        let editor = person();
+        let role = fixture.workspace.editor;
+        let entry = add(&mut fixture, &editor.0, role);
+        let context = WorkspaceKeyContext {
+            workspace: fixture.workspace.workspace,
+            epoch: 0,
+            recipient_account: editor.0.account,
+            encryption_generation: 0,
+        };
+        let delivery = deliver_workspace_key(
+            context,
+            &[1; 32],
+            &kem_public(),
+            signer(&fixture.owner.0, &fixture.owner.1, &fixture.log),
+            &fixture.owner.1.key,
+        )
+        .unwrap();
+        let submission = Submission {
+            objects: vec![
+                object(AnyObject::AuthorizationEntry(entry.clone())),
+                object(AnyObject::WorkspaceKeyDelivery(delivery.clone())),
+            ],
+        };
+
+        let evaluated = fixture.view.evaluate(&submission).unwrap();
+        assert_eq!(
+            fixture.view.log().len(),
+            1,
+            "evaluation leaves the view unchanged"
+        );
+        assert_eq!(
+            evaluated[1].summary.recipient_account,
+            Some(editor.0.account)
+        );
+
+        // A delivery to a stranger rejects the whole submission.
+        let stranger = WorkspaceKeyContext {
+            recipient_account: Id([9; 16]),
+            ..context
+        };
+        let bad = deliver_workspace_key(
+            stranger,
+            &[1; 32],
+            &kem_public(),
+            signer(&fixture.owner.0, &fixture.owner.1, &fixture.log),
+            &fixture.owner.1.key,
+        )
+        .unwrap();
+        let rejected = Submission {
+            objects: vec![
+                submission.objects[0].clone(),
+                object(AnyObject::WorkspaceKeyDelivery(bad)),
+            ],
+        };
+        assert_eq!(
+            fixture.view.apply(&rejected),
+            Err((1, Rejection::Forbidden))
+        );
+        assert_eq!(fixture.view.log().len(), 1);
+
+        fixture.view.apply(&submission).unwrap();
+        assert_eq!(fixture.view.log().len(), 2);
+        // The same entry again no longer follows the last entry.
+        let again = Submission {
+            objects: vec![submission.objects[0].clone()],
+        };
+        assert_eq!(
+            fixture.view.apply(&again),
+            Err((0, Rejection::Conflict { sequence: 1 }))
+        );
+    }
+
+    #[test]
+    fn content_needs_keys_permission_and_unique_sequence_numbers() {
+        let mut fixture = fixture();
+        let editor = person();
+        let viewer = person();
+        let (editor_role, viewer_role) = (fixture.workspace.editor, fixture.workspace.viewer);
+        for (member, role) in [(&editor.0, editor_role), (&viewer.0, viewer_role)] {
+            let entry = add(&mut fixture, member, role);
+            fixture
+                .view
+                .apply(&Submission {
+                    objects: vec![object(AnyObject::AuthorizationEntry(entry))],
+                })
+                .unwrap();
+        }
+        let resource = Id::random().unwrap();
+        let key = [5u8; 32];
+        let header = |account: &TestAccount, device: &TestDevice, sequence| ContentHeader {
+            workspace: fixture.workspace.workspace,
+            resource,
+            key_version: 0,
+            signer: signer(account, device, &fixture.log),
+            sequence,
+        };
+        let batch = |header: ContentHeader, device: &TestDevice, text: &[u8]| {
+            object(AnyObject::UpdateBatch(
+                seal_update_batch(header, &key, text, 0, &device.key).unwrap(),
+            ))
+        };
+        let first = batch(header(&editor.0, &editor.1, 0), &editor.1, b"one");
+        assert_eq!(
+            fixture.view.apply(&Submission {
+                objects: vec![first.clone()]
+            }),
+            Err((0, Rejection::Pending))
+        );
+
+        let keys = NewResourceKeys {
+            workspace: fixture.workspace.workspace,
+            epoch: 0,
+            workspace_key: &[1; 32],
+            signer: signer(&editor.0, &editor.1, &fixture.log),
+            keys: vec![NewResourceKey {
+                resource,
+                version: 0,
+                key: &key,
+                previous: None,
+            }],
+            wrap_generation: 0,
+            chain_generation: 0,
+        }
+        .sign(&editor.1.key)
+        .unwrap();
+        let admitted = fixture
+            .view
+            .apply(&Submission {
+                objects: vec![object(AnyObject::ResourceKeys(keys))],
+            })
+            .unwrap();
+        assert_eq!(admitted[0].summary.resources, vec![resource]);
+        assert_eq!(
+            fixture
+                .view
+                .resource_keys(&resource)
+                .unwrap()
+                .versions
+                .len(),
+            1
+        );
+
+        let admitted = fixture
+            .view
+            .apply(&Submission {
+                objects: vec![first.clone()],
+            })
+            .unwrap();
+        assert!(!admitted[0].existing);
+        assert_eq!(admitted[0].summary.header_sequence, Some(0));
+        assert!(
+            fixture
+                .view
+                .apply(&Submission {
+                    objects: vec![first]
+                })
+                .unwrap()[0]
+                .existing,
+            "a resubmission is recognized"
+        );
+        let conflicting = batch(header(&editor.0, &editor.1, 0), &editor.1, b"other");
+        assert_eq!(
+            fixture.view.apply(&Submission {
+                objects: vec![conflicting]
+            }),
+            Err((0, Rejection::Duplicate))
+        );
+
+        let from_viewer = batch(header(&viewer.0, &viewer.1, 0), &viewer.1, b"view");
+        assert_eq!(
+            fixture.view.apply(&Submission {
+                objects: vec![from_viewer]
+            }),
+            Err((0, Rejection::Forbidden))
+        );
+        let account_object = AnyObject::EnrollmentCommitment(EnrollmentCommitment {
+            account: Id([1; 16]),
+            session: Id([2; 16]),
+            commitment: Hash([3; 48]),
+        });
+        assert_eq!(
+            fixture.view.apply(&Submission {
+                objects: vec![object(account_object)]
+            }),
+            Err((0, Rejection::Invalid))
+        );
+    }
+}
