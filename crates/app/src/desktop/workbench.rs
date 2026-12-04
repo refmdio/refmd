@@ -57,6 +57,8 @@ pub struct Workbench {
     /// The preview of the open document, while it is shown.
     preview: Option<Entity<Preview>>,
     share: Option<Entity<super::share::SharePanel>>,
+    /// The comments beside the open document, while they are shown.
+    comments: Option<Entity<super::comments::CommentsPanel>>,
     folder_name: Entity<InputState>,
     search: Entity<InputState>,
     results: Vec<(SearchHit, SharedString)>,
@@ -122,6 +124,7 @@ impl Workbench {
             place: Place::Nothing,
             preview: None,
             share: None,
+            comments: None,
             folder_name,
             search,
             results: Vec::new(),
@@ -232,6 +235,9 @@ impl Workbench {
                     let text = editor.read(cx).body().read(cx).value();
                     preview.update(cx, |preview, cx| preview.set_text(text, cx));
                 }
+                if let Some(comments) = &self.comments {
+                    comments.update(cx, |comments, cx| comments.refresh(cx));
+                }
             }
         }
         cx.notify();
@@ -314,6 +320,7 @@ impl Workbench {
         self.save_editor(cx);
         self.place = Place::Nothing;
         self.preview = None;
+        self.comments = None;
         self.folder = document.parent;
         let backend = self.backend.clone();
         let editor = cx.new(|cx| {
@@ -598,6 +605,25 @@ impl Workbench {
         self.preview.as_ref()
     }
 
+    /// The comments panel, while it is shown.
+    pub fn comments_panel(&self) -> Option<&Entity<super::comments::CommentsPanel>> {
+        self.comments.as_ref()
+    }
+
+    /// Shows or hides the comments beside the open document.
+    pub fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        if self.comments.take().is_none() {
+            let backend = self.backend.clone();
+            self.comments = Some(
+                cx.new(|cx| super::comments::CommentsPanel::new(backend, &editor, window, cx)),
+            );
+        }
+        cx.notify();
+    }
+
     /// Switches the open document between its text and its preview.
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
@@ -821,7 +847,14 @@ impl Workbench {
             return v_flex()
                 .size_full()
                 .child(self.render_document_bar(cx))
-                .child(div().flex_1().min_h_0().child(content))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_start()
+                        .child(div().flex_1().min_w_0().h_full().child(content))
+                        .when_some(self.comments.clone(), |this, comments| this.child(comments)),
+                )
                 .into_any_element();
         }
         match self.place {

@@ -317,6 +317,17 @@ impl Workbench {
                 )
             })
             .child(
+                Button::new("toggle-comments")
+                    .ghost()
+                    .small()
+                    .label(if self.comments.is_some() {
+                        "Hide Comments"
+                    } else {
+                        "Comments"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx))),
+            )
+            .child(
                 Button::new("toggle-preview")
                     .ghost()
                     .small()

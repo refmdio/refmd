@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod backend;
+pub mod comments;
 pub mod editor;
 pub mod enroll;
 pub mod members;

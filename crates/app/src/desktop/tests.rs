@@ -1068,3 +1068,85 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
         ("Team notes", 60)
     );
 }
+
+#[gpui_kit::test]
+fn comments_on_a_document_and_resolves_the_thread(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = {
+        let mut engine = engine.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "First line\nShip the client", 3)
+            .unwrap();
+        plan
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("toggle-comments", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-comment", cx);
+        window.input("Which release?", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).comments_panel().unwrap().clone());
+    let threads = cx.read(|cx| panel.read(cx).threads().to_vec());
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].comments[0].text, "Which release?");
+    assert!(threads[0].comments[0].mine);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("reply-to", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("1.0", cx);
+        window.click("send-reply", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("resolve", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let threads = engine.lock().unwrap().comments(workspace, plan).unwrap();
+    assert_eq!(threads[0].comments.len(), 2);
+    assert_eq!(threads[0].comments[1].text, "1.0");
+    assert!(threads[0].resolved);
+    assert!(
+        engine
+            .lock()
+            .unwrap()
+            .scopes_with_outbox()
+            .unwrap()
+            .is_empty(),
+        "sent"
+    );
+}
