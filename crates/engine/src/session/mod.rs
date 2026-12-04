@@ -130,6 +130,9 @@ pub enum SessionEvent {
     Rejected(String),
     /// The progress of adding this device to its account.
     Enrollment(crate::Enrolling),
+    /// Every joined scope has caught up since the connection (re)started,
+    /// and the outbox was sent; what remains queued waits for the server.
+    CaughtUp,
 }
 
 /// Runs a future on a runtime of its own, for callers without one.

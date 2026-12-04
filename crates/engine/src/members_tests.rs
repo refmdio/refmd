@@ -238,3 +238,38 @@ fn invited_addresses_receive_the_remembered_role() {
         Some(viewer)
     );
 }
+
+#[test]
+fn a_remaining_member_replaces_the_keys_after_a_member_leaves() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = role(&alice, workspace, "Editor");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    // Bob leaves without replacing keys he would then know.
+    bob.change_members(workspace, Intent::RemoveMember { account: b }, 4)
+        .unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    let state = alice.workspace(&workspace).unwrap().log().current().clone();
+    assert!(state.needs_key_replacement());
+    assert!(alice.replace_pending_keys(workspace, 5).unwrap());
+    assert!(
+        !alice.replace_pending_keys(workspace, 5).unwrap(),
+        "queued once"
+    );
+    server.sync(&mut alice).unwrap();
+    let state = alice.workspace(&workspace).unwrap().log().current();
+    assert!(!state.needs_key_replacement());
+    assert_eq!(state.epoch(), 1);
+    assert_eq!(bob.workspace_key(workspace, 1).unwrap(), None);
+    alice.remember_member_email(b, "bob@example.com").unwrap();
+    assert_eq!(alice.member_email(b).as_deref(), Some("bob@example.com"));
+}

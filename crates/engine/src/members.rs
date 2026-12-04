@@ -132,6 +132,14 @@ pub enum Rebuilt {
     AlreadyStored,
     /// It is no longer permitted or possible, for this reason.
     Dropped(String),
+    /// Another member made the same change, such as a pending key
+    /// replacement.
+    NoLongerNeeded,
+}
+
+fn member_email_setting(account: Id) -> String {
+    let hex: String = account.0.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("member-email.{hex}")
 }
 
 fn invitation_setting(workspace: Id, email: &str) -> String {
@@ -198,6 +206,60 @@ impl Engine {
             .log()
             .current()
             .member_permissions(&account)
+    }
+
+    /// Queues the key replacement that a member's departure left pending, if
+    /// this device is a full device of a remaining member and has not queued
+    /// one already. Returns whether it queued one.
+    pub fn replace_pending_keys(
+        &mut self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        let pending = self
+            .workspace(&workspace)
+            .is_some_and(|view| view.log().current().needs_key_replacement());
+        if !pending || !self.is_full_device()? || self.permissions(workspace).is_none() {
+            return Ok(false);
+        }
+        let queued = outbox::pending(self.store().connection(), Scope::Workspace(workspace))?
+            .iter()
+            .any(|item| item.intent.is_some());
+        if queued {
+            return Ok(false);
+        }
+        self.change_members(
+            workspace,
+            Intent::ReplaceKeys {
+                reason: KeyReplacementReason::MemberRemoved,
+            },
+            created,
+        )?;
+        Ok(true)
+    }
+
+    /// Remembers the email address of an account, as it was invited from
+    /// this device, to show instead of its identifier.
+    pub fn remember_member_email(&self, account: Id, email: &str) -> Result<(), Error> {
+        self.store().connection().execute(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            params![member_email_setting(account), email.trim().as_bytes()],
+        )?;
+        Ok(())
+    }
+
+    /// The email address remembered for an account.
+    pub fn member_email(&self, account: Id) -> Option<String> {
+        self.store()
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [member_email_setting(account)],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .ok()
+            .and_then(|value| String::from_utf8(value).ok())
     }
 
     /// Remembers the role an invited email address receives when its account
@@ -319,6 +381,19 @@ impl Engine {
                 results.push(Rebuilt::AlreadyStored);
                 continue;
             }
+            let replaced = matches!(
+                intent,
+                Intent::ReplaceKeys {
+                    reason: KeyReplacementReason::MemberRemoved
+                }
+            ) && self
+                .workspace(&workspace)
+                .is_some_and(|view| !view.log().current().needs_key_replacement());
+            if replaced {
+                outbox::remove(self.store().connection(), item.id)?;
+                results.push(Rebuilt::NoLongerNeeded);
+                continue;
+            }
             match self.build_intent(workspace, intent, created) {
                 Ok(built) => {
                     self.store_mut()
@@ -394,10 +469,12 @@ impl Engine {
                     role,
                 }));
             }
-            Intent::RemoveMember { account } => {
-                operations.push(Operation::RemoveMember(RemoveMember { account }));
-                members.remove(&account);
-                replace = Some(KeyReplacementReason::MemberRemoved);
+            Intent::RemoveMember { account: removed } => {
+                operations.push(Operation::RemoveMember(RemoveMember { account: removed }));
+                members.remove(&removed);
+                // A member who leaves must not know the new key; a remaining
+                // member replaces it (authorization, section 4, rule 7).
+                replace = (removed != account).then_some(KeyReplacementReason::MemberRemoved);
             }
             Intent::ReplaceKeys { reason } => replace = Some(reason),
         }

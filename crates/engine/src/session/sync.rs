@@ -205,13 +205,25 @@ async fn joined_loop(
 
     let mut status = client.status_changes();
     let mut was_connected = true;
+    // The scopes that have not caught up since the connection (re)started.
+    let mut catching_up: Option<BTreeSet<Scope>> = Some(joined.keys().copied().collect());
     loop {
+        if catching_up.as_ref().is_some_and(BTreeSet::is_empty) {
+            catching_up = None;
+            flush_all(context, client, &mut joined, &sender).await?;
+            context.emit(SessionEvent::CaughtUp);
+        }
         tokio::select! {
             _ = context.stop.notified() => return Ok(Exit::Stopped),
             _ = context.wake.notified() => {
                 flush_all(context, client, &mut joined, &sender).await?;
             }
             Some((scope, event)) = events.recv() => {
+                if event == ScopeEvent::CaughtUp
+                    && let Some(waiting) = catching_up.as_mut()
+                {
+                    waiting.remove(&scope);
+                }
                 handle(context, client, &mut joined, &sender, scope, event).await?;
             }
             changed = status.changed() => {
@@ -221,6 +233,7 @@ async fn joined_loop(
                 match now {
                     SocketStatus::Connected if !was_connected => {
                         was_connected = true;
+                        catching_up = Some(joined.keys().copied().collect());
                         context.status(SyncStatus::Online);
                         flush_all(context, client, &mut joined, &sender).await?;
                     }
@@ -368,6 +381,9 @@ async fn handle(
         ScopeEvent::Ingested(mut changes) => {
             if let Scope::Workspace(workspace) = scope {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
+                // A member's departure leaves a key replacement to the
+                // remaining members.
+                context.engine()?.replace_pending_keys(workspace, now())?;
                 // A change refused for a conflict can be built again now.
                 if context.engine()?.has_outbox(scope)? {
                     flush_scope(context, client, joined, scope).await?;

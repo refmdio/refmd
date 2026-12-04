@@ -211,6 +211,12 @@ impl Remote for Online {
                     }
                 },
                 Ok(Some(SessionEvent::Changed(_) | SessionEvent::Enrollment(_))) => {}
+                // Every scope has caught up and the outbox was sent.
+                Ok(Some(SessionEvent::CaughtUp)) => {
+                    if self.outbox_empty()? {
+                        return Ok(warnings);
+                    }
+                }
                 Ok(Some(SessionEvent::Rejected(reason))) => {
                     warnings.push(format!("the server refused a change: {reason}"));
                 }

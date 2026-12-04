@@ -166,7 +166,7 @@ impl Workbench {
                 cx.notify();
             }
             SessionEvent::Changed(changes) => self.apply_changes(&changes, window, cx),
-            SessionEvent::Enrollment(_) => {}
+            SessionEvent::Enrollment(_) | SessionEvent::CaughtUp => {}
             SessionEvent::Rejected(reason) => {
                 window.push_notification(
                     format!("The server didn't accept a change ({reason}). It was not saved."),
