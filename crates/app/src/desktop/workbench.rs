@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -726,6 +727,7 @@ impl Workbench {
                     .id("sync-status")
                     .role(Role::Status)
                     .aria_label(text.clone())
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .truncate()
