@@ -113,6 +113,7 @@ a development checkout):
 | `bin/admin create-user EMAIL` | Creates a user, also while registration needs an invitation; the user signs in with an email code, a passkey, OpenID Connect, or an operator login code |
 | `bin/admin disable EMAIL` | Disables a user: sign-in, sessions, access tokens, and connections are refused |
 | `bin/admin enable EMAIL` | Enables a disabled user |
+| `bin/admin sign-out EMAIL` | Ends every session and token of a user, for example after a device is lost |
 | `bin/admin login-code EMAIL` | Issues a one-time login code (section 7) |
 | `bin/admin usage` | Lists the stored bytes of every account and workspace with its creator |
 | `bin/admin retention` | Applies retention now instead of at the daily run |

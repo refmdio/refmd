@@ -22,6 +22,10 @@ defmodule Refmd.AdminTest do
     capture_io(fn -> assert Admin.run(["enable", email]) == 0 end)
     assert {:ok, _} = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
 
+    Process.sleep(5)
+    capture_io(fn -> assert Admin.run(["sign-out", email]) == 0 end)
+    assert :error = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
+
     assert capture_io(:stderr, fn -> assert Admin.run(["disable", "nobody@example.com"]) == 1 end) =~
              "No user"
 

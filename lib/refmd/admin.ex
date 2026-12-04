@@ -6,6 +6,7 @@ defmodule Refmd.Admin do
       bin/admin users
       bin/admin disable user@example.com
       bin/admin enable user@example.com
+      bin/admin sign-out user@example.com
       bin/admin create-user user@example.com
       bin/admin login-code user@example.com
       bin/admin usage
@@ -41,6 +42,19 @@ defmodule Refmd.Admin do
   end
 
   def run(["disable", email]), do: change(email, :disable_user, "disabled")
+
+  def run(["sign-out", email]) do
+    case Accounts.get_user_by_email(email, authorize?: false) do
+      {:ok, user} ->
+        {:ok, _} = Refmd.Accounts.SignOut.everywhere(user)
+        IO.puts("#{email} signed out everywhere.")
+        0
+
+      _ ->
+        fail("No user has the email address #{email}.")
+    end
+  end
+
   def run(["enable", email]), do: change(email, :enable_user, "enabled")
 
   # Creates the user, which then signs in with an email code, a passkey, an
