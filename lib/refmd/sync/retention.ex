@@ -197,6 +197,7 @@ defmodule Refmd.Sync.Retention do
       end)
 
     Enum.each(attachments, &delete_chunks(workspace, &1))
+    Refmd.Sync.Publications.delete_resource(workspace, resource)
 
     from(o in "objects",
       where:

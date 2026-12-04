@@ -12,11 +12,15 @@ defmodule Refmd.Sync.Publications do
   # The bit of `publish` in a permission set.
   @publish 7
   @max_markdown 4 * 1024 * 1024
+  @max_html 8 * 1024 * 1024
 
   @doc "Publishes or republishes a document; returns its public slug."
   def publish(account, workspace, resource, title, markdown)
       when byte_size(markdown) <= @max_markdown and byte_size(title) <= 1024 do
-    with :ok <- authorize(account, workspace) do
+    with :ok <- authorize(account, workspace),
+         html = Protocol.render_markdown(markdown),
+         # Rendering can expand some input many times over.
+         :ok <- if(byte_size(html) <= @max_html, do: :ok, else: {:error, :too_large}) do
       existing = find(workspace, resource)
 
       slug =
@@ -30,7 +34,7 @@ defmodule Refmd.Sync.Publications do
         workspace: workspace,
         resource: resource,
         title: title,
-        html: Protocol.render_markdown(markdown)
+        html: html
       })
       |> Ash.create(authorize?: false)
       |> case do
@@ -41,6 +45,15 @@ defmodule Refmd.Sync.Publications do
   end
 
   def publish(_account, _workspace, _resource, _title, _markdown), do: {:error, :too_large}
+
+  @doc "Deletes the publication of a resource that is purged."
+  def delete_resource(workspace, resource) do
+    Publication
+    |> Ash.Query.filter(workspace == ^workspace and resource == ^resource)
+    |> Ash.bulk_destroy!(:destroy, %{}, authorize?: false, return_errors?: true)
+
+    :ok
+  end
 
   @doc "Withdraws a publication."
   def withdraw(account, workspace, resource) do

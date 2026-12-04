@@ -38,20 +38,28 @@ defmodule RefmdWeb.PublicationController do
   end
 
   def show(conn, %{"slug" => slug}) do
-    case Publications.get(slug) do
-      {:ok, %{} = publication} ->
-        conn
-        |> put_resp_header(
-          "content-security-policy",
-          "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        )
-        |> put_resp_header("x-content-type-options", "nosniff")
-        |> put_resp_header("referrer-policy", "no-referrer")
-        |> put_resp_content_type("text/html")
-        |> send_resp(200, page(publication))
+    with true <- publication_host?(conn),
+         {:ok, %{} = publication} <- Publications.get(slug) do
+      conn
+      |> put_resp_header(
+        "content-security-policy",
+        "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      )
+      |> put_resp_header("x-content-type-options", "nosniff")
+      |> put_resp_header("referrer-policy", "no-referrer")
+      |> put_resp_content_type("text/html")
+      |> send_resp(200, page(publication))
+    else
+      _ -> send_resp(conn, 404, "Not found")
+    end
+  end
 
-      _ ->
-        send_resp(conn, 404, "Not found")
+  # With a separate origin configured, pages are served only there, so that
+  # published content never shares the web client's origin.
+  defp publication_host?(conn) do
+    case Application.get_env(:refmd, :publication_url) do
+      nil -> true
+      url -> URI.parse(url).host == conn.host
     end
   end
 

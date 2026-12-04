@@ -393,8 +393,10 @@ Embedded images are included in the Markdown as `data:` URLs. The server
 renders the Markdown with the core, without raw HTML, and serves the result at
 `/p/{slug}` without scripts, under a content security policy that allows no
 script, and from a separate origin when the operator configures one.
-Republishing a document keeps its address, and withdrawing a publication
-deletes it.
+Republishing a document keeps its address, and withdrawing a publication or
+purging its resource deletes it. When the operator configures a separate
+origin, pages are served only from it. Rendered pages larger than 8 MiB are
+refused.
 
 ## 9. Share Links and Guests
 

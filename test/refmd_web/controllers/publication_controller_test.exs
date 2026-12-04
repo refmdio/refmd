@@ -63,6 +63,20 @@ defmodule RefmdWeb.PublicationControllerTest do
       |> post("/api/publications", %{params | "markdown" => "# Changed"})
       |> json_response(200)
 
+    # With a separate origin configured, pages are served only there.
+    Application.put_env(:refmd, :publication_url, "https://pages.example.com")
+
+    try do
+      assert build_conn() |> get("/p/" <> slug) |> response(404)
+
+      assert build_conn()
+             |> Map.put(:host, "pages.example.com")
+             |> get("/p/" <> slug)
+             |> response(200)
+    after
+      Application.delete_env(:refmd, :publication_url)
+    end
+
     assert authed(owner) |> delete("/api/publications/#{workspace}/#{resource}") |> response(204)
     assert build_conn() |> get("/p/" <> slug) |> response(404)
   end
