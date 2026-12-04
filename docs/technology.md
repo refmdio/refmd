@@ -1,0 +1,180 @@
+# Technology
+
+This document specifies the architecture, the technology stack, and the rules
+for selecting and maintaining dependencies. Exact dependency versions are
+pinned in the lock files of the repository.
+
+## 1. Architecture
+
+```
+                 ┌───────────────────────────────────────────┐
+                 │        Rust core (one implementation)      │
+                 │  cryptography · canonical encoding ·       │
+                 │  verification · synchronization · storage  │
+                 └──────┬────────────────┬───────────────┬────┘
+                        │                │               │
+              native library     WebAssembly         Rustler NIF
+                        │                │               │
+        ┌───────────────┴──┐   ┌─────────┴────────┐  ┌───┴──────────────┐
+        │ Desktop client   │   │ Web client       │  │ Server           │
+        │ GPUI + GPUI Kit  │   │ GPUI + GPUI Kit  │  │ Elixir · Phoenix │
+        │ Command-line     │   │ in the browser   │  │ Ash · PostgreSQL │
+        └──────────────────┘   └──────────────────┘  └──────────────────┘
+```
+
+- One Rust core implements the cryptographic suites, the canonical encoding of
+  every signed or encrypted structure, the verification of signatures,
+  certificates, and logs, synchronization, and local storage.
+- Native clients link the core directly. The web client runs it as
+  WebAssembly. The server calls it as a library through a Rustler NIF.
+- All server application logic is written in Elixir. The server uses the core
+  only to parse and verify the signed structures it stores and relays, and to
+  evaluate authorization logs, so that the server and clients interpret them
+  identically and malformed or unauthorized submissions are rejected early.
+  No security claim depends on these server-side checks, because clients
+  verify everything themselves. The server never decrypts protected content.
+
+## 2. Server
+
+| Area | Technology |
+| --- | --- |
+| Language and runtime | Elixir on Erlang/OTP 29 or later |
+| Web framework | Phoenix, served by Bandit |
+| Domain and data layer | Ash with AshPostgres |
+| Database | PostgreSQL 19 or later |
+| Real-time transport | Phoenix Channels |
+| Background jobs | Oban, through AshOban |
+| Object storage | S3-compatible storage, or the local file system for single-node deployments |
+| Email | Swoosh |
+| Password, email code, and OpenID Connect login | AshAuthentication |
+| Passkey login | WebAuthn through Wax |
+| Native and command-line client login | OAuth 2.0 authorization code flow with PKCE through the system browser (RFC 8252), provided by Attesto |
+| Password hashing | Argon2id |
+| Rust core binding | Rustler, distributed as precompiled NIFs |
+
+Accounts, login, OAuth, access control, storage, real-time relay, background
+jobs, and administration are implemented in Elixir. Access control is expressed
+as Ash policies over the authorization state that the core has evaluated.
+
+NIF calls that can take longer than one millisecond run on dirty schedulers.
+A failure inside the core is returned to Elixir as an error and never
+terminates the virtual machine.
+
+## 3. Clients
+
+| Area | Technology |
+| --- | --- |
+| Language | Rust, stable toolchain |
+| User interface | GPUI with GPUI Kit, for desktop and web |
+| Collaborative data types | Loro |
+| Markdown parsing | Comrak |
+| Local storage | SQLite with SQLCipher, on native targets and in the browser (origin private file system) |
+| Local full-text search | SQLite FTS5 with the trigram tokenizer |
+| Device key storage | Platform credential store on native targets; non-extractable WebCrypto keys in the browser |
+| Server connection | Phoenix Channels through Phoenix Channel Runtime |
+| Localization | rust-i18n |
+| Build and packaging | Rekindle, from the Mix project, building GPUI Kit with the stable toolchain |
+| Development tooling | GPUI DevTools, in development builds only |
+
+The local database is encrypted as a whole, including search indexes, with a
+key held in the device key storage.
+
+## 4. Rust Core
+
+| Area | Technology |
+| --- | --- |
+| HPKE with ML-KEM-1024 | hpke |
+| ML-DSA-87 | ml-dsa |
+| AES-256-GCM | aes-gcm |
+| SHA-384, HKDF, HMAC | sha2, hkdf, hmac |
+| Randomness | getrandom |
+| Secret handling | zeroize |
+
+The core exposes each cryptographic suite through an interface keyed by its
+suite identifier. No other code depends on a cryptographic library directly.
+
+Each document is one Loro document. Every update batch is checked, before it
+is imported, to contain only operations of the CRDT peer identifier bound to
+the certificate that signed it. Collaborative data types are likewise accessed
+only through an interface owned by the core.
+
+## 5. Dependency Policy
+
+- **Licenses.** Dependencies use licenses compatible with distribution under
+  MIT or Apache-2.0, such as MIT, Apache-2.0, BSD, ISC, Zlib, and Unicode.
+  Any other license requires review before adoption.
+- **Pinning.** Every dependency is pinned to an exact version in `Cargo.lock`
+  and `mix.lock`, and both files are committed. Upgrades are explicit changes.
+- **Advisories.** Continuous integration checks dependencies against the
+  RustSec advisory database and the Hex advisory database, and checks licenses.
+- **Unsafe code.** RefMD's own Rust code forbids `unsafe`, except in modules
+  that bind platform interfaces, which document why it is required.
+- **Toolchain.** Rust is pinned to a stable release, and product builds never
+  use a nightly toolchain. Verification tools that require their own pinned
+  nightly toolchain run only in verification jobs.
+- **Replaceability.** Cryptographic and collaborative data type libraries are
+  reachable only through the core's interfaces, so that a library can be
+  replaced without changing protocol data.
+
+## 6. Verification
+
+### 6.1 Testing
+
+- The test vectors listed in [Cryptographic Algorithms](crypto/algorithms.md)
+  run on native and WebAssembly targets.
+- Differential tests compare ML-KEM-1024 and ML-DSA-87 results of the core with
+  an independent implementation, including OpenSSL through Erlang/OTP.
+- Property-based tests cover the core. Parsers of signed and encrypted
+  structures, and the import of collaborative updates, are fuzzed.
+- The server is tested with ExUnit and property-based tests, including the
+  behavior of the NIF boundary.
+- User interface behavior is tested with GPUI Kit's headless UI testing, and
+  accessibility is verified on each platform with its assistive technology.
+
+### 6.2 Protocol Verification
+
+Every protocol in the [key hierarchy](crypto/key-hierarchy.md) is implemented
+in the Rust core as functions for the steps of each party, and is verified with
+ProVerif from that code:
+
+- adding a device and transferring account secrets;
+- delivering workspace keys and wrapping resource keys;
+- signing and verifying update batches and snapshots;
+- share links and guests;
+- revocation and key replacement;
+- recovery.
+
+hax translates these functions into ProVerif models. Cryptographic primitives
+are represented by ideal models, and analysis files state the claims of the
+[threat model](security/threat-model.md) against an attacker that controls the
+network and the server. Continuous integration translates the code and runs the
+analyses on each change. An incomplete translation fails the check.
+
+The models assume ideal cryptography. They do not cover the implementation of
+the primitives, side channels, the server, or the user interfaces, which rely on
+the testing in section 6.1.
+
+### 6.3 Independent Review
+
+An independent security audit of the protocols and their implementation is
+completed before RefMD makes public security claims.
+
+## 7. Pending Evaluations
+
+| Topic | Options |
+| --- | --- |
+| Plugin runtime | WebAssembly, or a JavaScript runtime such as GPUI Kit's shell |
+| Mobile clients | GPUI web client in the mobile browser, or GPUI's experimental mobile platform |
+| Screen reader support in the web client | Own implementation, an existing library, or a contribution to GPUI |
+
+## 8. Rationale
+
+**No group messaging protocol.** A protocol such as MLS (RFC 9420) would replace
+the parts of the design that keep the membership list consistent and deliver
+workspace keys. Those parts are a signed log and one encapsulation per member,
+and are verified as described in section 6.2. Using MLS would add a new design
+that connects MLS groups to devices, resource keys, and authorization logs, and
+would require every device to process group changes in order, with separate
+groups for each sharing scope. The amount of RefMD-specific design would not
+decrease, while its complexity would.
+
