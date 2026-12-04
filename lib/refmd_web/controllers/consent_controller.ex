@@ -16,7 +16,12 @@ defmodule RefmdWeb.ConsentController do
     params = URI.decode_query(conn.query_string)
     redirect = URI.parse(params["redirect_uri"] || "")
 
+    # The authorization endpoint does not run the browser pipeline, so the
+    # page sets up CSRF protection itself; otherwise the form's token would
+    # never reach the session.
     conn
+    |> fetch_session()
+    |> Phoenix.Controller.protect_from_forgery([])
     |> put_format("html")
     |> Phoenix.Controller.fetch_flash()
     |> put_layout(false)

@@ -36,25 +36,32 @@ defmodule RefmdWeb.OAuthTest do
 
     user = bound_user_fixture(:crypto.strong_rand_bytes(16))
 
+    # CSRF protection is enforced, as in a browser.
+    enforce = &Plug.Conn.put_private(&1, :plug_skip_csrf_protection, false)
+
     conn =
       build_conn()
       |> Phoenix.ConnTest.init_test_session(%{})
       |> RefmdWeb.Session.sign_in(user)
+      |> enforce.()
       |> get(path)
 
     # The signed-in user approves the request on a consent page.
     page = html_response(conn, 200)
     assert page =~ "Allow RefMD for desktop to use your account?"
     [digest] = Regex.run(~r/name="digest" value="([^"]+)"/, page, capture: :all_but_first)
+    [csrf] = Regex.run(~r/name="_csrf_token"[^>]* value="([^"]+)"/, page, capture: :all_but_first)
+    form = %{"digest" => digest, "decision" => "approve", "return_to" => path}
+
+    assert_raise Plug.CSRFProtection.InvalidCSRFTokenError, fn ->
+      conn |> recycle() |> enforce.() |> post("/oauth/consent", form)
+    end
 
     conn =
       conn
       |> recycle()
-      |> post("/oauth/consent", %{
-        "digest" => digest,
-        "decision" => "approve",
-        "return_to" => path
-      })
+      |> enforce.()
+      |> post("/oauth/consent", Map.put(form, "_csrf_token", csrf))
 
     assert redirected_to(conn) == path
 
