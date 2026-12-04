@@ -46,7 +46,7 @@ impl EnrollView {
                 this.restore(cx);
             }
         });
-        let events = backend.take_events().map(|mut events| {
+        let events = backend.take_session_events().map(|mut events| {
             cx.spawn(async move |this, cx| {
                 while let Some(event) = events.recv().await {
                     let enrolled = event == SessionEvent::Enrollment(Enrolling::Enrolled);

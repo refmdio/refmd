@@ -18,7 +18,7 @@ impl ItemId {
 /// A workspace of the account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceItem {
-    pub id: ItemId,
+    pub workspace: ItemId,
     pub name: Option<String>,
     /// Created on this device and not yet stored by the server.
     pub pending: bool,
@@ -27,7 +27,7 @@ pub struct WorkspaceItem {
 /// A document or folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentItem {
-    pub id: ItemId,
+    pub resource: ItemId,
     pub title: String,
     /// `markdown`, `folder`, or the type of a plugin.
     pub kind: String,
@@ -69,9 +69,18 @@ pub enum BackendEvent {
     Changed {
         workspaces: Vec<ItemId>,
         documents: Vec<(ItemId, ItemId)>,
+        /// The account's log or its account-channel messages changed.
+        account: bool,
     },
     /// Something the user should know.
     Warning(String),
+    /// An invited address created an account; a member confirms its identity
+    /// before it is added.
+    InvitationAccepted {
+        email: String,
+        account: ItemId,
+        workspace: ItemId,
+    },
     /// The server refused a change.
     Rejected(String),
 }

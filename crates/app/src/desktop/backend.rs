@@ -124,7 +124,7 @@ impl Backend {
     }
 
     /// The session's events, once.
-    pub fn take_events(&self) -> Option<UnboundedReceiver<SessionEvent>> {
+    pub fn take_session_events(&self) -> Option<UnboundedReceiver<SessionEvent>> {
         self.events.borrow_mut().take()
     }
 
@@ -178,5 +178,228 @@ pub fn describe(error: &Error) -> String {
         }
         Error::NoAccount => "Create your account first.".to_owned(),
         other => format!("Something went wrong: {other}."),
+    }
+}
+
+impl From<crate::shared::ItemId> for Id {
+    fn from(id: crate::shared::ItemId) -> Self {
+        Id(id.0)
+    }
+}
+
+impl From<Id> for crate::shared::ItemId {
+    fn from(id: Id) -> Self {
+        Self(id.0)
+    }
+}
+
+/// The desktop answers the shared interface from its engine, at once.
+mod shared_backend {
+    use futures::future::ready;
+    use futures::stream::{self, StreamExt as _};
+    use gpui_kit::SharedString;
+    use refmd_engine::session::{SessionEvent, SyncStatus};
+
+    use super::{Backend, describe, now};
+    use crate::shared::{
+        BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, Status, WorkspaceItem,
+    };
+
+    fn answer<T: 'static>(result: Result<T, String>) -> Reply<T> {
+        Box::pin(ready(result))
+    }
+
+    fn item(id: refmd_engine::Id) -> ItemId {
+        id.into()
+    }
+
+    impl crate::shared::Backend for Backend {
+        fn label(&self) -> SharedString {
+            self.label().to_owned().into()
+        }
+
+        fn features(&self) -> Features {
+            Features {
+                tree_operations: true,
+                members: true,
+                sharing: true,
+                comments: true,
+                history: true,
+                attachments: true,
+                preview: true,
+            }
+        }
+
+        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+            let result = self.engine().workspaces().map_err(|error| describe(&error));
+            answer(result.map(|workspaces| {
+                workspaces
+                    .into_iter()
+                    .map(|summary| WorkspaceItem {
+                        workspace: item(summary.workspace),
+                        name: summary.name,
+                        pending: summary.pending,
+                    })
+                    .collect()
+            }))
+        }
+
+        fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
+            let result = self
+                .engine()
+                .documents(workspace.into())
+                .map_err(|error| describe(&error));
+            answer(result.map(|documents| {
+                documents
+                    .into_iter()
+                    .map(|summary| DocumentItem {
+                        resource: item(summary.resource),
+                        title: summary.title,
+                        kind: summary.kind,
+                        parent: summary.parent.map(item),
+                        trashed: summary.trashed,
+                    })
+                    .collect()
+            }))
+        }
+
+        fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
+            answer(
+                self.engine()
+                    .document_text(workspace.into(), resource.into())
+                    .map_err(|error| describe(&error)),
+            )
+        }
+
+        fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
+            let result = self
+                .engine()
+                .search(&query)
+                .map_err(|error| describe(&error));
+            answer(result.map(|hits| {
+                hits.into_iter()
+                    .map(|hit| SearchItem {
+                        workspace: item(hit.workspace),
+                        resource: item(hit.resource),
+                        title: hit.title,
+                    })
+                    .collect()
+            }))
+        }
+
+        fn create_workspace(&self, name: String) -> Reply<ItemId> {
+            let result = self.engine().create_workspace(&name, now());
+            self.changed();
+            answer(result.map(item).map_err(|error| describe(&error)))
+        }
+
+        fn create_document(
+            &self,
+            workspace: ItemId,
+            title: String,
+            kind: String,
+            parent: Option<ItemId>,
+        ) -> Reply<ItemId> {
+            let result = self.engine().create_document(
+                workspace.into(),
+                &title,
+                &kind,
+                parent.map(Into::into),
+                now(),
+            );
+            self.changed();
+            answer(result.map(item).map_err(|error| describe(&error)))
+        }
+
+        fn set_text(&self, workspace: ItemId, resource: ItemId, text: String) -> Reply<()> {
+            let result =
+                self.engine()
+                    .set_document_text(workspace.into(), resource.into(), &text, now());
+            if matches!(result, Ok(true)) {
+                self.changed();
+            }
+            answer(result.map(|_| ()).map_err(|error| describe(&error)))
+        }
+
+        fn rename(&self, workspace: ItemId, resource: ItemId, title: String) -> Reply<()> {
+            let result =
+                self.engine()
+                    .rename_document(workspace.into(), resource.into(), &title, now());
+            self.changed();
+            answer(result.map_err(|error| describe(&error)))
+        }
+
+        fn move_item(
+            &self,
+            workspace: ItemId,
+            resource: ItemId,
+            parent: Option<ItemId>,
+        ) -> Reply<()> {
+            let result = self.engine().move_document(
+                workspace.into(),
+                resource.into(),
+                parent.map(Into::into),
+                now(),
+            );
+            self.changed();
+            answer(result.map_err(|error| describe(&error)))
+        }
+
+        fn trash(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
+            let result = self
+                .engine()
+                .trash_document(workspace.into(), resource.into(), now());
+            self.changed();
+            answer(result.map_err(|error| describe(&error)))
+        }
+
+        fn restore(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
+            let result = self
+                .engine()
+                .restore_document(workspace.into(), resource.into(), now());
+            self.changed();
+            answer(result.map_err(|error| describe(&error)))
+        }
+
+        fn take_events(&self) -> Option<futures::stream::LocalBoxStream<'static, BackendEvent>> {
+            let events = self.take_session_events()?;
+            Some(
+                stream::unfold(events, |mut events| async move {
+                    let event = events.recv().await?;
+                    Some((event, events))
+                })
+                .filter_map(|event| ready(translate(event)))
+                .boxed_local(),
+            )
+        }
+    }
+
+    /// A session event as the shared interface sees it.
+    fn translate(event: SessionEvent) -> Option<BackendEvent> {
+        Some(match event {
+            SessionEvent::Status(status) => BackendEvent::Status(match status {
+                SyncStatus::Connecting => Status::Connecting,
+                SyncStatus::Online => Status::Online,
+                SyncStatus::Offline(reason) => Status::Offline(reason),
+                SyncStatus::SignedOut => Status::SignedOut,
+            }),
+            SessionEvent::Changed(changes) => BackendEvent::Changed {
+                workspaces: changes.workspaces.iter().copied().map(item).collect(),
+                documents: changes
+                    .documents
+                    .iter()
+                    .map(|(workspace, resource)| (item(*workspace), item(*resource)))
+                    .collect(),
+                account: changes.account_messages || !changes.accounts.is_empty(),
+            },
+            SessionEvent::Warning(message) => BackendEvent::Warning(message),
+            SessionEvent::Rejected(reason) => BackendEvent::Rejected(reason),
+            SessionEvent::InvitationAccepted(invitation) => BackendEvent::InvitationAccepted {
+                email: invitation.email,
+                account: item(invitation.account),
+                workspace: item(invitation.workspace),
+            },
+            SessionEvent::Enrollment(_) | SessionEvent::CaughtUp => return None,
+        })
     }
 }

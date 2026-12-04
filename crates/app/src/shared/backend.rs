@@ -71,3 +71,46 @@ fn unsupported<T: 'static>() -> Reply<T> {
         "This isn't available in this client yet.".to_owned(),
     )))
 }
+
+/// Applies a reply to a view: at once when the backend has already answered,
+/// as the desktop's engine does, or when the answer arrives, as from the web
+/// client's worker.
+pub fn settle<V: 'static, T: 'static>(
+    view: &mut V,
+    cx: &mut gpui_kit::Context<V>,
+    mut reply: Reply<T>,
+    apply: impl FnOnce(&mut V, Result<T, String>, &mut gpui_kit::Context<V>) + 'static,
+) {
+    use futures::FutureExt as _;
+    match (&mut reply).now_or_never() {
+        Some(result) => apply(view, result, cx),
+        None => cx
+            .spawn(async move |this, cx| {
+                let result = reply.await;
+                this.update(cx, |view, cx| apply(view, result, cx)).ok();
+            })
+            .detach(),
+    }
+}
+
+/// Like [`settle`], for answers that need the window.
+pub fn settle_in<V: 'static, T: 'static>(
+    view: &mut V,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<V>,
+    mut reply: Reply<T>,
+    apply: impl FnOnce(&mut V, Result<T, String>, &mut gpui_kit::Window, &mut gpui_kit::Context<V>)
+    + 'static,
+) {
+    use futures::FutureExt as _;
+    match (&mut reply).now_or_never() {
+        Some(result) => apply(view, result, window, cx),
+        None => cx
+            .spawn_in(window, async move |this, cx| {
+                let result = reply.await;
+                this.update_in(cx, |view, window, cx| apply(view, result, window, cx))
+                    .ok();
+            })
+            .detach(),
+    }
+}

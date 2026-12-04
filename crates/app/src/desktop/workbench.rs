@@ -100,7 +100,7 @@ impl Workbench {
                 }
             }),
         ];
-        let events = backend.take_events().map(|mut events| {
+        let events = backend.take_session_events().map(|mut events| {
             cx.spawn_in(window, async move |this, cx| {
                 while let Some(event) = events.recv().await {
                     if this
