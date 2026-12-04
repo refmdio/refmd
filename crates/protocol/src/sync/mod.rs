@@ -3,10 +3,12 @@
 
 mod account;
 mod object;
+mod request;
 mod view;
 
 pub use account::*;
 pub use object::*;
+pub use request::*;
 pub use view::*;
 
 #[cfg(test)]

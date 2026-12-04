@@ -1483,4 +1483,162 @@ mod principals {
         let wide = p.editor_signer(&p.workspace_wide);
         assert_eq!(other_update(wide, &p.workspace_wide), None);
     }
+
+    #[test]
+    fn server_requests_need_a_current_device_with_the_permission() {
+        use crate::sync::{ServerOperation, ServerRequestContent, publication_hash};
+
+        let mut p = Principals::new();
+        let now = 1_000_000_000;
+        let request = |p: &Principals,
+                       operation: ServerOperation,
+                       signer: Signer,
+                       device: &TestDevice,
+                       created: u64| {
+            let content = match operation {
+                ServerOperation::Publish => publication_hash(b"# Notes"),
+                _ => Hash::ZERO,
+            };
+            ServerRequestContent {
+                workspace: p.fixture.workspace.workspace,
+                resource: p.fixture.resource,
+                operation,
+                created,
+                content,
+                signer,
+            }
+            .sign(&device.key)
+            .unwrap()
+        };
+        let accept = |p: &Principals, request: &crate::sync::ServerRequest| {
+            p.context().accept_server_request(request, now)
+        };
+        let owner = p.fixture.owner.0.account;
+        let editor_account = p.fixture.editor.0.account;
+        let copy = |device: &TestDevice| TestDevice {
+            key: device.key.clone_key(),
+            certificate: device.certificate,
+            device: device.device,
+        };
+        let (owner_device, editor) = (copy(&p.fixture.owner.1), copy(&p.fixture.editor.1));
+
+        for operation in [
+            ServerOperation::Trash,
+            ServerOperation::Restore,
+            ServerOperation::Purge,
+            ServerOperation::Publish,
+            ServerOperation::Withdraw,
+        ] {
+            let by_owner = request(
+                &p,
+                operation,
+                p.owner_signer(&owner_device),
+                &owner_device,
+                now,
+            );
+            assert_eq!(accept(&p, &by_owner), Ok(owner));
+            // A restricted device with every permission in the workspace.
+            let restricted = &p.owner_restricted;
+            let by_restricted = request(&p, operation, p.owner_signer(restricted), restricted, now);
+            assert_eq!(accept(&p, &by_restricted), Ok(owner));
+            // Guests and devices outside their scope request nothing.
+            let by_guest = request(&p, operation, p.guest_signer(), &p.guest, now);
+            assert_eq!(accept(&p, &by_guest), Err(FORBIDDEN));
+            let by_outside = request(&p, operation, p.editor_signer(&p.outside), &p.outside, now);
+            assert_eq!(accept(&p, &by_outside), Err(FORBIDDEN));
+            // A scope with edit and comment does not include these.
+            let by_scoped = request(&p, operation, p.editor_signer(&p.scoped), &p.scoped, now);
+            assert_eq!(accept(&p, &by_scoped), Err(FORBIDDEN));
+        }
+
+        // The editor role holds delete only.
+        let editor_request = |p: &Principals, operation| {
+            request(p, operation, p.editor_signer(&editor), &editor, now)
+        };
+        assert_eq!(
+            accept(&p, &editor_request(&p, ServerOperation::Trash)),
+            Ok(editor_account)
+        );
+        assert_eq!(
+            accept(&p, &editor_request(&p, ServerOperation::Purge)),
+            Err(FORBIDDEN)
+        );
+        assert_eq!(
+            accept(&p, &editor_request(&p, ServerOperation::Publish)),
+            Err(FORBIDDEN)
+        );
+
+        // Requests far from the server's clock, or with a content hash that
+        // does not fit the operation, are refused.
+        let late = request(
+            &p,
+            ServerOperation::Trash,
+            p.editor_signer(&editor),
+            &editor,
+            now - 6 * 60 * 1000,
+        );
+        assert_eq!(accept(&p, &late), Err(AcceptError::Expired));
+        let early = request(
+            &p,
+            ServerOperation::Trash,
+            p.editor_signer(&editor),
+            &editor,
+            now + 4 * 60 * 1000,
+        );
+        assert_eq!(accept(&p, &early), Ok(editor_account));
+        let mut hashed = editor_request(&p, ServerOperation::Trash).tbs;
+        hashed.content = Hash([1; 48]);
+        assert_eq!(
+            accept(&p, &hashed.sign(&editor.key).unwrap()),
+            Err(AcceptError::Invalid)
+        );
+        let mut unhashed = request(
+            &p,
+            ServerOperation::Publish,
+            p.owner_signer(&owner_device),
+            &owner_device,
+            now,
+        )
+        .tbs;
+        unhashed.content = Hash::ZERO;
+        assert_eq!(
+            accept(&p, &unhashed.sign(&owner_device.key).unwrap()),
+            Err(AcceptError::Invalid)
+        );
+        let mut tampered = editor_request(&p, ServerOperation::Trash);
+        tampered.tbs.created += 1;
+        assert_eq!(accept(&p, &tampered), Err(AcceptError::InvalidSignature));
+
+        // A revoked device and a removed member request nothing, whatever
+        // state their signer refers to.
+        let trash = editor_request(&p, ServerOperation::Trash);
+        let deleter = p
+            .fixture
+            .editor
+            .0
+            .device(DeviceKind::Restricted(vec![ScopeEntry {
+                workspace: p.fixture.workspace.workspace,
+                resource: None,
+                permissions: Permissions::of(&[Permission::Delete]),
+            }]));
+        p.directory
+            .accounts
+            .insert(editor_account, p.fixture.editor.0.log());
+        let by_deleter = request(
+            &p,
+            ServerOperation::Trash,
+            p.editor_signer(&deleter),
+            &deleter,
+            now,
+        );
+        assert_eq!(accept(&p, &by_deleter), Ok(editor_account));
+        p.fixture.editor.0.revoke(&deleter);
+        p.directory
+            .accounts
+            .insert(editor_account, p.fixture.editor.0.log());
+        assert_eq!(accept(&p, &by_deleter), Err(AcceptError::InvalidSigner));
+        assert_eq!(accept(&p, &trash), Ok(editor_account));
+        p.fixture.remove_editor();
+        assert_eq!(accept(&p, &trash), Err(FORBIDDEN));
+    }
 }

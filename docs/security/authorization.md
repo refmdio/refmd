@@ -46,7 +46,10 @@ server cannot cause clients to accept such a change.
 delivered only to principals holding the permission.
 
 **Enforced by the server** means that the server performs the operation only
-for principals holding the permission. A malicious server can perform it
+for principals holding the permission, on a request signed by one of the
+principal's devices that is valid in the latest states (wire format, section
+8.8), so that a login alone, a revoked device, or a restricted device outside
+its scope cannot perform it. A malicious server can perform it
 without authorization. Publication only discloses content to which the server
 has been given plaintext, and permanent deletion is equivalent to the
 withholding and deletion that a malicious server can always perform (threat

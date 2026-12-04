@@ -53,6 +53,7 @@ impl From<AcceptError> for Rejection {
             AcceptError::Conflict
             | AcceptError::InvalidSignature
             | AcceptError::WrongKeyVersion
+            | AcceptError::Expired
             | AcceptError::Invalid => Self::Invalid,
         }
     }

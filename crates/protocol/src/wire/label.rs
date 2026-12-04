@@ -111,6 +111,7 @@ labels!(signature: SignatureLabel {
     AUDIT_KEY = "refmd.v1.audit-key",
     AUDIT_ENTRY = "refmd.v1.audit-entry",
     NOTIFICATION = "refmd.v1.notification",
+    SERVER_REQUEST = "refmd.v1.server-request",
 });
 
 labels!(aead: AeadLabel {

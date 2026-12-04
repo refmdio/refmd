@@ -7,10 +7,12 @@
 
 mod content;
 mod keys;
+mod request;
 mod signer;
 
 pub use content::*;
 pub use keys::*;
+pub use request::*;
 pub use signer::*;
 
 use core::fmt;
@@ -44,6 +46,8 @@ pub enum AcceptError {
     /// A content change whose author no longer holds the permission and that
     /// the base snapshot does not cover.
     Discarded,
+    /// A request's creation time is too far from the evaluator's clock.
+    Expired,
 }
 
 impl fmt::Display for AcceptError {

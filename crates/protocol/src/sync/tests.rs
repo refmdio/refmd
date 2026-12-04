@@ -393,6 +393,34 @@ mod view {
     }
 }
 
+#[test]
+fn server_requests_round_trip_and_reject_unknown_operations() {
+    let request = ServerRequestContent {
+        workspace: Id([1; 16]),
+        resource: Id([2; 16]),
+        operation: ServerOperation::Withdraw,
+        created: 7,
+        content: Hash::ZERO,
+        signer: crate::wire::Signer {
+            certificate: Hash([3; 48]),
+            account_sequence: 4,
+            authorization: crate::wire::AuthorizationRef {
+                sequence: 5,
+                entry: Hash([6; 48]),
+            },
+        },
+    }
+    .sign(&crate::testing::signing_key())
+    .unwrap();
+    let bytes = encode(&request);
+    assert_eq!(decode::<ServerRequest>(&bytes).unwrap(), request);
+    // The operation follows the two identifiers, as uint16.
+    let mut unknown = bytes.clone();
+    unknown[32..34].copy_from_slice(&9u16.to_be_bytes());
+    assert!(decode::<ServerRequest>(&unknown).is_err());
+    assert_ne!(server_request_hash(&request), Hash::ZERO);
+}
+
 mod large {
     use std::time::Instant;
 

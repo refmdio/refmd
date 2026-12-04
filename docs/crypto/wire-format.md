@@ -884,6 +884,38 @@ struct {
 Signed NotificationContent Notification;  /* label refmd.v1.notification */
 ```
 
+### 8.8 Server requests
+
+The operations that the server enforces (authorization, section 2) are
+requested with a structure signed by a device, so that only a device valid in
+the latest states, and not a login alone, can request them.
+
+```
+enum {
+    trash(1), restore(2), purge(3), publish(4), withdraw(5)
+} ServerOperation;
+
+struct {
+    Id workspace;
+    Id resource;
+    ServerOperation operation;
+    Timestamp created;
+    Hash content;             /* publish: SHA-384 of the Markdown text;
+                                 otherwise zero */
+    Signer signer;
+} ServerRequestContent;
+
+Signed ServerRequestContent ServerRequest;  /* label refmd.v1.server-request */
+```
+
+The server accepts a request if the signer is a device whose certificate is
+valid in the referenced state and still valid in the latest verified state of
+its account log; its account holds, in the latest authorization state, `delete`
+for `trash` and `restore`, `purge` for `purge`, and `publish` for `publish` and
+`withdraw`, intersected with the scope of a restricted device; `created` is
+within five minutes of the server's clock; and the request's SHA-384 hash has
+not been accepted within the last ten minutes.
+
 ## 9. Signers
 
 Unless stated otherwise, a structure is signed by the signing key of the device
@@ -921,6 +953,7 @@ only where this table says so.
 | `refmd.v1.audit-key` | Signature and HPKE |
 | `refmd.v1.audit-entry` | Signature and HPKE |
 | `refmd.v1.notification` | Signature and HPKE |
+| `refmd.v1.server-request` | Signature |
 | `refmd.v1.account-secrets` | HPKE |
 | `refmd.v1.recovery-backup` | HPKE |
 | `refmd.v1.key-chain` | AEAD |
