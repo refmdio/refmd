@@ -20,6 +20,7 @@ pub mod members;
 pub mod outbox;
 #[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
 pub mod platform_keys;
+pub mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod publication;
 pub mod queries;

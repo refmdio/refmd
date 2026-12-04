@@ -86,7 +86,7 @@ pub fn tls_config() -> Arc<rustls::ClientConfig> {
         .clone()
 }
 
-trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// Sends a request and reads the whole response.
@@ -101,12 +101,8 @@ pub async fn request(
         .map_err(|_| HttpError::Timeout)?
 }
 
-async fn send(
-    method: &str,
-    url: &Url,
-    headers: &[(&str, &str)],
-    body: Option<(&str, &[u8])>,
-) -> Result<Response, HttpError> {
+/// Opens a connection to the URL's server, over TLS for `https`.
+pub(crate) async fn connect(url: &Url) -> Result<(Box<dyn Stream>, String), HttpError> {
     let host = url
         .host_str()
         .ok_or_else(|| HttpError::Url("no host".into()))?
@@ -116,7 +112,7 @@ async fn send(
         .ok_or_else(|| HttpError::Url("no port".into()))?;
     let tcp = TcpStream::connect((host.trim_matches(['[', ']']), port)).await?;
     tcp.set_nodelay(true)?;
-    let mut stream: Box<dyn Stream> = match url.scheme() {
+    let stream: Box<dyn Stream> = match url.scheme() {
         "https" => {
             let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
                 .map_err(|error| HttpError::Tls(error.to_string()))?;
@@ -126,6 +122,16 @@ async fn send(
         "http" => Box::new(tcp),
         other => return Err(HttpError::Url(format!("unsupported scheme {other}"))),
     };
+    Ok((stream, host))
+}
+
+async fn send(
+    method: &str,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: Option<(&str, &[u8])>,
+) -> Result<Response, HttpError> {
+    let (mut stream, host) = connect(url).await?;
 
     let mut target = url.path().to_owned();
     if let Some(query) = url.query() {

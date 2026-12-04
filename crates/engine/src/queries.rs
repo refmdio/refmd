@@ -159,7 +159,7 @@ impl Engine {
     pub fn all_documents(&self, workspace: Id) -> Result<Vec<DocumentSummary>, Error> {
         let mut statement = self.store().connection().prepare(
             "SELECT resource, title, kind, parent, trashed_at FROM documents
-             WHERE workspace = ?1
+             WHERE workspace = ?1 AND kind != 'plugin-data'
              ORDER BY title COLLATE NOCASE, resource",
         )?;
         let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
@@ -229,7 +229,8 @@ impl Engine {
         }
         let mut statement = self.store().connection().prepare(
             "SELECT workspace, resource, title FROM documents
-             WHERE trashed_at IS NULL AND instr(lower(title), lower(?1)) > 0
+             WHERE trashed_at IS NULL AND kind != 'plugin-data'
+             AND instr(lower(title), lower(?1)) > 0
              ORDER BY title COLLATE NOCASE LIMIT 50",
         )?;
         let rows = statement.query_map([query], |row| {

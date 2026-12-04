@@ -1,0 +1,243 @@
+//! What the engine keeps for plugins (docs/plugins.md, sections 3, 5.6, and
+//! 7): their data in documents and in each workspace's plugin data resource,
+//! which is encrypted and synchronized like a document, their secrets on
+//! this device, and the device's plugin settings.
+
+use refmd_protocol::wire::{Id, Timestamp};
+use rusqlite::{OptionalExtension, params};
+
+use crate::document::{self, KIND_PLUGIN_DATA};
+use crate::{Engine, Error, secrets};
+
+/// Where plugin data is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataPlace {
+    /// The plugin data resource of the workspace.
+    Workspace,
+    /// A document, or a document of the plugin's own type.
+    Document(Id),
+}
+
+fn secret_name(plugin: &str, name: &str) -> String {
+    format!("plugin.{plugin}.{name}")
+}
+
+impl Engine {
+    /// The plugin data resource of a plugin in a workspace. Two devices may
+    /// create one at the same time; every device then uses the one with the
+    /// lowest identifier.
+    fn plugin_data_resource(&self, workspace: Id, plugin: &str) -> Result<Option<Id>, Error> {
+        let resource: Option<Vec<u8>> = self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT resource FROM documents WHERE workspace = ?1 AND kind = ?2 AND title = ?3
+                 ORDER BY resource LIMIT 1",
+                params![workspace.0.to_vec(), KIND_PLUGIN_DATA, plugin],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(resource.and_then(|bytes| bytes.try_into().ok()).map(Id))
+    }
+
+    /// A plugin's data in a place, as JSON text.
+    pub fn plugin_data(
+        &self,
+        workspace: Id,
+        place: DataPlace,
+        plugin: &str,
+    ) -> Result<Option<String>, Error> {
+        let resource = match place {
+            DataPlace::Document(resource) => resource,
+            DataPlace::Workspace => match self.plugin_data_resource(workspace, plugin)? {
+                Some(resource) => resource,
+                None => return Ok(None),
+            },
+        };
+        let (_, certificate, _, _) = self.identity()?;
+        Ok(
+            document::load(self.store().connection(), workspace, resource, &certificate)?
+                .plugin_data(plugin),
+        )
+    }
+
+    /// Replaces a plugin's data in a place, or removes it, as a change of the
+    /// resource that holds it.
+    pub fn set_plugin_data(
+        &mut self,
+        workspace: Id,
+        place: DataPlace,
+        plugin: &str,
+        value: Option<&str>,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        if self.plugin_data(workspace, place, plugin)?.as_deref() == value {
+            return Ok(());
+        }
+        let resource = match place {
+            DataPlace::Document(resource) => resource,
+            DataPlace::Workspace => match self.plugin_data_resource(workspace, plugin)? {
+                Some(resource) => resource,
+                None => self.create_document(workspace, plugin, KIND_PLUGIN_DATA, None, created)?,
+            },
+        };
+        self.edit_document(workspace, resource, created, |document| {
+            document.set_plugin_data(plugin, value)
+        })
+    }
+
+    /// A plugin's secret on this device.
+    pub fn plugin_secret(&self, plugin: &str, name: &str) -> Result<Option<String>, Error> {
+        let value = secrets::get(self.store().connection(), &secret_name(plugin, name))?;
+        Ok(value.map(|value| String::from_utf8_lossy(&value).into_owned()))
+    }
+
+    /// Stores a plugin's secret on this device, or deletes it.
+    pub fn set_plugin_secret(
+        &self,
+        plugin: &str,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), Error> {
+        let key = secret_name(plugin, name);
+        match value {
+            Some(value) => secrets::put(self.store().connection(), &key, value.as_bytes())?,
+            None => {
+                self.store()
+                    .connection()
+                    .execute("DELETE FROM secrets WHERE name = ?1", [key])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A device setting, such as the installed plugins and their grants.
+    pub fn device_setting(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Changes a device setting, or removes it.
+    pub fn set_device_setting(&self, name: &str, value: Option<&[u8]>) -> Result<(), Error> {
+        let connection = self.store().connection();
+        match value {
+            Some(value) => connection.execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                params![name, value],
+            )?,
+            None => connection.execute("DELETE FROM settings WHERE name = ?1", [name])?,
+        };
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DataPlace;
+    use crate::Engine;
+    use crate::document::KIND_MARKDOWN;
+    use crate::store::{DatabaseKey, Store};
+    use crate::testing::LocalServer;
+
+    #[test]
+    fn plugins_keep_data_secrets_and_settings() {
+        let mut server = LocalServer::default();
+        let mut alice =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let created = alice.create_account(1).unwrap();
+        server.sync(&mut alice).unwrap();
+        let workspace = alice.create_workspace("Notes", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        let plan = alice
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+
+        let git = "org.refmd.git";
+        assert_eq!(
+            alice
+                .plugin_data(workspace, DataPlace::Workspace, git)
+                .unwrap(),
+            None
+        );
+        alice
+            .set_plugin_data(
+                workspace,
+                DataPlace::Workspace,
+                git,
+                Some(r#"{"url":"x"}"#),
+                4,
+            )
+            .unwrap();
+        alice
+            .set_plugin_data(workspace, DataPlace::Document(plan), git, Some("1"), 4)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        // The plugin data resource stays out of the folder tree and search.
+        assert_eq!(alice.documents(workspace).unwrap().len(), 1);
+        assert!(alice.search(git).unwrap().is_empty());
+
+        // Another device of the account reads the shared data.
+        let mut laptop =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        laptop.prepare_device(created.account).unwrap();
+        server.sync(&mut laptop).unwrap();
+        laptop
+            .restore_with_recovery_key(&created.recovery_key, 5)
+            .unwrap();
+        server.sync(&mut laptop).unwrap();
+        server.sync(&mut laptop).unwrap();
+        assert_eq!(
+            laptop
+                .plugin_data(workspace, DataPlace::Workspace, git)
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"url":"x"}"#)
+        );
+        assert_eq!(
+            laptop
+                .plugin_data(workspace, DataPlace::Document(plan), git)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        laptop
+            .set_plugin_data(workspace, DataPlace::Workspace, git, None, 6)
+            .unwrap();
+        assert_eq!(
+            laptop
+                .plugin_data(workspace, DataPlace::Workspace, git)
+                .unwrap(),
+            None
+        );
+
+        // Secrets and settings stay on the device.
+        alice
+            .set_plugin_secret(git, "workspace:x", Some("token"))
+            .unwrap();
+        assert_eq!(
+            alice.plugin_secret(git, "workspace:x").unwrap().as_deref(),
+            Some("token")
+        );
+        assert_eq!(laptop.plugin_secret(git, "workspace:x").unwrap(), None);
+        alice.set_plugin_secret(git, "workspace:x", None).unwrap();
+        assert_eq!(alice.plugin_secret(git, "workspace:x").unwrap(), None);
+        alice.set_device_setting("plugins", Some(b"{}")).unwrap();
+        assert_eq!(
+            alice.device_setting("plugins").unwrap().as_deref(),
+            Some(&b"{}"[..])
+        );
+        alice.set_device_setting("plugins", None).unwrap();
+        assert_eq!(alice.device_setting("plugins").unwrap(), None);
+    }
+}

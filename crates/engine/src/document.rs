@@ -31,6 +31,12 @@ const BODY: &str = "body";
 pub const KIND_MARKDOWN: &str = "markdown";
 /// The type of a folder.
 pub const KIND_FOLDER: &str = "folder";
+/// The type of a workspace's plugin data resource, which holds one plugin's
+/// data shared by the workspace's members and does not appear in the folder
+/// tree (key hierarchy, section 6.8). Its title is the plugin's identifier.
+pub const KIND_PLUGIN_DATA: &str = "plugin-data";
+/// The map of plugin data in a document's collaborative state.
+const PLUGINS: &str = "plugins";
 
 /// The span that turns `old` into `new`: the byte offset where they start to
 /// differ, the number of bytes of `old` to remove there, and the text to
@@ -135,6 +141,26 @@ impl Document {
             Some(loro::ValueOrContainer::Value(LoroValue::String(kind))) => kind.to_string(),
             _ => KIND_MARKDOWN.to_owned(),
         }
+    }
+
+    /// The data a plugin keeps in this resource, as JSON text.
+    pub fn plugin_data(&self, plugin: &str) -> Option<String> {
+        match self.doc.get_map(PLUGINS).get(plugin) {
+            Some(loro::ValueOrContainer::Value(LoroValue::String(value))) => {
+                Some(value.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Replaces the data a plugin keeps in this resource, or removes it.
+    pub fn set_plugin_data(&self, plugin: &str, value: Option<&str>) -> Result<(), Error> {
+        let map = self.doc.get_map(PLUGINS);
+        match value {
+            Some(value) => map.insert(plugin, value),
+            None => map.delete(plugin),
+        }
+        .map_err(|_| Error::Internal("plugin data"))
     }
 
     /// The folder that contains the resource, if any.
