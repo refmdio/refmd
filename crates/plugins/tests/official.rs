@@ -85,3 +85,26 @@ fn the_mermaid_plugin_renders_sanitizable_svg() {
             .is_err()
     );
 }
+
+#[test]
+fn the_math_plugin_renders_formulas() {
+    let Some(module) = module("refmd_plugin_math") else {
+        eprintln!("skipped: the official plugins are not built");
+        return;
+    };
+    let cache = std::env::temp_dir().join("refmd-plugin-test-cache");
+    let runtime = Runtime::with_cache(Some(&cache)).unwrap();
+    let plugin = runtime.load(&module).unwrap();
+    assert_eq!(plugin.manifest.id, "org.refmd.math");
+    let mut instance = Instance::new(&runtime, &plugin, Grants::default(), NoServices).unwrap();
+    let result = instance
+        .request(
+            "render",
+            json!({ "source": r"e^{i\pi} + 1 = 0" }),
+            vec![],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let clean = sanitize_svg(result["svg"].as_str().unwrap()).unwrap();
+    assert!(clean.contains("<path"));
+}

@@ -1,0 +1,27 @@
+[package]
+name = "refmd-plugin-math"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
+ratex-font = "0.1.16"
+ratex-katex-fonts = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+# Without its standalone feature, which looks up system fonts through browser
+# interfaces that plugins cannot import; glyphs are outlined here instead.
+ratex-svg = { version = "0.1.16", default-features = false }
+ratex-types = "0.1.16"
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

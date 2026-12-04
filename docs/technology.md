@@ -76,6 +76,7 @@ terminates the virtual machine.
 | Localization | rust-i18n |
 | Plugins | WebAssembly modules, run by Wasmtime on desktop and by the browser's WebAssembly engine in a worker on the web |
 | Mermaid rendering | Merman, in an official plugin |
+| Mathematics rendering | RaTeX, in an official plugin, with glyphs outlined from the embedded KaTeX fonts |
 | Build and packaging | Rekindle, from the Mix project, building GPUI Kit with the stable toolchain |
 | Development tooling | GPUI DevTools, in development builds only |
 
@@ -228,7 +229,6 @@ completed before RefMD makes public security claims.
 
 | Topic | Options |
 | --- | --- |
-| Math rendering | RaTeX, or katex-rs |
 | Plugin views that need HTML rendering, such as slides | GPUI Kit's WebView component, or conversion to SVG |
 
 ## 8. Rationale
@@ -262,3 +262,8 @@ Japanese input method composition, and exposes its interface to TalkBack.
 Native mobile clients will be reconsidered when a GPUI mobile platform supports
 these.
 
+**RaTeX for mathematics.** Renderers return SVG, which every client draws.
+RaTeX lays out formulas with KaTeX's rules and fonts and produces SVG; katex-rs
+produces HTML and MathML, which the clients do not render. Glyphs are outlined
+from the KaTeX fonts embedded in the plugin, so the images need no fonts on the
+device.

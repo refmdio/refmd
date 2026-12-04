@@ -1,0 +1,199 @@
+//! The official mathematics renderer: turns ```math code blocks and `$…$`
+//! formulas into SVG with RaTeX (docs/plugins.md, section 5.2). Glyphs are
+//! outlined from the embedded KaTeX fonts, so the image needs no fonts. It
+//! needs no capability.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use ab_glyph::{Font, FontRef, OutlineCurve};
+use ratex_font::{FontId, katex_ttf_glyph_char};
+use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
+use ratex_parser::parser::parse;
+use ratex_svg::{SvgOptions, render_to_svg};
+use ratex_types::display_item::{DisplayItem, DisplayList};
+use refmd_plugin_sdk::{Error, Plugin, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+refmd_plugin_sdk::manifest!(
+    r#"{"id":"org.refmd.math","name":{"en":"Math","ja":"数式"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Renders LaTeX formulas.","ja":"LaTeX の数式を描画します。"},"contributes":{"renderers":[{"language":"math"},{"language":"latex"}]}}"#
+);
+
+refmd_plugin_sdk::plugin!(crate::Math);
+
+#[derive(Default)]
+pub struct Math {
+    fonts: Fonts,
+}
+
+#[derive(Deserialize)]
+struct RenderParams {
+    source: String,
+}
+
+impl Plugin for Math {
+    fn handle(&mut self, method: &str, request: Value) -> Result<Value, Error> {
+        match method {
+            "plugin.activate" => Ok(Value::Null),
+            "render" => {
+                let request: RenderParams = params(request)?;
+                Ok(json!({ "svg": self.fonts.render(&request.source)? }))
+            }
+            other => Err(Error::new("not_found", other)),
+        }
+    }
+}
+
+const FONT_SIZE: f64 = 20.0;
+const PADDING: f64 = 2.0;
+
+/// The KaTeX fonts, parsed on first use.
+#[derive(Default)]
+pub struct Fonts {
+    parsed: HashMap<FontId, Option<FontRef<'static>>>,
+}
+
+impl Fonts {
+    fn font(&mut self, id: FontId) -> Option<&FontRef<'static>> {
+        self.parsed
+            .entry(id)
+            .or_insert_with(|| {
+                let file = format!("KaTeX_{}.ttf", id.as_str());
+                match ratex_katex_fonts::ttf_bytes(&file)? {
+                    std::borrow::Cow::Borrowed(bytes) => FontRef::try_from_slice(bytes).ok(),
+                    std::borrow::Cow::Owned(_) => None,
+                }
+            })
+            .as_ref()
+    }
+
+    /// Renders a LaTeX formula to SVG.
+    pub fn render(&mut self, source: &str) -> Result<String, Error> {
+        let ast = parse(source).map_err(|error| Error::invalid(error.to_string()))?;
+        let layout_box = layout(&ast, &LayoutOptions::default());
+        validate_layout(&layout_box).map_err(Error::invalid)?;
+        let list = to_display_list(&layout_box);
+
+        // Rules and paths are drawn by RaTeX; glyphs are outlined here.
+        let (glyphs, others): (Vec<DisplayItem>, Vec<DisplayItem>) = list
+            .items
+            .iter()
+            .cloned()
+            .partition(|item| matches!(item, DisplayItem::GlyphPath { .. }));
+        let options = SvgOptions {
+            font_size: FONT_SIZE,
+            padding: PADDING,
+            ..SvgOptions::default()
+        };
+        let mut svg = render_to_svg(
+            &DisplayList {
+                items: others,
+                ..list.clone()
+            },
+            &options,
+        );
+        let mut paths = String::new();
+        for glyph in glyphs {
+            self.outline(&glyph, &mut paths);
+        }
+        let end = svg.rfind("</svg>").ok_or_else(|| Error::failed("no SVG"))?;
+        svg.insert_str(end, &paths);
+        Ok(svg)
+    }
+
+    fn outline(&mut self, item: &DisplayItem, out: &mut String) {
+        let DisplayItem::GlyphPath {
+            x,
+            y,
+            scale,
+            font,
+            char_code,
+            color,
+        } = item
+        else {
+            return;
+        };
+        let id = FontId::parse(font).unwrap_or(FontId::MainRegular);
+        let character = katex_ttf_glyph_char(id, *char_code);
+        let Some(font) = self.font(id) else {
+            return;
+        };
+        let glyph = font.glyph_id(character);
+        let Some(outline) = font.outline(glyph) else {
+            return;
+        };
+        let units = font.units_per_em().unwrap_or(1000.0);
+        let em = (*scale * FONT_SIZE) as f32;
+        let factor = em / units;
+        let (px, py) = (
+            (*x * FONT_SIZE + PADDING) as f32,
+            (*y * FONT_SIZE + PADDING) as f32,
+        );
+        let point = |p: ab_glyph::Point| (px + p.x * factor, py - p.y * factor);
+
+        let mut d = String::new();
+        let mut last: Option<(f32, f32)> = None;
+        for curve in &outline.curves {
+            let (start, end) = match curve {
+                OutlineCurve::Line(a, b) => (point(*a), point(*b)),
+                OutlineCurve::Quad(a, _, c) => (point(*a), point(*c)),
+                OutlineCurve::Cubic(a, _, _, d) => (point(*a), point(*d)),
+            };
+            if last != Some(start) {
+                if last.is_some() {
+                    d.push('Z');
+                }
+                let _ = write!(d, "M{:.2} {:.2}", start.0, start.1);
+            }
+            match curve {
+                OutlineCurve::Line(_, _) => {
+                    let _ = write!(d, "L{:.2} {:.2}", end.0, end.1);
+                }
+                OutlineCurve::Quad(_, b, _) => {
+                    let b = point(*b);
+                    let _ = write!(d, "Q{:.2} {:.2} {:.2} {:.2}", b.0, b.1, end.0, end.1);
+                }
+                OutlineCurve::Cubic(_, b, c, _) => {
+                    let (b, c) = (point(*b), point(*c));
+                    let _ = write!(
+                        d,
+                        "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+                        b.0, b.1, c.0, c.1, end.0, end.1
+                    );
+                }
+            }
+            last = Some(end);
+        }
+        if d.is_empty() {
+            return;
+        }
+        d.push('Z');
+        let fill = format!(
+            "rgb({},{},{})",
+            (color.r * 255.0).round() as u8,
+            (color.g * 255.0).round() as u8,
+            (color.b * 255.0).round() as u8
+        );
+        let _ = write!(out, r#"<path d="{d}" fill="{fill}"/>"#);
+    }
+}
+
+/// Renders a LaTeX formula to SVG.
+pub fn render(source: &str) -> Result<String, Error> {
+    Fonts::default().render(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formulas_render_as_outlines() {
+        let svg = render(r"\frac{a}{b} + \sqrt{x^2 + y^2} = \sum_{i=0}^{n} i").unwrap();
+        assert!(svg.contains("<svg"));
+        assert!(svg.matches("<path").count() > 10, "{svg}");
+        assert!(!svg.contains("<text"), "glyphs are outlines");
+        assert!(render(r"\frac{a}{").is_err());
+    }
+}
