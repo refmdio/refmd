@@ -38,7 +38,7 @@ pinned in the lock files of the repository.
 
 | Area | Technology |
 | --- | --- |
-| Language and runtime | Elixir on Erlang/OTP 29 or later |
+| Language and runtime | Elixir on Erlang/OTP 29 or later, built with OpenSSL 3.5 or later for ML-DSA |
 | Web framework | Phoenix, served by Bandit |
 | Domain and data layer | Ash with AshPostgres |
 | Database | PostgreSQL 19 or later |
@@ -46,9 +46,10 @@ pinned in the lock files of the repository.
 | Background jobs | Oban, through AshOban |
 | Object storage | S3-compatible storage, or the local file system for single-node deployments |
 | Email | Swoosh |
-| Password, email code, and OpenID Connect login | AshAuthentication |
+| Password and OpenID Connect login | AshAuthentication |
+| Email and operator one-time login codes | Implemented in the server, stored as HMAC-SHA256 values |
 | Passkey login | WebAuthn through Wax |
-| Native and command-line client login | OAuth 2.0 authorization code flow with PKCE through the system browser (RFC 8252), provided by Attesto |
+| Native and command-line client login | OAuth 2.0 authorization code flow with PKCE through the system browser (RFC 8252), provided by Attesto Phoenix, with access tokens signed with ML-DSA-87 |
 | Password hashing | Argon2id |
 | Rust core binding | Rustler, distributed as precompiled NIFs |
 

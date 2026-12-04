@@ -52,6 +52,34 @@ Phoenix binary frames: event names are text, and payloads that carry protocol
 data are the binary encodings defined below. Replies that report a status are
 JSON objects.
 
+### 2.1 Native and command-line clients
+
+Native and command-line clients obtain access tokens with the OAuth 2.0
+authorization code flow with PKCE (RFC 7636), as native applications
+(RFC 8252). They are public clients, `refmd-desktop` and `refmd-cli`, with no
+client secret.
+
+1. The client listens on an ephemeral port of the loopback interface and opens
+   the system browser at `GET /oauth/authorize` with `response_type=code`,
+   `client_id`, `redirect_uri=http://127.0.0.1:{port}/oauth/callback` (or
+   `http://[::1]:{port}/oauth/callback`), `scope=refmd offline_access`, a
+   random `state`, `code_challenge`, the base64url encoding without padding of
+   the SHA-256 hash of a random `code_verifier`, and
+   `code_challenge_method=S256`. The port may be any port.
+2. A browser without a session is sent to the login page and returns to the
+   authorization request after login. The server then redirects the browser to
+   the redirect URI with `code` and the same `state`.
+3. The client sends `POST /oauth/token` with a form-encoded body of
+   `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, and
+   `code_verifier`, and receives `access_token`, `token_type`, `expires_in`,
+   and `refresh_token`.
+4. Before the access token expires, the client sends `POST /oauth/token` with
+   `grant_type=refresh_token`, `refresh_token`, and `client_id`. Each refresh
+   token is used once.
+
+Access tokens are JSON Web Tokens signed by the server with ML-DSA-87
+(RFC 9964), valid for 15 minutes, and accepted only by the server's own API.
+
 ## 3. Stored Objects
 
 ### 3.1 Encoding

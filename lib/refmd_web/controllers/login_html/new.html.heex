@@ -20,6 +20,43 @@
       <.button class="btn w-full">Send a code</.button>
     </.form>
 
+    <div :if={:passkey in @methods}>
+      <button id="passkey-sign-in" type="button" class="btn w-full">
+        Sign in with a passkey
+      </button>
+      <script>
+        // Signs in with a discoverable passkey (WebAuthn).
+        (() => {
+          const decode = (value) =>
+            Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+          const encode = (buffer) =>
+            btoa(String.fromCharCode(...new Uint8Array(buffer)))
+              .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+          const csrf = document.querySelector("meta[name='csrf-token']").content;
+          const post = (path, body) =>
+            fetch(path, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-csrf-token": csrf },
+              body: JSON.stringify(body || {}),
+            }).then((response) => response.json());
+          document.getElementById("passkey-sign-in").addEventListener("click", async () => {
+            const { publicKey } = await post("/login/passkey/options");
+            publicKey.challenge = decode(publicKey.challenge);
+            const credential = await navigator.credentials.get({ publicKey });
+            const result = await post("/login/passkey", {
+              id: encode(credential.rawId),
+              response: {
+                authenticatorData: encode(credential.response.authenticatorData),
+                clientDataJSON: encode(credential.response.clientDataJSON),
+                signature: encode(credential.response.signature),
+              },
+            });
+            if (result.redirect) window.location.assign(result.redirect);
+          });
+        })();
+      </script>
+    </div>
+
     <div :if={:oidc in @methods}>
       <a class="btn w-full" href="/auth/user/oidc">Sign in with your organization</a>
     </div>

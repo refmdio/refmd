@@ -23,5 +23,6 @@ defmodule Refmd.Accounts do
     resource Refmd.Accounts.UserIdentity
     resource Refmd.Accounts.Invitation
     resource Refmd.Accounts.LoginCode
+    resource Refmd.Accounts.Passkey
   end
 end

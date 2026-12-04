@@ -42,6 +42,11 @@ defmodule RefmdWeb.Router do
     post "/login/code", LoginController, :code
     post "/logout", LoginController, :sign_out
 
+    post "/login/passkey/options", PasskeyController, :authentication_options
+    post "/login/passkey", PasskeyController, :authenticate
+    post "/account/passkeys/options", PasskeyController, :registration_options
+    post "/account/passkeys", PasskeyController, :register
+
     # OpenID Connect sign-in; the other strategies use LoginController.
     auth_routes(AuthController, Refmd.Accounts.User,
       path: "/auth",
