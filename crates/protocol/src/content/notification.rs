@@ -1,0 +1,162 @@
+//! Notifications (key hierarchy, section 6.7; wire format, section 8.7).
+
+use crate::suite::{kem, signature};
+use crate::wire::label::{hpke as hpke_label, signature as label};
+use crate::wire::ops::{open, seal, signed, verify_signed};
+use crate::wire::{
+    Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey,
+    Signed, Writer, decode, encode,
+};
+
+/// `NotificationType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationType {
+    Mention,
+    Reply,
+    Share,
+}
+
+/// `NotificationBody`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationBody {
+    pub kind: NotificationType,
+    pub workspace: Id,
+    pub resource: Id,
+    pub comment: Option<Id>,
+    pub excerpt: Vec<u8>,
+}
+
+/// `NotificationContext`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotificationContext {
+    pub recipient_account: Id,
+    pub encryption_generation: u32,
+    pub sender_certificate: Hash,
+}
+
+/// `NotificationContent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationContent {
+    pub context: NotificationContext,
+    pub sealed: HpkeCiphertext,
+}
+
+/// `Notification`.
+pub type Notification = Signed<NotificationContent>;
+
+/// Seals a notification to the recipient's account encryption key and signs
+/// it.
+pub fn seal_notification(
+    context: NotificationContext,
+    body: &NotificationBody,
+    recipient: &KemPublicKey,
+    sender_key: &signature::SigningKey,
+) -> Result<Notification, Error> {
+    if body.excerpt.len() > 1024 {
+        return Err(Error::InvalidLength);
+    }
+    let sealed = seal(
+        &recipient.0,
+        hpke_label::NOTIFICATION,
+        &context,
+        &encode(body),
+    )?;
+    signed(
+        sender_key,
+        label::NOTIFICATION,
+        NotificationContent { context, sealed },
+    )
+}
+
+/// Verifies a notification under its sender's key and opens it with the
+/// recipient's account encryption key.
+pub fn open_notification(
+    notification: &Notification,
+    signing_key: &SignaturePublicKey,
+    account_key: &kem::DecapsulationKey,
+) -> Result<NotificationBody, Error> {
+    verify_signed(signing_key, label::NOTIFICATION, notification)?;
+    decode(&open(
+        account_key,
+        hpke_label::NOTIFICATION,
+        &notification.tbs.context,
+        &notification.tbs.sealed,
+    )?)
+}
+
+impl Encode for NotificationType {
+    fn encode(&self, writer: &mut Writer) {
+        writer.u16(match self {
+            Self::Mention => 1,
+            Self::Reply => 2,
+            Self::Share => 3,
+        });
+    }
+}
+
+impl Decode for NotificationType {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        match reader.u16()? {
+            1 => Ok(Self::Mention),
+            2 => Ok(Self::Reply),
+            3 => Ok(Self::Share),
+            other => Err(Error::InvalidEnumeration(other)),
+        }
+    }
+}
+
+impl Encode for NotificationBody {
+    fn encode(&self, writer: &mut Writer) {
+        self.kind.encode(writer);
+        self.workspace.encode(writer);
+        self.resource.encode(writer);
+        writer.optional(self.comment.as_ref());
+        writer.opaque(1024, &self.excerpt);
+    }
+}
+
+impl Decode for NotificationBody {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            kind: NotificationType::decode(reader)?,
+            workspace: Id::decode(reader)?,
+            resource: Id::decode(reader)?,
+            comment: reader.optional()?,
+            excerpt: reader.opaque(0, 1024)?.to_vec(),
+        })
+    }
+}
+
+impl Encode for NotificationContext {
+    fn encode(&self, writer: &mut Writer) {
+        self.recipient_account.encode(writer);
+        writer.u32(self.encryption_generation);
+        self.sender_certificate.encode(writer);
+    }
+}
+
+impl Decode for NotificationContext {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            recipient_account: Id::decode(reader)?,
+            encryption_generation: reader.u32()?,
+            sender_certificate: Hash::decode(reader)?,
+        })
+    }
+}
+
+impl Encode for NotificationContent {
+    fn encode(&self, writer: &mut Writer) {
+        self.context.encode(writer);
+        self.sealed.encode(writer);
+    }
+}
+
+impl Decode for NotificationContent {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            context: NotificationContext::decode(reader)?,
+            sealed: HpkeCiphertext::decode(reader)?,
+        })
+    }
+}
