@@ -48,8 +48,8 @@ jobs:
         run: |
           curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz \
             | tar xJ -C "$RUNNER_TEMP" --strip-components=1
-          manifest="$GITHUB_WORKSPACE/crates/protocol"
-          CARGO_TARGET_WASM32_WASIP1_RUNNER="$RUNNER_TEMP/wasmtime run --dir=$manifest::$manifest" \
+          root="$GITHUB_WORKSPACE"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER="$RUNNER_TEMP/wasmtime run --dir=$root::$root" \
             cargo test -p refmd-protocol --target wasm32-wasip1 --locked
 
       - name: Build the core for browsers

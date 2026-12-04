@@ -7,3 +7,4 @@
 //! server uses it through the `refmd_nif` NIF.
 
 pub mod suite;
+pub mod wire;
