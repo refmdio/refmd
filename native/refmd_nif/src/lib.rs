@@ -2,11 +2,15 @@
 //!
 //! The NIF is an adapter owned by the Elixir application. It converts terms
 //! and errors and contains no protocol logic of its own. Functions that verify
-//! signatures run on dirty CPU schedulers. A panic is returned to Elixir as an
-//! exception and never terminates the virtual machine.
+//! signatures or wait for a view run on dirty CPU schedulers; functions on
+//! normal schedulers read only snapshots that views publish after each change,
+//! so they never wait for a long evaluation. A panic is returned to Elixir as
+//! an exception and never terminates the virtual machine.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
+use refmd_protocol::authorization::WorkspaceState;
 use refmd_protocol::sync::{
     AccountView, Admitted, Object, ObjectType, Rejection, Submission, WorkspaceView,
 };
@@ -48,11 +52,67 @@ mod atoms {
     }
 }
 
-/// An account view shared with Elixir.
-pub struct AccountViewResource(Mutex<AccountView>);
+/// An account view shared with Elixir, with the sequence number of its latest
+/// record published for readers that must not wait for the view.
+pub struct AccountViewResource {
+    view: Mutex<AccountView>,
+    /// The latest record's sequence number plus one, or 0 for none.
+    sequence: AtomicU64,
+}
 
-/// A workspace view shared with Elixir.
-pub struct WorkspaceViewResource(Mutex<WorkspaceView>);
+impl AccountViewResource {
+    fn new(view: AccountView) -> Self {
+        let resource = Self {
+            view: Mutex::new(view),
+            sequence: AtomicU64::new(0),
+        };
+        resource.publish(&resource.view.lock().expect("account view"));
+        resource
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, AccountView> {
+        self.view.lock().expect("account view")
+    }
+
+    fn publish(&self, view: &AccountView) {
+        let sequence = view.log().map_or(0, |log| log.sequence() + 1);
+        self.sequence.store(sequence, Ordering::Release);
+    }
+}
+
+/// A workspace view shared with Elixir, with its latest authorization state
+/// published for readers that must not wait for the view.
+pub struct WorkspaceViewResource {
+    view: Mutex<WorkspaceView>,
+    state: Mutex<Arc<WorkspaceState>>,
+}
+
+impl WorkspaceViewResource {
+    fn new(view: WorkspaceView) -> Self {
+        let state = Mutex::new(Arc::new(view.log().current().clone()));
+        Self {
+            view: Mutex::new(view),
+            state,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WorkspaceView> {
+        self.view.lock().expect("workspace view")
+    }
+
+    /// Publishes the view's latest state if an entry changed it.
+    fn publish(&self, view: &WorkspaceView) {
+        let current = view.log().current();
+        let mut state = self.state.lock().expect("workspace state");
+        if state.sequence() != current.sequence() || state.last_hash() != current.last_hash() {
+            *state = Arc::new(current.clone());
+        }
+    }
+
+    fn state(&self) -> Arc<WorkspaceState> {
+        Arc::clone(&self.state.lock().expect("workspace state"))
+    }
+}
 
 #[rustler::resource_impl]
 impl Resource for AccountViewResource {}
@@ -172,9 +232,9 @@ fn invalid<'a>(env: Env<'a>) -> Term<'a> {
 /// A new account view for the account with identifier `account`.
 #[rustler::nif]
 fn account_view_new(account: Binary) -> NifResult<ResourceArc<AccountViewResource>> {
-    Ok(ResourceArc::new(AccountViewResource(Mutex::new(
+    Ok(ResourceArc::new(AccountViewResource::new(
         AccountView::new(id(&account)?),
-    ))))
+    )))
 }
 
 /// Admits an encoded `Submission` to an account view and applies it.
@@ -187,7 +247,12 @@ fn account_view_apply<'a>(
     let Ok(submission) = submission(&bytes) else {
         return Ok(invalid(env));
     };
-    let result = view.0.lock().expect("account view").apply(&submission);
+    let result = {
+        let mut locked = view.lock();
+        let result = locked.apply(&submission);
+        view.publish(&locked);
+        result
+    };
     submission_result(env, result)
 }
 
@@ -201,18 +266,15 @@ fn account_view_evaluate<'a>(
     let Ok(submission) = submission(&bytes) else {
         return Ok(invalid(env));
     };
-    let result = view.0.lock().expect("account view").evaluate(&submission);
+    let result = view.lock().evaluate(&submission);
     submission_result(env, result)
 }
 
-/// The sequence number of the account's latest record, or `nil`.
+/// The sequence number of the account's latest record, or `nil`, as last
+/// published by the view.
 #[rustler::nif]
 fn account_view_sequence(view: ResourceArc<AccountViewResource>) -> Option<u64> {
-    view.0
-        .lock()
-        .expect("account view")
-        .log()
-        .map(|log| log.sequence())
+    view.sequence.load(Ordering::Acquire).checked_sub(1)
 }
 
 /// Creates a workspace view from the encoded `Object` of its creation entry and
@@ -231,13 +293,13 @@ fn workspace_view_create<'a>(
     };
     let logs = accounts
         .iter()
-        .filter_map(|view| view.0.lock().expect("account view").log().cloned())
+        .filter_map(|view| view.lock().log().cloned())
         .map(|log| (log.account(), log))
         .collect();
     match WorkspaceView::create(&entry, logs) {
         Ok(view) => Ok((
             atoms::ok(),
-            ResourceArc::new(WorkspaceViewResource(Mutex::new(view))),
+            ResourceArc::new(WorkspaceViewResource::new(view)),
         )
             .encode(env)),
         Err(rejection) => {
@@ -261,7 +323,12 @@ fn workspace_view_apply<'a>(
     let Ok(submission) = submission(&bytes) else {
         return Ok(invalid(env));
     };
-    let result = view.0.lock().expect("workspace view").apply(&submission);
+    let result = {
+        let mut locked = view.lock();
+        let result = locked.apply(&submission);
+        view.publish(&locked);
+        result
+    };
     submission_result(env, result)
 }
 
@@ -275,31 +342,33 @@ fn workspace_view_evaluate<'a>(
     let Ok(submission) = submission(&bytes) else {
         return Ok(invalid(env));
     };
-    let result = view.0.lock().expect("workspace view").evaluate(&submission);
+    let result = view.lock().evaluate(&submission);
     submission_result(env, result)
 }
 
-/// Copies the verified log of an account view into a workspace view.
-#[rustler::nif]
+/// Copies the verified log of an account view into a workspace view. It waits
+/// for both views, so it runs on a dirty scheduler.
+#[rustler::nif(schedule = "DirtyCpu")]
 fn workspace_view_update_account(
     view: ResourceArc<WorkspaceViewResource>,
     account: ResourceArc<AccountViewResource>,
 ) -> bool {
-    let Some(log) = account.0.lock().expect("account view").log().cloned() else {
+    let Some(log) = account.lock().log().cloned() else {
         return false;
     };
-    view.0.lock().expect("workspace view").update_account(log);
+    view.lock().update_account(log);
     true
 }
 
-/// The latest authorization state of a workspace view, for access control.
+/// The latest authorization state of a workspace view, for access control, as
+/// last published by the view.
 #[rustler::nif]
 fn workspace_view_state<'a>(
     env: Env<'a>,
     view: ResourceArc<WorkspaceViewResource>,
 ) -> NifResult<Term<'a>> {
-    let view = view.0.lock().expect("workspace view");
-    let state = view.log().current();
+    let state = view.state();
+    let state = &*state;
     let members: Vec<Term<'a>> = state
         .members()
         .iter()
@@ -366,6 +435,51 @@ fn workspace_view_state<'a>(
     Term::map_from_term_arrays(env, &keys, &values)
 }
 
+/// Evaluates an encoded `ServerRequest` against a workspace view at the
+/// server's time `now` in milliseconds: `{:ok, account, request_hash}`, or
+/// `{:error, reason}` with the reason in snake case, such as `forbidden`,
+/// `expired`, `invalid_signer`, `pending`, or `invalid`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn workspace_view_accept_server_request<'a>(
+    env: Env<'a>,
+    view: ResourceArc<WorkspaceViewResource>,
+    bytes: Binary,
+    now: u64,
+) -> NifResult<Term<'a>> {
+    let Ok(request) = wire::decode::<refmd_protocol::sync::ServerRequest>(bytes.as_slice()) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let view = view.lock();
+    let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+    match context.accept_server_request(&request, now) {
+        Ok(account) => {
+            let hash = refmd_protocol::sync::server_request_hash(&request);
+            Ok((atoms::ok(), binary(env, &account.0), binary(env, &hash.0)).encode(env))
+        }
+        Err(error) => {
+            let reason = rustler::Atom::from_str(env, accept_error_reason(error))?;
+            Ok((atoms::error(), reason).encode(env))
+        }
+    }
+}
+
+fn accept_error_reason(error: refmd_protocol::acceptance::AcceptError) -> &'static str {
+    use refmd_protocol::acceptance::AcceptError;
+    match error {
+        AcceptError::Pending => "pending",
+        AcceptError::Conflict => "conflict",
+        AcceptError::InvalidSigner => "invalid_signer",
+        AcceptError::StaleAccountState => "stale_account_state",
+        AcceptError::InvalidSignature => "invalid_signature",
+        AcceptError::Forbidden => "forbidden",
+        AcceptError::WrongKeyVersion => "wrong_key_version",
+        AcceptError::Invalid => "invalid",
+        AcceptError::Deleted => "deleted",
+        AcceptError::Discarded => "discarded",
+        AcceptError::Expired => "expired",
+    }
+}
+
 /// The encoded value of every object type with its scope.
 #[rustler::nif]
 fn object_types() -> Vec<(u16, bool)> {
@@ -397,7 +511,7 @@ fn workspace_view_base_snapshot<'a>(
     if decoded.len() != snapshots.len() {
         return Ok(rustler::types::atom::nil().encode(env));
     }
-    let view = view.0.lock().expect("workspace view");
+    let view = view.lock();
     match view.base_snapshot(&resource, &decoded) {
         Some(index) => {
             let coverage: Vec<(Term<'a>, u64)> = decoded[index]

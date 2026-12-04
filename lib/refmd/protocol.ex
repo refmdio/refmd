@@ -109,6 +109,18 @@ defmodule Refmd.Protocol do
   @spec snapshot_coverage(binary()) :: [{hash(), non_neg_integer()}] | nil
   def snapshot_coverage(_snapshot), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  Evaluates an encoded server request against a workspace view at `now`, in
+  milliseconds since the Unix epoch: `{:ok, account, request_hash}` or
+  `{:error, reason}`, where `reason` is `:forbidden`, `:expired`,
+  `:invalid_signer`, `:pending`, `:invalid`, `:invalid_signature`, `:deleted`,
+  `:conflict`, or `:stale_account_state`.
+  """
+  @spec workspace_view_accept_server_request(workspace_view(), binary(), non_neg_integer()) ::
+          {:ok, id(), hash()} | {:error, atom()}
+  def workspace_view_accept_server_request(_view, _request, _now),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "The guest certificate hash of an encoded guest certificate, or `nil`."
   @spec guest_certificate_hash(binary()) :: hash() | nil
   def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)
