@@ -260,3 +260,13 @@ msgstr "2 つのパスワードが一致しません。"
 #, elixir-autogen, elixir-format
 msgid "This email address cannot be registered."
 msgstr "このメールアドレスは登録できません。"
+
+#: lib/refmd_web/controllers/error_html.ex:30
+#, elixir-autogen, elixir-format
+msgid "Back to sign-in"
+msgstr "サインインに戻る"
+
+#: lib/refmd_web/controllers/error_html.ex:29
+#, elixir-autogen, elixir-format
+msgid "This page has expired. Go back, reload the page, and try again."
+msgstr "このページは期限切れです。戻ってページを再読み込みしてから、もう一度試してください。"

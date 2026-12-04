@@ -260,3 +260,13 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "This email address cannot be registered."
 msgstr ""
+
+#: lib/refmd_web/controllers/error_html.ex:30
+#, elixir-autogen, elixir-format
+msgid "Back to sign-in"
+msgstr ""
+
+#: lib/refmd_web/controllers/error_html.ex:29
+#, elixir-autogen, elixir-format
+msgid "This page has expired. Go back, reload the page, and try again."
+msgstr ""

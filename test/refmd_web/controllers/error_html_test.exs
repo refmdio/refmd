@@ -11,4 +11,10 @@ defmodule RefmdWeb.ErrorHTMLTest do
   test "renders 500.html" do
     assert render_to_string(RefmdWeb.ErrorHTML, "500", "html", []) == "Internal Server Error"
   end
+
+  test "an expired form explains what to do" do
+    page = render_to_string(RefmdWeb.ErrorHTML, "403", "html", [])
+    assert page =~ "expired"
+    assert page =~ ~s(href="/login")
+  end
 end
