@@ -117,6 +117,11 @@ struct KeyCheck<'a, T> {
 }
 
 impl<T: Encode> Encode for KeyCheck<'_, T> {
+    // Encodings are not part of the protocol models, which hash structures.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body("rust_primitives__hax__Tuple0__Tuple0")
+    )]
     fn encode(&self, writer: &mut Writer) {
         self.context.encode(writer);
         writer.fixed(self.key);

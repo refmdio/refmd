@@ -18,6 +18,7 @@ pub trait Decode: Sized {
 }
 
 /// Encodes a value.
+#[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__encode(value)"))]
 pub fn encode<T: Encode + ?Sized>(value: &T) -> Vec<u8> {
     let mut writer = Writer::default();
     value.encode(&mut writer);
@@ -25,6 +26,7 @@ pub fn encode<T: Encode + ?Sized>(value: &T) -> Vec<u8> {
 }
 
 /// Decodes a top-level structure that must occupy all of `bytes`.
+#[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__decode(bytes)"))]
 pub fn decode<T: Decode>(bytes: &[u8]) -> Result<T, Error> {
     if bytes.len() > MAX_STRUCTURE_SIZE {
         return Err(Error::TooLarge);
@@ -96,6 +98,10 @@ impl Writer {
     }
 
     /// Writes a vector of encoded elements with the prefix for `ceiling`.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body("rust_primitives__hax__Tuple0__Tuple0")
+    )]
     pub fn vector<T: Encode>(&mut self, ceiling: u64, elements: &[T]) {
         let mut inner = Writer::default();
         for element in elements {
@@ -105,6 +111,10 @@ impl Writer {
     }
 
     /// Writes `optional<T>`.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body("rust_primitives__hax__Tuple0__Tuple0")
+    )]
     pub fn optional<T: Encode>(&mut self, value: Option<&T>) {
         match value {
             None => self.u8(0),
@@ -174,6 +184,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads a fixed-length byte string.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__reader_value(self)"))]
     pub fn fixed<const N: usize>(&mut self) -> Result<[u8; N], Error> {
         Ok(self.take(N)?.try_into().expect("taken length"))
     }
@@ -193,6 +204,7 @@ impl<'a> Reader<'a> {
 
     /// Reads a vector of elements of `floor..=ceiling` bytes in total. Every
     /// element must end exactly at the end of the vector.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__reader_value(self)"))]
     pub fn vector<T: Decode>(&mut self, floor: u64, ceiling: u64) -> Result<Vec<T>, Error> {
         let mut inner = Reader::new(self.opaque(floor, ceiling)?);
         let mut elements = Vec::new();
@@ -206,6 +218,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads `optional<T>`.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__reader_value(self)"))]
     pub fn optional<T: Decode>(&mut self) -> Result<Option<T>, Error> {
         match self.u8()? {
             0 => Ok(None),

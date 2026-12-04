@@ -12,17 +12,21 @@ macro_rules! label_type {
         pub struct $name(&'static str);
 
         impl $name {
+            // The model of a label is its text.
+            #[cfg_attr(hax, hax_lib::proverif::replace_body("text"))]
             const fn new(text: &'static str) -> Self {
                 assert!(is_label(text), "labels are 1 to 255 bytes of printable ASCII");
                 Self(text)
             }
 
             /// The label text.
+            #[cfg_attr(hax, hax_lib::proverif::replace_body("self"))]
             pub const fn as_str(self) -> &'static str {
                 self.0
             }
 
             /// The label bytes.
+            #[cfg_attr(hax, hax_lib::proverif::replace_body("self"))]
             pub const fn as_bytes(self) -> &'static [u8] {
                 self.0.as_bytes()
             }

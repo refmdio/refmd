@@ -10,6 +10,7 @@ use crate::suite::{ContentSuite, content, hash, kem, signature};
 
 /// The encoding of `LabeledInput` with label `label` and the encoding of a
 /// structure as context.
+#[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__labeled(label, context)"))]
 pub fn labeled_input(label: &[u8], context: &impl Encode) -> Vec<u8> {
     let context = encode(context);
     let mut writer = Writer::default();
@@ -19,6 +20,12 @@ pub fn labeled_input(label: &[u8], context: &impl Encode) -> Vec<u8> {
 }
 
 /// *Hash(L, X)*.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "refmd_protocol__wire__types__Hash__Hash(crypto__hash(refmd__labeled(label, context)))"
+    )
+)]
 pub fn hash(label: HashLabel, context: &impl Encode) -> Hash {
     Hash(hash::sha384(&[&labeled_input(label.as_bytes(), context)]))
 }
@@ -36,6 +43,10 @@ pub fn derive(
 }
 
 /// *Derive(K, L, X, 32)*: a 32-byte key.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body("crypto__kdf(key, refmd__labeled(label, context))")
+)]
 pub fn derive_key(
     key: &[u8],
     label: DerivationLabel,
@@ -47,6 +58,12 @@ pub fn derive_key(
 }
 
 /// *Sign(sk, L, X)*.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "refmd_protocol__wire__types__Signature__Signature(refmd__signature_suite, crypto__sign(key, refmd__labeled(label, tbs)))"
+    )
+)]
 pub fn sign(
     key: &signature::SigningKey,
     label: SignatureLabel,
@@ -59,6 +76,12 @@ pub fn sign(
 }
 
 /// *Verify(pk, L, X, s)*. A signature of another suite than the key's fails.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "let refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk) = key in let refmd_protocol__wire__types__Signature__Signature(suite, value) = signature in crypto__sig_verify(vk, refmd__labeled(label, tbs), value)"
+    )
+)]
 pub fn verify(
     key: &SignaturePublicKey,
     label: SignatureLabel,
@@ -74,6 +97,12 @@ pub fn verify(
 }
 
 /// Builds `Signed T` with the signature *Sign(sk, L, tbs)*.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "refmd_protocol__wire__types__Signed__Signed(tbs, refmd_protocol__wire__types__Signature__Signature(refmd__signature_suite, crypto__sign(key, refmd__labeled(label, tbs))))"
+    )
+)]
 pub fn signed<T: Encode>(
     key: &signature::SigningKey,
     label: SignatureLabel,
@@ -84,6 +113,12 @@ pub fn signed<T: Encode>(
 }
 
 /// Verifies the signature of `Signed T` under `key`.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "let refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk) = key in let refmd_protocol__wire__types__Signed__Signed(tbs, refmd_protocol__wire__types__Signature__Signature(suite, value)) = signed in crypto__sig_verify(vk, refmd__labeled(label, tbs), value)"
+    )
+)]
 pub fn verify_signed<T: Encode>(
     key: &SignaturePublicKey,
     label: SignatureLabel,
@@ -93,6 +128,12 @@ pub fn verify_signed<T: Encode>(
 }
 
 /// *Seal(pk, L, X, p)*: HPKE single-shot base mode with an empty `aad`.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "new shared: bitstring; refmd_protocol__wire__types__HpkeCiphertext__HpkeCiphertext(refmd__kem_suite, crypto__kem_encaps(key, shared), crypto__aead_enc(crypto__kdf(shared, refmd__labeled(label, context)), plaintext, empty))"
+    )
+)]
 pub fn seal(
     key: &kem::EncapsulationKey,
     label: HpkeLabel,
@@ -109,6 +150,12 @@ pub fn seal(
 }
 
 /// Opens *Seal(pk, L, X, p)*.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "let refmd_protocol__wire__types__HpkeCiphertext__HpkeCiphertext(suite, enc, sealed) = ciphertext in crypto__aead_dec(crypto__kdf(crypto__kem_decaps(key, enc), refmd__labeled(label, context)), sealed, empty)"
+    )
+)]
 pub fn open(
     key: &kem::DecapsulationKey,
     label: HpkeLabel,
@@ -138,6 +185,12 @@ impl Encode for SenderKeyContext {
 }
 
 /// *SenderKey(K, L, c, g)*.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "crypto__kdf(key, refmd__labeled(refmd__sender_key_label, rust_primitives__hax__Tuple3__Tuple3(label, certificate, generation)))"
+    )
+)]
 pub fn sender_key(
     key: &[u8],
     label: AeadLabel,
@@ -157,6 +210,12 @@ pub fn sender_key(
 ///
 /// The caller obtains `generation` from the sender's [`SenderCounter`] for
 /// `key` and `label`.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "new nonce: bitstring; refmd_protocol__wire__types__AeadCiphertext__AeadCiphertext(refmd__content_suite, certificate, generation, nonce, crypto__aead_enc_n(crypto__kdf(key, refmd__labeled(refmd__sender_key_label, rust_primitives__hax__Tuple3__Tuple3(label, certificate, generation))), nonce, plaintext, refmd__labeled(label, context)))"
+    )
+)]
 pub fn encrypt(
     key: &[u8],
     label: AeadLabel,
@@ -179,6 +238,12 @@ pub fn encrypt(
 }
 
 /// Decrypts *Encrypt(K, L, X, p)* with the sender key named by the ciphertext.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "let refmd_protocol__wire__types__AeadCiphertext__AeadCiphertext(suite, certificate, generation, nonce, sealed) = ciphertext in crypto__aead_dec_n(crypto__kdf(key, refmd__labeled(refmd__sender_key_label, rust_primitives__hax__Tuple3__Tuple3(label, certificate, generation))), nonce, sealed, refmd__labeled(label, context))"
+    )
+)]
 pub fn decrypt(
     key: &[u8],
     label: AeadLabel,

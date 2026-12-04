@@ -31,6 +31,7 @@ pub struct Sealed {
 }
 
 /// A private decapsulation key, held as its seed and the key derived from it.
+#[cfg_attr(hax, hax_lib::opaque)]
 pub struct DecapsulationKey {
     suite: KemSuite,
     seed: Zeroizing<[u8; SEED_LEN]>,
@@ -39,6 +40,7 @@ pub struct DecapsulationKey {
 
 impl DecapsulationKey {
     /// Generates a key from a fresh random seed.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("new seed: bitstring; seed"))]
     pub fn generate(suite: KemSuite) -> Result<Self, Error> {
         let seed = Zeroizing::new(random::bytes::<SEED_LEN>()?);
         Self::from_seed(suite, seed.as_slice())
@@ -47,6 +49,7 @@ impl DecapsulationKey {
     /// Generates the key of a 64-byte seed by ML-KEM.KeyGen_internal.
     ///
     /// Expanded decapsulation key encodings are never accepted.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("seed"))]
     pub fn from_seed(suite: KemSuite, seed: &[u8]) -> Result<Self, Error> {
         match suite {
             KemSuite::MlKem1024HkdfSha384Aes256Gcm => {
@@ -62,16 +65,19 @@ impl DecapsulationKey {
     }
 
     /// The suite of this key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__kem_suite"))]
     pub fn suite(&self) -> KemSuite {
         self.suite
     }
 
     /// The seed, which is the only stored form of the key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("self"))]
     pub fn seed(&self) -> &[u8; SEED_LEN] {
         &self.seed
     }
 
     /// The public key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("crypto__kem_pk(self)"))]
     pub fn encapsulation_key(&self) -> EncapsulationKey {
         let inner = MlKem1024::sk_to_pk(&self.inner);
         EncapsulationKey {
@@ -109,6 +115,7 @@ impl DecapsulationKey {
 
 /// A public encapsulation key.
 #[derive(Clone)]
+#[cfg_attr(hax, hax_lib::opaque)]
 pub struct EncapsulationKey {
     suite: KemSuite,
     inner: Box<PublicKey>,
@@ -118,6 +125,7 @@ pub struct EncapsulationKey {
 impl EncapsulationKey {
     /// Decodes a public key, rejecting encodings that fail the FIPS 203 input
     /// checks.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("bytes"))]
     pub fn from_bytes(suite: KemSuite, bytes: &[u8]) -> Result<Self, Error> {
         match suite {
             KemSuite::MlKem1024HkdfSha384Aes256Gcm => {
@@ -135,11 +143,13 @@ impl EncapsulationKey {
     }
 
     /// The suite of this key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__kem_suite"))]
     pub fn suite(&self) -> KemSuite {
         self.suite
     }
 
     /// The encoding of this key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("self"))]
     pub fn as_bytes(&self) -> &[u8] {
         &self.encoded
     }
@@ -184,6 +194,10 @@ impl EncapsulationKey {
 }
 
 impl PartialEq for EncapsulationKey {
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body("let (=self) = other in True() else False()")
+    )]
     fn eq(&self, other: &Self) -> bool {
         self.suite == other.suite && self.encoded == other.encoded
     }

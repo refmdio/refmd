@@ -46,6 +46,12 @@ pub struct EnrollmentTranscript {
 
 impl EnrollmentRequest {
     /// The request of a new device, with a fresh nonce.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body(
+            "new nonce: bitstring; refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest(account, device, signing_key, encryption_key, nonce)"
+        )
+    )]
     pub fn new(
         account: Id,
         device: Id,
@@ -98,6 +104,12 @@ impl EnrollmentCode {
 
 impl EnrollmentReveal {
     /// The reveal of an existing device, with a fresh nonce.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body(
+            "new nonce: bitstring; refmd_protocol__account__enrollment__EnrollmentReveal__EnrollmentReveal(nonce, existing_certificate)"
+        )
+    )]
     pub fn new(existing_certificate: Hash) -> Result<Self, Error> {
         let mut nonce = [0; 32];
         getrandom::fill(&mut nonce).map_err(|_| suite::Error::Randomness)?;
@@ -118,6 +130,8 @@ impl EnrollmentTranscript {
     /// The twelve-digit code that both devices display: the first 8 bytes of
     /// *Hash(`refmd.v1.enrollment-code`, `EnrollmentTranscript`)* as a
     /// big-endian integer, modulo 10<sup>12</sup>, with leading zeros.
+    // The model of the twelve-digit code is a collision-free function of the transcript.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__short_code(self)"))]
     pub fn code(&self) -> String {
         let hash = hash(hash_label::ENROLLMENT_CODE, self);
         let value =

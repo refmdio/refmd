@@ -13,6 +13,7 @@ pub const PUBLIC_KEY_LEN: usize = 2592;
 pub const SIGNATURE_LEN: usize = 4627;
 
 /// A private signing key, held as its seed and the key expanded from it.
+#[cfg_attr(hax, hax_lib::opaque)]
 pub struct SigningKey {
     suite: SignatureSuite,
     pub(crate) inner: ml_dsa::SigningKey<MlDsa87>,
@@ -20,6 +21,7 @@ pub struct SigningKey {
 
 impl SigningKey {
     /// Generates a key from a fresh random seed.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("new seed: bitstring; seed"))]
     pub fn generate(suite: SignatureSuite) -> Result<Self, Error> {
         let seed = Zeroizing::new(random::bytes::<SEED_LEN>()?);
         Self::from_seed(suite, seed.as_slice())
@@ -28,6 +30,7 @@ impl SigningKey {
     /// Generates the key of a 32-byte seed by ML-DSA.KeyGen_internal.
     ///
     /// Expanded private key encodings are never accepted.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("seed"))]
     pub fn from_seed(suite: SignatureSuite, seed: &[u8]) -> Result<Self, Error> {
         match suite {
             SignatureSuite::MlDsa87 => {
@@ -41,16 +44,19 @@ impl SigningKey {
     }
 
     /// The suite of this key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__signature_suite"))]
     pub fn suite(&self) -> SignatureSuite {
         self.suite
     }
 
     /// The seed, which is the only stored form of the key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("self"))]
     pub fn seed(&self) -> Zeroizing<[u8; SEED_LEN]> {
         Zeroizing::new(self.inner.to_seed().into())
     }
 
     /// The public key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("crypto__vk_of(self)"))]
     pub fn verifying_key(&self) -> VerifyingKey {
         let inner = self.inner.expanded_key().verifying_key();
         VerifyingKey {
@@ -82,6 +88,7 @@ impl SigningKey {
 
 /// A public verification key.
 #[derive(Clone)]
+#[cfg_attr(hax, hax_lib::opaque)]
 pub struct VerifyingKey {
     suite: SignatureSuite,
     pub(crate) inner: Box<ml_dsa::VerifyingKey<MlDsa87>>,
@@ -90,6 +97,7 @@ pub struct VerifyingKey {
 
 impl VerifyingKey {
     /// Decodes a public key of the given suite.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("bytes"))]
     pub fn from_bytes(suite: SignatureSuite, bytes: &[u8]) -> Result<Self, Error> {
         match suite {
             SignatureSuite::MlDsa87 => {
@@ -105,11 +113,13 @@ impl VerifyingKey {
     }
 
     /// The suite of this key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("refmd__signature_suite"))]
     pub fn suite(&self) -> SignatureSuite {
         self.suite
     }
 
     /// The encoding of this key.
+    #[cfg_attr(hax, hax_lib::proverif::replace_body("self"))]
     pub fn as_bytes(&self) -> &[u8] {
         &self.encoded
     }
@@ -123,6 +133,10 @@ impl VerifyingKey {
 }
 
 impl PartialEq for VerifyingKey {
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body("let (=self) = other in True() else False()")
+    )]
     fn eq(&self, other: &Self) -> bool {
         self.suite == other.suite && self.encoded == other.encoded
     }
