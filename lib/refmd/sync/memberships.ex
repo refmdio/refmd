@@ -1,0 +1,50 @@
+defmodule Refmd.Sync.Memberships do
+  @moduledoc """
+  The workspaces an account is a member of (`docs/sync.md`, section 4.2).
+
+  Candidates are the workspaces whose authorization entries name the account;
+  each is confirmed against the workspace's latest verified state.
+  """
+
+  import Ecto.Query
+
+  alias Refmd.Protocol
+  alias Refmd.Repo
+  alias Refmd.Sync.Scopes
+
+  @authorization_entry 16
+
+  @doc "The PubSub topic on which changes to an account's memberships are announced."
+  def topic(account), do: "memberships:" <> Base.url_encode64(account, padding: false)
+
+  @doc "The workspaces whose latest state has `account` as a member."
+  @spec list(binary()) :: [binary()]
+  def list(account) do
+    from(o in "objects",
+      where: o.scope_kind == "workspace" and o.object_type == @authorization_entry,
+      where: fragment("? = ANY(?)", ^account, o.account_ids),
+      distinct: true,
+      select: o.scope_id
+    )
+    |> Repo.all()
+    |> Enum.filter(&member?(&1, account))
+  end
+
+  defp member?(workspace, account) do
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        view
+        |> Protocol.workspace_view_state()
+        |> Map.fetch!(:members)
+        |> Enum.any?(fn {member, _role, _permissions} -> member == account end)
+
+      _ ->
+        false
+    end
+  end
+
+  @doc "Announces that the memberships of `accounts` may have changed."
+  def changed(accounts) do
+    Enum.each(accounts, &Phoenix.PubSub.broadcast(Refmd.PubSub, topic(&1), :memberships_changed))
+  end
+end

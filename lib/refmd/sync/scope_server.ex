@@ -433,6 +433,14 @@ defmodule Refmd.Sync.ScopeServer do
 
     Phoenix.PubSub.broadcast(Refmd.PubSub, Scopes.topic(state.kind, state.id), {:stored, entries})
 
+    if state.kind == :workspace do
+      admitted
+      |> Enum.filter(&(&1.object_type == @authorization_entry))
+      |> Enum.flat_map(& &1.accounts)
+      |> Enum.uniq()
+      |> Refmd.Sync.Memberships.changed()
+    end
+
     if state.kind == :account and Enum.any?(objects, fn {type, _} -> type == @account_record end) do
       Phoenix.PubSub.broadcast(
         Refmd.PubSub,

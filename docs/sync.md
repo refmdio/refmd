@@ -164,7 +164,16 @@ retention (section 8.3) are skipped: they are no longer needed by a client
 that did not receive them, because the snapshots that replace them are
 delivered instead.
 
-### 4.2 Requests
+### 4.2 Memberships
+
+A device learns which workspaces to join from its account channel. The reply
+to joining it is a JSON object `{"workspaces": [...]}` listing, as base64url
+identifiers, the workspaces whose latest authorization state has the account
+as a member, and the server pushes a `workspaces` event with the same object
+whenever the list changes. The list is a convenience: a device verifies its
+membership in the authorization log of each workspace it joins.
+
+### 4.3 Requests
 
 Clients push the following events and receive a reply to each.
 
