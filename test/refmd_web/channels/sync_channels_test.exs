@@ -135,4 +135,35 @@ defmodule RefmdWeb.SyncChannelsTest do
     assert_reply ref, :ok, {:binary, records}
     assert {[2, 3, 4], true} = batch_positions(records)
   end
+
+  test "members receive later records of principals' account logs", context do
+    %{owner: owner, member: member, workspace: workspace, steps: steps} = context
+    [owner_creation, member_creation, creation, add | _] = steps
+    owner_device = List.last(steps)
+
+    {:ok, _, owner_account} = subscribe_and_join(connect!(owner), "account:" <> id64(owner), %{})
+    submit!(owner_account, owner_creation["submission"])
+
+    {:ok, _, member_account} =
+      subscribe_and_join(connect!(member), "account:" <> id64(member), %{})
+
+    submit!(member_account, member_creation["submission"])
+
+    topic = "workspace:" <> id64(workspace)
+    {:ok, _, owner_channel} = subscribe_and_join(connect!(owner), topic, %{})
+    submit!(owner_channel, creation["submission"])
+    submit!(owner_channel, add["submission"])
+    {:ok, _, _member_channel} = subscribe_and_join(connect!(member), topic, %{})
+    flush()
+
+    submit!(owner_account, owner_device["submission"])
+
+    assert_receive %Phoenix.Socket.Message{
+      topic: ^topic,
+      event: "account_records",
+      payload: {:binary, records}
+    }
+
+    assert {[6], true} = batch_positions(records)
+  end
 end

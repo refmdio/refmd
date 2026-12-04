@@ -32,13 +32,10 @@ defmodule RefmdWeb.WorkspaceChannel do
       end
 
       socket =
-        ScopeStream.start(
-          socket,
-          :workspace,
-          workspace,
-          ScopeStream.after_position(params),
-          visible?
-        )
+        socket
+        |> ScopeStream.start(:workspace, workspace, ScopeStream.after_position(params), visible?)
+        |> assign(:record_counts, %{})
+        |> follow_accounts(principals(workspace))
 
       {:ok, socket}
     else
@@ -86,21 +83,7 @@ defmodule RefmdWeb.WorkspaceChannel do
     {:workspace, workspace} = socket.assigns.scope
 
     if principal?(workspace, account) do
-      records =
-        from(o in "objects",
-          where:
-            o.scope_kind == "account" and o.scope_id == ^account and
-              o.object_type == @account_record,
-          order_by: o.position,
-          offset: ^from,
-          select: {o.position, o.stored_at, o.object_type, o.bytes}
-        )
-        |> Repo.all()
-        |> Enum.map(fn {position, stored, type, bytes} ->
-          {position, DateTime.to_unix(DateTime.from_naive!(stored, "Etc/UTC"), :millisecond),
-           type, bytes}
-        end)
-
+      records = account_records(account, from)
       {:reply, {:ok, {:binary, Codec.encode_batch(records, true)}}, socket}
     else
       {:reply, {:error, %{reason: "forbidden"}}, socket}
@@ -145,11 +128,77 @@ defmodule RefmdWeb.WorkspaceChannel do
     |> Repo.exists?()
   end
 
+  # The accounts that the workspace's entries name, whose logs its principals
+  # need to verify signers.
+  defp principals(workspace) do
+    from(o in "objects",
+      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
+      where: o.object_type == @authorization_entry,
+      select: o.account_ids
+    )
+    |> Repo.all()
+    |> List.flatten()
+    |> Enum.uniq()
+  end
+
+  # Subscribes to the account logs of `accounts`, counting the records that
+  # exist now; later records are pushed as they are stored.
+  defp follow_accounts(socket, accounts) do
+    new = Enum.reject(accounts, &Map.has_key?(socket.assigns.record_counts, &1))
+    Enum.each(new, &Phoenix.PubSub.subscribe(Refmd.PubSub, "account_log:" <> &1))
+    counts = Map.new(new, &{&1, record_count(&1)})
+    assign(socket, :record_counts, Map.merge(socket.assigns.record_counts, counts))
+  end
+
+  defp record_count(account) do
+    from(o in "objects",
+      where:
+        o.scope_kind == "account" and o.scope_id == ^account and o.object_type == @account_record,
+      select: count()
+    )
+    |> Repo.one()
+  end
+
+  defp account_records(account, from) do
+    from(o in "objects",
+      where:
+        o.scope_kind == "account" and o.scope_id == ^account and o.object_type == @account_record,
+      order_by: o.position,
+      offset: ^from,
+      select: {o.position, o.stored_at, o.object_type, o.bytes}
+    )
+    |> Repo.all()
+    |> Enum.map(fn {position, stored, type, bytes} ->
+      {position, DateTime.to_unix(DateTime.from_naive!(stored, "Etc/UTC"), :millisecond), type,
+       bytes}
+    end)
+  end
+
   @impl true
   def handle_info(:catch_up, socket), do: {:noreply, ScopeStream.catch_up(socket)}
 
+  def handle_info({:account_updated, account}, socket) do
+    case socket.assigns.record_counts do
+      %{^account => count} ->
+        records = account_records(account, count)
+
+        if records != [] do
+          push(socket, "account_records", {:binary, Codec.encode_batch(records, true)})
+        end
+
+        counts = Map.put(socket.assigns.record_counts, account, count + length(records))
+        {:noreply, assign(socket, :record_counts, counts)}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_info({:stored, entries}, socket) do
-    socket = ScopeStream.stored(socket, entries)
+    socket =
+      socket
+      |> ScopeStream.stored(entries)
+      |> follow_accounts(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
     # A principal removed by an entry loses the channel at once.
     if Enum.any?(entries, &(&1.type == @authorization_entry)) and not still_member?(socket) do
