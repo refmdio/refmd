@@ -1,0 +1,237 @@
+//! Requests to the server's HTTP API on behalf of a signed-in session
+//! (sync, section 11.3): looking up an account by email address, and
+//! inviting an address that has no account yet.
+
+use std::sync::{Arc, Mutex};
+
+use base64ct::{Base64, Base64Unpadded, Encoding};
+use refmd_protocol::sync::{AnyObject, ObjectBatch};
+use refmd_protocol::wire::{Id, decode};
+
+use super::SessionError;
+use super::auth::{AuthError, Credentials, Server, decode_id, encode_id};
+use super::http;
+use crate::{Engine, Error};
+
+/// A handle for the server's HTTP API that can move to another thread.
+#[derive(Clone)]
+pub struct Api {
+    server: Server,
+    credentials: Arc<Credentials>,
+    engine: Arc<Mutex<Engine>>,
+}
+
+/// The result of inviting an email address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Invited {
+    /// The address belongs to this account, whose log is now verified here.
+    Account(Id),
+    /// No account has the address; the server emails an invitation, and the
+    /// account is added when its first device creates it.
+    Pending,
+}
+
+impl Api {
+    pub(super) fn new(
+        server: Server,
+        credentials: Arc<Credentials>,
+        engine: Arc<Mutex<Engine>>,
+    ) -> Self {
+        Self {
+            server,
+            credentials,
+            engine,
+        }
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<http::Response, SessionError> {
+        let token = self.credentials.access_token().await?;
+        let authorization = format!("Bearer {}", token.as_str());
+        let url = self
+            .server
+            .url()
+            .join(path_and_query)
+            .map_err(|error| SessionError::Connection(error.to_string()))?;
+        let encoded = body.map(|body| body.to_string());
+        let response = http::request(
+            method,
+            &url,
+            &[("Authorization", &authorization)],
+            encoded
+                .as_deref()
+                .map(|body| ("application/json", body.as_bytes())),
+        )
+        .await
+        .map_err(AuthError::from)?;
+        if response.status == 401 {
+            return Err(SessionError::Auth(AuthError::SignedOut));
+        }
+        Ok(response)
+    }
+
+    /// Looks up the account of an email address, verifies its log, and adds
+    /// it to the engine. Returns `None` if no account has the address.
+    pub async fn lookup_account(&self, email: &str) -> Result<Option<Id>, SessionError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("email", email.trim())
+            .finish();
+        let response = self
+            .request("GET", &format!("/api/accounts?{query}"), None)
+            .await?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        let json = response
+            .json()
+            .filter(|_| response.status == 200)
+            .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
+        let account = json["account"]
+            .as_str()
+            .and_then(decode_id)
+            .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
+        let log = json["log"].as_str().unwrap_or("");
+        let bytes = Base64::decode_vec(log)
+            .or_else(|_| Base64Unpadded::decode_vec(log))
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)))?;
+        let batch: ObjectBatch = decode(&bytes).map_err(Error::from)?;
+        let mut engine = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?;
+        for stored in &batch.objects {
+            if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
+                engine.add_account_record(account, &record)?;
+            }
+        }
+        if engine.account_log(&account).is_none() {
+            return Err(SessionError::Engine(Error::Refused("account log")));
+        }
+        Ok(Some(account))
+    }
+
+    /// Invites `email` to a workspace: looks up its account, or asks the
+    /// server to email an invitation.
+    pub async fn invite(&self, email: &str, workspace: Id) -> Result<Invited, SessionError> {
+        if let Some(account) = self.lookup_account(email).await? {
+            return Ok(Invited::Account(account));
+        }
+        let body = serde_json::json!({
+            "email": email.trim(),
+            "workspace": encode_id(&workspace),
+        });
+        let response = self
+            .request("POST", "/api/invitations", Some(&body))
+            .await?;
+        if !(200..300).contains(&response.status) {
+            return Err(SessionError::Auth(AuthError::Server(response.status)));
+        }
+        Ok(Invited::Pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::session::auth::{DESKTOP_CLIENT, Tokens};
+    use crate::store::{DatabaseKey, Store};
+
+    fn engine() -> Engine {
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
+    }
+
+    /// Answers the token, account lookup, and invitation endpoints.
+    async fn api_server(listener: TcpListener, account: Id, log: String) {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = vec![0; 16 * 1024];
+            let read = socket.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..read]).to_string();
+            let (status, body) = if request.starts_with("POST /oauth/token") {
+                (
+                    "200 OK",
+                    r#"{"access_token":"access-1","expires_in":900,"refresh_token":"refresh-2"}"#
+                        .to_owned(),
+                )
+            } else if request.starts_with("GET /api/accounts?email=known%40example.com") {
+                assert!(request.contains("Authorization: Bearer access-1"));
+                (
+                    "200 OK",
+                    serde_json::json!({"account": encode_id(&account), "log": log}).to_string(),
+                )
+            } else if request.starts_with("GET /api/accounts") {
+                ("404 Not Found", "{}".to_owned())
+            } else if request.starts_with("POST /api/invitations") {
+                assert!(request.contains(r#""email":"new@example.com""#));
+                ("202 Accepted", "{}".to_owned())
+            } else {
+                ("400 Bad Request", "{}".to_owned())
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn looks_up_accounts_and_invites_addresses_without_one() {
+        let mut bob = engine();
+        let created = bob.create_account(1).unwrap();
+        let batch = ObjectBatch {
+            objects: created
+                .submission
+                .objects
+                .iter()
+                .enumerate()
+                .map(|(index, object)| refmd_protocol::sync::StoredObject {
+                    position: index as u64 + 1,
+                    stored: 0,
+                    object: object.clone(),
+                })
+                .collect(),
+            caught_up: true,
+        };
+        let log = Base64::encode_string(&refmd_protocol::wire::encode(&batch));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(api_server(listener, created.account, log));
+
+        let server = Server::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let credentials = Arc::new(Credentials::new(
+            server.clone(),
+            DESKTOP_CLIENT,
+            Tokens::from_refresh_token("refresh-1"),
+            |_| {},
+        ));
+        let alice = Arc::new(Mutex::new(engine()));
+        alice.lock().unwrap().create_account(1).unwrap();
+        let api = Api::new(server, credentials, alice.clone());
+        let workspace = Id([9; 16]);
+        assert_eq!(
+            api.invite("known@example.com", workspace).await.unwrap(),
+            Invited::Account(created.account)
+        );
+        assert!(
+            alice
+                .lock()
+                .unwrap()
+                .account_log(&created.account)
+                .is_some()
+        );
+        assert_eq!(
+            api.invite("new@example.com", workspace).await.unwrap(),
+            Invited::Pending
+        );
+    }
+}

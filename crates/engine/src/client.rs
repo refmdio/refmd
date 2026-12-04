@@ -78,6 +78,12 @@ pub enum ScopeEvent {
     AccountRecords(Changes),
     /// The server closed the channel, for example after a removal.
     Closed,
+    /// An invited email address created its account (sync, section 11.3).
+    InvitationAccepted {
+        email: String,
+        account: Id,
+        workspace: Id,
+    },
 }
 
 /// Obtains a fresh socket token for each connection attempt.
@@ -176,6 +182,7 @@ impl Client {
         let mut workspaces = channel.subscribe("workspaces");
         let mut records = channel.subscribe("account_records");
         let mut removed = channel.subscribe("removed");
+        let mut invitations = channel.subscribe("invitation_accepted");
         let reply = channel.join().await.map_err(|_| ClientError::Forbidden)?;
 
         let (caught_up_sender, caught_up) = watch::channel(false);
@@ -230,6 +237,28 @@ impl Client {
                     && let Ok(changes) = add_records(&engine, &batch)
                 {
                     let _ = sender.send((scope, ScopeEvent::AccountRecords(changes)));
+                }
+            }
+        });
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = invitations.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(value) = json_payload(&payload)
+                    && let (Some(email), Some(account), Some(workspace)) = (
+                        value["email"].as_str(),
+                        value["account"].as_str().and_then(decode_id),
+                        value["workspace"].as_str().and_then(decode_id),
+                    )
+                {
+                    let _ = sender.send((
+                        scope,
+                        ScopeEvent::InvitationAccepted {
+                            email: email.to_owned(),
+                            account,
+                            workspace,
+                        },
+                    ));
                 }
             }
         });
@@ -320,6 +349,24 @@ impl Client {
             return Ok(Changes::default());
         };
         Ok(add_records(&self.engine, &batch)?)
+    }
+
+    /// Stops the server from repeating an accepted invitation, on the account
+    /// channel.
+    pub async fn dismiss_invitation(
+        &self,
+        joined: &JoinedScope,
+        email: &str,
+        workspace: Id,
+    ) -> Result<(), ClientError> {
+        joined
+            .channel
+            .call(
+                "dismiss_invitation",
+                Payload::Json(json!({ "email": email, "workspace": base64url(&workspace.0) })),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Leaves the channel of a joined scope.

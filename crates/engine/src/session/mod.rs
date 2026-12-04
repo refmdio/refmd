@@ -7,6 +7,7 @@
 //! local changes, calls [`Session::changed`] after a local change, and
 //! receives [`SessionEvent`]s.
 
+pub mod api;
 pub mod auth;
 pub mod http;
 pub mod profile;
@@ -443,6 +444,15 @@ impl Session {
 
     pub fn account(&self) -> Id {
         self.account
+    }
+
+    /// A handle for the server's HTTP API that can move to another thread.
+    pub fn api(&self) -> api::Api {
+        api::Api::new(
+            self.server.clone(),
+            self.credentials.clone(),
+            self.engine.clone(),
+        )
     }
 
     /// The signed-in credentials, for requests to the server's HTTP API.

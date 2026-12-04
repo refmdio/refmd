@@ -217,3 +217,24 @@ fn a_change_the_state_does_not_permit_is_refused() {
     assert!(listed[0].owner && listed[0].you);
     assert_eq!(listed[1].role_name, "Editor");
 }
+
+#[test]
+fn invited_addresses_receive_the_remembered_role() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = role(&alice, workspace, "Editor");
+    let viewer = role(&alice, workspace, "Viewer");
+    assert_eq!(
+        alice.invitation_role(workspace, "a@example.com").unwrap(),
+        Some(editor)
+    );
+    alice
+        .remember_invitation(workspace, "A@example.com ", viewer)
+        .unwrap();
+    assert_eq!(
+        alice.invitation_role(workspace, "a@example.com").unwrap(),
+        Some(viewer)
+    );
+}

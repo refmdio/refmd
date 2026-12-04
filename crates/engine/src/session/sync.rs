@@ -401,6 +401,24 @@ async fn handle(
             drop(engine);
             context.changed(changes);
         }
+        ScopeEvent::InvitationAccepted {
+            email,
+            account,
+            workspace,
+        } => {
+            if add_invited(context, &email, account, workspace).await? {
+                if let Some(channel) = joined.get(&scope) {
+                    let _ = client.dismiss_invitation(channel, &email, workspace).await;
+                }
+                let scope = Scope::Workspace(workspace);
+                join_workspace(context, client, joined, sender, workspace).await;
+                flush_scope(context, client, joined, scope).await?;
+                context.changed(Changes {
+                    workspaces: BTreeSet::from([workspace]),
+                    ..Changes::default()
+                });
+            }
+        }
         ScopeEvent::Closed => {
             if let Scope::Workspace(workspace) = scope {
                 if let Some(channel) = joined.remove(&scope) {
@@ -414,6 +432,52 @@ async fn handle(
         }
     }
     Ok(())
+}
+
+/// Adds the account an invited address created to the workspace, if this
+/// device may; returns whether the invitation is settled.
+async fn add_invited(
+    context: &Context,
+    email: &str,
+    account: Id,
+    workspace: Id,
+) -> Result<bool, SessionError> {
+    use refmd_protocol::authorization::Permission;
+    {
+        let engine = context.engine()?;
+        let Some(view) = engine.workspace(&workspace) else {
+            return Ok(false);
+        };
+        if view.log().current().members().contains_key(&account) {
+            return Ok(true);
+        }
+        let permitted = engine
+            .permissions(workspace)
+            .is_some_and(|permissions| permissions.contains(Permission::ManageMembers));
+        if !permitted {
+            return Ok(false);
+        }
+    }
+    let api = super::api::Api::new(
+        context.server.clone(),
+        context.credentials.clone(),
+        context.engine.clone(),
+    );
+    if api.lookup_account(email).await? != Some(account) {
+        return Ok(false);
+    }
+    let mut engine = context.engine()?;
+    let Some(role) = engine.invitation_role(workspace, email)? else {
+        return Ok(false);
+    };
+    match engine.change_members(workspace, crate::Intent::AddMember { account, role }, now()) {
+        Ok(()) => Ok(true),
+        Err(error) => {
+            drop(engine);
+            context.emit(SessionEvent::Rejected(error.to_string()));
+            Ok(false)
+        }
+    }
 }
 
 /// Requests the logs of accounts that a workspace's entries name and this

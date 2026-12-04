@@ -134,6 +134,15 @@ pub enum Rebuilt {
     Dropped(String),
 }
 
+fn invitation_setting(workspace: Id, email: &str) -> String {
+    let hex: String = workspace
+        .0
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("invitation.{hex}.{}", email.trim().to_lowercase())
+}
+
 /// A resource key version held on this device: resource, version, key.
 type KeyedVersion = (Id, u64, Zeroizing<[u8; 32]>);
 
@@ -189,6 +198,39 @@ impl Engine {
             .log()
             .current()
             .member_permissions(&account)
+    }
+
+    /// Remembers the role an invited email address receives when its account
+    /// is created.
+    pub fn remember_invitation(&self, workspace: Id, email: &str, role: Id) -> Result<(), Error> {
+        self.store().connection().execute(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            params![invitation_setting(workspace, email), role.0.to_vec()],
+        )?;
+        Ok(())
+    }
+
+    /// The role to give an invited email address: the one remembered when it
+    /// was invited from this device, or else the role named Editor.
+    pub fn invitation_role(&self, workspace: Id, email: &str) -> Result<Option<Id>, Error> {
+        let remembered: Option<Vec<u8>> = self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [invitation_setting(workspace, email)],
+                |row| row.get(0),
+            )
+            .ok();
+        if let Some(role) = remembered.and_then(|role| role.try_into().ok()) {
+            return Ok(Some(Id(role)));
+        }
+        Ok(self
+            .roles(workspace)?
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .map(|(role, _, _)| role))
     }
 
     /// Adds the account of `member_log`, a verified account log, to a
