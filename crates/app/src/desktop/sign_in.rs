@@ -378,6 +378,8 @@ fn message(text: SharedString, icon: IconName, cx: &App) -> impl IntoElement {
     };
     h_flex()
         .id("sign-in-message")
+        .role(Role::Status)
+        .aria_label(text.clone())
         .gap_2()
         .items_start()
         .text_color(color)

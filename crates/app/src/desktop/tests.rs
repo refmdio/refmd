@@ -107,9 +107,11 @@ fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
         .expect("open test window")
     });
 
-    // An account without workspaces is offered to create one.
+    // An account without workspaces is offered to create one, and the
+    // connection state is announced.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(window.find("sync-status").label(), Some("Connecting"));
         assert!(window.find("empty-action").visible());
         window.click("new-workspace", cx);
     })

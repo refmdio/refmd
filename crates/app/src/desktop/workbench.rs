@@ -527,6 +527,7 @@ impl Workbench {
                     .xsmall()
                     .icon(IconName::Plus)
                     .tooltip("New Workspace")
+                    .accessibility_label("New Workspace")
                     .on_click(move |_, window, cx| {
                         this.update(cx, |this, cx| this.new_workspace(window, cx))
                             .ok();
@@ -544,7 +545,8 @@ impl Workbench {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Folder)
-                            .tooltip("New Folder")
+                            .tooltip_with_action("New Folder", &NewFolder, None)
+                            .accessibility_label("New Folder")
                             .on_click(move |_, window, cx| {
                                 folder
                                     .update(cx, |this, cx| this.new_folder(window, cx))
@@ -556,7 +558,8 @@ impl Workbench {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Plus)
-                            .tooltip("New Document")
+                            .tooltip_with_action("New Document", &NewDocument, None)
+                            .accessibility_label("New Document")
                             .on_click(move |_, window, cx| {
                                 document
                                     .update(cx, |this, cx| this.new_document(window, cx))
@@ -721,6 +724,8 @@ impl Workbench {
             .child(
                 div()
                     .id("sync-status")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
                     .flex_1()
                     .min_w_0()
                     .truncate()
