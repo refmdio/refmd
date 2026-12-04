@@ -104,7 +104,7 @@ fn clean(start: &BytesStart<'_>) -> Result<BytesStart<'static>, PluginError> {
         let attribute = attribute.map_err(|error| PluginError::invalid(error.to_string()))?;
         let key = attribute.key.as_ref().to_ascii_lowercase();
         let value = attribute
-            .normalized_value()
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|error| PluginError::invalid(error.to_string()))?
             .into_owned();
         if key.starts_with("on") {
