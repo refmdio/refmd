@@ -107,7 +107,7 @@ defmodule Refmd.Sync.ScopeServer do
     # which then only checks that no other node stored objects meanwhile.
     with {:ok, state} <- ensure_view(state),
          {:ok, creator} <- creator_view(state, principal) do
-      case transaction(state, submission, objects, creator) do
+      case transaction(state, submission, objects, creator, principal) do
         {:ok, {positions, state, admitted}} ->
           state = track_accounts(state, admitted)
           broadcast(state, positions, objects, admitted)
@@ -115,6 +115,9 @@ defmodule Refmd.Sync.ScopeServer do
 
         {:error, {:missing_chunks, state}} ->
           {{:error, rejection(:pending, 0, nil)}, state}
+
+        {:error, {:quota, state}} ->
+          {{:error, rejection(:quota, 0, nil)}, state}
 
         {:error, {:rejected, %{reason: :pending}, state}}
         when attempts > 1 and state.view != nil ->
@@ -177,18 +180,25 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp creator_view(_state, _principal), do: {:ok, nil}
 
-  defp transaction(state, submission, objects, creator) do
+  defp transaction(state, submission, objects, creator, principal) do
     Repo.transaction(fn ->
       lock(state)
       last = last_position(state)
       if last != state.position, do: Repo.rollback(:stale)
+      added = Enum.sum(for {_type, bytes} <- objects, do: byte_size(bytes))
+
+      # The view has not yet evaluated the submission, so it needs no reset.
+      if Refmd.Sync.Quotas.check(state.kind, state.id, added, principal) != :ok,
+        do: Repo.rollback({:quota, state})
 
       case evaluate(state, submission, creator) do
         {:ok, admitted, state} ->
           unless attachments_present?(state, objects),
             do: Repo.rollback({:missing_chunks, reset(state)})
 
-          positions = insert(state, objects, admitted, last)
+          positions =
+            insert(state, objects, admitted, last, if(state.kind == :workspace, do: principal))
+
           mark_attachments(state, objects, positions)
           {positions, %{state | position: last + length(objects)}, admitted}
 
@@ -290,7 +300,7 @@ defmodule Refmd.Sync.ScopeServer do
     end
   end
 
-  defp insert(state, objects, admitted, last) do
+  defp insert(state, objects, admitted, last, creator) do
     now = DateTime.utc_now()
 
     rows =
@@ -319,8 +329,16 @@ defmodule Refmd.Sync.ScopeServer do
 
     Repo.insert_all("objects", rows)
 
-    from(s in "scopes", where: s.kind == ^to_string(state.kind) and s.scope_id == ^state.id)
-    |> Repo.update_all(set: [last_position: last + length(objects)])
+    added = Enum.sum(for row <- rows, do: byte_size(row.bytes))
+
+    from(s in "scopes",
+      where: s.kind == ^to_string(state.kind) and s.scope_id == ^state.id,
+      update: [
+        set: [last_position: ^(last + length(objects)), creator: coalesce(s.creator, ^creator)],
+        inc: [bytes: ^added]
+      ]
+    )
+    |> Repo.update_all([])
 
     Enum.map(rows, & &1.position)
   end

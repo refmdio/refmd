@@ -170,6 +170,18 @@ if config_env() == :prod do
       root: System.get_env("REFMD_STORAGE_DIR", "/var/lib/refmd/storage")
   end
 
+  # Storage quotas in mebibytes; unset means unlimited.
+  megabytes = fn name ->
+    case System.get_env(name) do
+      nil -> nil
+      value -> String.to_integer(value) * 1024 * 1024
+    end
+  end
+
+  config :refmd, Refmd.Sync.Quotas,
+    workspace_bytes: megabytes.("REFMD_WORKSPACE_QUOTA_MB"),
+    account_bytes: megabytes.("REFMD_ACCOUNT_QUOTA_MB")
+
   # Published pages are served from this origin when it is set, for example
   # https://pages.example.com, pointing at the same server.
   if publication_url = System.get_env("REFMD_PUBLICATION_URL") do

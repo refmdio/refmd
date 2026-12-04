@@ -37,6 +37,7 @@ defmodule Refmd.Sync.Retention do
     Enum.each(workspaces, &run_workspace(&1, now))
     delete_unreferenced_chunks(now)
     delete_messages(now)
+    Refmd.Sync.Quotas.recount()
     :ok
   end
 

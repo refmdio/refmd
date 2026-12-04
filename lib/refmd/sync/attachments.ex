@@ -16,7 +16,8 @@ defmodule Refmd.Sync.Attachments do
 
   @doc "Stores an uploaded chunk."
   def put_chunk(workspace, attachment, index, data) when byte_size(data) <= @max_chunk do
-    with :ok <- Storage.put(Storage.chunk_key(workspace, attachment, index), data) do
+    with :ok <- Refmd.Sync.Quotas.check(:workspace, workspace, byte_size(data)),
+         :ok <- Storage.put(Storage.chunk_key(workspace, attachment, index), data) do
       Refmd.Sync.AttachmentChunk
       |> Ash.Changeset.for_create(:upload, %{
         workspace: workspace,

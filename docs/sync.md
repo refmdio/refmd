@@ -495,7 +495,11 @@ to after 24 hours. Downloads may redirect to object storage.
 | One attachment | 100 MiB, or less if the operator configures it |
 | Presence messages | 20 per second per connection |
 
-Operators configure storage quotas per workspace and per account.
+Operators configure storage quotas per workspace and per account. A
+workspace's usage is the size of its retained objects and attachment chunks;
+an account's usage is that of its account scope and of every workspace it
+created. A submission or chunk upload that would exceed either quota is
+rejected with `quota`, and usage falls as retention deletes objects.
 
 ## 14. Data Visible to the Server
 

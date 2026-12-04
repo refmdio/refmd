@@ -17,6 +17,7 @@ defmodule RefmdWeb.AttachmentController do
     else
       {:more, _, conn} -> conn |> put_status(413) |> json(%{error: "too_large"})
       {:error, :too_large} -> conn |> put_status(413) |> json(%{error: "too_large"})
+      {:error, :quota} -> conn |> put_status(507) |> json(%{error: "quota"})
       {:error, :forbidden} -> conn |> put_status(403) |> json(%{error: "forbidden"})
       _ -> conn |> put_status(400) |> json(%{error: "invalid"})
     end
