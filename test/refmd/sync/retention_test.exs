@@ -107,4 +107,42 @@ defmodule Refmd.Sync.RetentionTest do
     Retention.run(DateTime.add(DateTime.utc_now(), 366, :day))
     assert live_objects(workspace, resource) == [26]
   end
+
+  test "notifications and enrollment messages are deleted after 30 days", %{workspace: workspace} do
+    now = DateTime.utc_now()
+
+    insert = fn kind, type, position ->
+      Repo.insert_all("objects", [
+        %{
+          scope_kind: kind,
+          scope_id: workspace,
+          position: position,
+          object_type: type,
+          bytes: "x",
+          digest: :crypto.hash(:sha384, "x#{position}"),
+          stored_at: now
+        }
+      ])
+    end
+
+    insert.("workspace", 30, 1000)
+    insert.("account", 4, 1001)
+    insert.("account", 6, 1002)
+
+    live = fn ->
+      from(o in "objects",
+        where: o.position >= 1000 and is_nil(o.deleted_at),
+        select: o.object_type,
+        order_by: o.position
+      )
+      |> Repo.all()
+    end
+
+    Retention.run(DateTime.add(now, 29, :day))
+    assert live.() == [30, 4, 6]
+
+    # Account secrets transfers are kept.
+    Retention.run(DateTime.add(now, 31, :day))
+    assert live.() == [6]
+  end
 end

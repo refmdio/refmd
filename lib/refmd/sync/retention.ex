@@ -18,7 +18,10 @@ defmodule Refmd.Sync.Retention do
   @update_batch 25
   @snapshot 26
   @attachment_manifest 27
+  @notification 30
+  @enrollment_messages [3, 4, 5]
   @day_ms 24 * 60 * 60 * 1000
+  @message_days 30
 
   @impl Oban.Worker
   def perform(_job) do
@@ -33,6 +36,7 @@ defmodule Refmd.Sync.Retention do
 
     Enum.each(workspaces, &run_workspace(&1, now))
     delete_unreferenced_chunks(now)
+    delete_messages(now)
     :ok
   end
 
@@ -123,6 +127,20 @@ defmodule Refmd.Sync.Retention do
     |> Repo.update_all(set: [bytes: <<>>, deleted_at: DateTime.utc_now()])
 
     :ok
+  end
+
+  # Enrollment messages and notifications are deleted 30 days after they are
+  # stored (docs/sync.md, section 3.2).
+  defp delete_messages(now) do
+    cutoff = DateTime.add(now, -@message_days * @day_ms, :millisecond)
+
+    from(o in "objects",
+      where: o.object_type in ^[@notification | @enrollment_messages],
+      where: is_nil(o.deleted_at) and o.stored_at < ^cutoff,
+      select: o.id
+    )
+    |> Repo.all()
+    |> mark_deleted()
   end
 
   @doc "Deletes every object and attachment chunk of a resource."

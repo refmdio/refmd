@@ -157,11 +157,13 @@ acceptance.
 | Workspace | Authorization log entries, key deliveries, resource keys, link keys, guest certificates, profiles, and key deliveries, content changes, audit entries, notifications |
 
 Objects are immutable. A recovery backup with a greater `backup_sequence`
-replaces the previous one, and enrollment messages, account secrets transfers,
-deliveries to restricted devices, and notifications are deleted once their
-recipient acknowledges them or after 30 days. A notification belongs to the
-workspace it describes, because its acceptance depends on that workspace's
-authorization log.
+replaces the previous one. Enrollment messages and notifications are deleted
+30 days after they are stored: an enrollment that has not completed by then is
+started again, and notifications are kept by the devices that received them.
+Account secrets transfers and deliveries to restricted devices are kept, so
+that a device that was offline for a long time still receives them. A
+notification belongs to the workspace it describes, because its acceptance
+depends on that workspace's authorization log.
 
 ## 4. Channels
 
@@ -210,15 +212,17 @@ Clients push the following events and receive a reply to each.
 | `submit` | `Submission` | `{"positions": [...]}`, or an error (section 6) |
 | `account_records` | `struct { Id account; uint64 from; } AccountRecordsRequest` | An `ObjectBatch` of the account's records from sequence number `from` on |
 | `resource` | `struct { Id resource; } ResourceRequest` | An `ObjectBatch` of every retained object of the resource |
-| `ack` | `struct { uint64 position; } Acknowledgment` | `{}` |
 
 `account_records` serves the account log of any principal of the workspace.
 The log of an account being invited is returned by the lookup of section 11.3. When a principal's account log
 grows, the server pushes the new records on the workspace channels as
 `account_records` events with the same payload as the reply. `resource` lets a
-client open a document before its catch-up reaches it. `ack` acknowledges
-objects addressed to the client's device or account, which the server may then
-delete.
+client open a document before its catch-up reaches it.
+
+When an authorization log entry removes the principal of a workspace or link
+channel, or revokes the link, the server pushes a `removed` event with the
+payload `{}` and closes the channel. The client stops joining the workspace and
+keeps the content it holds, which it can no longer change.
 
 ## 5. Delivery to Recipients
 
