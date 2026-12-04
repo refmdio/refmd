@@ -128,3 +128,191 @@ mod engine {
         );
     }
 }
+
+mod collaboration {
+    use std::collections::BTreeMap;
+
+    use refmd_protocol::sync::{
+        AccountView, AnyObject, ObjectBatch, StoredObject, Submission, WorkspaceView,
+    };
+    use refmd_protocol::wire::Id;
+
+    use crate::store::{DatabaseKey, Store};
+    use crate::{Engine, Scope, outbox};
+
+    /// A server that evaluates submissions like the real one and numbers the
+    /// stored objects.
+    #[derive(Default)]
+    struct Server {
+        accounts: BTreeMap<Id, AccountView>,
+        workspaces: BTreeMap<Id, (WorkspaceView, Vec<StoredObject>)>,
+    }
+
+    impl Server {
+        fn submit(&mut self, scope: Scope, submission: &Submission) {
+            match scope {
+                Scope::Account(account) => {
+                    self.accounts
+                        .entry(account)
+                        .or_insert_with(|| AccountView::new(account))
+                        .apply(submission)
+                        .unwrap();
+                }
+                Scope::Workspace(workspace) => {
+                    if !self.workspaces.contains_key(&workspace) {
+                        let AnyObject::AuthorizationEntry(entry) =
+                            submission.objects[0].parse().unwrap()
+                        else {
+                            panic!()
+                        };
+                        let logs = self
+                            .accounts
+                            .iter()
+                            .map(|(id, view)| (*id, view.log().unwrap().clone()))
+                            .collect();
+                        let view = WorkspaceView::create(&entry, logs)
+                            .unwrap()
+                            .without_sequence_tracking();
+                        self.workspaces.insert(workspace, (view, Vec::new()));
+                        let (view, stored) = self.workspaces.get_mut(&workspace).unwrap();
+                        view.apply(&Submission {
+                            objects: submission.objects[1..].to_vec(),
+                        })
+                        .unwrap();
+                        for object in &submission.objects {
+                            stored.push(StoredObject {
+                                position: stored.len() as u64 + 1,
+                                stored: 0,
+                                object: object.clone(),
+                            });
+                        }
+                        return;
+                    }
+                    let (view, stored) = self.workspaces.get_mut(&workspace).unwrap();
+                    for account in self.accounts.values() {
+                        if let Some(log) = account.log() {
+                            view.update_account(log.clone());
+                        }
+                    }
+                    view.apply(submission).unwrap();
+                    for object in &submission.objects {
+                        stored.push(StoredObject {
+                            position: stored.len() as u64 + 1,
+                            stored: 0,
+                            object: object.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        /// Sends an engine's outbox for a scope and removes it.
+        fn flush(&mut self, engine: &mut Engine, scope: Scope) {
+            let queued = outbox::pending(engine.store().connection(), scope).unwrap();
+            for item in queued {
+                self.submit(scope, &item.submission);
+                outbox::remove(engine.store().connection(), item.id).unwrap();
+            }
+        }
+
+        /// Delivers the objects of a workspace after an engine's cursor.
+        fn catch_up(&self, engine: &mut Engine, workspace: Id) {
+            let cursor = engine.cursor(Scope::Workspace(workspace)).unwrap();
+            let objects: Vec<StoredObject> = self.workspaces[&workspace]
+                .1
+                .iter()
+                .filter(|stored| stored.position > cursor)
+                .cloned()
+                .collect();
+            engine
+                .ingest(
+                    Scope::Workspace(workspace),
+                    &ObjectBatch {
+                        objects,
+                        caught_up: true,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    fn engine() -> Engine {
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn two_members_edit_one_document() {
+        let mut server = Server::default();
+        let mut alice = engine();
+        let mut bob = engine();
+        let a = alice.create_account(1).unwrap();
+        let b = bob.create_account(1).unwrap();
+        server.flush(&mut alice, Scope::Account(a.account));
+        server.flush(&mut bob, Scope::Account(b.account));
+
+        let workspace = alice.create_workspace("Team", 2).unwrap();
+        server.flush(&mut alice, Scope::Workspace(workspace));
+        server.catch_up(&mut alice, workspace);
+        let editor = alice
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+
+        // Alice verifies Bob's account log before adding him.
+        let bob_log = bob.account_log(&b.account).unwrap().clone();
+        for record in &b.submission.objects {
+            if let Ok(AnyObject::AccountRecord(record)) = record.parse() {
+                alice.add_account_record(b.account, &record).unwrap();
+            }
+        }
+        alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+        server.flush(&mut alice, Scope::Workspace(workspace));
+        server.catch_up(&mut alice, workspace);
+
+        let document = alice
+            .create_document(workspace, "Plan", "markdown", None, 4)
+            .unwrap();
+        server.flush(&mut alice, Scope::Workspace(workspace));
+        server.catch_up(&mut alice, workspace);
+        alice
+            .edit_document(workspace, document, 5, |document| {
+                document
+                    .body()
+                    .insert(0, "Hello")
+                    .map_err(|_| crate::Error::Internal("insert"))
+            })
+            .unwrap();
+        server.flush(&mut alice, Scope::Workspace(workspace));
+
+        // Bob learns Alice's account log and catches up on the workspace.
+        for record in &a.submission.objects {
+            if let Ok(AnyObject::AccountRecord(record)) = record.parse() {
+                bob.add_account_record(a.account, &record).unwrap();
+            }
+        }
+        server.catch_up(&mut bob, workspace);
+        assert!(bob.workspace_key(workspace, 0).unwrap().is_some());
+        assert_eq!(bob.document_text(workspace, document).unwrap(), "Hello");
+
+        bob.edit_document(workspace, document, 6, |document| {
+            document
+                .body()
+                .insert(5, " world")
+                .map_err(|_| crate::Error::Internal("insert"))
+        })
+        .unwrap();
+        server.flush(&mut bob, Scope::Workspace(workspace));
+        server.catch_up(&mut alice, workspace);
+        assert_eq!(
+            alice.document_text(workspace, document).unwrap(),
+            "Hello world"
+        );
+
+        let hits = crate::document::search(alice.store().connection(), "lo wor").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].2, "Plan");
+    }
+}

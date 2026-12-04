@@ -7,6 +7,7 @@ pub mod account;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
 pub mod counters;
+pub mod document;
 pub mod engine;
 pub mod keystore;
 pub mod outbox;
@@ -40,6 +41,8 @@ pub enum Error {
     AccountExists,
     /// No account exists on this device yet.
     NoAccount,
+    /// The workspace, resource, or key is not available on this device.
+    NoWorkspace,
     Store(store::StoreError),
     Protocol(refmd_protocol::wire::Error),
     Suite(refmd_protocol::suite::Error),
@@ -52,6 +55,9 @@ impl core::fmt::Display for Error {
         match self {
             Self::AccountExists => formatter.write_str("an account already exists on this device"),
             Self::NoAccount => formatter.write_str("no account exists on this device"),
+            Self::NoWorkspace => {
+                formatter.write_str("the workspace, resource, or key is not available")
+            }
             Self::Store(error) => write!(formatter, "{error}"),
             Self::Protocol(error) => write!(formatter, "{error}"),
             Self::Suite(error) => write!(formatter, "{error}"),

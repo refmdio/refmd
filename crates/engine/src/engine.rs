@@ -421,8 +421,13 @@ impl Engine {
         if !admitted {
             return Ok(Status::Pending);
         }
-        if let Ok(AnyObject::WorkspaceKeyDelivery(delivery)) = object.parse() {
-            self.receive_workspace_key(workspace, &delivery)?;
+        match object.parse() {
+            Ok(AnyObject::WorkspaceKeyDelivery(delivery)) => {
+                self.receive_workspace_key(workspace, &delivery)?
+            }
+            Ok(AnyObject::ResourceKeys(keys)) => self.receive_resource_keys(workspace, &keys)?,
+            Ok(AnyObject::UpdateBatch(batch)) => self.receive_update_batch(workspace, &batch)?,
+            _ => {}
         }
         Ok(Status::Accepted)
     }
@@ -496,6 +501,286 @@ impl Engine {
             )
             .ok();
         Ok(key.and_then(|key| key.try_into().ok()))
+    }
+}
+
+impl Engine {
+    /// This device's signer in the latest verified state of a workspace.
+    fn content_signer(&self, workspace: Id) -> Result<(crate::account::DeviceKeys, Signer), Error> {
+        let (keys, certificate, _account, log) = self.identity()?;
+        let view = self.workspaces.get(&workspace).ok_or(Error::NoWorkspace)?;
+        let signer = Signer {
+            certificate,
+            account_sequence: log.sequence(),
+            authorization: view.log().current_ref(),
+        };
+        Ok((keys, signer))
+    }
+
+    /// Creates a document or folder in a workspace and returns its resource.
+    pub fn create_document(
+        &mut self,
+        workspace: Id,
+        title: &str,
+        kind: &str,
+        parent: Option<Id>,
+        created: Timestamp,
+    ) -> Result<Id, Error> {
+        let (keys, signer) = self.content_signer(workspace)?;
+        let epoch = self.workspaces[&workspace].log().current().epoch();
+        let workspace_key = self
+            .workspace_key(workspace, epoch)?
+            .ok_or(Error::NoWorkspace)?;
+        let content_signer = crate::document::ContentSigner {
+            signer,
+            signing: &keys.signing,
+        };
+        let resource = self.store.transaction(|transaction| -> Result<Id, Error> {
+            let (resource, _) = crate::document::create(
+                transaction,
+                workspace,
+                epoch,
+                &workspace_key,
+                &content_signer,
+                title,
+                kind,
+                parent,
+                created,
+            )?;
+            Ok(resource)
+        })?;
+        Ok(resource)
+    }
+
+    /// Edits a document's body with `edit` and queues the change.
+    pub fn edit_document(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        created: Timestamp,
+        edit: impl FnOnce(&crate::document::Document) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let (keys, signer) = self.content_signer(workspace)?;
+        let versions = self.workspaces[&workspace]
+            .resource_keys(&resource)
+            .ok_or(Error::NoWorkspace)?;
+        let current = versions
+            .current_at(signer.authorization.sequence)
+            .ok_or(Error::NoWorkspace)?
+            .version;
+        let key =
+            crate::document::resource_key(self.store.connection(), workspace, resource, current)?
+                .ok_or(Error::NoWorkspace)?;
+        let content_signer = crate::document::ContentSigner {
+            signer,
+            signing: &keys.signing,
+        };
+        self.store.transaction(|transaction| -> Result<(), Error> {
+            let mut document = crate::document::load(
+                transaction,
+                workspace,
+                resource,
+                &content_signer.signer.certificate,
+            )?;
+            edit(&document)?;
+            let target = crate::document::KeyedResource {
+                workspace,
+                resource,
+                version: current,
+                key,
+            };
+            crate::document::commit(
+                transaction,
+                &target,
+                &mut document,
+                &content_signer,
+                created,
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The body of a document as stored on this device.
+    pub fn document_text(&self, workspace: Id, resource: Id) -> Result<String, Error> {
+        let (_, certificate, _, _) = self.identity()?;
+        Ok(
+            crate::document::load(self.store.connection(), workspace, resource, &certificate)?
+                .body()
+                .to_string(),
+        )
+    }
+
+    /// Unwraps the resource keys of an admitted batch with the workspace keys
+    /// this device holds.
+    fn receive_resource_keys(
+        &mut self,
+        workspace: Id,
+        keys: &refmd_protocol::keys::ResourceKeys,
+    ) -> Result<(), Error> {
+        let epoch = keys.batch.tbs.epoch;
+        let Some(workspace_key) = self.workspace_key(workspace, epoch)? else {
+            return Ok(());
+        };
+        for item in &keys.items {
+            if let Ok(key) = item.unwrap_key(workspace, &workspace_key) {
+                crate::document::store_resource_key(
+                    self.store.connection(),
+                    workspace,
+                    item.resource,
+                    item.version,
+                    &key,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Imports an admitted update batch of another sender.
+    fn receive_update_batch(
+        &mut self,
+        workspace: Id,
+        batch: &refmd_protocol::content::UpdateBatch,
+    ) -> Result<(), Error> {
+        let header = &batch.tbs.header;
+        let (_, own_certificate, _, _) = self.identity()?;
+        if header.signer.certificate == own_certificate {
+            return Ok(());
+        }
+        let Some(key) = crate::document::resource_key(
+            self.store.connection(),
+            workspace,
+            header.resource,
+            header.key_version,
+        )?
+        else {
+            return Ok(());
+        };
+        let Some(view) = self.workspaces.get(&workspace) else {
+            return Ok(());
+        };
+        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let Ok(signer) = context.signer(&header.signer) else {
+            return Ok(());
+        };
+        let signing_key = signer.signing_key.clone();
+        let connection = self.store.connection();
+        let mut document =
+            crate::document::load(connection, workspace, header.resource, &own_certificate)?;
+        crate::document::import(connection, &mut document, batch, &signing_key, &key)?;
+        Ok(())
+    }
+}
+
+impl Engine {
+    /// The roles of a workspace with their decrypted names.
+    pub fn roles(&self, workspace: Id) -> Result<Vec<(Id, String, Permissions)>, Error> {
+        let view = self.workspaces.get(&workspace).ok_or(Error::NoWorkspace)?;
+        let mut roles = Vec::new();
+        for (id, role) in view.log().current().roles() {
+            let name = self
+                .decrypt_metadata(workspace, &role.name)
+                .unwrap_or_default();
+            roles.push((
+                *id,
+                String::from_utf8_lossy(&name).into_owned(),
+                role.permissions,
+            ));
+        }
+        Ok(roles)
+    }
+
+    /// Decrypts workspace metadata with the metadata key of its epoch.
+    fn decrypt_metadata(
+        &self,
+        workspace: Id,
+        metadata: &EncryptedMetadata,
+    ) -> Result<Vec<u8>, Error> {
+        let key = self
+            .workspace_key(workspace, metadata.epoch)?
+            .ok_or(Error::NoWorkspace)?;
+        let epoch = WorkspaceEpoch {
+            workspace,
+            epoch: metadata.epoch,
+        };
+        let metadata_key = workspace_metadata_key(&key, &epoch)?;
+        Ok(refmd_protocol::wire::ops::decrypt(
+            metadata_key.as_slice(),
+            aead::WORKSPACE_METADATA,
+            &epoch,
+            &metadata.ciphertext,
+        )?
+        .to_vec())
+    }
+
+    /// Adds the account of `member_log`, a verified account log, to a
+    /// workspace with `role`, and delivers the current workspace key to it,
+    /// in one submission.
+    pub fn add_member(
+        &mut self,
+        workspace: Id,
+        member_log: &AccountLog,
+        role: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let (device, certificate, account, log) = self.identity()?;
+        let account_sequence = log.sequence();
+        let view = self.workspaces.get(&workspace).ok_or(Error::NoWorkspace)?;
+        let state = view.log().current();
+        let epoch = state.epoch();
+        let key = self
+            .workspace_key(workspace, epoch)?
+            .ok_or(Error::NoWorkspace)?;
+        let encryption = member_log
+            .usable_encryption_key()
+            .ok_or(Error::NoAccount)?
+            .clone();
+        let content = AuthorizationEntryContent {
+            workspace,
+            sequence: state.sequence() + 1,
+            previous: state.last_hash(),
+            created,
+            author_account: account,
+            author_certificate: certificate,
+            author_account_sequence: account_sequence,
+            operation: Operation::AddMember(refmd_protocol::authorization::AddMember {
+                account: member_log.account(),
+                identity_fingerprint: member_log.fingerprint(),
+                role,
+            }),
+        };
+        let entry: AuthorizationEntry =
+            signed(&device.signing, label::AUTHORIZATION_ENTRY, content)?;
+        let signer = Signer {
+            certificate,
+            account_sequence,
+            authorization: AuthorizationRef {
+                sequence: state.sequence() + 1,
+                entry: authorization_entry_hash(&entry),
+            },
+        };
+        let context = WorkspaceKeyContext {
+            workspace,
+            epoch,
+            recipient_account: member_log.account(),
+            encryption_generation: encryption.generation,
+        };
+        let delivery =
+            deliver_workspace_key(context, &key, &encryption.key, signer, &device.signing)?;
+        let submission = Submission {
+            objects: vec![
+                AnyObject::AuthorizationEntry(entry).to_object(),
+                AnyObject::WorkspaceKeyDelivery(delivery).to_object(),
+            ],
+        };
+        self.store.transaction(|transaction| -> Result<(), Error> {
+            outbox::queue(
+                transaction,
+                Scope::Workspace(workspace),
+                &submission,
+                created,
+            )?;
+            Ok(())
+        })
     }
 }
 
