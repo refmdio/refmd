@@ -411,6 +411,13 @@ async fn handle(
 ) -> Result<(), SessionError> {
     match event {
         ScopeEvent::Ingested(mut changes) => {
+            // Another device removed a device and sent this one new keys.
+            if matches!(scope, Scope::Account(_))
+                && (changes.account_messages || !changes.accounts.is_empty())
+                && context.engine()?.receive_rotated_secrets()?
+            {
+                changes.accounts.insert(context.account);
+            }
             if let Scope::Workspace(workspace) = scope {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
                 // A member's departure leaves a key replacement to the

@@ -785,7 +785,10 @@ impl Engine {
         batch: &refmd_protocol::content::UpdateBatch,
     ) -> Result<bool, Error> {
         let header = &batch.tbs.header;
-        let (_, own_certificate, _, _) = self.identity()?;
+        // A device waiting to be added reads updates once it is added.
+        let Ok((_, own_certificate, _, _)) = self.identity() else {
+            return Ok(false);
+        };
         if header.signer.certificate == own_certificate {
             return Ok(false);
         }

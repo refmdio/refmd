@@ -80,10 +80,10 @@ pub struct DeviceSummary {
 }
 
 /// An account-scope object stored on this device.
-struct StoredAccountObject {
-    position: u64,
-    stored: Timestamp,
-    object: AnyObject,
+pub(crate) struct StoredAccountObject {
+    pub(crate) position: u64,
+    pub(crate) stored: Timestamp,
+    pub(crate) object: AnyObject,
 }
 
 impl Engine {
@@ -511,7 +511,7 @@ impl Engine {
     }
 
     /// The account secrets of this full device.
-    fn account_secrets(&self) -> Result<AccountSecrets, Error> {
+    pub(crate) fn account_secrets(&self) -> Result<AccountSecrets, Error> {
         let connection = self.store().connection();
         let (Some(authority), Some(certification), Some(generation), Some(encryption)) = (
             secrets::get_u32(connection, name::AUTHORITY_GENERATION)?,
@@ -530,7 +530,7 @@ impl Engine {
     }
 
     /// The keys of this device, whether or not it is certified yet.
-    fn device_keys_only(&self) -> Result<crate::account::DeviceKeys, Error> {
+    pub(crate) fn device_keys_only(&self) -> Result<crate::account::DeviceKeys, Error> {
         crate::account::device_keys(self.store())?.ok_or(Error::NoAccount)
     }
 
@@ -545,7 +545,7 @@ impl Engine {
     }
 
     /// The account-scope objects stored on this device, in order.
-    fn account_objects(&self, account: Id) -> Result<Vec<StoredAccountObject>, Error> {
+    pub(crate) fn account_objects(&self, account: Id) -> Result<Vec<StoredAccountObject>, Error> {
         let mut statement = self.store().connection().prepare(
             "SELECT position, stored_at, object FROM objects
              WHERE scope_kind = 0 AND scope_id = ?1 AND object_type BETWEEN 2 AND 6

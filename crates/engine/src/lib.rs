@@ -18,6 +18,7 @@ pub mod outbox;
 #[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
 pub mod platform_keys;
 pub mod queries;
+pub mod revocation;
 pub mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
