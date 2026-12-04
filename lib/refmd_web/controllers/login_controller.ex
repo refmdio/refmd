@@ -111,14 +111,31 @@ defmodule RefmdWeb.LoginController do
     conn |> put_flash(:error, message) |> redirect(to: path)
   end
 
+  # Messages for people, never echoing what they typed.
   defp registration_error(error) do
     error
     |> Ash.Error.to_error_class()
     |> Map.get(:errors, [])
-    |> Enum.map_join(" ", fn error -> Exception.message(error) end)
+    |> Enum.map(&describe/1)
+    |> Enum.uniq()
+    |> Enum.join(" ")
     |> case do
       "" -> gettext("Registration failed.")
       message -> message
     end
   end
+
+  defp describe(%{field: :password}),
+    do: gettext("The password needs at least 12 characters.")
+
+  defp describe(%{field: :password_confirmation}),
+    do: gettext("The two passwords do not match.")
+
+  defp describe(%{field: :email, message: message}) when is_binary(message) do
+    if message =~ "invitation",
+      do: gettext("Registration on this server needs an invitation."),
+      else: gettext("This email address cannot be registered.")
+  end
+
+  defp describe(_error), do: gettext("Registration failed.")
 end

@@ -95,9 +95,10 @@
       <.input
         name="password"
         type="password"
-        label={gettext("Password")}
+        label={gettext("Password (at least 12 characters)")}
         value=""
         autocomplete="new-password"
+        minlength="12"
         required
       />
       <.input
@@ -106,6 +107,7 @@
         label={gettext("Confirm password")}
         value=""
         autocomplete="new-password"
+        minlength="12"
         required
       />
       <.button class="btn w-full">{gettext("Create account")}</.button>

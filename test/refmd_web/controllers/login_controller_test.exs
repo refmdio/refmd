@@ -119,7 +119,9 @@ defmodule RefmdWeb.LoginControllerTest do
       })
 
     assert redirected_to(conn) == "/login"
-    assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "length"
+    message = Phoenix.Flash.get(conn.assigns.flash, :error)
+    assert message =~ "at least 12 characters"
+    refute message =~ "short"
   end
 
   test "signs in with a code sent by email", %{conn: conn} do
