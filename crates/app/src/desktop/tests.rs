@@ -1484,3 +1484,90 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     // The plugin data resource stays out of the document tree.
     assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
 }
+
+#[gpui_kit::test]
+fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
+    use refmd_engine::{AddingDevice, Enrolling, Permission};
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    let account = alice.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&alice);
+    let notes = alice.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    shared.sync(&alice);
+    let bot = shared.engine();
+    bot.lock().unwrap().prepare_device(account).unwrap();
+    shared.sync(&bot);
+
+    let backend = Rc::new(shared.backend(&alice));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-account", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-device", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).account_panel().unwrap().clone());
+    shared.sync(&bot);
+    bot.lock().unwrap().enrollment_progress(1).unwrap();
+    shared.sync(&bot);
+    let changes = shared.sync(&alice);
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.apply_changes(&changes, window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(
+        cx.read(|cx| panel.read(cx).adding().clone()),
+        AddingDevice::Confirm { .. }
+    ));
+    shared.sync(&bot);
+
+    // Limited access: one workspace, without changing documents.
+    for id in ["access-limited", "approve-device"] {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert!(
+        cx.read(|cx| panel.read(cx).error().is_some()),
+        "needs a workspace"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("limited-workspace", 0usize), cx);
+        window.render_frame(cx);
+        window.click("approve-device", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    shared.sync(&alice);
+    shared.sync(&bot);
+    {
+        let mut bot = bot.lock().unwrap();
+        assert_eq!(bot.enrollment_progress(3).unwrap(), Enrolling::Enrolled);
+        assert!(bot.is_restricted_device().unwrap());
+        assert_eq!(bot.scope_workspaces(), Some(vec![notes]));
+    }
+    shared.sync(&bot);
+    let permissions = bot.lock().unwrap().permissions(notes).unwrap();
+    assert!(permissions.contains(Permission::Comment));
+    assert!(!permissions.contains(Permission::Edit));
+}

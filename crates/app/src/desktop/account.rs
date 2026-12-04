@@ -4,7 +4,9 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
@@ -12,7 +14,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_engine::{AddingDevice, DeviceSummary, Id};
+use refmd_engine::{AddingDevice, DeviceSummary, Id, Permission, Permissions};
+use refmd_protocol::account::ScopeEntry;
 
 use super::backend::{Backend, describe, now};
 
@@ -31,6 +34,11 @@ pub struct AccountPanel {
     recovery: Entity<InputState>,
     /// A device was just removed: signing out every device is offered.
     removed: Option<String>,
+    /// For a device being added: whether it gets limited access, to which
+    /// workspaces, and whether it may edit there.
+    limited: bool,
+    limited_workspaces: std::collections::BTreeSet<Id>,
+    limited_edit: bool,
     signing_out: bool,
     _task: Option<Task<()>>,
 }
@@ -48,6 +56,9 @@ impl AccountPanel {
             removing: None,
             recovery,
             removed: None,
+            limited: false,
+            limited_workspaces: std::collections::BTreeSet::new(),
+            limited_edit: false,
             signing_out: false,
             _task: None,
         };
@@ -99,7 +110,37 @@ impl AccountPanel {
     }
 
     fn approve(&mut self, cx: &mut Context<Self>) {
-        let result = self.backend.engine().approve_device(now());
+        let result = if self.limited {
+            if self.limited_workspaces.is_empty() {
+                self.error = Some("Choose the workspaces the device may use.".into());
+                cx.notify();
+                return;
+            }
+            let mut permissions = vec![Permission::Comment];
+            if self.limited_edit {
+                permissions.push(Permission::Edit);
+            }
+            let permissions = Permissions::of(&permissions);
+            let scope = self
+                .limited_workspaces
+                .iter()
+                .map(|workspace| ScopeEntry {
+                    workspace: *workspace,
+                    resource: None,
+                    permissions,
+                })
+                .collect();
+            self.backend
+                .engine()
+                .approve_restricted_device(scope, now())
+        } else {
+            self.backend.engine().approve_device(now())
+        };
+        if result.is_ok() {
+            self.limited = false;
+            self.limited_workspaces.clear();
+            self.limited_edit = false;
+        }
         match result {
             Ok(()) => {
                 self.error = None;
@@ -238,6 +279,11 @@ impl AccountPanel {
             .into_any_element()
     }
 
+    /// The problem shown in the panel, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     pub fn removing(&self) -> Option<Id> {
         self.removing.as_ref().map(|device| device.device)
     }
@@ -291,6 +337,78 @@ impl AccountPanel {
             .into_any_element()
     }
 
+    /// What the device being added may do: everything, or only some
+    /// workspaces, as for an automation client.
+    fn render_access(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let workspaces = self.backend.engine().workspaces().unwrap_or_default();
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("access-full")
+                            .small()
+                            .label("Full Access")
+                            .selected(!self.limited)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.limited = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("access-limited")
+                            .small()
+                            .label("Limited Access")
+                            .selected(self.limited)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.limited = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                Label::new(if self.limited {
+                    "Approve only if the codes match. The device, such as a command-line tool, reads only the workspaces you choose and can't manage your account or members."
+                } else {
+                    "Approve only if the codes match. The device gets full access to your account."
+                })
+                .text_sm()
+                .text_color(muted),
+            )
+            .when(self.limited, |this| {
+                this.children(workspaces.into_iter().enumerate().map(|(index, workspace)| {
+                    let id = workspace.workspace;
+                    let name = workspace
+                        .name
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "Unnamed workspace".into());
+                    Checkbox::new(("limited-workspace", index))
+                        .label(name)
+                        .checked(self.limited_workspaces.contains(&id))
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            if *checked {
+                                this.limited_workspaces.insert(id);
+                            } else {
+                                this.limited_workspaces.remove(&id);
+                            }
+                            cx.notify();
+                        }))
+                }))
+                .child(
+                    Checkbox::new("limited-edit")
+                        .label("Can change documents")
+                        .checked(self.limited_edit)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.limited_edit = *checked;
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
     fn cancel(&mut self, cx: &mut Context<Self>) {
         let _ = self.backend.engine().cancel_adding_device();
         self.refresh(cx);
@@ -337,11 +455,7 @@ impl AccountPanel {
                         .font_family(cx.theme().mono_font_family.clone())
                         .child(code.clone()),
                 )
-                .child(
-                    Label::new("Approve only if the codes match. The device gets full access to your account.")
-                        .text_sm()
-                        .text_color(muted),
-                )
+                .child(self.render_access(cx))
                 .child(
                     h_flex().justify_end().gap_2().child(cancel).child(
                         Button::new("approve-device")
