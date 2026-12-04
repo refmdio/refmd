@@ -1,0 +1,246 @@
+name: Release
+
+# Builds, signs, and publishes a release from a version tag (docs/release.md).
+# Signing credentials come from the repository's secret store; a release is
+# published only when every artifact is signed.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: macos-15, name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x86_64 }
+          - { os: windows-2025, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust and the packager
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Install build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes \
+            build-essential clang cmake libasound2-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev pkg-config libfuse2t64
+
+      - name: Require signing credentials
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          case "$RUNNER_OS" in
+            macOS) test -n "$APPLE_CERTIFICATE" && test -n "$APPLE_SIGNING_IDENTITY" && test -n "$APPLE_API_KEY" ;;
+            Windows) test -n "$WINDOWS_CERTIFICATE" ;;
+          esac
+
+      - name: Prepare the Windows signing certificate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          "WINDOWS_CERTIFICATE_PATH=$path" >> $env:GITHUB_ENV
+
+      - name: Build and package
+        shell: bash
+        env:
+          # macOS: cargo-packager signs with the hardened runtime and
+          # notarizes with an App Store Connect API key.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/apple-api-key.p8
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            printf '%s' "$APPLE_API_KEY_CONTENT" > "$APPLE_API_KEY_PATH"
+          fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            export REFMD_SIGN_COMMAND='signtool sign /f "$WINDOWS_CERTIFICATE_PATH" /p "$WINDOWS_CERTIFICATE_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256'
+          fi
+          packaging/package.sh "${GITHUB_REF_NAME#v}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.name }}
+          path: |
+            dist/packages/*.deb
+            dist/packages/*.AppImage
+            dist/packages/*.dmg
+            dist/packages/*.msi
+          if-no-files-found: error
+
+  cli:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: macos-15, name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x86_64 }
+          - { os: windows-2025, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the command-line client
+        shell: bash
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p refmd-cli
+
+      - name: Sign and archive
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          archive="refmd-cli-$version-${{ matrix.name }}"
+          mkdir -p "dist/$archive"
+          cp LICENSE-MIT LICENSE-APACHE "dist/$archive/"
+          case "$RUNNER_OS" in
+            macOS)
+              keychain="$RUNNER_TEMP/signing.keychain-db"
+              printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+              security create-keychain -p "" "$keychain"
+              security set-keychain-settings "$keychain"
+              security unlock-keychain -p "" "$keychain"
+              security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+              security set-key-partition-list -S apple-tool:,apple: -s -k "" "$keychain"
+              security list-keychains -d user -s "$keychain"
+              cp target/release/refmd "dist/$archive/"
+              codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "dist/$archive/refmd"
+              printf '%s' "$APPLE_API_KEY_CONTENT" > "$RUNNER_TEMP/apple-api-key.p8"
+              (cd dist && ditto -c -k --keepParent "$archive" "$archive.zip")
+              xcrun notarytool submit "dist/$archive.zip" --wait \
+                --key "$RUNNER_TEMP/apple-api-key.p8" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+              ;;
+            Windows)
+              printf '%s' "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.pfx"
+              cp target/release/refmd.exe "dist/$archive/"
+              signtool sign /f "$RUNNER_TEMP/signing.pfx" /p "$WINDOWS_CERTIFICATE_PASSWORD" \
+                /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist/$archive/refmd.exe"
+              (cd dist && 7z a "$archive.zip" "$archive")
+              ;;
+            Linux)
+              cp target/release/refmd "dist/$archive/"
+              strip "dist/$archive/refmd"
+              tar -C dist -czf "dist/$archive.tar.gz" "$archive"
+              ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  plugins:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the official plugins
+        working-directory: plugins
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          cargo build --release --locked --target wasm32-unknown-unknown
+          mkdir -p ../dist/plugins
+          cp target/wasm32-unknown-unknown/release/refmd_plugin_*.wasm ../dist/plugins/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugins
+          path: dist/plugins/*.wasm
+          if-no-files-found: error
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, push, and sign the server image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --metadata-file "$RUNNER_TEMP/metadata.json" --tag "$image" .
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
+          cosign sign --yes "ghcr.io/${GITHUB_REPOSITORY}@${digest}"
+
+  publish:
+    needs: [desktop, cli, plugins, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Sign checksums and publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd release
+          sha256sum -- * > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "RefMD ${GITHUB_REF_NAME#v}" --generate-notes -- *

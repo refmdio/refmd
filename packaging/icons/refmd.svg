@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>RefMD</title>
+  <rect x="32" y="32" width="448" height="448" rx="96" fill="#1f2937"/>
+  <path d="M120 360V152h44l52 72 52-72h44v208h-48V232l-48 64-48-64v128z" fill="#f9fafb"/>
+  <path d="M352 280h40v-128h48v128h40l-64 80z" fill="#60a5fa"/>
+</svg>

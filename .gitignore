@@ -45,3 +45,5 @@ npm-debug.log
 /priv/storage/
 /plugins/target/
 /deploy/refmd.env
+/dist/
+/packaging/Packager.generated.toml

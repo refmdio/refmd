@@ -21,6 +21,7 @@ RefMD is under active development and is not ready for use.
 - [Plugins](docs/plugins.md)
 - [Command-line client](docs/cli.md)
 - [Operating a server](docs/operations.md)
+- [Releases](docs/release.md)
 
 ## Development
 

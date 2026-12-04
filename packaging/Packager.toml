@@ -1,0 +1,45 @@
+# Desktop packages, made by cargo-packager from the executable that
+# packaging/package.sh stages in dist/stage (docs/release.md).
+name = "refmd-desktop"
+product-name = "RefMD"
+identifier = "io.refmd.desktop"
+description = "End-to-end encrypted collaborative Markdown editor"
+homepage = "https://github.com/refmdio/refmd"
+authors = ["RefMD contributors"]
+publisher = "RefMD"
+copyright = "Copyright RefMD contributors. Licensed under MIT or Apache-2.0."
+category = "Productivity"
+license-file = "../LICENSE-MIT"
+icons = [
+  "icons/32x32.png",
+  "icons/64x64.png",
+  "icons/128x128.png",
+  "icons/256x256.png",
+  "icons/512x512.png",
+]
+binaries-dir = "../dist/stage"
+out-dir = "../dist/packages"
+
+[[binaries]]
+path = "refmd-desktop"
+main = true
+
+[deb]
+package-name = "refmd"
+section = "editors"
+# Linked libraries, and those the renderer and windowing load at run time.
+depends = [
+  "libc6 (>= 2.35)",
+  "libxcb1",
+  "libxcb-xkb1",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+  "libwayland-client0",
+  "libvulkan1",
+]
+
+[macos]
+minimum-system-version = "13.0"
+
+[windows]
+allow-downgrades = false
