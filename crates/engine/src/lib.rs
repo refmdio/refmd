@@ -23,7 +23,7 @@ pub mod testing;
 
 pub use engine::{Changes, Engine};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
-use refmd_protocol::wire::Id;
+pub use refmd_protocol::wire::Id;
 
 /// An account or a workspace (sync, section 3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

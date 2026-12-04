@@ -1,0 +1,281 @@
+//! Headless UI tests of the desktop client.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+use refmd_engine::keystore::MemoryKeyStorage;
+use refmd_engine::session::{Paths, SessionOptions, auth};
+use refmd_engine::store::{DatabaseKey, Store};
+use refmd_engine::testing::LocalServer;
+use refmd_engine::{Changes, Engine};
+
+use super::backend::Backend;
+use super::workbench::Workbench;
+use super::{Platform, RefmdApp};
+
+fn window_options() -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(1100.), px(760.)),
+        ))),
+        ..Default::default()
+    }
+}
+
+#[gpui_kit::test]
+fn sign_in_checks_the_server_address(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().unwrap();
+    let platform = Platform {
+        options: Some(SessionOptions {
+            paths: Paths::at(directory.path()),
+            keys: Arc::new(MemoryKeyStorage::default()),
+            client: auth::DESKTOP_CLIENT,
+        }),
+        default_server: String::new(),
+    };
+    let (handle, app) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| RefmdApp::new(platform, window, cx))
+        })
+        .expect("open test window")
+    });
+    let error = |cx: &mut TestAppContext, app: &Entity<RefmdApp>| {
+        cx.read(|cx| {
+            app.read(cx)
+                .sign_in()
+                .and_then(|view| view.read(cx).error().map(|error| error.to_string()))
+        })
+    };
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("server-address").visible());
+        window.click("sign-in", cx);
+    })
+    .unwrap();
+    assert_eq!(
+        error(cx, &app).as_deref(),
+        Some("Enter the address of your RefMD server.")
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("server-address", cx);
+        window.input("http://refmd.example", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    let message = error(cx, &app).unwrap();
+    assert!(message.starts_with("Check the server address"), "{message}");
+}
+
+/// An account whose engine synchronizes with a server held in memory after
+/// every local change.
+fn local_backend() -> (Rc<Backend>, Arc<Mutex<Engine>>) {
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    engine.create_account(1).unwrap();
+    let server = Rc::new(RefCell::new(LocalServer::default()));
+    server.borrow_mut().sync(&mut engine).unwrap();
+    let engine = Arc::new(Mutex::new(engine));
+    let shared = engine.clone();
+    let backend = Backend::local(engine.clone(), "https://refmd.test", move || {
+        server
+            .borrow_mut()
+            .sync(&mut shared.lock().unwrap())
+            .unwrap();
+    });
+    (Rc::new(backend), engine)
+}
+
+#[gpui_kit::test]
+fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+
+    // An account without workspaces is offered to create one.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("empty-action").visible());
+        window.click("new-workspace", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("name-input", cx);
+        window.input("Team notes", cx);
+        window.click("create-named", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let workspace = cx.read(|cx| {
+        let workbench = workbench.read(cx);
+        assert_eq!(workbench.workspaces().len(), 1);
+        assert_eq!(
+            workbench.workspaces()[0].name.as_deref(),
+            Some("Team notes")
+        );
+        assert!(!workbench.workspaces()[0].pending, "the server stored it");
+        workbench.selected_workspace().unwrap()
+    });
+
+    // A new document opens with its title focused; Enter moves to the text.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("document-title").focused(), Some(true));
+        window.input("Plan", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Hello 日本語", cx);
+    })
+    .unwrap();
+    // Edits are saved after a pause in typing.
+    let document = cx.read(|cx| workbench.read(cx).editor().unwrap().read(cx).resource());
+    assert_eq!(
+        engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, document)
+            .unwrap(),
+        ""
+    );
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    {
+        let engine = engine.lock().unwrap();
+        assert_eq!(
+            engine.document_text(workspace, document).unwrap(),
+            "Hello 日本語"
+        );
+        assert_eq!(engine.documents(workspace).unwrap()[0].title, "Plan");
+        assert!(
+            engine.scopes_with_outbox().unwrap().is_empty(),
+            "sent to the server"
+        );
+    }
+
+    // Search finds the document by its text.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("search", cx);
+        window.input("日本語", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| workbench.read(cx).result_titles()),
+        vec!["Plan".to_owned()]
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workbench.read(cx).result_titles().is_empty()));
+
+    // A change from another device reaches the open editor.
+    let changed = engine
+        .lock()
+        .unwrap()
+        .set_document_text(workspace, document, "Intro\nHello 日本語", 9)
+        .unwrap();
+    assert!(changed);
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            let mut changes = Changes::default();
+            changes.documents.insert((workspace, document));
+            workbench.apply_changes(&changes, window, cx);
+        });
+    })
+    .unwrap();
+    let text = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert_eq!(text, "Intro\nHello 日本語");
+}
+
+#[gpui_kit::test]
+fn creates_folders_from_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("secondary-shift-n", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Projects", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("secondary-n", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let documents = cx.read(|cx| workbench.read(cx).documents().to_vec());
+    let folder = documents
+        .iter()
+        .find(|document| document.title == "Projects")
+        .expect("folder");
+    assert_eq!(folder.kind, refmd_engine::document::KIND_FOLDER);
+    let inside = documents
+        .iter()
+        .find(|document| document.kind == refmd_engine::document::KIND_MARKDOWN)
+        .expect("document");
+    assert_eq!(
+        inside.parent,
+        Some(folder.resource),
+        "created in the new folder"
+    );
+    assert_eq!(
+        engine.lock().unwrap().documents(workspace).unwrap().len(),
+        2
+    );
+}

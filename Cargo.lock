@@ -333,7 +333,11 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "refmd-engine",
+ "refmd-protocol",
+ "tempfile",
  "wasm-bindgen",
+ "zeroize",
 ]
 
 [[package]]

@@ -21,6 +21,8 @@ use zeroize::Zeroizing;
 
 pub use auth::{AuthError, Credentials, Server, SocketToken, Tokens};
 pub use profile::{Paths, Profile};
+/// The channel type of session events.
+pub use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::keystore::{KeyStorage, KeyStorageError, load_or_create};
 use crate::store::{DatabaseKey, Store};

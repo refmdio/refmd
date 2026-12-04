@@ -1,56 +1,78 @@
-use gpui_kit::component::{
-    button::{Button, ButtonVariants},
-    label::Label,
-};
+//! The RefMD application: the desktop client on native targets, and the web
+//! client's shell in the browser.
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod desktop;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
 use gpui_kit::*;
 
-pub struct HelloWorld {
-    clicks: usize,
+actions!(
+    refmd,
+    [
+        /// Creates a document in the current workspace.
+        NewDocument,
+        /// Creates a folder in the current workspace.
+        NewFolder,
+        /// Creates a workspace.
+        NewWorkspace,
+        /// Moves focus to the search field.
+        FocusSearch,
+        /// Quits the application.
+        Quit,
+    ]
+);
+
+/// The key bindings of the application.
+pub fn bind_keys(cx: &mut App) {
+    // Command on macOS, Control elsewhere.
+    #[cfg(target_os = "macos")]
+    let keys = ["cmd-n", "cmd-shift-n", "cmd-k", "cmd-q"];
+    #[cfg(not(target_os = "macos"))]
+    let keys = ["ctrl-n", "ctrl-shift-n", "ctrl-k", "ctrl-q"];
+    cx.bind_keys([
+        KeyBinding::new(keys[0], NewDocument, None),
+        KeyBinding::new(keys[1], NewFolder, None),
+        KeyBinding::new(keys[2], FocusSearch, None),
+        KeyBinding::new(keys[3], Quit, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
-impl Render for HelloWorld {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .child(Label::new(format!(
-                "Hello, World! Clicked {} times.",
-                self.clicks
-            )))
-            .child(
-                Button::new("hello")
-                    .primary()
-                    .label("Click me")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.clicks += 1;
-                        cx.notify();
-                    })),
-            )
-    }
+/// The smallest window in which every screen keeps its primary task.
+pub fn minimum_window_size() -> Size<Pixels> {
+    size(px(720.), px(480.))
 }
 
 /// Initializes GPUI Kit and opens the application window.
 pub fn open(cx: &mut App) {
     init(cx);
+    bind_keys(cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1180.), px(780.)),
+            cx,
+        ))),
+        window_min_size: Some(minimum_window_size()),
+        titlebar: Some(TitlebarOptions {
+            title: Some("RefMD".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
 
-    open_window(WindowOptions::default(), cx, |_, cx| {
-        cx.new(|_| HelloWorld { clicks: 0 })
+    #[cfg(not(target_arch = "wasm32"))]
+    open_window(options, cx, |window, cx| {
+        let platform = desktop::Platform::system();
+        cx.new(|cx| desktop::RefmdApp::new(platform, window, cx))
     })
     .expect("failed to open the application window");
 
+    #[cfg(target_arch = "wasm32")]
+    open_window(options, cx, |_, cx| cx.new(|_| web::WebShell))
+        .expect("failed to open the application window");
+
     cx.activate(true);
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui_kit::TestAppContext;
-
-    #[gpui_kit::test]
-    fn opens_the_application_window(cx: &mut TestAppContext) {
-        cx.update(super::open);
-    }
 }

@@ -11,8 +11,18 @@ web = []
 [dependencies]
 gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 
+# The desktop client: sessions, local storage, and synchronization.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+refmd-engine = { path = "../engine", features = ["platform-keys"] }
+zeroize = "1.9.2"
+
 [dev-dependencies]
 gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "test-support"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
+refmd-protocol = { path = "../protocol" }
+tempfile = "3.23.0"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.130"

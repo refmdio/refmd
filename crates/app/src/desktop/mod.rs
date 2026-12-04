@@ -1,0 +1,214 @@
+//! The desktop client: signing in, and the workbench of a signed-in account.
+
+pub mod backend;
+pub mod editor;
+pub mod sign_in;
+pub mod workbench;
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::*;
+use refmd_engine::platform_keys::PlatformKeyStorage;
+use refmd_engine::session::{
+    AuthError, Paths, Profile, Session, SessionError, SessionOptions, auth, resume,
+};
+
+use backend::Backend;
+use sign_in::{SignInEvent, SignInView};
+use workbench::{Workbench, WorkbenchEvent};
+
+/// What the desktop client needs from the system.
+#[derive(Clone)]
+pub struct Platform {
+    /// Session options, unless the system has no data directory.
+    pub options: Option<SessionOptions>,
+    /// The server address suggested on the sign-in screen.
+    pub default_server: String,
+}
+
+impl Platform {
+    /// The system's data directory and credential store.
+    pub fn system() -> Self {
+        let options = Paths::platform().map(|paths| SessionOptions {
+            keys: Arc::new(PlatformKeyStorage::new(
+                "RefMD",
+                Some(paths.key_directory()),
+            )),
+            paths,
+            client: auth::DESKTOP_CLIENT,
+        });
+        Self {
+            options,
+            default_server: std::env::var("REFMD_SERVER").unwrap_or_default(),
+        }
+    }
+}
+
+enum Screen {
+    Starting,
+    SignIn(Entity<SignInView>),
+    Workbench(Entity<Workbench>),
+}
+
+/// The root view of the application window.
+pub struct RefmdApp {
+    platform: Platform,
+    screen: Screen,
+    _task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl RefmdApp {
+    pub fn new(platform: Platform, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut app = Self {
+            platform,
+            screen: Screen::Starting,
+            _task: None,
+            _subscriptions: Vec::new(),
+        };
+        let profile = app
+            .platform
+            .options
+            .as_ref()
+            .and_then(|options| options.paths.profiles().into_iter().next());
+        match (profile, app.platform.options.clone()) {
+            (Some(profile), Some(options)) => app.resume(options, profile, window, cx),
+            _ => app.show_sign_in(None, None, window, cx),
+        }
+        app
+    }
+
+    /// Opens the last used account without the browser.
+    fn resume(
+        &mut self,
+        options: SessionOptions,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opening = profile.clone();
+        let task = cx.background_spawn(async move { resume(options, &opening) });
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(session) => this.show_session(session, window, cx),
+                Err(SessionError::Auth(AuthError::SignedOut)) => this.show_sign_in(
+                    Some(profile.server.clone()),
+                    Some("Your sign-in has expired. Sign in again to continue.".into()),
+                    window,
+                    cx,
+                ),
+                Err(error) => this.show_sign_in(
+                    Some(profile.server.clone()),
+                    Some(format!(
+                        "Couldn't open your account on this device: {error}."
+                    )),
+                    window,
+                    cx,
+                ),
+            })
+            .ok();
+        }));
+    }
+
+    pub fn show_sign_in(
+        &mut self,
+        server: Option<String>,
+        notice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let platform = self.platform.clone();
+        let view = cx.new(|cx| SignInView::new(platform, server, notice, window, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            let SignInEvent::Ready(session) = event;
+            if let Some(session) = session.borrow_mut().take() {
+                this.show_session(session, window, cx);
+            }
+        });
+        self._subscriptions = vec![subscription];
+        self.screen = Screen::SignIn(view);
+        cx.notify();
+    }
+
+    fn show_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_workbench(Rc::new(Backend::from_session(session)), window, cx);
+    }
+
+    /// Shows the workbench of an account.
+    pub fn show_workbench(
+        &mut self,
+        backend: Rc<Backend>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| Workbench::new(backend, window, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, view, event, window, cx| {
+            let backend = view.read(cx).backend().clone();
+            let server = backend.label().to_owned();
+            match event {
+                WorkbenchEvent::SignedOut => {
+                    let session = backend.take_session();
+                    drop(backend);
+                    if let Some(session) = session
+                        && let Err(error) = session.sign_out()
+                    {
+                        window.push_notification(
+                            format!("Some data on this device couldn't be deleted: {error}."),
+                            cx,
+                        );
+                    }
+                    this.show_sign_in(Some(server), None, window, cx);
+                }
+                WorkbenchEvent::SignInAgain => {
+                    drop(backend.take_session());
+                    this.show_sign_in(
+                        Some(server),
+                        Some("Your sign-in has expired. Sign in again to continue.".into()),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        });
+        self._subscriptions = vec![subscription];
+        self.screen = Screen::Workbench(view);
+        cx.notify();
+    }
+
+    pub fn workbench(&self) -> Option<&Entity<Workbench>> {
+        match &self.screen {
+            Screen::Workbench(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn sign_in(&self) -> Option<&Entity<SignInView>> {
+        match &self.screen {
+            Screen::SignIn(view) => Some(view),
+            _ => None,
+        }
+    }
+}
+
+impl Render for RefmdApp {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.screen {
+            Screen::Starting => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().background)
+                .child(Label::new("Opening your notes").text_color(cx.theme().muted_foreground))
+                .into_any_element(),
+            Screen::SignIn(view) => view.clone().into_any_element(),
+            Screen::Workbench(view) => view.clone().into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
