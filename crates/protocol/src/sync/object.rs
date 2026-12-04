@@ -1,0 +1,368 @@
+//! Stored objects and channel messages (sync, sections 3 and 4).
+
+use crate::account::{
+    AccountRecord, AccountSecretsContext, EnrollmentRequest, EnrollmentReveal, RecoveryBackup,
+};
+use crate::authorization::AuthorizationEntry;
+use crate::content::{
+    AttachmentManifest, AuditEntry, CommentEvent, Notification, Snapshot, UpdateBatch,
+};
+use crate::keys::{
+    AuditKeyDelivery, GuestCertificate, GuestKeyDelivery, GuestProfile, LinkKeys,
+    ResourceKeyExcerpt, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery,
+};
+use crate::wire::{
+    Decode, Encode, Error, Hash, HpkeCiphertext, Id, Reader, Timestamp, Writer, decode, encode,
+};
+
+/// The largest object.
+pub const MAX_OBJECT_SIZE: u64 = 1 << 23;
+
+macro_rules! object_types {
+    ($($variant:ident($type:ty) = $value:literal, $scope:ident;)+) => {
+        /// `ObjectType`.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum ObjectType {
+            $($variant,)+
+        }
+
+        impl ObjectType {
+            /// Every object type.
+            pub const ALL: &[Self] = &[$(Self::$variant,)+];
+
+            /// The encoded value.
+            pub const fn value(self) -> u16 {
+                match self {
+                    $(Self::$variant => $value,)+
+                }
+            }
+
+            /// The type with encoded value `value`.
+            pub fn from_value(value: u16) -> Result<Self, Error> {
+                match value {
+                    $($value => Ok(Self::$variant),)+
+                    other => Err(Error::InvalidEnumeration(other)),
+                }
+            }
+
+            /// The scope that objects of this type belong to.
+            pub const fn scope(self) -> ScopeKind {
+                match self {
+                    $(Self::$variant => ScopeKind::$scope,)+
+                }
+            }
+        }
+
+        /// A decoded object.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum AnyObject {
+            $($variant($type),)+
+        }
+
+        impl AnyObject {
+            /// The object's type.
+            pub fn object_type(&self) -> ObjectType {
+                match self {
+                    $(Self::$variant(_) => ObjectType::$variant,)+
+                }
+            }
+
+            /// Wraps the object's encoding.
+            pub fn to_object(&self) -> Object {
+                let bytes = match self {
+                    $(Self::$variant(value) => encode(value),)+
+                };
+                Object { object_type: self.object_type(), bytes }
+            }
+        }
+
+        impl Object {
+            /// Decodes the structure the object carries, canonically.
+            pub fn parse(&self) -> Result<AnyObject, Error> {
+                match self.object_type {
+                    $(ObjectType::$variant => Ok(AnyObject::$variant(decode(&self.bytes)?)),)+
+                }
+            }
+        }
+    };
+}
+
+/// Whether an object belongs to an account or a workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopeKind {
+    Account,
+    Workspace,
+}
+
+object_types! {
+    AccountRecord(AccountRecord) = 1, Account;
+    RecoveryBackup(RecoveryBackup) = 2, Account;
+    EnrollmentRequest(EnrollmentRequest) = 3, Account;
+    EnrollmentCommitment(EnrollmentCommitment) = 4, Account;
+    EnrollmentReveal(EnrollmentRevealMessage) = 5, Account;
+    AccountSecrets(AccountSecretsTransfer) = 6, Account;
+    ScopedKeysDelivery(ScopedKeysDelivery) = 7, Account;
+    Notification(Notification) = 8, Account;
+    AuthorizationEntry(AuthorizationEntry) = 16, Workspace;
+    WorkspaceKeyDelivery(WorkspaceKeyDelivery) = 17, Workspace;
+    AuditKeyDelivery(AuditKeyDelivery) = 18, Workspace;
+    ResourceKeys(ResourceKeys) = 19, Workspace;
+    ResourceKeyExcerpt(ResourceKeyExcerpt) = 20, Workspace;
+    LinkKeys(LinkKeys) = 21, Workspace;
+    GuestCertificate(GuestCertificate) = 22, Workspace;
+    GuestProfile(GuestProfile) = 23, Workspace;
+    GuestKeyDelivery(GuestKeyDelivery) = 24, Workspace;
+    UpdateBatch(UpdateBatch) = 25, Workspace;
+    Snapshot(Snapshot) = 26, Workspace;
+    AttachmentManifest(AttachmentManifest) = 27, Workspace;
+    CommentEvent(CommentEvent) = 28, Workspace;
+    AuditEntry(AuditEntry) = 29, Workspace;
+}
+
+/// `Object`: an encoded structure with its type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Object {
+    pub object_type: ObjectType,
+    pub bytes: Vec<u8>,
+}
+
+/// `StoredObject`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredObject {
+    pub position: u64,
+    pub stored: Timestamp,
+    pub object: Object,
+}
+
+/// `Submission`: objects stored atomically, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Submission {
+    pub objects: Vec<Object>,
+}
+
+/// `ObjectBatch`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectBatch {
+    pub objects: Vec<StoredObject>,
+    pub caught_up: bool,
+}
+
+/// `EnrollmentCommitment`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnrollmentCommitment {
+    pub account: Id,
+    pub session: Id,
+    pub commitment: Hash,
+}
+
+/// `EnrollmentRevealMessage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnrollmentRevealMessage {
+    pub account: Id,
+    pub session: Id,
+    pub device: Id,
+    pub reveal: EnrollmentReveal,
+}
+
+/// `AccountSecretsTransfer`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSecretsTransfer {
+    pub context: AccountSecretsContext,
+    pub sealed: HpkeCiphertext,
+}
+
+/// `AccountRecordsRequest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountRecordsRequest {
+    pub account: Id,
+    pub after: u64,
+}
+
+/// `ResourceRequest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResourceRequest {
+    pub resource: Id,
+}
+
+/// `Acknowledgment`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Acknowledgment {
+    pub position: u64,
+}
+
+impl Encode for ObjectType {
+    fn encode(&self, writer: &mut Writer) {
+        writer.u16(self.value());
+    }
+}
+
+impl Decode for ObjectType {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Self::from_value(reader.u16()?)
+    }
+}
+
+impl Encode for Object {
+    fn encode(&self, writer: &mut Writer) {
+        self.object_type.encode(writer);
+        writer.opaque(MAX_OBJECT_SIZE, &self.bytes);
+    }
+}
+
+impl Decode for Object {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            object_type: ObjectType::decode(reader)?,
+            bytes: reader.opaque(1, MAX_OBJECT_SIZE)?.to_vec(),
+        })
+    }
+}
+
+impl Encode for StoredObject {
+    fn encode(&self, writer: &mut Writer) {
+        writer.u64(self.position);
+        writer.u64(self.stored);
+        self.object.encode(writer);
+    }
+}
+
+impl Decode for StoredObject {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            position: reader.u64()?,
+            stored: reader.u64()?,
+            object: Object::decode(reader)?,
+        })
+    }
+}
+
+impl Encode for Submission {
+    fn encode(&self, writer: &mut Writer) {
+        writer.vector(0xffff_ffff, &self.objects);
+    }
+}
+
+impl Decode for Submission {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            objects: reader.vector(1, 0xffff_ffff)?,
+        })
+    }
+}
+
+impl Encode for ObjectBatch {
+    fn encode(&self, writer: &mut Writer) {
+        writer.vector(0xffff_ffff, &self.objects);
+        writer.u8(u8::from(self.caught_up));
+    }
+}
+
+impl Decode for ObjectBatch {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        let objects = reader.vector(0, 0xffff_ffff)?;
+        let caught_up = match reader.u8()? {
+            0 => false,
+            1 => true,
+            other => return Err(Error::InvalidPresence(other)),
+        };
+        Ok(Self { objects, caught_up })
+    }
+}
+
+impl Encode for EnrollmentCommitment {
+    fn encode(&self, writer: &mut Writer) {
+        self.account.encode(writer);
+        self.session.encode(writer);
+        self.commitment.encode(writer);
+    }
+}
+
+impl Decode for EnrollmentCommitment {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            account: Id::decode(reader)?,
+            session: Id::decode(reader)?,
+            commitment: Hash::decode(reader)?,
+        })
+    }
+}
+
+impl Encode for EnrollmentRevealMessage {
+    fn encode(&self, writer: &mut Writer) {
+        self.account.encode(writer);
+        self.session.encode(writer);
+        self.device.encode(writer);
+        self.reveal.encode(writer);
+    }
+}
+
+impl Decode for EnrollmentRevealMessage {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            account: Id::decode(reader)?,
+            session: Id::decode(reader)?,
+            device: Id::decode(reader)?,
+            reveal: EnrollmentReveal::decode(reader)?,
+        })
+    }
+}
+
+impl Encode for AccountSecretsTransfer {
+    fn encode(&self, writer: &mut Writer) {
+        self.context.encode(writer);
+        self.sealed.encode(writer);
+    }
+}
+
+impl Decode for AccountSecretsTransfer {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            context: AccountSecretsContext::decode(reader)?,
+            sealed: HpkeCiphertext::decode(reader)?,
+        })
+    }
+}
+
+impl Encode for AccountRecordsRequest {
+    fn encode(&self, writer: &mut Writer) {
+        self.account.encode(writer);
+        writer.u64(self.after);
+    }
+}
+
+impl Decode for AccountRecordsRequest {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            account: Id::decode(reader)?,
+            after: reader.u64()?,
+        })
+    }
+}
+
+impl Encode for ResourceRequest {
+    fn encode(&self, writer: &mut Writer) {
+        self.resource.encode(writer);
+    }
+}
+
+impl Decode for ResourceRequest {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            resource: Id::decode(reader)?,
+        })
+    }
+}
+
+impl Encode for Acknowledgment {
+    fn encode(&self, writer: &mut Writer) {
+        writer.u64(self.position);
+    }
+}
+
+impl Decode for Acknowledgment {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            position: reader.u64()?,
+        })
+    }
+}

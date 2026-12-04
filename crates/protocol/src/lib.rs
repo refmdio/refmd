@@ -12,6 +12,7 @@ pub mod authorization;
 pub mod content;
 pub mod keys;
 pub mod suite;
+pub mod sync;
 pub mod wire;
 
 #[cfg(test)]
