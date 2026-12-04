@@ -18,7 +18,9 @@ Account identity key (ML-DSA-87)
 Account encryption key ◀─ HPKE ─ Workspace key (per epoch)
 Workspace key ─ wraps ─ top-level folder and document keys
 Folder key    ─ wraps ─ child folder and document keys
-Document key  ─ HKDF  ─ content key, metadata key, attachment key
+Document key  ─ HKDF  ─ content, metadata, attachment, comment, and presence keys
+Workspace key ─ HKDF  ─ workspace metadata key
+Audit key pair (ML-KEM-1024) ◀─ HPKE ─ audit entries
 
 Share link secret ─ HKDF ─ link wrapping key, link grant key, link access token
 Recovery key      ─ HKDF ─ recovery key pair (ML-KEM-1024) ◀─ HPKE ─ recovery backup
@@ -188,6 +190,14 @@ identifier, and the account encryption key generation. Before delivering a key,
 the client verifies the recipient's account log against the account identity
 key fingerprint recorded in the authorization log.
 
+Each new epoch of the workspace key carries the previous epoch's key encrypted
+under the new one, so a member holding the current epoch can read data
+protected under earlier epochs.
+
+HKDF-SHA384 derives a **workspace metadata key** from each epoch of the
+workspace key. It encrypts the workspace name, the names of roles, and other
+workspace settings that the server does not need to read.
+
 ### 5.2 Resource key tree
 
 Every folder and every document has a **resource key**: 32 random bytes
@@ -204,8 +214,9 @@ history.
 ### 5.3 Derived keys
 
 HKDF-SHA384 derives, from each resource key version, separate keys for content,
-for metadata such as titles and folder names, and for attachments. The `info`
-value binds the purpose label, the resource, and the version.
+for metadata such as titles, folder names, and tags, for attachments, for
+comments, and for presence. The `info` value binds the purpose label, the
+resource, and the version.
 
 ### 5.4 Key replacement
 
@@ -219,6 +230,7 @@ makes it, together with the corresponding authorization or account log entry.
 | A share link expires or is revoked, or a guest is revoked | A new version of the keys of the shared resource and every resource beneath it |
 | A resource moves to a folder with different share links or guests | A new version of the keys of the moved resource and every resource beneath it |
 | A content key approaches the encryption limit of its suite | A new version of that resource key |
+| A principal loses `view_audit`, or a member holding it is removed | A new audit key pair (section 6.6) |
 
 Replacing keys generates new random keys and re-encrypts them under the new
 parents. Existing ciphertext is not re-encrypted.
@@ -245,19 +257,77 @@ header and the ciphertext with its device or guest signing key. The server
 rejects a repeated sequence number, and a retried batch is resent with exactly
 the same bytes.
 
+Each document is a collaborative data structure in which every operation
+carries the identifier of the peer that created it. A sender's **peer
+identifier** for a resource is the first 64 bits, as a big-endian integer, of
+SHA-384 over the purpose label, the resource identifier, and the hash of the
+sender's device or guest certificate. A batch contains only operations created
+by its sender's peer identifier.
+
 ### 6.2 Snapshots
 
 A member device or guest with edit permission periodically writes a
 **snapshot**: the complete encrypted document state, signed, together with the
 range of batches it covers. After a configured retention period, the server
-may discard the batches a verified snapshot covers.
+may discard the batches a verified snapshot covers. A client that holds the
+covered batches checks that the snapshot reproduces the state they produce. A
+client that does not hold them relies on the snapshot's signer, who holds edit
+permission, for the attribution of operations to peers.
 
 ### 6.3 Verification
 
 Before applying a batch or a snapshot, a client verifies the signature, the
 signer's certificate chain, the signer's edit permission in the authorization
 state referenced by the header, and that the resource key version is current
-for that state. It rejects anything that fails these checks.
+for that state. For a batch, it also verifies, before importing the
+operations, that every operation carries the sender's peer identifier. It
+rejects anything that fails these checks.
+
+### 6.4 Comments
+
+Comments are an append-only sequence of signed **comment events** per document.
+The events are: posting a comment, which starts or extends a thread anchored to
+a position in the document; editing or deleting one's own comment; resolving or
+reopening a thread; and deleting another principal's comment. Each event has a
+header like that of an update batch, and its body is encrypted with the comment
+key. A client applies an event only if its signer holds `comment` in the
+referenced authorization state and, for editing or deleting a comment, is the
+comment's author or holds `manage_comments`.
+
+### 6.5 Presence
+
+Cursor positions, selections, and similar transient state are encrypted with
+the presence key and relayed without being stored. Presence messages are not
+signed. The server cannot read or forge them, but a principal who can read a
+document can forge presence messages that appear to come from other principals
+of the same document.
+
+### 6.6 Audit entries
+
+A member holding `view_audit` creates an **audit key pair** (ML-KEM-1024) and
+records its encapsulation key in the authorization log. The private seed is
+delivered by HPKE to the account encryption key of every member holding
+`view_audit`. A new audit key pair replaces the previous one whenever a
+principal loses `view_audit` or a member holding it is removed.
+
+When a client creates, moves to the trash, restores, permanently deletes,
+publishes, withdraws, or restores a past version of a resource, it sends an
+**audit entry** describing the operation, the resource, and the time, encrypted
+by HPKE to the current audit encapsulation key and signed by its device or
+guest signing key. Changes to membership, roles, share links, and devices are
+recorded by the authorization and account logs themselves.
+
+Audit entries are written by the client that performs the operation. A
+principal can omit them, so the audit log does not guarantee completeness.
+
+### 6.7 Notifications
+
+A notification about protected content, such as a mention, is encrypted by
+HPKE to the recipient's account encryption key and signed by the sender's
+device or guest signing key. Notifications about security events, such as a new
+device or a changed account identity key, are produced by the recipient's own
+client from the logs it has verified.
+
 
 ## 7. Share Links and Guests
 
@@ -322,6 +392,15 @@ HPKE `info` value begins with a label, from the following list.
 | Link wrapping key (HKDF) | `refmd.v1.link-wrapping-key` |
 | Link grant key seed (HKDF) | `refmd.v1.link-grant-key` |
 | Link access token (HKDF) | `refmd.v1.link-access-token` |
+| Previous workspace or resource key encrypted under the next (AEAD associated data) | `refmd.v1.key-chain` |
+| Workspace metadata key (HKDF) | `refmd.v1.workspace-metadata-key` |
+| Comment key (HKDF) | `refmd.v1.comment-key` |
+| Comment event signature | `refmd.v1.comment-event` |
+| Presence key (HKDF) | `refmd.v1.presence-key` |
+| CRDT peer identifier (SHA-384) | `refmd.v1.crdt-peer` |
+| Audit key delivery (HPKE) | `refmd.v1.audit-key` |
+| Audit entry (HPKE and signature) | `refmd.v1.audit-entry` |
+| Notification (HPKE and signature) | `refmd.v1.notification` |
 
 ## 9. Rationale
 
