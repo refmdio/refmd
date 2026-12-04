@@ -28,10 +28,6 @@ pub trait Remote {
     /// server refused.
     fn sync(&mut self) -> Result<Vec<String>, CliError>;
 
-    /// Takes note of what synchronization in the background reported,
-    /// without waiting.
-    fn refresh(&mut self) {}
-
     /// Locks the engine.
     fn lock(&self) -> Result<MutexGuard<'_, Engine>, CliError> {
         self.engine()
@@ -187,25 +183,6 @@ impl Remote for Online {
         self.session.engine()
     }
 
-    fn refresh(&mut self) {
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                SessionEvent::Status(SyncStatus::Online) => self.online = true,
-                SessionEvent::Status(SyncStatus::Connecting) => {
-                    self.online = false;
-                    self.caught_up = false;
-                }
-                SessionEvent::Status(SyncStatus::Offline(reason)) => {
-                    self.online = false;
-                    self.caught_up = false;
-                    self.last_error = Some(reason);
-                }
-                SessionEvent::CaughtUp => self.caught_up = true,
-                _ => {}
-            }
-        }
-    }
-
     fn sync(&mut self) -> Result<Vec<String>, CliError> {
         self.session.changed();
         let deadline = Instant::now() + self.timeout;
@@ -281,13 +258,11 @@ impl Remote for Online {
                         return Ok(warnings);
                     }
                 }
+                Ok(Some(SessionEvent::Changed(_) | SessionEvent::Enrollment(_))) => {}
                 Ok(Some(SessionEvent::Rejected(reason))) => {
                     warnings.push(format!("the server refused a change: {reason}"));
                     settling = Some((self.waiting()?, Instant::now()));
                 }
-                Ok(Some(SessionEvent::Warning(message))) => warnings.push(message),
-                // Other events, such as local changes, need no action here.
-                Ok(Some(_)) => {}
                 Ok(None) => return Err(CliError::failure("the session stopped")),
                 Err(_) => {}
             }
