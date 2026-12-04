@@ -27,7 +27,8 @@ defmodule RefmdWeb.GuestTest do
         "link" => url.("link"),
         "access_token" => url.("access_token"),
         "certificate" => url.("guest_certificate")
-      }
+      },
+      resource64: url.("resource")
     }
   end
 
@@ -41,7 +42,8 @@ defmodule RefmdWeb.GuestTest do
        do: types(rest, [type | acc])
 
   test "guests register within the link's limit and receive what the link covers", %{
-    params: params
+    params: params,
+    resource64: resource64
   } do
     wrong = %{
       params
@@ -80,6 +82,13 @@ defmodule RefmdWeb.GuestTest do
                "link:" <> params["workspace"] <> ":" <> params["workspace"],
                %{}
              )
+
+    # Presence on the shared resource, and only there.
+    resource = "resource:" <> params["workspace"] <> ":"
+    assert {:ok, _, _} = subscribe_and_join(socket, resource <> resource64, %{})
+
+    assert {:error, %{reason: "forbidden"}} =
+             subscribe_and_join(socket, resource <> params["link"], %{})
   end
 
   test "guest sockets need a valid token" do

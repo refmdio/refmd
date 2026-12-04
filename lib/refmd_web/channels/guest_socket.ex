@@ -7,6 +7,7 @@ defmodule RefmdWeb.GuestSocket do
   use Phoenix.Socket
 
   channel "link:*", RefmdWeb.LinkChannel
+  channel "resource:*", RefmdWeb.ResourceChannel
 
   @impl true
   def connect(params, socket, connect_info) do

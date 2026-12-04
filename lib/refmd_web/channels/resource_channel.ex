@@ -18,6 +18,23 @@ defmodule RefmdWeb.ResourceChannel do
   def join("resource:" <> _encoded, _params, %{assigns: %{account: nil}}),
     do: {:error, %{reason: "forbidden"}}
 
+  # A guest may join the resources its link covers while the link is active.
+  def join("resource:" <> encoded, _params, %{assigns: %{guest: guest}} = socket) do
+    with [workspace64, resource64] <- String.split(encoded, ":"),
+         {:ok, workspace} <- ScopeStream.decode_id(workspace64),
+         {:ok, resource} <- ScopeStream.decode_id(resource64),
+         true <- workspace == guest.workspace,
+         {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
+         %{revoked: false} <-
+           Enum.find(Protocol.workspace_view_state(view).links, &(&1.link == guest.link)),
+         true <-
+           MapSet.member?(Refmd.Sync.Guests.covered_resources(workspace, guest.link), resource) do
+      {:ok, assign(socket, :window, {System.monotonic_time(:second), 0})}
+    else
+      _ -> {:error, %{reason: "forbidden"}}
+    end
+  end
+
   def join("resource:" <> encoded, _params, socket) do
     with [workspace64, resource64] <- String.split(encoded, ":"),
          {:ok, workspace} <- ScopeStream.decode_id(workspace64),
