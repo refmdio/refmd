@@ -117,7 +117,7 @@ pub struct WorkspaceState {
     removal_pending: bool,
     last_removal: Option<u64>,
     last_device_revoked_replacement: Option<u64>,
-    audit_key: Option<(u32, KemPublicKey)>,
+    audit_keys: BTreeMap<u32, KemPublicKey>,
     audit_pending: bool,
     settings: WorkspaceSettings,
     account_sequences: BTreeMap<Id, u64>,
@@ -190,7 +190,7 @@ impl WorkspaceState {
             removal_pending: false,
             last_removal: None,
             last_device_revoked_replacement: None,
-            audit_key: None,
+            audit_keys: BTreeMap::new(),
             audit_pending: false,
             settings: creation.settings.clone(),
             account_sequences: BTreeMap::from([(
@@ -439,7 +439,7 @@ impl WorkspaceState {
                 if !full_device {
                     return Err(EntryError::Forbidden);
                 }
-                let expected = match &self.audit_key {
+                let expected = match self.audit_keys.last_key_value() {
                     None => 0,
                     Some((generation, _)) => generation
                         .checked_add(1)
@@ -448,7 +448,7 @@ impl WorkspaceState {
                 if set.generation != expected {
                     return Err(EntryError::WrongGeneration);
                 }
-                next.audit_key = Some((set.generation, set.key.clone()));
+                next.audit_keys.insert(set.generation, set.key.clone());
                 next.audit_pending = false;
             }
             Operation::ChangeSettings(settings) => {
@@ -628,8 +628,16 @@ impl WorkspaceState {
         self.last_device_revoked_replacement
     }
 
-    pub fn audit_key(&self) -> Option<&(u32, KemPublicKey)> {
-        self.audit_key.as_ref()
+    /// The current audit key and its generation.
+    pub fn audit_key(&self) -> Option<(u32, &KemPublicKey)> {
+        self.audit_keys
+            .last_key_value()
+            .map(|(generation, key)| (*generation, key))
+    }
+
+    /// The audit key recorded for `generation`.
+    pub fn audit_key_of(&self, generation: u32) -> Option<&KemPublicKey> {
+        self.audit_keys.get(&generation)
     }
 
     /// Whether the audit key is pending replacement; clients write no audit

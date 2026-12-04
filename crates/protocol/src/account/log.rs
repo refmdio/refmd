@@ -387,6 +387,11 @@ impl AccountLog {
         (!superseded && !revoked).then_some(&certified.certificate)
     }
 
+    /// Whether the log contains a device certificate with hash `hash`.
+    pub fn contains_certificate(&self, hash: &Hash) -> bool {
+        self.certificates.contains_key(hash)
+    }
+
     /// The current account encryption key, if it is usable for deliveries: it
     /// was recorded after the account's latest revocation of a full device.
     pub fn usable_encryption_key(&self) -> Option<&GenerationKey> {

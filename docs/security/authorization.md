@@ -209,15 +209,17 @@ are accepted only if:
 3. the key version is the current version of the resource in the referenced
    state (key hierarchy, section 5.2); and
 4. unless the change is covered by the resource's base snapshot, the principal
-   still holds the permission in the latest state the client has verified.
+   still holds the permission in the latest state the client has verified,
+   and a device signer's certificate is still valid in the latest verified
+   state of its account log.
 
 The **base snapshot** of a resource is the snapshot with the greatest referenced
-sequence among those whose signer holds `edit` both in the referenced state and
-in the latest verified state; ties are broken by the smaller signer certificate
-hash, then by the greater header sequence. A change that fails rule 4 is
-discarded. Edits that no snapshot covers when their author is removed, loses
-the permission, or loses its link are therefore discarded, while edits already
-included in a snapshot remain part of the document.
+sequence among the snapshots that satisfy rules 1 to 4 without being covered;
+ties are broken by the smaller signer certificate hash, then by the greater
+header sequence. A change that fails rule 4 is discarded. Edits that no
+snapshot covers when their author is removed, loses the permission, loses its
+link, or has the signing device revoked are therefore discarded, while edits
+already included in a snapshot remain part of the document.
 
 A sender refers to the latest states it has verified. Edits made offline are
 signed when they are sent, not when they are made. If a principal no longer
