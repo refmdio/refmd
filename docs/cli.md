@@ -1,0 +1,162 @@
+# Command-Line Client
+
+`refmd` reads and changes workspaces from a terminal or a script. It is a
+client like the desktop application: it keeps an encrypted local copy of the
+account's workspaces ([Local Storage](storage.md)), encrypts and signs every
+change on the device, and synchronizes with the server
+([Synchronization and Server API](sync.md)). The server never receives
+plaintext from it, except for documents published with `refmd publish`.
+
+## 1. Setup
+
+The command-line client is a device of its own, with its own database, keys,
+and sign-in. It keeps them in its data directory:
+
+| Platform | Default data directory |
+| --- | --- |
+| Linux | `~/.local/share/refmd-cli` |
+| macOS | `~/Library/Application Support/refmd-cli` |
+| Windows | `%LOCALAPPDATA%\refmd-cli` |
+
+The database key is stored in the platform credential store under the service
+`RefMD command line`. Where no credential store is available, such as on a
+server without a Secret Service, it is stored in a file in the data directory
+that only the user can read.
+
+Signing in opens the server's sign-in page in the browser, through the OAuth
+authorization code flow with PKCE. `--no-browser` prints the address instead of
+opening it. The browser returns to a loopback address on the machine that runs
+`refmd`, so on a remote machine, open the address in a browser on that machine,
+or forward the port named in the address's `redirect_uri`, for example with
+`ssh -L`.
+
+```sh
+refmd account create --server https://refmd.example   # the first time
+refmd login --server https://refmd.example             # later, or after logout
+```
+
+`refmd account create` creates the account with the command-line client as
+its first device and prints the recovery key once. The command-line client
+signs in only to an account it created; it cannot join an account created on
+another device.
+
+### Global options
+
+| Option | Environment variable | Meaning |
+| --- | --- | --- |
+| `--server URL` | `REFMD_SERVER` | The server. Defaults to the most recently used one. |
+| `--data-dir DIR` | `REFMD_DATA_DIR` | The data directory. |
+| `--json` | | Prints results and errors as JSON (section 5). |
+| `--timeout SECONDS` | | How long to wait for the server; 60 by default. |
+
+## 2. Commands
+
+| Command | Does |
+| --- | --- |
+| `refmd login [--no-browser]` | Signs in to an account this client created. |
+| `refmd logout [--force]` | Signs out and deletes this device's data and key. Refuses while changes wait to be sent, unless `--force`. |
+| `refmd status` | Shows the accounts on this device, their workspaces, and what waits to be sent. Does not connect. |
+| `refmd account create [--no-browser]` | Signs in and creates the account. |
+| `refmd sync` | Sends waiting changes and receives the server's. |
+| `refmd workspace list` | Lists the workspaces. |
+| `refmd workspace create NAME` | Creates a workspace. |
+| `refmd ls [PATH] [-l] [-R]` | Lists the workspaces, or the contents of a workspace or folder. `-l` adds kinds and identifiers, and `-R` lists folders' contents too. |
+| `refmd cat PATH` | Prints a document's text. |
+| `refmd edit PATH` | Opens a document in `$VISUAL` or `$EDITOR`, and stores the text if it changed. |
+| `refmd write PATH [--file FILE] [-p]` | Replaces a document's text with standard input or a file, creating the document if it does not exist. `-p` creates missing folders. |
+| `refmd mkdir PATH [-p]` | Creates a folder. `-p` creates missing folders and accepts an existing one. |
+| `refmd search QUERY [-w WORKSPACE]` | Searches titles and text on this device and prints the paths of matching documents. |
+| `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
+| `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file or a directory into a workspace or folder (section 6). |
+| `refmd publish PATH [--withdraw]` | Publishes a document as a public web page, or withdraws it. |
+
+`refmd help COMMAND` describes each command's options.
+
+## 3. Paths
+
+A path names a workspace, and optionally the folders and the document within
+it, separated by `/`:
+
+```text
+Notes                     a workspace
+Notes/Projects            a folder at the top of the workspace
+Notes/Projects/Plan       a document in that folder
+```
+
+- A segment is a workspace's name or an item's title, matched exactly.
+- A segment may instead be `@` followed by the identifier of the workspace or
+  item, in base64url without padding, as `ls -l` and `--json` show them. This
+  names an item whose title is shared by another item in the same folder, which
+  a title cannot.
+- In a title, `\/` stands for `/`, `\\` for `\`, and a leading `\@` for `@`.
+- Leading, trailing, and repeated `/` are ignored.
+
+Quote paths that contain spaces or characters the shell interprets.
+
+## 4. Synchronization
+
+- **Reads** (`ls`, `cat`, `search`, `export`, `workspace list`) use the copy on
+  this device and do not connect. With `--sync`, they synchronize first.
+- **Changes** (`workspace create`, `write`, `edit`, `mkdir`, `import`)
+  synchronize before the change, so that it applies to the latest state, and
+  after it, to send it. With `--offline`, they change only the copy on this
+  device; the change is sent by the next command that synchronizes.
+- `refmd publish` synchronizes first and then uploads the document.
+
+A synchronization completes when this device's changes have been sent and the
+server has sent nothing for a second. If the server cannot be reached within
+the timeout, the command fails with exit status 5; changes it made are kept
+and sent later. Changes the server refuses are reported as warnings.
+
+Concurrent edits by other devices merge with the client's changes. Running
+several `refmd` commands for the same account at the same time is not
+supported.
+
+## 5. Output and Exit Statuses
+
+Results go to standard output, and warnings and errors to standard error.
+With `--json`, results are one JSON value on standard output, and each warning
+and error is a JSON object on standard error:
+
+```json
+{"error": {"kind": "not_found", "message": "no workspace named \"Notes\""}}
+```
+
+| Exit status | `kind` | Meaning |
+| --- | --- | --- |
+| 0 | | Success |
+| 1 | `failure` | Any other failure |
+| 2 | `usage` | Invalid arguments or paths |
+| 3 | `signed_out` | Not signed in, or the sign-in has expired |
+| 4 | `not_found` | A workspace or path does not exist or is ambiguous |
+| 5 | `offline` | The server could not be reached in time |
+
+Items in JSON results carry `id`, `title`, `kind` (`markdown`, `folder`, or the
+type of a plugin's document), `parent`, and `path`. `cat --json` adds `text`.
+
+## 6. Export and Import
+
+`refmd export` writes each Markdown document as `TITLE.md` and each folder as a
+directory. Characters that file systems reserve become `_`, and titles that
+differ only in case or reserved characters get ` (2)`, ` (3)`, and so on.
+Existing files are kept unless `--force` is given. Documents of plugin-defined
+types are skipped and reported.
+
+`refmd import` makes each `.md` or `.markdown` file a document titled with the
+file name without its extension, and each directory a folder. Entries whose
+names begin with `.`, such as an Obsidian vault's `.obsidian` directory, are
+ignored; other files are skipped and reported. A document with the same title
+in the same folder is kept unless `--overwrite` is given; folders with the same
+title are merged.
+
+## 7. Security
+
+- `refmd export` and `refmd cat` write plaintext outside the encrypted
+  database, as any export does (threat model, N10).
+- `refmd edit` writes the document to a file readable only by the user in the
+  system's temporary directory while the editor runs, and deletes it
+  afterwards.
+- `refmd publish` uploads the document's text to the server as plaintext, which
+  anyone can then read.
+- `refmd logout` deletes the device's database and key. Changes not yet sent
+  are lost.
