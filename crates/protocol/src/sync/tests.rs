@@ -386,3 +386,143 @@ mod view {
         );
     }
 }
+
+mod account {
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::account::*;
+    use crate::suite::{KemSuite, kem};
+    use crate::testing::*;
+    use crate::wire::KemPublicKey;
+    use crate::wire::label::signature as label;
+
+    fn records(account: &TestAccount) -> Submission {
+        Submission {
+            objects: account
+                .records
+                .iter()
+                .map(|record| AnyObject::AccountRecord(record.clone()).to_object())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn accounts_are_created_extended_and_receive_transfers() {
+        let (mut account, _device) = person();
+        let encryption =
+            kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
+        let recovery = RecoveryKey::generate().unwrap();
+        let recovery_pair = recovery.key_pair(account.account).unwrap();
+        let certification = account.certification.clone_key();
+        account.push(
+            &certification,
+            label::ACCOUNT_ENCRYPTION_KEY,
+            AccountRecordBody::AccountEncryptionKey(KeyRecord {
+                generation: 0,
+                key: KemPublicKey(encryption.encapsulation_key()),
+            }),
+        );
+        account.push(
+            &certification,
+            label::RECOVERY_KEY,
+            AccountRecordBody::RecoveryKey(KeyRecord {
+                generation: 0,
+                key: KemPublicKey(recovery_pair.encapsulation_key()),
+            }),
+        );
+
+        let mut view = AccountView::new(account.account);
+        let mut creation = records(&account);
+        let secrets = AccountSecrets {
+            authority_generation: 0,
+            certification_seed: Zeroizing::new(
+                account.certification.seed().as_slice().try_into().unwrap(),
+            ),
+            encryption_generation: 0,
+            encryption_seed: Zeroizing::new(*encryption.seed()),
+        };
+        let backup = RecoveryBackupContent {
+            identity_seed: Zeroizing::new(account.identity.seed().as_slice().try_into().unwrap()),
+            secrets: secrets.clone(),
+        }
+        .seal(
+            RecoveryBackupContext {
+                account: account.account,
+                recovery_generation: 0,
+                backup_sequence: 1,
+            },
+            &recovery_pair.encapsulation_key(),
+        )
+        .unwrap();
+        creation
+            .objects
+            .push(AnyObject::RecoveryBackup(backup.clone()).to_object());
+        view.apply(&creation).unwrap();
+        assert_eq!(view.log().unwrap().sequence(), 3);
+
+        // A backup must replace a newer one; a stale record conflicts.
+        let again = Submission {
+            objects: vec![AnyObject::RecoveryBackup(backup).to_object()],
+        };
+        assert_eq!(
+            view.apply(&again),
+            Err((0, Rejection::Conflict { sequence: 1 }))
+        );
+        let first = Submission {
+            objects: vec![creation.objects[0].clone()],
+        };
+        assert_eq!(
+            view.apply(&first),
+            Err((0, Rejection::Conflict { sequence: 3 }))
+        );
+
+        // A new device: its certificate and the transfer in one submission.
+        let new_device = account.device(DeviceKind::Full);
+        let new_encryption =
+            kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
+        let transfer = AccountSecretsTransfer {
+            context: AccountSecretsContext {
+                account: account.account,
+                device: new_device.device,
+                authority_generation: 0,
+                encryption_generation: 0,
+            },
+            sealed: secrets
+                .seal(
+                    account.account,
+                    new_device.device,
+                    &new_encryption.encapsulation_key(),
+                )
+                .unwrap(),
+        };
+        let early = Submission {
+            objects: vec![AnyObject::AccountSecrets(transfer.clone()).to_object()],
+        };
+        assert_eq!(
+            view.apply(&early),
+            Err((0, Rejection::Invalid)),
+            "the device is not certified yet"
+        );
+        let enrollment = Submission {
+            objects: vec![
+                AnyObject::AccountRecord(account.records.last().unwrap().clone()).to_object(),
+                AnyObject::AccountSecrets(transfer).to_object(),
+            ],
+        };
+        view.apply(&enrollment).unwrap();
+        assert!(view.log().unwrap().device(&new_device.device).is_some());
+
+        let other = Submission {
+            objects: vec![
+                AnyObject::EnrollmentCommitment(EnrollmentCommitment {
+                    account: Id([7; 16]),
+                    session: Id([2; 16]),
+                    commitment: Hash([3; 48]),
+                })
+                .to_object(),
+            ],
+        };
+        assert_eq!(view.apply(&other), Err((0, Rejection::Invalid)));
+    }
+}
