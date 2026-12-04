@@ -1,0 +1,256 @@
+//! Running plugins in Wasmtime on native targets (docs/plugins.md, sections 2
+//! and 6).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use wasmtime::{
+    Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
+    TypedFunc,
+};
+
+use crate::PluginError;
+use crate::capability::Grants;
+use crate::dispatch::{Dispatcher, Services};
+use crate::manifest::Manifest;
+
+/// The memory limit of an instance.
+pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+
+/// The interval at which the runtime advances its epoch.
+const TICK: Duration = Duration::from_millis(10);
+
+/// A Wasmtime engine shared by all plugins, with a thread that advances its
+/// epoch for CPU time limits.
+pub struct Runtime {
+    engine: Engine,
+    running: Arc<AtomicBool>,
+}
+
+impl Runtime {
+    pub fn new() -> Result<Self, PluginError> {
+        let mut config = Config::new();
+        config.epoch_interruption(true);
+        let engine =
+            Engine::new(&config).map_err(|error| PluginError::failed(error.to_string()))?;
+        let running = Arc::new(AtomicBool::new(true));
+        let ticker = engine.weak();
+        let alive = running.clone();
+        std::thread::Builder::new()
+            .name("refmd-plugin-epoch".into())
+            .spawn(move || {
+                while alive.load(Ordering::Relaxed) {
+                    std::thread::sleep(TICK);
+                    match ticker.upgrade() {
+                        Some(engine) => engine.increment_epoch(),
+                        None => break,
+                    }
+                }
+            })
+            .map_err(|error| PluginError::failed(error.to_string()))?;
+        Ok(Self { engine, running })
+    }
+
+    /// Compiles a module after reading its manifest.
+    pub fn load(&self, module: &[u8]) -> Result<LoadedPlugin, PluginError> {
+        let manifest = Manifest::from_module(module)?;
+        let module = Module::new(&self.engine, module)
+            .map_err(|error| PluginError::invalid(error.to_string()))?;
+        Ok(LoadedPlugin { manifest, module })
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+/// A compiled plugin.
+pub struct LoadedPlugin {
+    pub manifest: Manifest,
+    module: Module,
+}
+
+struct State<S> {
+    services: S,
+    dispatcher: Dispatcher,
+    limits: StoreLimits,
+}
+
+/// A running instance of a plugin.
+pub struct Instance<S: Services + 'static> {
+    store: Store<State<S>>,
+    memory: Memory,
+    alloc: TypedFunc<i32, i32>,
+    dealloc: TypedFunc<(i32, i32), ()>,
+    handle: TypedFunc<(i32, i32), i64>,
+}
+
+impl<S: Services + 'static> Instance<S> {
+    /// Instantiates a plugin with the capabilities granted to it.
+    pub fn new(
+        runtime: &Runtime,
+        plugin: &LoadedPlugin,
+        grants: Grants,
+        services: S,
+    ) -> Result<Self, PluginError> {
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(MEMORY_LIMIT)
+            .instances(1)
+            .tables(4)
+            .memories(1)
+            .build();
+        let state = State {
+            services,
+            dispatcher: Dispatcher::new(plugin.manifest.id.clone(), grants),
+            limits,
+        };
+        let mut store = Store::new(&runtime.engine, state);
+        store.limiter(|state| &mut state.limits);
+        store.set_epoch_deadline(u64::MAX / 2);
+        store.epoch_deadline_trap();
+
+        let mut linker = Linker::new(&runtime.engine);
+        linker
+            .func_wrap(
+                "refmd",
+                "call",
+                |mut caller: Caller<'_, State<S>>,
+                 pointer: i32,
+                 length: i32|
+                 -> wasmtime::Result<i64> {
+                    let request = read(&mut caller, pointer, length)?;
+                    let State {
+                        services,
+                        dispatcher,
+                        ..
+                    } = caller.data_mut();
+                    let response = dispatcher.handle(services, &request);
+                    write(&mut caller, &response)
+                },
+            )
+            .map_err(|error| PluginError::failed(error.to_string()))?;
+        let instance = linker
+            .instantiate(&mut store, &plugin.module)
+            .map_err(|error| PluginError::invalid(error.to_string()))?;
+        let export = |name: &str| PluginError::invalid(format!("missing export {name}"));
+        let memory = instance
+            .get_memory(&mut store, "memory")
+            .ok_or_else(|| export("memory"))?;
+        let alloc = instance
+            .get_typed_func(&mut store, "refmd_alloc")
+            .map_err(|_| export("refmd_alloc"))?;
+        let dealloc = instance
+            .get_typed_func(&mut store, "refmd_dealloc")
+            .map_err(|_| export("refmd_dealloc"))?;
+        let handle = instance
+            .get_typed_func(&mut store, "refmd_handle")
+            .map_err(|_| export("refmd_handle"))?;
+        Ok(Self {
+            store,
+            memory,
+            alloc,
+            dealloc,
+            handle,
+        })
+    }
+
+    /// Sends a request to the plugin within the CPU time limit, giving it the
+    /// documents named in `documents`.
+    pub fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        documents: Vec<String>,
+        time_limit: Duration,
+    ) -> Result<Value, PluginError> {
+        self.store.data_mut().dispatcher.begin(documents);
+        let request =
+            serde_json::to_vec(&json!({ "method": method, "params": params })).expect("JSON");
+        let ticks = (time_limit.as_millis() / TICK.as_millis()).max(1) as u64;
+        self.store.set_epoch_deadline(ticks);
+        let result = self.call(&request);
+        self.store.set_epoch_deadline(u64::MAX / 2);
+        let response = result?;
+        let response: Value = serde_json::from_slice(&response)
+            .map_err(|error| PluginError::invalid(error.to_string()))?;
+        if let Some(result) = response.get("result") {
+            return Ok(result.clone());
+        }
+        let error = response
+            .get("error")
+            .ok_or_else(|| PluginError::invalid("no result or error"))?;
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Err(PluginError::failed(message))
+    }
+
+    fn call(&mut self, request: &[u8]) -> Result<Vec<u8>, PluginError> {
+        let length =
+            i32::try_from(request.len()).map_err(|_| PluginError::limit("request too large"))?;
+        let pointer = self.alloc.call(&mut self.store, length).map_err(trap)?;
+        self.memory
+            .write(&mut self.store, pointer as u32 as usize, request)
+            .map_err(|_| PluginError::invalid("bad allocation"))?;
+        let packed = self
+            .handle
+            .call(&mut self.store, (pointer, length))
+            .map_err(trap)?;
+        let (pointer, length) = ((packed >> 32) as u32, packed as u32);
+        let mut response = vec![0; length as usize];
+        self.memory
+            .read(&self.store, pointer as usize, &mut response)
+            .map_err(|_| PluginError::invalid("bad response"))?;
+        self.dealloc
+            .call(&mut self.store, (pointer as i32, length as i32))
+            .map_err(trap)?;
+        Ok(response)
+    }
+
+    /// The services of the instance.
+    pub fn services(&mut self) -> &mut S {
+        &mut self.store.data_mut().services
+    }
+}
+
+fn trap(error: wasmtime::Error) -> PluginError {
+    match error.downcast_ref::<wasmtime::Trap>() {
+        Some(wasmtime::Trap::Interrupt) => PluginError::limit("CPU time limit"),
+        _ => PluginError::failed(error.to_string()),
+    }
+}
+
+fn read<S>(
+    caller: &mut Caller<'_, State<S>>,
+    pointer: i32,
+    length: i32,
+) -> wasmtime::Result<Vec<u8>> {
+    let Some(Extern::Memory(memory)) = caller.get_export("memory") else {
+        return Err(wasmtime::Error::msg("no memory"));
+    };
+    let mut bytes = vec![0; length as u32 as usize];
+    memory.read(&*caller, pointer as u32 as usize, &mut bytes)?;
+    Ok(bytes)
+}
+
+fn write<S>(caller: &mut Caller<'_, State<S>>, bytes: &[u8]) -> wasmtime::Result<i64> {
+    let Some(Extern::Func(alloc)) = caller.get_export("refmd_alloc") else {
+        return Err(wasmtime::Error::msg("no allocator"));
+    };
+    let alloc = alloc.typed::<i32, i32>(&*caller)?;
+    let pointer = alloc.call(&mut *caller, bytes.len() as i32)?;
+    let Some(Extern::Memory(memory)) = caller.get_export("memory") else {
+        return Err(wasmtime::Error::msg("no memory"));
+    };
+    memory.write(&mut *caller, pointer as u32 as usize, bytes)?;
+    Ok((i64::from(pointer as u32) << 32) | bytes.len() as i64)
+}
+
+#[cfg(test)]
+mod tests;

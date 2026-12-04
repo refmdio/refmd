@@ -750,9 +750,13 @@ mod scenario {
         ));
 
         // A later record of the owner's account log: a second device.
-        let second = owner.0.device(DeviceKind::Full);
-        let _ = second;
-        steps.push(step("account", owner.0.account, vec![AnyObject::AccountRecord(owner.0.records.last().unwrap().clone()).to_object()], "ok"));
+        owner.0.device(DeviceKind::Full);
+        steps.push(step(
+            "account",
+            owner.0.account,
+            vec![AnyObject::AccountRecord(owner.0.records.last().unwrap().clone()).to_object()],
+            "ok",
+        ));
 
         let scenario = serde_json::json!({
             "owner": b64(&owner.0.account.0),
