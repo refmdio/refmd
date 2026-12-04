@@ -459,21 +459,44 @@ async fn flush_all(
         let Some(channel) = joined.get(&scope) else {
             continue;
         };
-        let accepted = client
-            .resource_request(channel, &request.event, request.resource)
-            .await?;
-        context.with(|engine| engine.remove_request(request.id))?;
-        if !accepted {
-            context.emit(SessionEvent::Rejected(format!(
-                "the server refused to {} a document",
-                request.event
-            )));
-        } else if request.event == "purge" {
-            context.with(|engine| engine.forget_document(request.workspace, request.resource))?;
-            context.changed(Changes {
-                workspaces: BTreeSet::from([request.workspace]),
-                ..Changes::default()
-            });
+        let Some(operation) = request.operation() else {
+            context.with(|engine| engine.remove_request(request.id))?;
+            continue;
+        };
+        // A fresh signature for every attempt: the server accepts each
+        // request once, within minutes of its time (wire format, 8.8).
+        let signed = context.with(|engine| {
+            engine.sign_server_request(request.workspace, request.resource, operation, None, now())
+        })?;
+        match client
+            .resource_request(channel, &request.event, &signed)
+            .await?
+        {
+            // The state the request refers to is not stored yet; sent again
+            // later.
+            Err(reason) if reason == "pending" => continue,
+            Err(reason) => {
+                context.with(|engine| engine.remove_request(request.id))?;
+                context.emit(SessionEvent::Rejected(format!(
+                    "the server refused to {} a document ({reason})",
+                    request.event
+                )));
+            }
+            Ok(()) => {
+                context.with(|engine| {
+                    engine.remove_request(request.id)?;
+                    if request.event == "purge" {
+                        engine.forget_document(request.workspace, request.resource)?;
+                    }
+                    Ok(())
+                })?;
+                if request.event == "purge" {
+                    context.changed(Changes {
+                        workspaces: BTreeSet::from([request.workspace]),
+                        ..Changes::default()
+                    });
+                }
+            }
         }
     }
     Ok(())
