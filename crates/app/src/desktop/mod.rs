@@ -12,6 +12,7 @@ pub mod editor {
 pub mod enroll;
 pub mod history;
 pub mod members;
+pub mod notifications;
 pub mod plugins;
 pub mod preview;
 pub mod share;

@@ -33,6 +33,8 @@ pub struct Panels {
     pub account: Option<Entity<AccountPanel>>,
     pub members: Option<Entity<MembersPanel>>,
     pub plugins: Option<Entity<super::plugins::panel::PluginsPanel>>,
+    /// When the unread notifications were last counted, and how many.
+    pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
     /// The view a plugin command showed last.
     pub plugin_view: Option<Entity<super::plugins::view::PluginView>>,
     pub folder_name: Entity<InputState>,
@@ -142,6 +144,7 @@ impl Hooks for Backend {
             account: None,
             members: None,
             plugins: None,
+            unread: Default::default(),
             plugin_view: None,
             folder_name,
             _plugin_tasks: plugin_tasks,
@@ -245,8 +248,21 @@ impl Hooks for Backend {
         ]
     }
 
-    fn status_actions(_: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
+    fn status_actions(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
+        let unread = workbench.unread_notifications();
         vec![
+            Button::new("open-notifications")
+                .ghost()
+                .xsmall()
+                .label(if unread == 0 {
+                    "Notifications".to_owned()
+                } else {
+                    format!("Notifications ({unread})")
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_notifications(window, cx);
+                }))
+                .into_any_element(),
             Button::new("open-plugins")
                 .ghost()
                 .xsmall()

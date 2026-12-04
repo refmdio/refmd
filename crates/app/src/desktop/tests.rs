@@ -1571,3 +1571,106 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     assert!(permissions.contains(Permission::Comment));
     assert!(!permissions.contains(Permission::Edit));
 }
+
+#[gpui_kit::test]
+fn shows_a_mention_and_opens_its_document(cx: &mut TestAppContext) {
+    use refmd_engine::NotificationKind;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    alice.lock().unwrap().create_account(1).unwrap();
+    shared.sync(&alice);
+    let bob = shared.engine();
+    let b = bob.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&bob);
+    learn(&alice, &bob);
+    let workspace = {
+        let mut engine = alice.lock().unwrap();
+        engine.remember_member_email(b, "bob@example.com").unwrap();
+        engine.create_workspace("Team", 2).unwrap()
+    };
+    shared.sync(&alice);
+    let plan = {
+        let mut engine = alice.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        let editor = engine
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        let log = engine.account_log(&b).unwrap().clone();
+        engine.add_member(workspace, &log, editor, 3).unwrap();
+        plan
+    };
+    shared.sync(&alice);
+    alice
+        .lock()
+        .unwrap()
+        .post_comment(
+            workspace,
+            plan,
+            None,
+            Some(0),
+            "@bob@example.com please review",
+            4,
+        )
+        .unwrap();
+    shared.sync(&alice);
+    shared.sync(&bob);
+    shared.sync(&bob);
+
+    let backend = Rc::new(shared.backend(&bob));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workbench.read(cx).unread_notifications()), 1);
+    let panel = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            workbench.update(cx, |workbench, cx| workbench.open_notifications(window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (index, text) = cx.read(|cx| {
+        let panel = panel.read(cx);
+        let index = panel
+            .items()
+            .iter()
+            .position(|item| item.kind == NotificationKind::Mention)
+            .unwrap();
+        (index, panel.describe(&panel.items()[index]))
+    });
+    assert!(text.ends_with("mentioned you in Plan"), "{text}");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("open-notification", index), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let opened = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .map(|editor| editor.read(cx).resource())
+    });
+    assert_eq!(opened, Some(crate::shared::ItemId::from(plan)));
+    assert!(cx.read(|cx| workbench.read(cx).comments_panel().is_some()));
+    assert!(
+        bob.lock()
+            .unwrap()
+            .notifications()
+            .unwrap()
+            .iter()
+            .any(|item| item.kind == NotificationKind::Mention && item.read)
+    );
+}
