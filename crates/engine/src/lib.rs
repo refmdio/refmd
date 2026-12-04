@@ -12,6 +12,7 @@ pub mod counters;
 pub mod document;
 pub mod engine;
 pub mod enrollment;
+pub mod guest;
 pub mod history;
 pub mod invitations;
 pub mod keystore;

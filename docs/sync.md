@@ -464,13 +464,16 @@ A guest receives:
 - the link keys of its link;
 - for every resource that the link keys of its link cover, an excerpt of each
   resource key batch that names the resource, the resource's content changes,
-  and the guest certificates and profiles of every link that covers the
-  resource;
+  and the link keys, guest certificates, and profiles of every link that covers
+  the resource;
 - the guest key deliveries addressed to it.
 
 The authorization log and account logs show guests the identifiers and public
 keys of the workspace's members and the permissions of its roles, but no names
-or other protected content.
+or other protected content. The link keys of other links let a guest verify
+that the guests of those links may change the resources it reads; they show
+the identifiers and key versions of the resources those links cover, whose
+keys stay wrapped under the other links' wrapping keys.
 
 On the link channel, guests submit only guest profiles, update batches,
 snapshots, comment events, audit entries, and notifications; the core then

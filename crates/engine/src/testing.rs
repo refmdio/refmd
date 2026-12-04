@@ -161,6 +161,100 @@ impl LocalServer {
     }
 }
 
+impl LocalServer {
+    /// The records of an account's log, for a guest that verifies the
+    /// workspace's principals.
+    pub fn account_records(&self, account: Id) -> Vec<refmd_protocol::account::AccountRecord> {
+        self.accounts
+            .get(&account)
+            .map(|(_, stored)| log_records(stored))
+            .unwrap_or_default()
+    }
+
+    /// What the link channel of `link` delivers to the guest with
+    /// `certificate` after `after` (sync, section 9.3): the authorization
+    /// log, excerpts of the key batches that name the resources the link's
+    /// link keys cover, the content changes of those resources, the link
+    /// keys, guest certificates, and profiles of the links that cover them,
+    /// and the key deliveries addressed to the guest.
+    pub fn guest_batch(
+        &self,
+        workspace: Id,
+        link: Id,
+        certificate: refmd_protocol::wire::Hash,
+        after: u64,
+    ) -> ObjectBatch {
+        let stored = self
+            .workspaces
+            .get(&workspace)
+            .map(|(_, stored)| stored.as_slice())
+            .unwrap_or_default();
+        let link_keys = |object: &StoredObject| match object.object.parse() {
+            Ok(AnyObject::LinkKeys(record)) => Some(record),
+            _ => None,
+        };
+        let covered: std::collections::BTreeSet<Id> = stored
+            .iter()
+            .filter_map(link_keys)
+            .filter(|record| record.tbs.link == link)
+            .flat_map(|record| record.tbs.items.into_iter().map(|item| item.resource))
+            .collect();
+        let links: std::collections::BTreeSet<Id> = stored
+            .iter()
+            .filter_map(link_keys)
+            .filter(|record| {
+                record
+                    .tbs
+                    .items
+                    .iter()
+                    .any(|item| covered.contains(&item.resource))
+            })
+            .map(|record| record.tbs.link)
+            .collect();
+        let mut objects = Vec::new();
+        for object in stored.iter().filter(|object| object.position > after) {
+            let deliver = match object.object.parse() {
+                Ok(AnyObject::AuthorizationEntry(_)) => true,
+                Ok(AnyObject::LinkKeys(record)) => links.contains(&record.tbs.link),
+                Ok(AnyObject::ResourceKeys(keys)) => {
+                    let indices = keys
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| covered.contains(&item.resource))
+                        .map(|(index, _)| index);
+                    for excerpt in keys.excerpts(indices) {
+                        objects.push(StoredObject {
+                            position: object.position,
+                            stored: object.stored,
+                            object: AnyObject::ResourceKeyExcerpt(excerpt).to_object(),
+                        });
+                    }
+                    false
+                }
+                Ok(AnyObject::GuestCertificate(guest)) => links.contains(&guest.tbs.link),
+                Ok(AnyObject::GuestProfile(profile)) => links.contains(&profile.tbs.link),
+                Ok(AnyObject::GuestKeyDelivery(delivery)) => {
+                    delivery.tbs.context.guest_certificate == certificate
+                }
+                Ok(AnyObject::UpdateBatch(batch)) => covered.contains(&batch.tbs.header.resource),
+                Ok(AnyObject::Snapshot(snapshot)) => {
+                    covered.contains(&snapshot.tbs.header.resource)
+                }
+                Ok(AnyObject::CommentEvent(event)) => covered.contains(&event.tbs.header.resource),
+                _ => false,
+            };
+            if deliver {
+                objects.push(object.clone());
+            }
+        }
+        ObjectBatch {
+            objects,
+            caught_up: true,
+        }
+    }
+}
+
 fn append(stored: &mut Vec<StoredObject>, submission: &Submission) {
     for object in &submission.objects {
         stored.push(StoredObject {

@@ -2,10 +2,11 @@ defmodule RefmdWeb.LinkChannel do
   @moduledoc """
   The channel of a share link for its guests (`docs/sync.md`, section 9.3).
 
-  A guest receives the authorization log, the link keys of its link, excerpts
-  of the resource key batches that name the resources those link keys cover,
-  the content changes of those resources, the guest certificates and profiles
-  of every link that covers them, and the guest key deliveries addressed to it.
+  A guest receives the authorization log, the link keys of its link and of
+  every link that covers the same resources, excerpts of the resource key
+  batches that name the resources its link keys cover, the content changes of
+  those resources, the guest certificates and profiles of every link that
+  covers them, and the guest key deliveries addressed to it.
   """
 
   use Phoenix.Channel
@@ -86,8 +87,10 @@ defmodule RefmdWeb.LinkChannel do
       @authorization_entry ->
         true
 
+      # The link keys of every link that covers a resource of this link, so
+      # that the guest can verify what the guests of those links sign.
       @link_keys ->
-        row.link == coverage.link
+        MapSet.member?(coverage.links, row.link)
 
       @resource_keys ->
         Enum.any?(row.resource_ids, &MapSet.member?(coverage.resources, &1))

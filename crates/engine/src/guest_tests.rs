@@ -1,0 +1,240 @@
+//! A guest reads and edits through its link channel, with a member's engine
+//! and the server held in memory.
+
+use refmd_protocol::authorization::ShareLevel;
+use refmd_protocol::keys::{GuestCertificate, ShareLinkUrl};
+use refmd_protocol::sync::{AnyObject, Submission};
+use refmd_protocol::wire::{Id, decode};
+
+use super::{GuestEngine, LinkSecret};
+use crate::document::{KIND_FOLDER, KIND_MARKDOWN};
+use crate::store::{DatabaseKey, Store};
+use crate::testing::LocalServer;
+use crate::{Engine, Error, Scope, outbox};
+
+fn store() -> Store {
+    Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()
+}
+
+/// Opens a link as a guest and registers it, as `POST /api/guests` does.
+fn join(server: &mut LocalServer, member: &Engine, workspace: Id, link: Id) -> GuestEngine {
+    let url = member
+        .share_link_url(workspace, link, "refmd.example")
+        .unwrap()
+        .unwrap();
+    let parsed = ShareLinkUrl::parse(&url).unwrap();
+    let secret = LinkSecret::new(parsed.workspace, parsed.link, *parsed.secret);
+    let state = member.workspace(&workspace).unwrap().log().current();
+    let shared = &state.links()[&link];
+    let guest = GuestEngine::create(store(), &secret, shared.level, shared.expires).unwrap();
+    let certificate: GuestCertificate = decode(&guest.certificate_bytes()).unwrap();
+    assert!(server.submit(
+        Scope::Workspace(workspace),
+        &Submission {
+            objects: vec![AnyObject::GuestCertificate(certificate).to_object()],
+        },
+    ));
+    guest
+}
+
+/// Delivers what the guest's link channel holds after its cursor, with the
+/// account logs of the workspace's principals.
+fn catch_up(server: &LocalServer, guest: &mut GuestEngine) {
+    let batch = server.guest_batch(
+        guest.workspace(),
+        guest.link(),
+        guest.certificate_hash(),
+        guest.cursor().unwrap(),
+    );
+    guest.ingest(&batch).unwrap();
+    for _ in 0..4 {
+        let mut accounts = guest.missing_accounts().unwrap();
+        accounts.extend(
+            guest
+                .principal_record_counts()
+                .into_iter()
+                .map(|(id, _)| id),
+        );
+        for account in accounts {
+            for record in server.account_records(account) {
+                guest.add_account_record(&record).unwrap();
+            }
+        }
+        guest.retry_pending().unwrap();
+    }
+}
+
+/// Sends the guest's queued changes.
+fn flush(server: &mut LocalServer, guest: &GuestEngine) {
+    let scope = Scope::Workspace(guest.workspace());
+    for item in outbox::pending(guest.store().connection(), scope).unwrap() {
+        assert!(server.submit(scope, &item.submission), "the server refused");
+        outbox::remove(guest.store().connection(), item.id).unwrap();
+    }
+}
+
+#[test]
+fn a_guest_reads_and_edits_what_its_link_shares() {
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let folder = alice
+        .create_document(workspace, "Shared", KIND_FOLDER, None, 3)
+        .unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, Some(folder), 4)
+        .unwrap();
+    let private = alice
+        .create_document(workspace, "Private", KIND_MARKDOWN, None, 5)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, "Hello", 6)
+        .unwrap();
+    alice
+        .set_document_text(workspace, private, "Secret", 7)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let link = alice
+        .create_share_link(workspace, folder, ShareLevel::Edit, None, 8)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let mut guest = join(&mut server, &alice, workspace, link);
+    catch_up(&server, &mut guest);
+    assert_eq!(guest.shared_resource(), Some(folder));
+    assert_eq!(guest.level(), ShareLevel::Edit);
+    let titles: Vec<String> = guest
+        .documents()
+        .unwrap()
+        .into_iter()
+        .map(|document| document.title)
+        .collect();
+    assert_eq!(titles, vec!["Plan".to_owned(), "Shared".to_owned()]);
+    assert_eq!(guest.document_text(plan).unwrap(), "Hello");
+    assert!(
+        guest.document_text(private).unwrap().is_empty(),
+        "resources the link does not cover stay unreadable"
+    );
+
+    // The guest's edits and display name reach the member.
+    assert!(guest.set_document_text(plan, "Hello from Ada", 9).unwrap());
+    guest.set_display_name("Ada", 10).unwrap();
+    flush(&mut server, &guest);
+    server.sync(&mut alice).unwrap();
+    assert_eq!(
+        alice.document_text(workspace, plan).unwrap(),
+        "Hello from Ada"
+    );
+    catch_up(&server, &mut guest);
+    assert_eq!(
+        guest
+            .guest_names()
+            .unwrap()
+            .get(&guest.certificate_hash())
+            .map(String::as_str),
+        Some("Ada")
+    );
+
+    // A document a member adds to the shared folder is wrapped for the link.
+    let notes = alice
+        .create_document(workspace, "Notes", KIND_MARKDOWN, Some(folder), 11)
+        .unwrap();
+    alice
+        .set_document_text(workspace, notes, "More", 12)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.wrap_uncovered(workspace, 13).unwrap();
+    server.sync(&mut alice).unwrap();
+    catch_up(&server, &mut guest);
+    assert_eq!(guest.document_text(notes).unwrap(), "More");
+
+    // A view link reads but does not edit.
+    let viewing = alice
+        .create_share_link(workspace, plan, ShareLevel::View, None, 14)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut viewer = join(&mut server, &alice, workspace, viewing);
+    catch_up(&server, &mut viewer);
+    assert_eq!(viewer.document_text(plan).unwrap(), "Hello from Ada");
+    assert!(matches!(
+        viewer.set_document_text(plan, "Changed", 15),
+        Err(Error::Refused(_))
+    ));
+
+    // A revoked link ends editing; its state reopens from the store.
+    alice.revoke_share_link(workspace, link, 16).unwrap();
+    server.sync(&mut alice).unwrap();
+    catch_up(&server, &mut guest);
+    assert!(guest.revoked());
+    assert!(guest.set_document_text(plan, "Late", 17).is_err());
+}
+
+#[test]
+fn a_guest_reopens_from_its_store_and_parses_link_urls() {
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, "Hello", 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let link = alice
+        .create_share_link(workspace, plan, ShareLevel::Comment, None, 5)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let url = alice
+        .share_link_url(workspace, link, "refmd.example")
+        .unwrap()
+        .unwrap();
+    let parsed = LinkSecret::from_url(&url).unwrap();
+    assert_eq!((parsed.workspace, parsed.link), (workspace, link));
+    assert!(LinkSecret::from_url("https://refmd.example/p/other").is_none());
+    let local = alice
+        .share_link_url(workspace, link, "http://localhost:4000")
+        .unwrap()
+        .unwrap();
+    assert_eq!(LinkSecret::from_url(&local).unwrap().link, link);
+
+    let key = DatabaseKey::generate().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("guest.db");
+    let mut guest = GuestEngine::create(
+        Store::open(&path, &key).unwrap(),
+        &parsed,
+        ShareLevel::Comment,
+        None,
+    )
+    .unwrap();
+    let certificate: GuestCertificate = decode(&guest.certificate_bytes()).unwrap();
+    assert!(server.submit(
+        Scope::Workspace(workspace),
+        &Submission {
+            objects: vec![AnyObject::GuestCertificate(certificate).to_object()],
+        },
+    ));
+    guest.set_token("token-1").unwrap();
+    catch_up(&server, &mut guest);
+    assert_eq!(guest.document_text(plan).unwrap(), "Hello");
+    let hash = guest.certificate_hash();
+    drop(guest);
+
+    let reopened = GuestEngine::open(Store::open(&path, &key).unwrap()).unwrap();
+    assert_eq!(reopened.certificate_hash(), hash);
+    assert_eq!(
+        reopened.token().unwrap().as_deref().map(String::as_str),
+        Some("token-1")
+    );
+    assert_eq!(reopened.shared_resource(), Some(plan));
+    assert_eq!(reopened.document_text(plan).unwrap(), "Hello");
+    assert!(reopened.cursor().unwrap() > 0);
+}

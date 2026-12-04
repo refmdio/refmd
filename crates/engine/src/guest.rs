@@ -1,0 +1,876 @@
+//! A guest of a share link (sync, section 9; key hierarchy, section 7): the
+//! state of one link in its own store, separate from any account.
+//!
+//! The guest derives the link values from the link secret, holds its own
+//! signing and encryption keys and its certificate signed by the link grant
+//! key, and verifies everything its link channel delivers with a workspace
+//! view that admits resource key excerpts. It reads the keys of the shared
+//! resources from the link keys of its link and from the key deliveries
+//! addressed to it, and, at the edit level, signs update batches itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use refmd_protocol::acceptance::Context;
+use refmd_protocol::account::{AccountLog, AccountRecord};
+use refmd_protocol::authorization::{Operation, ShareLevel};
+use refmd_protocol::keys::{
+    DerivedKey, GuestCertificate, GuestCertificateContent, LinkId, LinkSecrets, derived_key,
+    guest_certificate_hash, guest_profile, open_guest_keys, open_guest_profile,
+};
+use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
+use refmd_protocol::sync::{AnyObject, Object, ObjectBatch, Submission, WorkspaceView};
+use refmd_protocol::wire::label::aead;
+use refmd_protocol::wire::{
+    Hash, Id, KemPublicKey, SignaturePublicKey, Signer, Timestamp, decode, encode,
+};
+use rusqlite::{OptionalExtension, params};
+use zeroize::Zeroizing;
+
+use crate::engine::Status;
+use crate::store::Store;
+use crate::{Changes, DocumentSummary, Error, Scope, counters, document, outbox, secrets};
+
+/// The names of a guest's secrets.
+mod name {
+    pub const WORKSPACE: &str = "guest.workspace";
+    pub const LINK: &str = "guest.link";
+    pub const SECRET: &str = "guest.link-secret";
+    pub const SIGNING_SEED: &str = "guest.signing-seed";
+    pub const ENCRYPTION_SEED: &str = "guest.encryption-seed";
+    pub const CERTIFICATE: &str = "guest.certificate";
+    pub const TOKEN: &str = "guest.token";
+    pub const DISPLAY_NAME: &str = "guest.display-name";
+}
+
+/// The workspace object types, as stored.
+const AUTHORIZATION_ENTRY: u16 = 16;
+const UPDATE_BATCH: u16 = 25;
+
+/// A share link: its workspace, its identifier, and its secret from the URL
+/// fragment.
+#[derive(Clone)]
+pub struct LinkSecret {
+    pub workspace: Id,
+    pub link: Id,
+    secret: Zeroizing<[u8; 32]>,
+}
+
+impl core::fmt::Debug for LinkSecret {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("LinkSecret")
+            .field("workspace", &self.workspace)
+            .field("link", &self.link)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LinkSecret {
+    pub fn new(workspace: Id, link: Id, secret: [u8; 32]) -> Self {
+        Self {
+            workspace,
+            link,
+            secret: Zeroizing::new(secret),
+        }
+    }
+
+    /// The link of a share link URL, `https://{host}/s/{workspace}/{link}#{secret}`
+    /// (or `http://` for a loopback development server).
+    pub fn from_url(url: &str) -> Option<Self> {
+        let parsed = refmd_protocol::keys::ShareLinkUrl::parse(url).ok()?;
+        Some(Self::new(parsed.workspace, parsed.link, *parsed.secret))
+    }
+
+    fn derive(&self) -> Result<LinkSecrets, Error> {
+        Ok(LinkSecrets::derive(
+            &self.secret,
+            &LinkId {
+                workspace: self.workspace,
+                link: self.link,
+            },
+        )?)
+    }
+
+    /// The access token the server checks before registering a guest.
+    pub fn access_token(&self) -> Result<Zeroizing<[u8; 32]>, Error> {
+        Ok(Zeroizing::new(*self.derive()?.access_token))
+    }
+}
+
+/// The guest of one share link.
+pub struct GuestEngine {
+    store: Store,
+    workspace: Id,
+    link: Id,
+    wrapping_key: Zeroizing<[u8; 32]>,
+    access_token: Zeroizing<[u8; 32]>,
+    certificate: GuestCertificate,
+    certificate_hash: Hash,
+    signing: signature::SigningKey,
+    encryption: kem::DecapsulationKey,
+    accounts: BTreeMap<Id, AccountLog>,
+    view: Option<WorkspaceView>,
+}
+
+impl GuestEngine {
+    /// Becomes a guest of `link` in an empty store: creates the guest's keys
+    /// and its certificate for the link's `level` and `expires`, which the
+    /// server states before registration (sync, section 9.1).
+    pub fn create(
+        store: Store,
+        link: &LinkSecret,
+        level: ShareLevel,
+        expires: Option<Timestamp>,
+    ) -> Result<Self, Error> {
+        let derived = link.derive()?;
+        let signing = signature::SigningKey::generate(SignatureSuite::MlDsa87)?;
+        let encryption = kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm)?;
+        let certificate = GuestCertificateContent {
+            workspace: link.workspace,
+            link: link.link,
+            guest: Id::random()?,
+            signing_key: SignaturePublicKey(signing.verifying_key()),
+            encryption_key: KemPublicKey(encryption.encapsulation_key()),
+            level,
+            expires,
+        }
+        .sign(&derived.grant_key)?;
+        let connection = store.connection();
+        secrets::put(connection, name::WORKSPACE, &link.workspace.0)?;
+        secrets::put(connection, name::LINK, &link.link.0)?;
+        secrets::put(connection, name::SECRET, link.secret.as_slice())?;
+        secrets::put(connection, name::SIGNING_SEED, signing.seed().as_slice())?;
+        secrets::put(connection, name::ENCRYPTION_SEED, encryption.seed())?;
+        secrets::put(connection, name::CERTIFICATE, &encode(&certificate))?;
+        Self::open(store)
+    }
+
+    /// Opens the guest held in `store`, verifying again what it stored.
+    pub fn open(store: Store) -> Result<Self, Error> {
+        let connection = store.connection();
+        let missing = || Error::Internal("guest state");
+        let workspace =
+            Id(*secrets::get_fixed::<16>(connection, name::WORKSPACE)?.ok_or_else(missing)?);
+        let link = Id(*secrets::get_fixed::<16>(connection, name::LINK)?.ok_or_else(missing)?);
+        let secret: [u8; 32] =
+            *secrets::get_fixed::<32>(connection, name::SECRET)?.ok_or_else(missing)?;
+        let signing_seed = secrets::get(connection, name::SIGNING_SEED)?.ok_or_else(missing)?;
+        let encryption_seed =
+            secrets::get(connection, name::ENCRYPTION_SEED)?.ok_or_else(missing)?;
+        let certificate: GuestCertificate =
+            decode(&secrets::get(connection, name::CERTIFICATE)?.ok_or_else(missing)?)?;
+        let derived = LinkSecret::new(workspace, link, secret).derive()?;
+        let mut guest = Self {
+            workspace,
+            link,
+            wrapping_key: Zeroizing::new(*derived.wrapping_key),
+            access_token: Zeroizing::new(*derived.access_token),
+            certificate_hash: guest_certificate_hash(&certificate),
+            certificate,
+            signing: signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &signing_seed)?,
+            encryption: kem::DecapsulationKey::from_seed(
+                KemSuite::MlKem1024HkdfSha384Aes256Gcm,
+                &encryption_seed,
+            )?,
+            accounts: BTreeMap::new(),
+            view: None,
+            store,
+        };
+        guest.load()?;
+        Ok(guest)
+    }
+
+    /// Replays the account records and accepted objects held.
+    fn load(&mut self) -> Result<(), Error> {
+        let mut records: BTreeMap<Id, Vec<AccountRecord>> = BTreeMap::new();
+        {
+            let mut statement = self
+                .store
+                .connection()
+                .prepare("SELECT record FROM account_records ORDER BY account, sequence")?;
+            let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+            for row in rows {
+                let record: AccountRecord = decode(&row?)?;
+                records.entry(record.tbs.account).or_default().push(record);
+            }
+        }
+        for (account, records) in records {
+            if let Ok(log) = AccountLog::verify(&records) {
+                self.accounts.insert(account, log);
+            }
+        }
+        for (_, object) in self.objects_with_status(Status::Accepted, None)? {
+            self.admit(&object);
+        }
+        Ok(())
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn workspace(&self) -> Id {
+        self.workspace
+    }
+
+    pub fn link(&self) -> Id {
+        self.link
+    }
+
+    /// The level the link grants.
+    pub fn level(&self) -> ShareLevel {
+        self.certificate.tbs.level
+    }
+
+    /// The encoded certificate, which registration stores.
+    pub fn certificate_bytes(&self) -> Vec<u8> {
+        encode(&self.certificate)
+    }
+
+    pub fn certificate_hash(&self) -> Hash {
+        self.certificate_hash
+    }
+
+    pub fn access_token(&self) -> &[u8; 32] {
+        &self.access_token
+    }
+
+    /// The guest token of the last registration, if any.
+    pub fn token(&self) -> Result<Option<Zeroizing<String>>, Error> {
+        Ok(secrets::get(self.store.connection(), name::TOKEN)?
+            .and_then(|token| String::from_utf8(token.to_vec()).ok())
+            .map(Zeroizing::new))
+    }
+
+    pub fn set_token(&self, token: &str) -> Result<(), Error> {
+        Ok(secrets::put(
+            self.store.connection(),
+            name::TOKEN,
+            token.as_bytes(),
+        )?)
+    }
+
+    /// The verified view of the workspace, once its first entry is accepted.
+    pub fn view(&self) -> Option<&WorkspaceView> {
+        self.view.as_ref()
+    }
+
+    /// The resource the link shares.
+    pub fn shared_resource(&self) -> Option<Id> {
+        self.view
+            .as_ref()?
+            .log()
+            .current()
+            .links()
+            .get(&self.link)
+            .map(|link| link.resource)
+    }
+
+    /// Whether the link is revoked.
+    pub fn revoked(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| {
+            view.log()
+                .current()
+                .links()
+                .get(&self.link)
+                .is_none_or(|link| link.revoked())
+        })
+    }
+
+    /// The last position stored from the link channel.
+    pub fn cursor(&self) -> Result<u64, Error> {
+        let (kind, id) = Scope::Workspace(self.workspace).key();
+        let position: Option<i64> = self
+            .store
+            .connection()
+            .query_row(
+                "SELECT position FROM cursors WHERE scope_kind = ?1 AND scope_id = ?2",
+                params![kind, id.to_vec()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(position.unwrap_or(0) as u64)
+    }
+
+    /// Stores and evaluates the objects of a batch from the link channel.
+    pub fn ingest(&mut self, batch: &ObjectBatch) -> Result<Changes, Error> {
+        let (kind, id) = Scope::Workspace(self.workspace).key();
+        let mut changes = Changes::default();
+        for stored in &batch.objects {
+            let status = self.evaluate(&stored.object, &mut changes)?;
+            let resource = content_resource(&stored.object);
+            self.store.transaction(|transaction| -> Result<(), Error> {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO objects (scope_kind, scope_id, position, object_type, object, stored_at, resource, status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        kind,
+                        id.to_vec(),
+                        stored.position as i64,
+                        stored.object.object_type.value(),
+                        encode(&stored.object),
+                        stored.stored as i64,
+                        resource.map(|resource| resource.0.to_vec()),
+                        status as i64
+                    ],
+                )?;
+                transaction.execute(
+                    "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (scope_kind, scope_id) DO UPDATE SET position = max(position, excluded.position)",
+                    params![kind, id.to_vec(), stored.position as i64],
+                )?;
+                Ok(())
+            })?;
+        }
+        changes.extend(self.receive_keys()?);
+        Ok(changes)
+    }
+
+    /// Admits one object to the view, creating the view from the first
+    /// authorization entry. Returns whether it was admitted.
+    fn admit(&mut self, object: &Object) -> bool {
+        match &mut self.view {
+            Some(view) => view
+                .apply(&Submission {
+                    objects: vec![object.clone()],
+                })
+                .is_ok(),
+            None => match object.parse() {
+                Ok(AnyObject::AuthorizationEntry(entry)) => {
+                    match WorkspaceView::create(&entry, self.accounts.clone()) {
+                        Ok(view) => {
+                            self.view = Some(view.for_guest());
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                }
+                _ => false,
+            },
+        }
+    }
+
+    fn evaluate(&mut self, object: &Object, changes: &mut Changes) -> Result<Status, Error> {
+        if !self.admit(object) {
+            return Ok(Status::Pending);
+        }
+        match object.parse() {
+            Ok(AnyObject::AuthorizationEntry(_) | AnyObject::GuestProfile(_)) => {
+                changes.workspaces.insert(self.workspace);
+            }
+            Ok(AnyObject::UpdateBatch(batch)) if self.import(&batch)? => {
+                changes
+                    .documents
+                    .insert((self.workspace, batch.tbs.header.resource));
+            }
+            _ => {}
+        }
+        Ok(Status::Accepted)
+    }
+
+    /// Imports an accepted update batch of another signer, if the key of its
+    /// version is held.
+    fn import(&self, batch: &refmd_protocol::content::UpdateBatch) -> Result<bool, Error> {
+        let header = &batch.tbs.header;
+        if header.signer.certificate == self.certificate_hash {
+            return Ok(false);
+        }
+        let connection = self.store.connection();
+        let Some(key) = document::resource_key(
+            connection,
+            self.workspace,
+            header.resource,
+            header.key_version,
+        )?
+        else {
+            return Ok(false);
+        };
+        let Some(view) = &self.view else {
+            return Ok(false);
+        };
+        let Ok(signer) = Context::new(view.log(), view.directory()).signer(&header.signer) else {
+            return Ok(false);
+        };
+        let signing_key = signer.signing_key.clone();
+        let mut document = document::load(
+            connection,
+            self.workspace,
+            header.resource,
+            &self.certificate_hash,
+        )?;
+        document::import(connection, &mut document, batch, &signing_key, &key)
+    }
+
+    /// Unwraps the keys of the link's resources from the link keys of this
+    /// link and opens the key deliveries addressed to this guest, checking
+    /// each key against its accepted key item; then reads the changes of
+    /// resources whose keys arrived.
+    fn receive_keys(&mut self) -> Result<Changes, Error> {
+        let Some(view) = &self.view else {
+            return Ok(Changes::default());
+        };
+        let connection = self.store.connection();
+        let key_check = |resource: Id, version: u64| {
+            view.resource_keys(&resource)?
+                .version(version)
+                .map(|version| version.key_check)
+        };
+        let mut received: BTreeSet<Id> = BTreeSet::new();
+        let mut store = |resource: Id, version: u64, key: &[u8; 32]| -> Result<(), Error> {
+            if document::resource_key(connection, self.workspace, resource, version)?.is_none() {
+                document::store_resource_key(connection, self.workspace, resource, version, key)?;
+                received.insert(resource);
+            }
+            Ok(())
+        };
+        for (_, object) in self.objects_with_status(Status::Accepted, Some(21))? {
+            let Ok(AnyObject::LinkKeys(record)) = object.parse() else {
+                continue;
+            };
+            if record.tbs.link != self.link {
+                continue;
+            }
+            for item in &record.tbs.items {
+                if let Some(check) = key_check(item.resource, item.version)
+                    && let Ok(key) = item.unwrap_key(self.workspace, &self.wrapping_key, &check)
+                {
+                    store(item.resource, item.version, &key)?;
+                }
+            }
+        }
+        let context = Context::new(view.log(), view.directory());
+        for (_, object) in self.objects_with_status(Status::Accepted, Some(24))? {
+            let Ok(AnyObject::GuestKeyDelivery(delivery)) = object.parse() else {
+                continue;
+            };
+            if delivery.tbs.context.guest_certificate != self.certificate_hash {
+                continue;
+            }
+            let Ok(signer) = context.signer(&delivery.tbs.signer) else {
+                continue;
+            };
+            if let Ok(keys) =
+                open_guest_keys(&delivery, signer.signing_key, &self.encryption, key_check)
+            {
+                for item in &keys.items {
+                    store(item.resource, item.version, &item.key)?;
+                }
+            }
+        }
+        let mut changes = Changes::default();
+        for resource in received {
+            for (_, object) in self.content_objects(resource)? {
+                if let Ok(AnyObject::UpdateBatch(batch)) = object.parse() {
+                    self.import(&batch)?;
+                }
+            }
+            changes.documents.insert((self.workspace, resource));
+        }
+        Ok(changes)
+    }
+
+    fn objects_with_status(
+        &self,
+        status: Status,
+        object_type: Option<u16>,
+    ) -> Result<Vec<(u64, Object)>, Error> {
+        let (kind, id) = Scope::Workspace(self.workspace).key();
+        let mut statement = self.store.connection().prepare(
+            "SELECT position, object FROM objects
+             WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
+               AND (?4 IS NULL OR object_type = ?4)
+             ORDER BY position",
+        )?;
+        let rows = statement.query_map(
+            params![kind, id.to_vec(), status as i64, object_type],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )?;
+        let mut objects = Vec::new();
+        for row in rows {
+            let (position, bytes) = row?;
+            objects.push((position as u64, decode(&bytes)?));
+        }
+        Ok(objects)
+    }
+
+    fn content_objects(&self, resource: Id) -> Result<Vec<(u64, Object)>, Error> {
+        let (kind, id) = Scope::Workspace(self.workspace).key();
+        let mut statement = self.store.connection().prepare(
+            "SELECT position, object FROM objects
+             WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3 AND resource = ?4
+               AND object_type = ?5
+             ORDER BY position",
+        )?;
+        let rows = statement.query_map(
+            params![
+                kind,
+                id.to_vec(),
+                Status::Accepted as i64,
+                resource.0.to_vec(),
+                UPDATE_BATCH
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )?;
+        let mut objects = Vec::new();
+        for row in rows {
+            let (position, bytes) = row?;
+            objects.push((position as u64, decode(&bytes)?));
+        }
+        Ok(objects)
+    }
+
+    /// Adds a record of an account log of the workspace's principals.
+    pub fn add_account_record(&mut self, record: &AccountRecord) -> Result<bool, Error> {
+        let account = record.tbs.account;
+        let result = match self.accounts.get_mut(&account) {
+            None => AccountLog::first(record).map(|log| {
+                self.accounts.insert(account, log);
+            }),
+            Some(log) if record.tbs.sequence <= log.sequence() => return Ok(false),
+            Some(log) => log.apply(record),
+        };
+        if result.is_err() {
+            return Ok(false);
+        }
+        self.store.connection().execute(
+            "INSERT OR IGNORE INTO account_records (account, sequence, record) VALUES (?1, ?2, ?3)",
+            params![
+                account.0.to_vec(),
+                record.tbs.sequence as i64,
+                encode(record)
+            ],
+        )?;
+        if let (Some(view), Some(log)) = (&mut self.view, self.accounts.get(&account)) {
+            view.update_account(log.clone());
+        }
+        Ok(true)
+    }
+
+    /// The accounts that the workspace's entries name and this guest does not
+    /// hold a log of.
+    pub fn missing_accounts(&self) -> Result<Vec<Id>, Error> {
+        let mut missing = BTreeSet::new();
+        for status in [Status::Accepted, Status::Pending] {
+            for (_, object) in self.objects_with_status(status, Some(AUTHORIZATION_ENTRY))? {
+                if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse() {
+                    let mut accounts = vec![entry.tbs.author_account];
+                    match &entry.tbs.operation {
+                        Operation::AddMember(operation) => accounts.push(operation.account),
+                        Operation::ChangeMemberRole(operation) => accounts.push(operation.account),
+                        Operation::RemoveMember(operation) => accounts.push(operation.account),
+                        _ => {}
+                    }
+                    missing.extend(
+                        accounts
+                            .into_iter()
+                            .filter(|account| !self.accounts.contains_key(account)),
+                    );
+                }
+            }
+        }
+        Ok(missing.into_iter().collect())
+    }
+
+    /// The principals' accounts, with the number of records held of each.
+    pub fn principal_record_counts(&self) -> Vec<(Id, u64)> {
+        self.view
+            .as_ref()
+            .map(|view| {
+                view.directory()
+                    .accounts
+                    .keys()
+                    .map(|account| {
+                        let count = self
+                            .accounts
+                            .get(account)
+                            .map_or(0, |log| log.sequence() + 1);
+                        (*account, count)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Evaluates again, in order, the objects that waited for account logs or
+    /// earlier objects, until no more are accepted.
+    pub fn retry_pending(&mut self) -> Result<Changes, Error> {
+        let (kind, id) = Scope::Workspace(self.workspace).key();
+        let mut changes = Changes::default();
+        loop {
+            let pending = self.objects_with_status(Status::Pending, None)?;
+            let mut progressed = false;
+            for (position, object) in pending {
+                let status = self.evaluate(&object, &mut changes)?;
+                if status != Status::Pending {
+                    progressed = true;
+                    self.store.connection().execute(
+                        "UPDATE objects SET status = ?1 WHERE scope_kind = ?2 AND scope_id = ?3 AND position = ?4",
+                        params![status as i64, kind, id.to_vec(), position as i64],
+                    )?;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        changes.extend(self.receive_keys()?);
+        Ok(changes)
+    }
+
+    /// The documents and folders of the link whose keys this guest holds,
+    /// except those in the trash.
+    pub fn documents(&self) -> Result<Vec<DocumentSummary>, Error> {
+        let mut statement = self.store.connection().prepare(
+            "SELECT resource, title, kind, parent, trashed_at FROM documents
+             WHERE workspace = ?1 AND kind != 'plugin-data'
+             ORDER BY title COLLATE NOCASE, resource",
+        )?;
+        let rows = statement.query_map(params![self.workspace.0.to_vec()], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+            ))
+        })?;
+        let mut documents = Vec::new();
+        for row in rows {
+            let (resource, title, kind, parent, trashed) = row?;
+            let Ok(resource) = resource.try_into() else {
+                continue;
+            };
+            documents.push(DocumentSummary {
+                resource: Id(resource),
+                title,
+                kind,
+                parent: parent.and_then(|parent| parent.try_into().ok()).map(Id),
+                trashed: trashed.map(|time| time as u64),
+            });
+        }
+        let trashed: BTreeSet<Id> = documents
+            .iter()
+            .filter(|document| document.trashed.is_some())
+            .map(|document| document.resource)
+            .collect();
+        let in_trash = |document: &DocumentSummary| {
+            let mut current = Some(document.resource);
+            for _ in 0..1024 {
+                let Some(id) = current else {
+                    return false;
+                };
+                if trashed.contains(&id) {
+                    return true;
+                }
+                current = documents
+                    .iter()
+                    .find(|other| other.resource == id)
+                    .and_then(|other| other.parent);
+            }
+            false
+        };
+        Ok(documents
+            .iter()
+            .filter(|document| !in_trash(document))
+            .cloned()
+            .collect())
+    }
+
+    /// The body of a document as stored.
+    pub fn document_text(&self, resource: Id) -> Result<String, Error> {
+        Ok(document::load(
+            self.store.connection(),
+            self.workspace,
+            resource,
+            &self.certificate_hash,
+        )?
+        .body()
+        .to_string())
+    }
+
+    /// This guest's signer in the latest verified state.
+    fn signer(&self) -> Result<Signer, Error> {
+        let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
+        Ok(Signer {
+            certificate: self.certificate_hash,
+            account_sequence: 0,
+            authorization: view.log().current_ref(),
+        })
+    }
+
+    /// The current key version of a resource and its key.
+    fn current_key(&self, resource: Id, sequence: u64) -> Result<(u64, [u8; 32]), Error> {
+        let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
+        let version = view
+            .resource_keys(&resource)
+            .and_then(|versions| versions.current_at(sequence))
+            .ok_or(Error::NoWorkspace)?
+            .version;
+        let key =
+            document::resource_key(self.store.connection(), self.workspace, resource, version)?
+                .ok_or(Error::NoWorkspace)?;
+        Ok((version, key))
+    }
+
+    /// Changes a document at the edit level, and queues the update batch.
+    pub fn edit_document(
+        &mut self,
+        resource: Id,
+        created: Timestamp,
+        edit: impl FnOnce(&document::Document) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if self.level() != ShareLevel::Edit {
+            return Err(Error::Refused("the link does not allow editing"));
+        }
+        if self.revoked() {
+            return Err(Error::Refused("the link is revoked"));
+        }
+        let signer = self.signer()?;
+        let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
+        let content_signer = document::ContentSigner {
+            signer,
+            signing: &self.signing,
+        };
+        let workspace = self.workspace;
+        let certificate = self.certificate_hash;
+        self.store.transaction(|transaction| -> Result<(), Error> {
+            let mut document = document::load(transaction, workspace, resource, &certificate)?;
+            edit(&document)?;
+            document::commit(
+                transaction,
+                &document::KeyedResource {
+                    workspace,
+                    resource,
+                    version,
+                    key,
+                },
+                &mut document,
+                &content_signer,
+                created,
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Replaces a document's text. Returns whether it changed.
+    pub fn set_document_text(
+        &mut self,
+        resource: Id,
+        text: &str,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        if self.document_text(resource)? == text {
+            return Ok(false);
+        }
+        self.edit_document(resource, created, |document| {
+            document.replace_body(text).map(|_| ())
+        })?;
+        Ok(true)
+    }
+
+    pub fn rename_document(
+        &mut self,
+        resource: Id,
+        title: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.edit_document(resource, created, |document| document.set_title(title))
+    }
+
+    /// The display name this guest published, if any.
+    pub fn display_name(&self) -> Result<Option<String>, Error> {
+        Ok(secrets::get(self.store.connection(), name::DISPLAY_NAME)?
+            .and_then(|name| String::from_utf8(name.to_vec()).ok()))
+    }
+
+    /// Publishes a display name in a guest profile, encrypted with the
+    /// metadata key of the shared resource (key hierarchy, section 7).
+    pub fn set_display_name(
+        &mut self,
+        display_name: &str,
+        _created: Timestamp,
+    ) -> Result<(), Error> {
+        let resource = self.shared_resource().ok_or(Error::NoWorkspace)?;
+        let sequence = self.signer()?.authorization.sequence;
+        let (version, key) = self.current_key(resource, sequence)?;
+        let resource_version = document::version(self.workspace, resource, version);
+        let metadata_key = derived_key(&key, DerivedKey::Metadata, &resource_version)?;
+        let connection = self.store.connection();
+        let mut base = b"guest-profile".to_vec();
+        base.extend_from_slice(&self.certificate_hash.0);
+        base.extend_from_slice(&version.to_be_bytes());
+        let generation =
+            counters::reserve(connection, &base, aead::GUEST_DISPLAY_NAME.as_str(), 1)?;
+        let profile = guest_profile(
+            &self.certificate,
+            &resource_version,
+            &metadata_key,
+            display_name,
+            generation,
+            &self.signing,
+        )?;
+        outbox::queue(
+            connection,
+            Scope::Workspace(self.workspace),
+            &Submission {
+                objects: vec![AnyObject::GuestProfile(profile).to_object()],
+            },
+            _created,
+        )?;
+        secrets::put(connection, name::DISPLAY_NAME, display_name.as_bytes())?;
+        Ok(())
+    }
+
+    /// The display names that the guests of links covering the shared
+    /// resource published, by guest certificate hash; the latest wins.
+    pub fn guest_names(&self) -> Result<BTreeMap<Hash, String>, Error> {
+        let mut names = BTreeMap::new();
+        let (Some(view), Some(resource)) = (&self.view, self.shared_resource()) else {
+            return Ok(names);
+        };
+        for (_, object) in self.objects_with_status(Status::Accepted, Some(23))? {
+            let Ok(AnyObject::GuestProfile(profile)) = object.parse() else {
+                continue;
+            };
+            let Some(certificate) = view.directory().guests.get(&profile.tbs.guest_certificate)
+            else {
+                continue;
+            };
+            let version = document::version(self.workspace, resource, profile.tbs.key_version);
+            let Some(key) = document::resource_key(
+                self.store.connection(),
+                self.workspace,
+                resource,
+                profile.tbs.key_version,
+            )?
+            else {
+                continue;
+            };
+            let metadata_key = derived_key(&key, DerivedKey::Metadata, &version)?;
+            if let Ok(name) = open_guest_profile(&profile, certificate, resource, &metadata_key) {
+                names.insert(profile.tbs.guest_certificate, name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Whether changes wait to be sent.
+    pub fn has_outbox(&self) -> Result<bool, Error> {
+        Ok(!outbox::pending(self.store.connection(), Scope::Workspace(self.workspace))?.is_empty())
+    }
+}
+
+/// The resource of a content change, as stored for rereading.
+fn content_resource(object: &Object) -> Option<Id> {
+    match object.parse().ok()? {
+        AnyObject::UpdateBatch(batch) => Some(batch.tbs.header.resource),
+        AnyObject::Snapshot(snapshot) => Some(snapshot.tbs.header.resource),
+        AnyObject::CommentEvent(event) => Some(event.tbs.header.resource),
+        _ => None,
+    }
+}
+
+// The tests use files; the web client is tested in tests/web.rs.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "guest_tests.rs"]
+mod tests;

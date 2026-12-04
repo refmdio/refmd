@@ -71,14 +71,10 @@ pub(super) fn invitation(engine: &crate::Engine, invitation: &AcceptedInvitation
     }
 }
 
-/// The server's host, as share link URLs name it.
+/// The server's origin, such as `https://refmd.example`, which share link
+/// URLs name.
 fn host() -> Result<String, String> {
-    let origin = http::origin()?;
-    Ok(origin
-        .split_once("://")
-        .map_or(origin.as_str(), |(_, host)| host)
-        .trim_end_matches('/')
-        .to_owned())
+    http::origin()
 }
 
 fn documents(list: Vec<crate::DocumentSummary>) -> Reply {
