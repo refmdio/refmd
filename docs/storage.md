@@ -1,0 +1,123 @@
+# Local Storage
+
+This document specifies how a client stores data on its device: the encrypted
+database, its key, what it contains, and how it stays consistent with the
+server. The data it holds is received and sent as specified in
+[Synchronization and Server API](sync.md).
+
+## 1. Database
+
+Each device has one SQLite database per server and account, and a guest has one
+per share link. The database is encrypted as a whole with SQLCipher 4,
+including its indexes and journal, under a 256-bit key used directly as the
+raw database key.
+
+| Target | Location | SQLite build |
+| --- | --- | --- |
+| Desktop | The platform's application data directory | SQLCipher, bundled with the client |
+| Command line | The user's data directory | SQLCipher, bundled with the client |
+| Web | The origin private file system, through a pool of synchronous access handles | SQLCipher compiled to WebAssembly, with LibTomCrypt |
+
+The command-line client is a device of its own, with its own database. Two
+devices never share a database.
+
+## 2. Database Key
+
+The database key is generated from the system random number generator when the
+database is created.
+
+- **Native targets.** The key is stored in the platform credential store: the
+  Keychain on macOS, the Credential Manager on Windows, and the Secret Service
+  on Linux. On a system without a credential store, the command-line client
+  stores the key in a file readable only by the user, and states this when it is
+  set up.
+- **Web.** A non-extractable AES-256-GCM key, generated with WebCrypto and
+  stored in IndexedDB, wraps the database key, and the wrapped key is stored
+  next to it. The client unwraps the database key when it starts.
+
+Device private keys and every other secret are stored only inside the
+database, so the database key protects them all.
+
+## 3. Web Client
+
+The core and the database run in one dedicated worker. The user interface
+communicates with it by messages.
+
+Synchronous access handles are exclusive, so one browser tab at a time opens a
+database. A tab acquires an exclusive Web Lock named after the server and
+account before opening it. Other tabs show that the workspace is open
+elsewhere and can ask the owning tab, over a broadcast channel, to release the
+lock.
+
+The client requests persistent storage when it first stores data, because a
+browser may otherwise evict the origin's data, including device keys and unsent
+changes. If the request is denied, the client tells the user what may be lost.
+
+## 4. Contents
+
+| Group | Contents |
+| --- | --- |
+| Secrets | Device signing and encryption key seeds; the account secrets with their generations; workspace keys by epoch; resource keys by version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret |
+| Counters | The sender counter of each base key and label (wire format, section 3.2); the next header sequence number of each resource |
+| Logs | The records of every account log and authorization log the client has verified, in their encodings, with the evaluated states |
+| Objects | Every object received, in its encoding, with its scope, position, type, resource, and acceptance result |
+| Cursors | The last stored position of each account and workspace scope |
+| Documents | The collaborative state of each document; its decrypted title, type, parent, tags, and trash state; links between documents |
+| Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer |
+| Outbox | Submissions that await the server's reply, in their exact bytes |
+| Attachments | Encrypted chunks, decrypted when displayed |
+| Device settings | Installed plugins and their grants, keyboard shortcuts, and the window layout |
+
+Decrypted document text exists only inside the encrypted database and in
+memory.
+
+## 5. Consistency
+
+- **Receiving.** The objects of one `ObjectBatch` and the cursor that follows
+  them are written in one transaction.
+- **Evaluating.** When a log grows, the client evaluates again the objects
+  that depend on it. When the set of accepted changes of a document changes,
+  for example because changes are discarded, the client rebuilds the document
+  from its base snapshot and its accepted changes. Otherwise it applies new
+  changes incrementally.
+- **Signing.** Allocating a header sequence number, reserving sender counter
+  values, signing, and adding the submission to the outbox happen in one
+  transaction, before the submission is sent. A crash therefore never reuses a
+  sequence number or a counter value. Counter values are reserved in blocks of
+  256, so that most encryptions need no write; a restarted client continues
+  after the last reserved block.
+- **Sending.** A submission leaves the outbox only when the server replies. A
+  rejected submission is evaluated again, as in sync, section 6.
+
+## 6. Eviction
+
+Attachment chunks are a cache: chunks of attachments that the user has not
+opened recently are deleted when the cache exceeds its size limit, and are
+downloaded again when needed. Chunks of attachments not yet uploaded are never
+evicted. Everything else is kept until it is deleted on purpose.
+
+## 7. Deletion
+
+- Logging out on a device, or revoking it from one of the account's other
+  devices, deletes its database and its key when the client next runs.
+- When the account leaves or is removed from a workspace, the client deletes
+  that workspace's data. Content obtained before the removal is not protected
+  by this deletion (threat model, N5).
+
+## 8. Rationale
+
+**One encrypted database.** Keys, logs, documents, and search indexes must be
+updated together, and SQLite transactions provide that atomicity. Encrypting
+the whole file, rather than chosen columns, also protects the search index and
+the journal, which contain document text.
+
+**Measured feasibility.** SQLCipher 4.20 with an FTS5 trigram index of 10,000
+documents of about 1.5 KB in Japanese and English indexes them in 0.5 s and
+answers substring queries in 0.6 to 2 ms on a current laptop. Compiled to
+WebAssembly and running in a browser worker over the origin private file
+system, it indexes them in 0.8 s and answers in 1 to 9 ms. In both, a wrong key
+is rejected and no plaintext appears in the stored files.
+
+**One tab at a time.** The web storage that supports synchronous, transactional
+access gives one context exclusive access to a file. Coordinating tabs with a
+lock is simpler and safer than proxying one tab's database to others.

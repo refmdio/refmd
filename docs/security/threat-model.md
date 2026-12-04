@@ -70,6 +70,7 @@ this document lists as not protected.
   expiry times.
 - Which principal requests which resource, and when.
 - Sizes and timing of encrypted objects and requests, and network addresses.
+- Which resources are in the trash, and since when.
 - Account authentication data, such as email addresses and credentials.
 - Published documents, which are plaintext by design.
 
@@ -227,6 +228,9 @@ both access to the content and access to a network origin (N13).
   performs an operation, and a principal can omit them.
 - **N16. Guest limits.** The number of guests that join through a share link is
   limited only by the server.
+- **N17. Workspace structure toward guests.** Guests receive the identifiers and
+  public keys of a workspace's members and the permissions of its roles, which
+  they need to verify the changes they see.
 
 ## 5. Assumptions
 

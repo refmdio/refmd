@@ -68,7 +68,7 @@ terminates the virtual machine.
 | User interface | GPUI with GPUI Kit, for desktop and web |
 | Collaborative data types | Loro |
 | Markdown parsing | Comrak |
-| Local storage | SQLite with SQLCipher, on native targets and in the browser (origin private file system) |
+| Local storage | SQLite with SQLCipher, on native targets and in the browser (origin private file system, in a dedicated worker) |
 | Local full-text search | SQLite FTS5 with the trigram tokenizer |
 | Device key storage | Platform credential store on native targets; non-extractable WebCrypto keys in the browser |
 | Server connection | Phoenix Channels through Phoenix Channel Runtime |
@@ -79,7 +79,9 @@ terminates the virtual machine.
 | Development tooling | GPUI DevTools, in development builds only |
 
 The local database is encrypted as a whole, including search indexes, with a
-key held in the device key storage.
+key held in the device key storage ([Local Storage](storage.md)). Clients and
+the server exchange data as specified in
+[Synchronization and Server API](sync.md).
 
 In the web client, the accessibility tree that GPUI builds for platform
 accessibility adapters is mirrored into hidden DOM elements that carry ARIA

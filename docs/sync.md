@@ -1,0 +1,424 @@
+# Synchronization and Server API
+
+This document specifies how clients and the server exchange data: the
+connections, the objects the server stores, the messages on each channel, the
+checks the server performs, and how clients bring their local state up to date.
+The structures exchanged are those of the [wire format](crypto/wire-format.md).
+Whether a client accepts a structure is specified in the
+[authorization specification](security/authorization.md), section 7, and never
+depends on the order in which the server delivers it.
+
+## 1. Overview
+
+- The server stores the signed and encrypted structures that clients submit,
+  assigns each a position, relays it to the clients entitled to it, and deletes
+  it when its retention ends. It never decrypts protected content.
+- Clients keep a complete local copy of every workspace they belong to
+  ([Local Storage](storage.md)), so that they can work offline and search on
+  the device. They catch up from the last position they have seen and receive
+  new objects as they are stored.
+- Logs, keys, and content changes travel over Phoenix Channels on one WebSocket
+  connection per server. Attachment chunks travel over HTTPS.
+
+## 2. Connections and Authentication
+
+| Client | Authentication | Socket credential |
+| --- | --- | --- |
+| Web client of an account | Session cookie after login | A short-lived socket token obtained over HTTPS with the session |
+| Native or command-line client | OAuth 2.0 access token (RFC 8252, with PKCE) | The access token |
+| Guest | Link access token, then guest registration (section 9) | A guest token issued at registration |
+
+The server authenticates accounts and guests, not devices. Every key a device
+uses is certified in its account log, and every structure it signs names its
+certificate, so the server needs no device credential to enforce access.
+
+Connections use TLS 1.3 with hybrid post-quantum key exchange. Clients use
+Phoenix binary frames: event names are text, and payloads that carry protocol
+data are the binary encodings defined below. Replies that report a status are
+JSON objects.
+
+## 3. Stored Objects
+
+### 3.1 Encoding
+
+Objects and messages use the presentation language and canonical decoding
+rules of the wire format, section 1.
+
+```
+enum {
+    /* account scope */
+    account_record(1), recovery_backup(2), enrollment_request(3),
+    enrollment_commitment(4), enrollment_reveal(5), account_secrets(6),
+    scoped_keys_delivery(7), notification(8),
+    /* workspace scope */
+    authorization_entry(16), workspace_key_delivery(17),
+    audit_key_delivery(18), resource_keys(19), resource_key_excerpt(20),
+    link_keys(21), guest_certificate(22), guest_profile(23),
+    guest_key_delivery(24), update_batch(25), snapshot(26),
+    attachment_manifest(27), comment_event(28), audit_entry(29)
+} ObjectType;
+
+struct {
+    ObjectType type;
+    opaque object<1..2^23>;             /* at most 8 MiB */
+} Object;
+
+struct {
+    uint64 position;
+    Timestamp stored;
+    Object object;
+} StoredObject;
+
+struct { Object objects<1..2^32-1>; } Submission;
+struct { StoredObject objects<0..2^32-1>; uint8 caught_up; } ObjectBatch;
+```
+
+`object` is the encoding of the structure named by `type`: the structure of the
+same name in the wire format, or one of the following.
+
+```
+struct {
+    Id account;
+    Id session;                         /* chosen by the existing device */
+    Hash commitment;                    /* Hash(refmd.v1.enrollment-commitment,
+                                           EnrollmentReveal) */
+} EnrollmentCommitment;
+
+struct {
+    Id account;
+    Id session;
+    Id device;                          /* the new device */
+    EnrollmentReveal reveal;
+} EnrollmentRevealMessage;              /* type enrollment_reveal */
+
+struct {
+    AccountSecretsContext context;
+    HpkeCiphertext sealed;              /* wire format, section 5.2 */
+} AccountSecretsTransfer;               /* type account_secrets */
+```
+
+`resource_key_excerpt` objects are produced by the server from stored
+`resource_keys` objects (section 9.3) and are never submitted.
+
+### 3.2 Scopes and positions
+
+Every object belongs to one account or one workspace. The server assigns each
+stored object the next position of its scope: a 64-bit integer that increases
+with each object stored in the scope. Positions order delivery, never
+acceptance.
+
+| Scope | Objects |
+| --- | --- |
+| Account | Account log records, the recovery backup, enrollment messages, account secrets transfers, deliveries to restricted devices, notifications |
+| Workspace | Authorization log entries, key deliveries, resource keys, link keys, guest certificates, profiles, and key deliveries, content changes, audit entries |
+
+Objects are immutable. A recovery backup with a greater `backup_sequence`
+replaces the previous one, and enrollment messages, account secrets transfers,
+deliveries to restricted devices, and notifications are deleted once their
+recipient acknowledges them or after 30 days.
+
+## 4. Channels
+
+| Topic | Joined by | Carries |
+| --- | --- | --- |
+| `account:{account}` | Devices of the account | Account scope objects of the account |
+| `workspace:{workspace}` | Devices of members | Workspace scope objects, account log records of the workspace's principals |
+| `link:{workspace}:{link}` | Guests of the link | The workspace scope objects a guest of the link may receive (section 9.3) |
+| `resource:{workspace}:{resource}` | Members and guests with access to the resource | Presence messages (section 10) |
+
+Identifiers in topics are encoded as base64url without padding. The server
+admits a join only for principals entitled to the topic in its latest
+authorization state, and closes the channels of a principal that loses that
+entitlement.
+
+### 4.1 Joining and catching up
+
+The join payload is a JSON object `{"after": n}`, where `n` is the last
+position of the scope that the client has stored, or `0`. The server then
+pushes `objects` events, each an `ObjectBatch` of objects with greater
+positions in position order, of at most 4 MiB unless one object is larger. The
+batch that brings the client up to the latest position has `caught_up` set to
+1. Afterwards, every newly stored object is pushed as it is stored.
+
+A client stores each object, together with its position, before advancing its
+cursor, so an interrupted catch-up resumes without loss. Objects deleted under
+retention (section 8.3) are skipped: they are no longer needed by a client
+that did not receive them, because the snapshots that replace them are
+delivered instead.
+
+### 4.2 Requests
+
+Clients push the following events and receive a reply to each.
+
+| Event | Payload | Reply |
+| --- | --- | --- |
+| `submit` | `Submission` | `{"positions": [...]}`, or an error (section 6) |
+| `account_records` | `struct { Id account; uint64 after; } AccountRecordsRequest` | An `ObjectBatch` of the account's records with greater sequence numbers |
+| `resource` | `struct { Id resource; } ResourceRequest` | An `ObjectBatch` of every retained object of the resource |
+| `ack` | `struct { uint64 position; } Acknowledgment` | `{}` |
+
+`account_records` serves the account log of any principal of the workspace,
+and of an account being invited (section 11.3). When a principal's account log
+grows, the server pushes the new records on the workspace channels as
+`account_records` events with the same payload as the reply. `resource` lets a
+client open a document before its catch-up reaches it. `ack` acknowledges
+objects addressed to the client's device or account, which the server may then
+delete.
+
+## 5. Delivery to Recipients
+
+Objects are delivered to every principal entitled to them:
+
+| Object | Delivered to |
+| --- | --- |
+| Account log records | Devices of the account; principals of workspaces the account belongs to |
+| Account secrets transfers, deliveries to restricted devices | Devices of the account |
+| Workspace key deliveries, audit key deliveries, notifications | Devices of the recipient account |
+| Guest key deliveries | The guest named in the delivery |
+| Other workspace scope objects | Devices of members, and guests as in section 9.3 |
+
+## 6. Submitting Objects
+
+A `Submission` lists one or more objects that the server stores atomically, in
+the order given, or rejects as a whole. A client submits together the objects
+that make one change, such as a key replacement entry with its workspace key
+deliveries, and evaluates later objects of the submission against the state
+that earlier ones produce.
+
+The reply to a rejected submission is a JSON object with a `reason` and the
+`index` of the first rejected object:
+
+| Reason | Meaning |
+| --- | --- |
+| `conflict` | An authorization log entry does not follow the current last entry. The reply carries the current last `sequence`. |
+| `duplicate` | A content header repeats the sequence number of an earlier object of the same signer and resource with different bytes. |
+| `pending` | The object refers to a state that the server has not stored. |
+| `forbidden` | The signer is not entitled to the object in the referenced state, or the connection's principal may not submit it. |
+| `invalid` | The object fails to decode or verify. |
+| `too_large` | The object or submission exceeds a limit (section 12). |
+| `quota` | The workspace or account exceeds its storage quota. |
+
+A client resubmits an object with exactly the same bytes after a lost reply.
+The server recognizes it and replies with its original position. After a
+`conflict`, the client catches up, evaluates its change again against the new
+state, and submits a new entry if the change is still permitted.
+
+## 7. Server Checks
+
+The server evaluates every submitted object with the Rust core, against its
+latest stored logs, before storing it:
+
+- canonical decoding and the limits of section 12;
+- for an account log record, the rules of the wire format, section 5, against
+  the stored log, and that the record follows the last stored record;
+- for an authorization log entry, the rules of the authorization
+  specification, and that it follows the last stored entry;
+- for every other signed object, the acceptance rules of the authorization
+  specification, section 7;
+- for objects with a content header, that no earlier object of the same signer
+  and resource has the same header sequence number.
+
+These checks reject malformed and unauthorized submissions early and keep the
+server's stored state consistent. No security claim depends on them, because
+clients evaluate every object themselves.
+
+## 8. Content Synchronization
+
+### 8.1 Update batches
+
+A client sends at most one update batch per resource at a time. When an edit
+occurs and no batch of that resource is awaiting its reply, the client signs
+and submits a batch at once. Edits made meanwhile are collected and sent as the
+next batch after the reply. A batch is signed when it is sent, so edits made
+offline are signed with the states the client has verified when it reconnects.
+
+The header sequence number is allocated per signer and resource and is
+persisted before the batch is signed (storage, section 4), so that it is never
+reused.
+
+### 8.2 Snapshots
+
+A client whose principal holds `edit` writes a snapshot of a resource when the
+changes that its base snapshot does not cover exceed 1,000 batches or 4 MiB. It
+waits a random delay of up to one minute first, and writes no snapshot if one
+covering those changes arrives meanwhile.
+
+### 8.3 Retention
+
+The server deletes:
+
+- update batches, attachments, and comment events that the resource's base
+  snapshot covers, once they are older than the workspace's history retention
+  period;
+- snapshots older than that period that a later retained snapshot covers;
+- every object of a resource that has been in the trash for longer than the
+  trash retention period, and of a resource that a member holding `purge`
+  purges.
+
+The server computes the base snapshot with the core, as clients do. Retention
+periods are set in the workspace settings, within bounds and defaults set by
+the operator.
+
+### 8.4 Trash and publication
+
+Trash state is part of a resource's encrypted metadata. A client that moves a
+resource to the trash or restores it also reports this to the server, so that
+the server can apply the trash retention period: the `trash` and `restore`
+events carry `struct { Id resource; } ResourceRequest` and are accepted from
+principals holding `delete` in the server's latest state.
+
+Publication is an explicit upload of a document's Markdown text and embedded
+images as plaintext over HTTPS, by a member holding `publish`. The server
+renders the Markdown with the core, without raw HTML, and serves the result
+from a separate origin without scripts. Withdrawing a publication deletes it.
+
+## 9. Share Links and Guests
+
+### 9.1 Opening a link
+
+A browser that opens a share link derives the link values from the secret in
+the URL fragment (key hierarchy, section 7), creates its guest keys and
+certificate, and registers over HTTPS:
+
+```
+POST /api/guests
+{ "workspace": ..., "link": ..., "access_token": ..., "certificate": ... }
+```
+
+The server registers the guest if the access token's hash matches the link,
+the link is not revoked, its expiry has not passed by the server's clock, and
+its guest limit is not reached. It then stores the guest certificate as a
+workspace object and returns a guest token, with which the browser joins
+`link:{workspace}:{link}`.
+
+### 9.2 Keys for guests
+
+When a resource covered by a link gets a new key version, the client that
+creates it also wraps the version for each link that covers the resource and is
+not revoked, and seals it to each registered guest of those links, in the same
+submission.
+
+### 9.3 What guests receive
+
+A guest receives:
+
+- the authorization log and the account log records of the workspace's
+  principals, which it needs to verify signers;
+- the link keys of its link;
+- for every resource that the link keys of its link cover, an excerpt of each
+  resource key batch that names the resource, the resource's content changes,
+  and the guest certificates and profiles of every link that covers the
+  resource;
+- the guest key deliveries addressed to it.
+
+The authorization log and account logs show guests the identifiers and public
+keys of the workspace's members and the permissions of its roles, but no names
+or other protected content.
+
+## 10. Presence
+
+A client with a document open joins its `resource` topic and pushes `presence`
+events carrying a `PresenceMessage`. The server relays each message to the
+other clients joined to the topic and stores nothing. It relays at most 20
+messages per second from one connection and drops the rest.
+
+## 11. Accounts and Devices
+
+### 11.1 Creating an account
+
+After registering with a login method, the first client of an account creates
+the account identity key, the device certification key, its device keys, the
+account encryption key, and the recovery key, and submits on the account
+channel, in one submission: the authority record, its device certificate, the
+account encryption key record, the recovery key record, and the recovery
+backup.
+
+### 11.2 Adding a device
+
+The new device logs in to the account and joins the account channel. Then:
+
+- **With a QR code.** The new device submits its `EnrollmentRequest` and shows
+  the `EnrollmentCode`. The existing device scans it, finds the matching
+  request, appends the new device's certificate, and submits an
+  `AccountSecretsTransfer` sealed to the new device's encryption key.
+- **With a code comparison.** The existing device submits an
+  `EnrollmentCommitment` for a new session. The new device submits its
+  `EnrollmentRequest` only after it has received that commitment. The existing
+  device then submits an `EnrollmentRevealMessage`. The new device checks the
+  reveal against the commitment, both devices display the twelve-digit code,
+  and after the user confirms that the codes match, the existing device
+  certifies the new device and transfers the account secrets.
+
+The new device accepts the account secrets only if the keys generated from
+their seeds are the current device certification key and account encryption key
+of the account log.
+
+### 11.3 Inviting a member
+
+A member holding `manage_members` looks up an account by email address over
+HTTPS. The server returns the account identifier and its account log, and the
+inviting client shows the identity verification code for the user to confirm
+when needed. The client then submits the entry that adds the member, together
+with the delivery of the current workspace key to the member's account
+encryption key.
+
+An invitation to an email address without an account is held by the server,
+which emails the invitee. When the invitee creates an account, the server
+notifies the inviting member's devices, and the first of them to come online
+adds the member.
+
+## 12. Attachments
+
+Attachment chunks are uploaded and downloaded over HTTPS with the socket
+credential:
+
+```
+PUT /api/workspaces/{workspace}/attachments/{attachment}/chunks/{index}
+GET /api/workspaces/{workspace}/attachments/{attachment}/chunks/{index}
+```
+
+The body of a chunk is the encoding of its `AeadCiphertext`. After uploading
+every chunk, the client submits the attachment manifest. The server accepts the
+manifest only if it has stored `chunk_count` chunks whose `AttachmentChunks`
+hash equals the manifest's `chunks`, and deletes chunks that no manifest refers
+to after 24 hours. Downloads may redirect to object storage.
+
+## 13. Limits
+
+| Limit | Value |
+| --- | --- |
+| One object | 8 MiB |
+| One submission | 16 MiB |
+| One attachment chunk | 1 MiB of plaintext |
+| One attachment | 100 MiB, or less if the operator configures it |
+| Presence messages | 20 per second per connection |
+
+Operators configure storage quotas per workspace and per account.
+
+## 14. Data Visible to the Server
+
+Besides the data listed in the [threat model](security/threat-model.md),
+section 1.4, which this protocol does not extend, the server sees the type,
+size, scope, resource, and signer certificate hash of each object, which
+resources are in the trash and since when, and which resources each share link
+covers.
+
+## 15. Rationale
+
+**One stream per scope.** A single position per account or workspace gives
+every client a simple resumable cursor, and lets the server delete objects
+under retention without breaking it. Because acceptance does not depend on
+order, the server's order matters only for efficiency.
+
+**Complete local copies.** Search runs on the client and documents open
+offline, so every client needs every document of its workspaces. Opening a
+document that the catch-up has not reached yet is served by a per-resource
+request.
+
+**Atomic submissions.** A change such as a key replacement consists of an
+entry and the deliveries that make it usable. Storing them together means no
+client sees the entry without the keys it needs.
+
+**Attachments over HTTPS.** Chunks up to 1 MiB and attachments up to 100 MiB
+are better served by resumable HTTP transfers and object storage than by the
+channel that carries small, latency-sensitive changes.
