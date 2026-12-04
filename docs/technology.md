@@ -191,6 +191,7 @@ loops over items are unrolled for batches of up to three items.
 | Signing and verifying update batches and snapshots | `content.pv` | Content accepted as written by a device was sealed by that device with the same header, even against members; content stays secret from non-members |
 | Wrapping resource keys in signed batches | `resource_keys.pv` | A key a member accepts for an epoch was committed by a signer valid in that epoch; an item a guest verifies through its inclusion proof carries the key check of a committed key; a removed member obtains neither the keys of later versions nor the workspace key they are wrapped under |
 | Share links and guests | `guests.pv` | Whoever signed link keys or a delivery, including a former member that holds a leaked link, a guest accepts only keys committed for their resource version; guest certificates of a link whose secret has not leaked come only from its guests; the keys of such a link and those delivered to its guests stay secret |
+| Revoking a device and replacing keys | `revocation.pv` | The remaining device accepts only the account secrets the revoking client sent, although the revoked device can seal secrets to it; a key accepted for the next epoch is the key recorded for it, although the revoked device's signatures verify; the revoked device obtains neither the new account secrets nor the key of the next epoch |
 
 Each analysis also states reachability queries that must be refuted, so that a
 model in which the honest parties cannot complete fails the check, and files
@@ -199,7 +200,7 @@ ProVerif finds the attack the check prevents. Continuous integration translates
 the code and runs every analysis on each change. A translation that hax reports
 as incomplete, or any verdict other than the expected one, fails the check.
 
-Revocation of devices and recovery are not yet analysed.
+Recovery is not yet analysed.
 
 The models assume ideal cryptography. They do not cover the implementation of
 the primitives, side channels, the server, or the user interfaces, which rely on

@@ -1,0 +1,144 @@
+(*****************************************************************)
+(* Revoking a device and replacing keys (key hierarchy, sections   *)
+(* 2.6 and 5.4).                                                    *)
+(*                                                                 *)
+(* The attacker controls the network and the server and holds      *)
+(* everything the revoked full device D of account A held: its      *)
+(* device keys, the old device certification key, the old account   *)
+(* encryption key, and the workspace key of the current epoch. The  *)
+(* revoking client creates a new device certification key and a new *)
+(* account encryption key, records them in the account log, and     *)
+(* transfers them to the remaining full device F, sealed to F's      *)
+(* device encryption key. It then replaces the workspace key and     *)
+(* delivers the new epoch to A's new account encryption key and to   *)
+(* the other member R. D's device signing key still verifies         *)
+(* signatures made in earlier states, so recipients accept           *)
+(* deliveries that D signs; the key check is what binds them.        *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false false true true true true true true false *)
+
+free WORKSPACE, ACCOUNT_A, ACCOUNT_R, DEVICE_F: bitstring.
+free EPOCH_OLD, EPOCH_NEXT, GENERATION_OLD, GENERATION_NEW: bitstring.
+free CERTIFICATE_E, CERTIFICATE_D, ACCOUNT_SEQUENCE, AUTHORIZATION: bitstring.
+free IDENTITY_KEY, SEQUENCE, LAST, DEVICES, CERTIFICATES: bitstring.
+free ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS: bitstring.
+
+(* What the revoked device held. *)
+free SK_D: bitstring.
+free CERT_OLD: bitstring.
+free ENC_OLD: bitstring.
+free WK_OLD: bitstring.
+
+(* The revoking device E, the remaining full device F, and member R. *)
+free SK_E: bitstring [private].
+free EK_F: bitstring [private].
+free AK_R: bitstring [private].
+
+(* The new account secrets and the workspace key of the next epoch. *)
+free CERT_NEW: bitstring [private].
+free ENC_NEW: bitstring [private].
+free WK_NEXT: bitstring [private].
+
+table memberDevice(bitstring, bitstring).
+table keyCheck(bitstring, bitstring).
+
+event SecretsSent(bitstring, bitstring).
+event SecretsReceived(bitstring, bitstring).
+event Committed(bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring).
+
+(* A's account log after the revocation, as F has verified it. *)
+letfun accountLog() =
+  refmd_protocol__account__log__AccountLog__AccountLog(
+    ACCOUNT_A, IDENTITY_KEY, SEQUENCE, LAST, GENERATION_NEW,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(CERT_NEW)),
+    DEVICES, CERTIFICATES,
+    Some(refmd_protocol__account__log__GenerationKey__GenerationKey(
+      GENERATION_NEW,
+      refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENC_NEW)))),
+    ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS).
+
+letfun context(epoch: bitstring, account: bitstring, generation: bitstring) =
+  refmd_protocol__keys__workspace__WorkspaceKeyContext__WorkspaceKeyContext(
+    WORKSPACE, epoch, account, generation).
+
+letfun workspaceEpoch(epoch: bitstring) =
+  refmd_protocol__keys__derived__WorkspaceEpoch__WorkspaceEpoch(WORKSPACE, epoch).
+
+letfun signer() =
+  refmd_protocol__wire__types__Signer__Signer(CERTIFICATE_E, ACCOUNT_SEQUENCE, AUTHORIZATION).
+
+(* Reachability: F receives the new account secrets, and F and R accept the
+   key of the next epoch. *)
+query a: bitstring, b: bitstring; event(SecretsReceived(a, b)).
+query k: bitstring; event(Accepted(ACCOUNT_A, EPOCH_NEXT, k)).
+query k: bitstring; event(Accepted(ACCOUNT_R, EPOCH_NEXT, k)).
+
+(* F accepts only the secrets the revoking client sent, although D can seal
+   secrets of its choosing to F's public encryption key. *)
+query a: bitstring, b: bitstring; event(SecretsReceived(a, b)) ==> event(SecretsSent(a, b)).
+
+(* A key accepted for an epoch is the key recorded for it, although D's
+   signatures on deliveries verify. *)
+query a: bitstring, e: bitstring, k: bitstring; event(Accepted(a, e, k)) ==> event(Committed(e, k)).
+
+(* The revoked device obtains neither the new account secrets nor the key of
+   the next epoch. *)
+query attacker(CERT_NEW).
+query attacker(ENC_NEW).
+query attacker(WK_NEXT).
+
+(* F's device encryption key is not exposed by the transfer. *)
+query attacker(EK_F).
+
+(* Sanity: D holds the key of the current epoch. *)
+query attacker(WK_OLD).
+
+let Revoker() =
+  event SecretsSent(CERT_NEW, ENC_NEW);
+  let secrets = refmd_protocol__account__secrets__AccountSecrets__AccountSecrets(
+    GENERATION_NEW, CERT_NEW, GENERATION_NEW, ENC_NEW) in
+  out(c, refmd_protocol__account__secrets__Impl_1__seal(secrets, ACCOUNT_A, DEVICE_F, crypto__kem_pk(EK_F)));
+  event Committed(EPOCH_NEXT, WK_NEXT);
+  insert keyCheck(EPOCH_NEXT,
+    refmd_protocol__keys__derived__workspace_key_check(workspaceEpoch(EPOCH_NEXT), WK_NEXT));
+  (* Deliveries go to the account encryption keys that are usable: A's new
+     key, recorded after the revocation, and R's key. *)
+  out(c, refmd_protocol__keys__workspace__deliver_workspace_key(
+    context(EPOCH_NEXT, ACCOUNT_A, GENERATION_NEW), WK_NEXT,
+    refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENC_NEW)), signer(), SK_E));
+  out(c, refmd_protocol__keys__workspace__deliver_workspace_key(
+    context(EPOCH_NEXT, ACCOUNT_R, GENERATION_OLD), WK_NEXT,
+    refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(AK_R)), signer(), SK_E)).
+
+(* Opens a delivery of the next epoch for `account`, signed by any device
+   whose signatures verify. *)
+let Recipient(account: bitstring, generation: bitstring, key: bitstring) =
+  in(c, delivery: bitstring);
+  get keyCheck(=EPOCH_NEXT, check) in
+  get memberDevice(certificate, vk) in
+  let accepted = refmd_protocol__keys__workspace__open_workspace_key(
+    delivery, context(EPOCH_NEXT, account, generation), check,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk), key) in
+  event Accepted(account, EPOCH_NEXT, accepted).
+
+let RemainingDevice() =
+  in(c, sealed: bitstring);
+  let secrets = refmd_protocol__account__secrets__Impl_1__open(DEVICE_F, EK_F, sealed, accountLog()) in
+  let certification = refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets) in
+  let encryption = refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets) in
+  event SecretsReceived(certification, encryption);
+  Recipient(ACCOUNT_A, GENERATION_NEW, encryption).
+
+process
+  insert memberDevice(CERTIFICATE_E, crypto__vk_of(SK_E));
+  insert memberDevice(CERTIFICATE_D, crypto__vk_of(SK_D));
+  out(c, crypto__kem_pk(EK_F));
+  out(c, crypto__kem_pk(AK_R));
+  (* The current epoch was delivered to A's old account encryption key. *)
+  out(c, refmd_protocol__keys__workspace__deliver_workspace_key(
+    context(EPOCH_OLD, ACCOUNT_A, GENERATION_OLD), WK_OLD,
+    refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENC_OLD)), signer(), SK_E));
+  ( Revoker() | !RemainingDevice() | !Recipient(ACCOUNT_R, GENERATION_OLD, AK_R) )
