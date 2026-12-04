@@ -1,0 +1,672 @@
+//! The arrangement of open documents: panes side by side or stacked, each
+//! with its tabs, the active tab of each pane, and how each tab shows its
+//! document. The layout is a device setting of the account and is restored
+//! when the application starts again.
+
+use serde_json::{Value, json};
+
+use super::model::ItemId;
+
+/// The name of the device setting that holds the layout.
+pub const SETTING: &str = "layout";
+
+/// How a tab shows its document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// The Markdown text.
+    #[default]
+    Source,
+    /// The rendered document, with the text of the block under the caret.
+    Rendered,
+    /// The rendered document, read-only.
+    Preview,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Source => "source",
+            Mode::Rendered => "rendered",
+            Mode::Preview => "preview",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "source" => Some(Mode::Source),
+            "rendered" => Some(Mode::Rendered),
+            "preview" => Some(Mode::Preview),
+            _ => None,
+        }
+    }
+}
+
+/// A document open in a pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tab {
+    pub workspace: ItemId,
+    pub resource: ItemId,
+    /// The title shown until the document's current title is known.
+    pub title: String,
+    pub mode: Mode,
+}
+
+impl Tab {
+    pub fn new(workspace: ItemId, resource: ItemId, title: impl Into<String>) -> Self {
+        Self {
+            workspace,
+            resource,
+            title: title.into(),
+            mode: Mode::default(),
+        }
+    }
+
+    pub fn document(&self) -> (ItemId, ItemId) {
+        (self.workspace, self.resource)
+    }
+}
+
+/// Identifies a pane while the application runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PaneId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pane {
+    pub id: PaneId,
+    pub tabs: Vec<Tab>,
+    /// The index of the shown tab; zero when the pane is empty.
+    pub active: usize,
+}
+
+impl Pane {
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    fn position(&self, document: (ItemId, ItemId)) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.document() == document)
+    }
+}
+
+/// Which way the panes of a split are arranged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    /// Side by side.
+    Row,
+    /// One above the other.
+    Column,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    Pane(Pane),
+    Split { axis: Axis, children: Vec<Node> },
+}
+
+/// The panes of the window and the one that has focus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub root: Node,
+    pub focused: PaneId,
+    next: u32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            root: Node::Pane(Pane {
+                id: PaneId(1),
+                tabs: Vec::new(),
+                active: 0,
+            }),
+            focused: PaneId(1),
+            next: 2,
+        }
+    }
+}
+
+impl Layout {
+    /// The panes in reading order: left to right, top to bottom.
+    pub fn panes(&self) -> Vec<&Pane> {
+        fn collect<'a>(node: &'a Node, panes: &mut Vec<&'a Pane>) {
+            match node {
+                Node::Pane(pane) => panes.push(pane),
+                Node::Split { children, .. } => {
+                    for child in children {
+                        collect(child, panes);
+                    }
+                }
+            }
+        }
+        let mut panes = Vec::new();
+        collect(&self.root, &mut panes);
+        panes
+    }
+
+    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
+        self.panes().into_iter().find(|pane| pane.id == id)
+    }
+
+    fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+        fn find(node: &mut Node, id: PaneId) -> Option<&mut Pane> {
+            match node {
+                Node::Pane(pane) if pane.id == id => Some(pane),
+                Node::Pane(_) => None,
+                Node::Split { children, .. } => children.iter_mut().find_map(|c| find(c, id)),
+            }
+        }
+        find(&mut self.root, id)
+    }
+
+    pub fn focused_pane(&self) -> &Pane {
+        self.pane(self.focused)
+            .or_else(|| self.panes().into_iter().next())
+            .expect("a layout has a pane")
+    }
+
+    /// The tab shown in the focused pane.
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.focused_pane().active_tab()
+    }
+
+    /// Every open tab with its pane.
+    pub fn tabs(&self) -> Vec<(PaneId, usize, &Tab)> {
+        self.panes()
+            .into_iter()
+            .flat_map(|pane| {
+                pane.tabs
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, tab)| (pane.id, index, tab))
+            })
+            .collect()
+    }
+
+    /// Opens a document in the focused pane, or shows its tab there if it is
+    /// open already.
+    pub fn open(&mut self, tab: Tab) {
+        let focused = self.focused;
+        let pane = self.pane_mut(focused).expect("the focused pane exists");
+        match pane.position(tab.document()) {
+            Some(index) => pane.active = index,
+            None => {
+                let index = if pane.tabs.is_empty() {
+                    0
+                } else {
+                    pane.active + 1
+                };
+                pane.tabs.insert(index, tab);
+                pane.active = index;
+            }
+        }
+    }
+
+    /// Shows a tab and gives its pane focus.
+    pub fn activate(&mut self, pane: PaneId, index: usize) {
+        if let Some(found) = self.pane_mut(pane)
+            && index < found.tabs.len()
+        {
+            found.active = index;
+            self.focused = pane;
+        }
+    }
+
+    pub fn focus(&mut self, pane: PaneId) {
+        if self.pane(pane).is_some() {
+            self.focused = pane;
+        }
+    }
+
+    /// Shows the next or previous tab of the focused pane.
+    pub fn cycle_tab(&mut self, forward: bool) {
+        let focused = self.focused;
+        if let Some(pane) = self.pane_mut(focused)
+            && !pane.tabs.is_empty()
+        {
+            let count = pane.tabs.len();
+            pane.active = if forward {
+                (pane.active + 1) % count
+            } else {
+                (pane.active + count - 1) % count
+            };
+        }
+    }
+
+    /// Gives focus to the next or previous pane.
+    pub fn cycle_pane(&mut self, forward: bool) {
+        let ids: Vec<PaneId> = self.panes().iter().map(|pane| pane.id).collect();
+        if let Some(index) = ids.iter().position(|id| *id == self.focused) {
+            let count = ids.len();
+            self.focused = ids[if forward {
+                (index + 1) % count
+            } else {
+                (index + count - 1) % count
+            }];
+        }
+    }
+
+    /// Closes a tab; a pane left empty closes too unless it is the last.
+    pub fn close(&mut self, pane: PaneId, index: usize) -> Option<Tab> {
+        let found = self.pane_mut(pane)?;
+        if index >= found.tabs.len() {
+            return None;
+        }
+        let tab = found.tabs.remove(index);
+        if found.active > index || found.active >= found.tabs.len() {
+            found.active = found.active.saturating_sub(1);
+        }
+        if found.tabs.is_empty() {
+            self.close_pane(pane);
+        }
+        Some(tab)
+    }
+
+    /// Closes a pane and its tabs, unless it is the last pane.
+    pub fn close_pane(&mut self, pane: PaneId) -> Vec<Tab> {
+        let ids: Vec<PaneId> = self.panes().iter().map(|p| p.id).collect();
+        if ids.len() < 2 {
+            return Vec::new();
+        }
+        let position = ids.iter().position(|id| *id == pane);
+        let tabs = take_pane(&mut self.root, pane).unwrap_or_default();
+        normalize(&mut self.root);
+        if self.focused == pane
+            && let Some(position) = position
+        {
+            let remaining: Vec<PaneId> = self.panes().iter().map(|p| p.id).collect();
+            self.focused = remaining[position.saturating_sub(1).min(remaining.len() - 1)];
+        }
+        tabs
+    }
+
+    /// Splits the focused pane: a new pane beside it, or below it, shows the
+    /// same document, and takes focus.
+    pub fn split(&mut self, axis: Axis) -> PaneId {
+        let id = PaneId(self.next);
+        self.next += 1;
+        let focused = self.focused;
+        let tabs: Vec<Tab> = self
+            .focused_pane()
+            .active_tab()
+            .cloned()
+            .into_iter()
+            .collect();
+        let new = Node::Pane(Pane {
+            id,
+            tabs,
+            active: 0,
+        });
+        insert_beside(&mut self.root, focused, axis, new);
+        normalize(&mut self.root);
+        self.focused = id;
+        id
+    }
+
+    /// Moves a tab to another pane, after its active tab, or shows the
+    /// document's tab there if it is open already.
+    pub fn move_tab(&mut self, from: PaneId, index: usize, to: PaneId) {
+        if from == to {
+            return;
+        }
+        let Some(tab) = self
+            .pane(from)
+            .and_then(|pane| pane.tabs.get(index).cloned())
+        else {
+            return;
+        };
+        if self.pane(to).is_none() {
+            return;
+        }
+        self.focused = to;
+        self.open(tab);
+        self.close(from, index);
+        self.focused = to;
+    }
+
+    /// Moves the focused pane's active tab to the next pane, splitting the
+    /// window when there is only one.
+    pub fn move_to_next_pane(&mut self) {
+        let from = self.focused;
+        let Some(index) = self
+            .focused_pane()
+            .active_tab()
+            .map(|_| self.focused_pane().active)
+        else {
+            return;
+        };
+        let ids: Vec<PaneId> = self.panes().iter().map(|pane| pane.id).collect();
+        if ids.len() == 1 {
+            if self.focused_pane().tabs.len() > 1 {
+                self.split(Axis::Row);
+                self.close(from, index);
+            }
+            return;
+        }
+        let position = ids.iter().position(|id| *id == from).unwrap_or(0);
+        let to = ids[(position + 1) % ids.len()];
+        self.move_tab(from, index, to);
+    }
+
+    pub fn set_mode(&mut self, pane: PaneId, index: usize, mode: Mode) {
+        if let Some(tab) = self.pane_mut(pane).and_then(|p| p.tabs.get_mut(index)) {
+            tab.mode = mode;
+        }
+    }
+
+    /// Updates the title remembered for a document's tabs.
+    pub fn set_title(&mut self, document: (ItemId, ItemId), title: &str) {
+        fn visit(node: &mut Node, document: (ItemId, ItemId), title: &str) {
+            match node {
+                Node::Pane(pane) => {
+                    for tab in &mut pane.tabs {
+                        if tab.document() == document && tab.title != title {
+                            title.clone_into(&mut tab.title);
+                        }
+                    }
+                }
+                Node::Split { children, .. } => {
+                    for child in children {
+                        visit(child, document, title);
+                    }
+                }
+            }
+        }
+        visit(&mut self.root, document, title);
+    }
+
+    /// Closes the tabs of documents that no longer exist.
+    pub fn retain(&mut self, keep: impl Fn(&Tab) -> bool) {
+        let closing: Vec<(PaneId, usize)> = self
+            .tabs()
+            .into_iter()
+            .filter(|(_, _, tab)| !keep(tab))
+            .map(|(pane, index, _)| (pane, index))
+            .collect();
+        for (pane, index) in closing.into_iter().rev() {
+            self.close(pane, index);
+        }
+    }
+
+    /// The layout as stored in the device setting.
+    pub fn to_json(&self) -> String {
+        let focused = self
+            .panes()
+            .iter()
+            .position(|pane| pane.id == self.focused)
+            .unwrap_or(0);
+        json!({ "version": 1, "focused": focused, "root": node_json(&self.root) }).to_string()
+    }
+
+    /// A stored layout, or `None` if it cannot be read.
+    pub fn from_json(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        if value["version"].as_u64() != Some(1) {
+            return None;
+        }
+        let mut next = 1;
+        let mut root = node_from_json(&value["root"], &mut next, 0)?;
+        normalize(&mut root);
+        let mut layout = Self {
+            root,
+            focused: PaneId(1),
+            next,
+        };
+        let ids: Vec<PaneId> = layout.panes().iter().map(|pane| pane.id).collect();
+        let focused = value["focused"].as_u64().unwrap_or(0) as usize;
+        layout.focused = ids.get(focused).copied().unwrap_or(ids[0]);
+        Some(layout)
+    }
+}
+
+fn take_pane(node: &mut Node, id: PaneId) -> Option<Vec<Tab>> {
+    let Node::Split { children, .. } = node else {
+        return None;
+    };
+    if let Some(index) = children
+        .iter()
+        .position(|child| matches!(child, Node::Pane(pane) if pane.id == id))
+    {
+        let Node::Pane(pane) = children.remove(index) else {
+            unreachable!()
+        };
+        return Some(pane.tabs);
+    }
+    children.iter_mut().find_map(|child| take_pane(child, id))
+}
+
+fn insert_beside(node: &mut Node, id: PaneId, axis: Axis, new: Node) -> Option<Node> {
+    match node {
+        Node::Pane(pane) if pane.id == id => {
+            let old = std::mem::replace(
+                node,
+                Node::Split {
+                    axis,
+                    children: Vec::new(),
+                },
+            );
+            if let Node::Split { children, .. } = node {
+                children.push(old);
+                children.push(new);
+            }
+            None
+        }
+        Node::Pane(_) => Some(new),
+        Node::Split {
+            axis: own,
+            children,
+        } => {
+            let own = *own;
+            let mut new = Some(new);
+            for index in 0..children.len() {
+                let Some(item) = new.take() else { break };
+                let direct = matches!(&children[index], Node::Pane(pane) if pane.id == id);
+                if direct && own == axis {
+                    children.insert(index + 1, item);
+                    return None;
+                }
+                new = insert_beside(&mut children[index], id, axis, item);
+            }
+            new
+        }
+    }
+}
+
+/// Removes empty splits, replaces a split of one by its child, and merges a
+/// split into its parent when both go the same way.
+fn normalize(node: &mut Node) {
+    if let Node::Split { axis, children } = node {
+        for child in children.iter_mut() {
+            normalize(child);
+        }
+        children
+            .retain(|child| !matches!(child, Node::Split { children, .. } if children.is_empty()));
+        let axis = *axis;
+        let mut flattened = Vec::with_capacity(children.len());
+        for child in children.drain(..) {
+            match child {
+                Node::Split {
+                    axis: inner,
+                    children: grandchildren,
+                } if inner == axis => flattened.extend(grandchildren),
+                other => flattened.push(other),
+            }
+        }
+        *children = flattened;
+        if children.len() == 1 {
+            let only = children.pop().expect("one child");
+            *node = only;
+        }
+    }
+}
+
+fn node_json(node: &Node) -> Value {
+    match node {
+        Node::Pane(pane) => json!({
+            "pane": {
+                "active": pane.active,
+                "tabs": pane.tabs.iter().map(|tab| json!({
+                    "workspace": tab.workspace.encode(),
+                    "resource": tab.resource.encode(),
+                    "title": tab.title,
+                    "mode": tab.mode.name(),
+                })).collect::<Vec<_>>(),
+            }
+        }),
+        Node::Split { axis, children } => json!({
+            "split": {
+                "axis": match axis { Axis::Row => "row", Axis::Column => "column" },
+                "children": children.iter().map(node_json).collect::<Vec<_>>(),
+            }
+        }),
+    }
+}
+
+fn node_from_json(value: &Value, next: &mut u32, depth: usize) -> Option<Node> {
+    if depth > 16 {
+        return None;
+    }
+    if let Some(pane) = value.get("pane") {
+        let tabs: Vec<Tab> = pane["tabs"]
+            .as_array()?
+            .iter()
+            .filter_map(|tab| {
+                Some(Tab {
+                    workspace: ItemId::decode(tab["workspace"].as_str()?)?,
+                    resource: ItemId::decode(tab["resource"].as_str()?)?,
+                    title: tab["title"].as_str().unwrap_or_default().to_owned(),
+                    mode: tab["mode"]
+                        .as_str()
+                        .and_then(Mode::from_name)
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        let active =
+            (pane["active"].as_u64().unwrap_or(0) as usize).min(tabs.len().saturating_sub(1));
+        let id = PaneId(*next);
+        *next += 1;
+        return Some(Node::Pane(Pane { id, tabs, active }));
+    }
+    let split = value.get("split")?;
+    let axis = match split["axis"].as_str()? {
+        "row" => Axis::Row,
+        "column" => Axis::Column,
+        _ => return None,
+    };
+    let children: Vec<Node> = split["children"]
+        .as_array()?
+        .iter()
+        .filter_map(|child| node_from_json(child, next, depth + 1))
+        .collect();
+    if children.is_empty() {
+        return None;
+    }
+    Some(Node::Split { axis, children })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(byte: u8) -> Tab {
+        Tab::new(ItemId([1; 16]), ItemId([byte; 16]), format!("Doc {byte}"))
+    }
+
+    #[test]
+    fn opening_a_document_again_shows_its_tab() {
+        let mut layout = Layout::default();
+        layout.open(tab(2));
+        layout.open(tab(3));
+        layout.open(tab(2));
+        let pane = layout.focused_pane();
+        assert_eq!(pane.tabs.len(), 2);
+        assert_eq!(pane.active_tab(), Some(&tab(2)));
+        // A new tab opens after the active one.
+        layout.open(tab(4));
+        let titles: Vec<&str> = layout
+            .focused_pane()
+            .tabs
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Doc 2", "Doc 4", "Doc 3"]);
+    }
+
+    #[test]
+    fn splits_move_tabs_and_close_empty_panes() {
+        let mut layout = Layout::default();
+        layout.open(tab(2));
+        layout.open(tab(3));
+        let first = layout.focused;
+        let second = layout.split(Axis::Row);
+        assert_eq!(layout.panes().len(), 2);
+        assert_eq!(layout.focused, second);
+        assert_eq!(layout.active_tab(), Some(&tab(3)));
+
+        // Splitting again the same way adds a third pane to the same row.
+        let third = layout.split(Axis::Row);
+        assert!(
+            matches!(&layout.root, Node::Split { axis: Axis::Row, children } if children.len() == 3)
+        );
+        // Splitting the other way nests a column.
+        layout.split(Axis::Column);
+        assert_eq!(layout.panes().len(), 4);
+
+        layout.move_tab(first, 0, third);
+        assert_eq!(layout.pane(first).unwrap().tabs, [tab(3)]);
+        assert_eq!(layout.focused, third);
+
+        // Closing the last tab of a pane closes the pane.
+        layout.close(second, 0);
+        assert!(layout.pane(second).is_none());
+        layout.close_pane(third);
+        assert_eq!(layout.panes().len(), 2);
+        // The last pane is never closed.
+        let ids: Vec<PaneId> = layout.panes().iter().map(|pane| pane.id).collect();
+        for id in ids {
+            layout.close_pane(id);
+        }
+        assert_eq!(layout.panes().len(), 1);
+    }
+
+    #[test]
+    fn moving_the_only_pane_s_tab_splits_the_window() {
+        let mut layout = Layout::default();
+        layout.open(tab(2));
+        layout.open(tab(3));
+        layout.move_to_next_pane();
+        let panes = layout.panes();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0].tabs, [tab(2)]);
+        assert_eq!(panes[1].tabs, [tab(3)]);
+    }
+
+    #[test]
+    fn layouts_round_trip_through_json() {
+        let mut layout = Layout::default();
+        layout.open(tab(2));
+        layout.open(tab(3));
+        layout.split(Axis::Column);
+        layout.set_mode(layout.focused, 0, Mode::Rendered);
+        layout.split(Axis::Row);
+        layout.cycle_pane(false);
+        let restored = Layout::from_json(&layout.to_json()).unwrap();
+        assert_eq!(restored.to_json(), layout.to_json());
+        assert_eq!(restored.panes().len(), 3);
+        assert_eq!(restored.active_tab(), layout.active_tab());
+        assert_eq!(restored.active_tab().unwrap().mode, Mode::Rendered);
+        assert!(Layout::from_json("{}").is_none());
+        assert!(Layout::from_json("not json").is_none());
+    }
+
+    #[test]
+    fn tabs_of_deleted_documents_close() {
+        let mut layout = Layout::default();
+        layout.open(tab(2));
+        layout.split(Axis::Row);
+        layout.open(tab(3));
+        layout.retain(|tab| tab.resource != ItemId([2; 16]));
+        assert_eq!(layout.panes().len(), 1);
+        assert_eq!(layout.focused_pane().tabs, [tab(3)]);
+    }
+}

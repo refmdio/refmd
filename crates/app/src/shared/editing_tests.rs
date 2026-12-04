@@ -1,0 +1,557 @@
+//! Headless tests of tabs and panes, the command palette, keyboard
+//! shortcuts, rendered editing, and presence.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::stream::{LocalBoxStream, StreamExt as _};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, EntityInputHandler as _,
+    SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+
+use super::commands::{Command, parse};
+use super::layout::{Axis, Mode};
+use super::workbench::{Hooks, Workbench};
+use super::{
+    Backend, BackendEvent, DocumentItem, Features, ItemId, PresenceUpdate, Reply, SearchItem,
+    WorkspaceItem,
+};
+
+const WORKSPACE: ItemId = ItemId([1; 16]);
+const ALPHA: ItemId = ItemId([2; 16]);
+const BETA: ItemId = ItemId([3; 16]);
+
+fn now<T: 'static>(value: T) -> Reply<T> {
+    Box::pin(futures::future::ready(Ok(value)))
+}
+
+/// A backend that answers at once and remembers what it was asked.
+struct Memory {
+    documents: RefCell<Vec<DocumentItem>>,
+    texts: RefCell<BTreeMap<ItemId, String>>,
+    settings: RefCell<BTreeMap<String, String>>,
+    /// The selections this device sent.
+    sent: RefCell<Vec<(ItemId, usize, usize)>>,
+    opened: RefCell<Vec<ItemId>>,
+    events: RefCell<Option<futures::channel::mpsc::UnboundedReceiver<BackendEvent>>>,
+    presence: RefCell<Option<futures::channel::mpsc::UnboundedReceiver<PresenceUpdate>>>,
+}
+
+struct Senders {
+    events: UnboundedSender<BackendEvent>,
+    presence: UnboundedSender<PresenceUpdate>,
+}
+
+impl Memory {
+    fn new() -> (Rc<Self>, Senders) {
+        let (events, event_receiver) = unbounded();
+        let (presence, presence_receiver) = unbounded();
+        let document = |resource, title: &str| DocumentItem {
+            resource,
+            title: title.into(),
+            kind: refmd_web_api::KIND_MARKDOWN.into(),
+            parent: None,
+            trashed: None,
+        };
+        let memory = Self {
+            documents: RefCell::new(vec![document(ALPHA, "Alpha"), document(BETA, "Beta")]),
+            texts: RefCell::new(BTreeMap::from([
+                (
+                    ALPHA,
+                    "# Alpha\n\nFirst paragraph\n\n- one\n- two".to_owned(),
+                ),
+                (BETA, "Beta text".to_owned()),
+            ])),
+            settings: RefCell::default(),
+            sent: RefCell::default(),
+            opened: RefCell::default(),
+            events: RefCell::new(Some(event_receiver)),
+            presence: RefCell::new(Some(presence_receiver)),
+        };
+        (Rc::new(memory), Senders { events, presence })
+    }
+
+    /// Takes the streams again, for a second workbench.
+    fn reset_streams(&self) -> Senders {
+        let (events, event_receiver) = unbounded();
+        let (presence, presence_receiver) = unbounded();
+        *self.events.borrow_mut() = Some(event_receiver);
+        *self.presence.borrow_mut() = Some(presence_receiver);
+        Senders { events, presence }
+    }
+
+    fn text(&self, resource: ItemId) -> String {
+        self.texts
+            .borrow()
+            .get(&resource)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+impl Backend for Memory {
+    fn label(&self) -> SharedString {
+        "memory.example".into()
+    }
+
+    fn features(&self) -> Features {
+        Features::default()
+    }
+
+    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+        now(vec![WorkspaceItem {
+            workspace: WORKSPACE,
+            name: Some("Notes".into()),
+            pending: false,
+        }])
+    }
+
+    fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
+        now(self.documents.borrow().clone())
+    }
+
+    fn document_text(&self, _: ItemId, resource: ItemId) -> Reply<String> {
+        now(self.text(resource))
+    }
+
+    fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
+        now(Vec::new())
+    }
+
+    fn create_workspace(&self, _: String) -> Reply<ItemId> {
+        now(WORKSPACE)
+    }
+
+    fn create_document(
+        &self,
+        _: ItemId,
+        title: String,
+        kind: String,
+        _: Option<ItemId>,
+    ) -> Reply<ItemId> {
+        let resource = ItemId([10 + self.documents.borrow().len() as u8; 16]);
+        self.documents.borrow_mut().push(DocumentItem {
+            resource,
+            title,
+            kind,
+            parent: None,
+            trashed: None,
+        });
+        now(resource)
+    }
+
+    fn set_text(&self, _: ItemId, resource: ItemId, text: String) -> Reply<()> {
+        self.texts.borrow_mut().insert(resource, text);
+        now(())
+    }
+
+    fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
+        now(())
+    }
+
+    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
+        Some(self.events.borrow_mut().take()?.boxed_local())
+    }
+
+    fn setting(&self, name: &str) -> Reply<Option<String>> {
+        now(self.settings.borrow().get(name).cloned())
+    }
+
+    fn set_setting(&self, name: &str, value: String) -> Reply<()> {
+        self.settings.borrow_mut().insert(name.to_owned(), value);
+        now(())
+    }
+
+    fn open_presence(&self, _: ItemId, resource: ItemId) {
+        self.opened.borrow_mut().push(resource);
+    }
+
+    fn send_presence(&self, _: ItemId, resource: ItemId, anchor: usize, head: usize) {
+        self.sent.borrow_mut().push((resource, anchor, head));
+    }
+
+    fn take_presence(&self) -> Option<LocalBoxStream<'static, PresenceUpdate>> {
+        Some(self.presence.borrow_mut().take()?.boxed_local())
+    }
+}
+
+impl Hooks for Memory {
+    type Extra = ();
+
+    fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+}
+
+type Window = AnyWindowHandle;
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+}
+
+fn open(cx: &mut TestAppContext, backend: &Rc<Memory>) -> (Window, Entity<Workbench<Memory>>) {
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| Workbench::new(backend, window, cx)),
+        )
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    (handle, workbench)
+}
+
+fn act(
+    cx: &mut TestAppContext,
+    handle: Window,
+    workbench: &Entity<Workbench<Memory>>,
+    f: impl FnOnce(
+        &mut Workbench<Memory>,
+        &mut gpui_kit::Window,
+        &mut gpui_kit::Context<Workbench<Memory>>,
+    ),
+) {
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| f(workbench, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn press(cx: &mut TestAppContext, handle: Window, keys: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for key in keys.split(' ') {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn panes(cx: &TestAppContext, workbench: &Entity<Workbench<Memory>>) -> Vec<Vec<String>> {
+    cx.read(|cx| {
+        workbench
+            .read(cx)
+            .layout()
+            .panes()
+            .iter()
+            .map(|pane| pane.tabs.iter().map(|tab| tab.title.clone()).collect())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn tabs_split_move_close_and_return_after_a_restart(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.open_document(BETA, window, cx);
+        // Opening a document again shows its tab.
+        wb.open_document(ALPHA, window, cx);
+    });
+    assert_eq!(panes(cx, &workbench), [["Alpha", "Beta"]]);
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.layout().active_tab().unwrap().resource, ALPHA);
+        // The workbench's open document is the focused tab's.
+        assert_eq!(wb.editor().unwrap().read(cx).resource(), ALPHA);
+    });
+
+    // The default shortcut splits the pane, showing the same document.
+    press(cx, handle, "ctrl-\\");
+    assert_eq!(
+        panes(cx, &workbench),
+        [vec!["Alpha", "Beta"], vec!["Alpha"]]
+    );
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(BETA, window, cx);
+        wb.run_command(Command::PreviousTab, window, cx);
+        wb.set_mode(Mode::Rendered, window, cx);
+        wb.run_command(Command::FocusPreviousPane, window, cx);
+        wb.run_command(Command::MoveTabToNextPane, window, cx);
+    });
+    // Alpha was open in the second pane already; the first keeps Beta.
+    assert_eq!(panes(cx, &workbench), [vec!["Beta"], vec!["Alpha", "Beta"]]);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.split(Axis::Column, window, cx);
+        wb.set_mode(Mode::Preview, window, cx);
+    });
+    assert_eq!(panes(cx, &workbench).len(), 3);
+
+    // Closing every tab of a pane closes the pane.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(Command::CloseTab, window, cx)
+    });
+    assert_eq!(panes(cx, &workbench), [vec!["Beta"], vec!["Alpha", "Beta"]]);
+    let saved = cx.read(|cx| workbench.read(cx).layout().to_json());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(backend.settings.borrow().get("layout"), Some(&saved));
+
+    // A new workbench, as after a restart, shows the same panes, tabs, and
+    // modes.
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    let _senders = backend.reset_streams();
+    let (handle, restored) = open(cx, &backend);
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert_eq!(panes(cx, &restored), [vec!["Beta"], vec!["Alpha", "Beta"]]);
+    cx.read(|cx| {
+        let wb = restored.read(cx);
+        assert_eq!(wb.layout().to_json(), saved);
+        assert_eq!(wb.mode(), Some(Mode::Rendered));
+        assert_eq!(wb.editor().unwrap().read(cx).resource(), ALPHA);
+        assert!(wb.active_tab().unwrap().rendered.is_some());
+        assert_eq!(wb.editing.open_count(), 3);
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_runs_commands_and_shortcuts_can_be_changed(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        window.focus(&wb.focus, cx);
+    });
+
+    // The palette finds a command by scattered letters and runs it.
+    press(cx, handle, "ctrl-shift-p");
+    cx.update_window(handle, |_, window, cx| {
+        window.input("splt rght", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(panes(cx, &workbench).len(), 2);
+
+    // Shortcuts need a modifier; a shortcut in use moves only on request.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(Command::KeyboardShortcuts, window, cx)
+    });
+    let view = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editing
+            .shortcuts
+            .as_ref()
+            .and_then(|view| view.upgrade())
+            .unwrap()
+    });
+    cx.update(|cx| view.update(cx, |view, cx| view.start_recording(Command::SplitDown, cx)));
+    press(cx, handle, "j");
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert!(view.is_recording());
+        assert!(view.message().unwrap().contains("Ctrl, Alt, or Cmd"));
+    });
+    press(cx, handle, "ctrl-n");
+    cx.read(|cx| {
+        let message = view.read(cx).message().unwrap().to_string();
+        assert!(message.ends_with("is used by New Document."), "{message}");
+    });
+    cx.update(|cx| view.update(cx, |view, cx| view.replace(cx)));
+    cx.run_until_parked();
+    let shortcut = parse("ctrl-n").unwrap();
+    cx.read(|cx| {
+        let keymap = &workbench.read(cx).editing.keymap;
+        assert_eq!(keymap.command_for(&shortcut), Some(Command::SplitDown));
+        assert_eq!(keymap.shortcut(Command::NewDocument), None);
+    });
+    assert!(backend.settings.borrow()["keymap"].contains("split_down"));
+
+    // The changed shortcut acts in the workbench at once.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        window.close_dialog(cx);
+        window.focus(&wb.focus, cx);
+    });
+    let documents = backend.documents.borrow().len();
+    press(cx, handle, "ctrl-n");
+    assert_eq!(panes(cx, &workbench).len(), 3);
+    assert_eq!(backend.documents.borrow().len(), documents);
+}
+
+#[gpui_kit::test]
+fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        window.focus(&wb.focus, cx);
+    });
+    press(cx, handle, "ctrl-e");
+    let rendered = cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.mode(), Some(Mode::Rendered));
+        wb.active_tab().unwrap().rendered.clone().unwrap()
+    });
+    cx.read(|cx| {
+        let rendered = rendered.read(cx);
+        assert_eq!(rendered.blocks().len(), 3);
+        assert_eq!(rendered.active_range(), None);
+    });
+
+    // Clicking a rendered block shows its Markdown with the caret at its end.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        rendered.update(cx, |rendered, cx| rendered.edit_block(1, true, window, cx));
+        window.render_frame(cx);
+        window.input(" more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.text(ALPHA),
+        "# Alpha\n\nFirst paragraph more\n\n- one\n- two"
+    );
+
+    // The arrow keys move between blocks at the first and last line.
+    press(cx, handle, "up");
+    cx.read(|cx| {
+        let input = rendered.read(cx).input().read(cx).value();
+        assert_eq!(input.as_ref(), "# Alpha");
+    });
+
+    // A change from others waits while an input method composes, and is
+    // kept when the composition ends.
+    cx.update_window(handle, |_, window, cx| {
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "か", None, window, cx)
+        });
+    })
+    .unwrap();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "# Alpha\n\nFirst paragraph more\n\n- one\n- two\n- three".into(),
+    );
+    senders
+        .events
+        .unbounded_send(BackendEvent::Changed {
+            workspaces: vec![WORKSPACE],
+            documents: vec![(WORKSPACE, ALPHA)],
+            account: false,
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let input = rendered.read(cx).input().read(cx);
+        assert!(input.is_composing());
+        assert_eq!(input.value().as_ref(), "# Alphaか");
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "か", window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.text(ALPHA),
+        "# Alphaか\n\nFirst paragraph more\n\n- one\n- two\n- three"
+    );
+    cx.read(|cx| assert_eq!(rendered.read(cx).blocks().len(), 3));
+
+    // Escape shows every block rendered again; the preview and the source
+    // show the same text.
+    press(cx, handle, "escape");
+    cx.read(|cx| assert_eq!(rendered.read(cx).active_range(), None));
+    press(cx, handle, "ctrl-/");
+    cx.read(|cx| assert_eq!(workbench.read(cx).mode(), Some(Mode::Preview)));
+    press(cx, handle, "ctrl-/");
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.mode(), Some(Mode::Source));
+        let body = wb.editor().unwrap().read(cx).body().read(cx).value();
+        assert!(body.starts_with("# Alphaか"));
+    });
+}
+
+#[gpui_kit::test]
+fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(BETA, window, cx);
+        let body = wb.editor().unwrap().read(cx).body().clone();
+        body.update(cx, |body, cx| body.focus(window, cx));
+    });
+    assert_eq!(*backend.opened.borrow(), [BETA]);
+
+    // This device's caret is sent when it moves.
+    press(cx, handle, "end");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(backend.sent.borrow().last(), Some(&(BETA, 9, 9)));
+
+    // Another person's selection is drawn with their name and color.
+    senders
+        .presence
+        .unbounded_send(PresenceUpdate {
+            workspace: WORKSPACE,
+            resource: BETA,
+            device: "d1".into(),
+            name: "ana@example.com".into(),
+            anchor: 0,
+            head: 4,
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find(ElementId::NamedInteger("present".into(), 1))
+                .visible()
+        );
+    })
+    .unwrap();
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let carets = wb.carets((WORKSPACE, BETA));
+        assert_eq!(carets.len(), 1);
+        assert_eq!(carets[0].name, "ana@example.com");
+        let body = wb.editor().unwrap().read(cx).body().read(cx);
+        let ranges: Vec<_> = body.decorations().iter().map(|d| d.range.clone()).collect();
+        assert_eq!(ranges, [0..4, 4..5]);
+    });
+
+    // Rendered editing draws it too; a caret not repeated disappears.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(Mode::Rendered, window, cx)
+    });
+    cx.executor().advance_clock(Duration::from_secs(45));
+    cx.run_until_parked();
+    cx.read(|cx| assert!(workbench.read(cx).carets((WORKSPACE, BETA)).is_empty()));
+}

@@ -26,8 +26,6 @@ pub type Workbench = crate::shared::workbench::Workbench<Backend>;
 
 /// The state of the desktop's panels.
 pub struct Panels {
-    /// The preview of the open document, while it is shown.
-    pub preview: Option<Entity<Preview>>,
     pub share: Option<Entity<super::share::SharePanel>>,
     pub history: Option<Entity<super::history::HistoryPanel>>,
     /// The comments beside the open document, while they are shown.
@@ -138,7 +136,6 @@ impl Hooks for Backend {
             }
         });
         Panels {
-            preview: None,
             share: None,
             history: None,
             comments: None,
@@ -151,6 +148,45 @@ impl Hooks for Backend {
         }
     }
 
+    /// The preview, with diagrams and formulas the official plugins render
+    /// and attached images.
+    fn markdown_view(
+        backend: &std::rc::Rc<Self>,
+        text: SharedString,
+        workspace: ItemId,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyView> {
+        let images = super::preview::AttachmentImages::new(
+            backend.shared_engine(),
+            backend.api(),
+            Id::from(workspace),
+        );
+        Some(
+            cx.new(|cx| Preview::new(text, cx).with_images(images))
+                .into(),
+        )
+    }
+
+    fn update_markdown_view(view: &AnyView, text: SharedString, cx: &mut App) {
+        if let Ok(preview) = view.clone().downcast::<Preview>() {
+            preview.update(cx, |preview, cx| preview.set_text(text, cx));
+        }
+    }
+
+    /// Rendered editing draws diagrams, formulas, and attached images as the
+    /// preview does.
+    fn renders_block(source: &str) -> bool {
+        let first = source.lines().next().unwrap_or("").trim_start();
+        let language = first
+            .trim_start_matches(['`', '~'])
+            .trim()
+            .to_ascii_lowercase();
+        (first.starts_with("```") || first.starts_with("~~~"))
+            && matches!(language.as_str(), "mermaid" | "math" | "latex")
+            || source.contains("](attachment:")
+    }
+
     fn document_bar(workbench: &Workbench, cx: &mut Context<Workbench>) -> Option<AnyElement> {
         Some(workbench.render_document_bar(cx).into_any_element())
     }
@@ -160,10 +196,7 @@ impl Hooks for Backend {
         editor: AnyElement,
         _: &mut Context<Workbench>,
     ) -> AnyElement {
-        let content = match &workbench.extra.preview {
-            Some(preview) => preview.clone().into_any_element(),
-            None => editor,
-        };
+        let content = editor;
         h_flex()
             .size_full()
             .items_start()
@@ -245,7 +278,6 @@ impl Hooks for Backend {
     }
 
     fn document_opened(workbench: &mut Workbench, _: &mut Window, _: &mut Context<Workbench>) {
-        workbench.extra.preview = None;
         workbench.extra.comments = None;
     }
 
@@ -276,14 +308,10 @@ impl Hooks for Backend {
                 let editor = editor.read(cx);
                 (editor.workspace(), editor.resource())
             };
-            if documents.contains(&open) {
-                if let Some(preview) = &workbench.extra.preview {
-                    let text = editor.read(cx).body().read(cx).value();
-                    preview.update(cx, |preview, cx| preview.set_text(text, cx));
-                }
-                if let Some(comments) = &workbench.extra.comments {
-                    comments.update(cx, |comments, cx| comments.refresh(cx));
-                }
+            if documents.contains(&open)
+                && let Some(comments) = &workbench.extra.comments
+            {
+                comments.update(cx, |comments, cx| comments.refresh(cx));
             }
         }
     }
@@ -586,8 +614,15 @@ impl Workbench {
     }
 
     /// The preview of the open document, while it is shown.
-    pub fn preview(&self) -> Option<&Entity<Preview>> {
-        self.extra.preview.as_ref()
+    pub fn preview(&self) -> Option<Entity<Preview>> {
+        if self.mode() != Some(crate::shared::layout::Mode::Preview) {
+            return None;
+        }
+        self.active_tab()?
+            .preview
+            .clone()?
+            .downcast::<Preview>()
+            .ok()
     }
 
     /// The comments panel, while it is shown.
@@ -708,23 +743,6 @@ impl Workbench {
 
     /// Switches the open document between its text and its preview.
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
-            return;
-        };
-        if self.extra.preview.take().is_some() {
-            editor.update(cx, |editor, cx| {
-                editor.body().update(cx, |body, cx| body.focus(window, cx))
-            });
-        } else {
-            self.save_editor(cx);
-            let text = editor.read(cx).body().read(cx).value();
-            let images = super::preview::AttachmentImages::new(
-                self.backend.shared_engine(),
-                self.backend.api(),
-                Id::from(editor.read(cx).workspace()),
-            );
-            self.extra.preview = Some(cx.new(|cx| Preview::new(text, cx).with_images(images)));
-        }
-        cx.notify();
+        self.toggle_preview_mode(window, cx);
     }
 }

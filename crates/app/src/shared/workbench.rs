@@ -20,7 +20,7 @@ use gpui_kit::*;
 use refmd_web_api::{KIND_FOLDER, KIND_MARKDOWN};
 
 use super::backend::{Backend, settle, settle_in};
-use super::editor::{DocumentEditor, EditorEvent};
+use super::editor::DocumentEditor;
 use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
 use super::text::display_title;
 use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
@@ -113,6 +113,27 @@ pub trait Hooks: Backend + Sized {
     ) {
     }
 
+    /// The client's rendering of Markdown text, such as a document's preview
+    /// or a block of rendered editing; `None` draws it without plugins.
+    fn markdown_view(
+        _backend: &Rc<Self>,
+        _text: SharedString,
+        _workspace: ItemId,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyView> {
+        None
+    }
+
+    /// Whether rendered editing draws a block, given as its Markdown, with
+    /// [`Hooks::markdown_view`], such as a diagram that a plugin renders.
+    fn renders_block(_source: &str) -> bool {
+        false
+    }
+
+    /// Shows new text in a view from [`Hooks::markdown_view`].
+    fn update_markdown_view(_view: &AnyView, _text: SharedString, _cx: &mut App) {}
+
     /// An invited address created an account.
     fn invitation_accepted(
         _: &mut Workbench<Self>,
@@ -143,6 +164,8 @@ pub struct Workbench<B: Hooks> {
     pub focus: FocusHandle,
     /// The state of the client's own panels.
     pub extra: B::Extra,
+    /// The open tabs and panes, commands, and the carets of others.
+    pub editing: super::tabs::Editing<B>,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
 }
@@ -198,11 +221,13 @@ impl<B: Hooks> Workbench<B> {
             creating: None,
             focus: cx.focus_handle(),
             extra,
+            editing: Default::default(),
             _events: events,
             subscriptions,
         };
         workbench.refresh_lists(cx);
         window.focus(&workbench.focus, cx);
+        workbench.start_editing(window, cx);
         workbench
     }
 
@@ -258,15 +283,7 @@ impl<B: Hooks> Workbench<B> {
             }
             BackendEvent::Changed { ref documents, .. } => {
                 self.refresh_lists(cx);
-                if let Some(editor) = &self.editor {
-                    let open = {
-                        let editor = editor.read(cx);
-                        (editor.workspace(), editor.resource())
-                    };
-                    if documents.contains(&open) {
-                        editor.update(cx, |editor, cx| editor.refresh(window, cx));
-                    }
-                }
+                self.documents_changed(documents, window, cx);
                 B::changed(self, &event, window, cx);
                 cx.notify();
             }
@@ -345,7 +362,6 @@ impl<B: Hooks> Workbench<B> {
             self.save_editor(cx);
             self.workspace = Some(workspace);
             self.folder = None;
-            self.editor = None;
             self.place = Place::Nothing;
         }
         self.refresh_lists(cx);
@@ -378,19 +394,7 @@ impl<B: Hooks> Workbench<B> {
         self.save_editor(cx);
         self.place = Place::Nothing;
         self.folder = document.parent;
-        let backend = self.backend.clone();
-        let editor = cx.new(|cx| {
-            DocumentEditor::new(backend, workspace, resource, &document.title, window, cx)
-        });
-        let subscription =
-            cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
-                EditorEvent::Saved => this.refresh_lists(cx),
-                EditorEvent::Failed(message) => window.push_notification(message.clone(), cx),
-            });
-        self.subscriptions.push(subscription);
-        self.editor = Some(editor);
-        B::document_opened(self, window, cx);
-        cx.notify();
+        self.open_tab(workspace, resource, &document.title, window, cx);
     }
 
     fn open_hit(&mut self, hit: &SearchItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -746,8 +750,8 @@ impl<B: Hooks> Workbench<B> {
         if !query.trim().is_empty() {
             return self.render_results(cx);
         }
-        if let Some(editor) = &self.editor {
-            let content = B::document_content(self, editor.clone().into_any_element(), cx);
+        if self.place == Place::Nothing && self.editing.layout.active_tab().is_some() {
+            let content = B::document_content(self, self.render_panes(cx), cx);
             return v_flex()
                 .size_full()
                 .when_some(B::document_bar(self, cx), |this, bar| this.child(bar))
@@ -890,6 +894,15 @@ impl<B: Hooks> Workbench<B> {
             )
             .child(div().truncate().child(self.backend.label()))
             .children(B::status_actions(self, cx))
+            .child(
+                Button::new("show-commands")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::SquareTerminal)
+                    .tooltip("Show All Commands")
+                    .accessibility_label("Show All Commands")
+                    .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))),
+            )
             .child(
                 Button::new("sign-out")
                     .ghost()

@@ -384,6 +384,75 @@ mod shared_backend {
                 .boxed_local(),
             )
         }
+
+        /// Device settings live in the account's encrypted database.
+        fn setting(&self, name: &str) -> Reply<Option<String>> {
+            let value = self
+                .engine
+                .lock()
+                .ok()
+                .and_then(|engine| engine.device_setting(&format!("ui.{name}")).ok().flatten())
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            Box::pin(ready(Ok(value)))
+        }
+
+        fn set_setting(&self, name: &str, value: String) -> Reply<()> {
+            let result = match self.engine.lock() {
+                Ok(engine) => engine
+                    .set_device_setting(&format!("ui.{name}"), Some(value.as_bytes()))
+                    .map_err(|error| error.to_string()),
+                Err(_) => Err("The local database is unavailable.".to_owned()),
+            };
+            Box::pin(ready(result))
+        }
+
+        fn open_presence(&self, workspace: ItemId, resource: ItemId) {
+            if let Some(session) = self.session.borrow().as_ref() {
+                session.presence().open(workspace.into(), resource.into());
+            }
+        }
+
+        fn send_presence(&self, workspace: ItemId, resource: ItemId, anchor: usize, head: usize) {
+            if let Some(session) = self.session.borrow().as_ref() {
+                session
+                    .presence()
+                    .update(workspace.into(), resource.into(), anchor, head);
+            }
+        }
+
+        fn close_presence(&self, workspace: ItemId, resource: ItemId) {
+            if let Some(session) = self.session.borrow().as_ref() {
+                session.presence().close(workspace.into(), resource.into());
+            }
+        }
+
+        fn take_presence(
+            &self,
+        ) -> Option<futures::stream::LocalBoxStream<'static, crate::shared::PresenceUpdate>>
+        {
+            let events = self.session.borrow().as_ref()?.presence().take_events()?;
+            Some(
+                stream::unfold(events, |mut events| async move {
+                    let event = events.recv().await?;
+                    Some((event, events))
+                })
+                .map(|event| crate::shared::PresenceUpdate {
+                    workspace: item(event.workspace),
+                    resource: item(event.resource),
+                    device: event
+                        .peer
+                        .device
+                        .0
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect(),
+                    name: event.peer.name,
+                    anchor: event.peer.anchor,
+                    head: event.peer.head,
+                })
+                .boxed_local(),
+            )
+        }
     }
 
     /// A session event as the shared interface sees it.

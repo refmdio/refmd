@@ -50,6 +50,20 @@ pub struct SearchItem {
     pub title: String,
 }
 
+/// Another person's caret and selection in an open document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenceUpdate {
+    pub workspace: ItemId,
+    pub resource: ItemId,
+    /// The device that sent it.
+    pub device: String,
+    /// What to call the person.
+    pub name: String,
+    /// Character offsets in the document's text.
+    pub anchor: usize,
+    pub head: usize,
+}
+
 /// The state of the connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {

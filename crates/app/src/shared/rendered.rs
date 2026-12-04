@@ -1,0 +1,517 @@
+//! Rendered editing: the document drawn block by block as it reads, with the
+//! Markdown of the block being edited shown as text in place.
+//!
+//! The text stays Markdown. The block under the caret is an ordinary text
+//! field holding that block's Markdown, so typing, selection, undo, and input
+//! methods behave as in the source editor; the other blocks are drawn
+//! rendered. Edits go into the document's source editor, which saves them and
+//! merges changes from others, and changes from others reach the rendered
+//! blocks and the block being edited without moving its caret.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{Position, Textarea, TextareaState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::blocks::{Block, block_at, split};
+use super::editor::DocumentEditor;
+use super::presence::{self, Caret};
+use super::text::{line_and_column, map_offset};
+use super::workbench::Hooks;
+
+pub struct RenderedEditor<B: Hooks> {
+    backend: Rc<B>,
+    editor: Entity<DocumentEditor<B>>,
+    /// The document's text as last read from or written to the source
+    /// editor.
+    text: String,
+    blocks: Vec<Block>,
+    /// The bytes of `text` that `input` holds, while a block is edited.
+    active: Option<Range<usize>>,
+    input: Entity<TextareaState>,
+    /// The client's rendering of blocks, by their Markdown.
+    views: HashMap<String, AnyView>,
+    carets: Vec<Caret>,
+    /// A change from others arrived while text was being composed.
+    remote_waiting: bool,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl<B: Hooks> RenderedEditor<B> {
+    pub fn new(
+        backend: Rc<B>,
+        editor: Entity<DocumentEditor<B>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let body = editor.read(cx).body().clone();
+        let text = body.read(cx).value().to_string();
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .auto_grow(1, 4000)
+                .placeholder("Write in Markdown")
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+                if let gpui_kit::component::input::InputEvent::Change = event {
+                    this.input_changed(window, cx);
+                    if this.remote_waiting && !this.input.read(cx).is_composing() {
+                        this.sync_from_source(window, cx);
+                    }
+                }
+            }),
+            cx.observe_in(&body, window, |this, _, window, cx| {
+                this.sync_from_source(window, cx)
+            }),
+            // The caret moves without changing the text.
+            cx.observe(&input, |_, _, cx| cx.notify()),
+        ];
+        let blocks = split(&text);
+        let mut editor_view = Self {
+            backend,
+            editor,
+            text,
+            blocks,
+            active: None,
+            input,
+            views: HashMap::new(),
+            carets: Vec::new(),
+            remote_waiting: false,
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        if editor_view.text.trim().is_empty() {
+            editor_view.edit_range(0..editor_view.text.len(), false, window, cx);
+        }
+        editor_view
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    /// The bytes of the text being edited as Markdown, if a block is.
+    pub fn active_range(&self) -> Option<Range<usize>> {
+        self.active.clone()
+    }
+
+    pub fn input(&self) -> &Entity<TextareaState> {
+        &self.input
+    }
+
+    /// Shows the carets of others.
+    pub fn set_carets(&mut self, carets: Vec<Caret>, cx: &mut Context<Self>) {
+        if carets != self.carets {
+            self.carets = carets;
+            self.decorate(cx);
+            cx.notify();
+        }
+    }
+
+    /// This device's selection as character offsets of the document, while a
+    /// block is edited.
+    pub fn selection(&self, cx: &App) -> Option<(usize, usize)> {
+        let active = self.active.as_ref()?;
+        let input = self.input.read(cx);
+        let value = input.value();
+        let range = input.selected_range();
+        let cursor = input.cursor();
+        let anchor = if cursor == range.start {
+            range.end
+        } else {
+            range.start
+        };
+        let start = presence::char_offset(&self.text, active.start);
+        Some((
+            start + presence::char_offset(&value, anchor),
+            start + presence::char_offset(&value, cursor),
+        ))
+    }
+
+    /// Edits a block as Markdown, with the caret at its start or end.
+    pub fn edit_block(
+        &mut self,
+        index: usize,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block) = self.blocks.get(index) else {
+            return;
+        };
+        let range = block.range.clone();
+        self.edit_range(range, at_end, window, cx);
+    }
+
+    fn edit_range(
+        &mut self,
+        range: Range<usize>,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.text[range.clone()].to_owned();
+        self.active = Some(range);
+        let caret = if at_end { source.len() } else { 0 };
+        self.input.update(cx, |input, cx| {
+            input.set_value(source.clone(), window, cx);
+            let (line, column) = line_and_column(&source, caret);
+            input.set_cursor_position(Position::new(line, column), window, cx);
+            input.focus(window, cx);
+        });
+        self.decorate(cx);
+        cx.notify();
+    }
+
+    /// Shows every block rendered.
+    pub fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.trim().is_empty() {
+            return;
+        }
+        self.active = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Moves to the block above or below when the caret leaves the edited
+    /// block's first or last line; returns whether it moved.
+    pub fn navigate(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(active) = self.active.clone() else {
+            return false;
+        };
+        let input = self.input.read(cx);
+        if input.is_composing() {
+            return false;
+        }
+        let value = input.value();
+        let cursor = input.cursor().min(value.len());
+        let at_edge = if up {
+            !value[..cursor].contains('\n')
+        } else {
+            !value[cursor..].contains('\n')
+        };
+        if !at_edge {
+            return false;
+        }
+        let next = if up {
+            self.blocks
+                .iter()
+                .rposition(|block| block.range.end <= active.start)
+        } else {
+            self.blocks.iter().position(|block| {
+                block.range.start >= active.end && block.range.start > active.start
+            })
+        };
+        match next {
+            Some(index) => {
+                self.edit_block(index, up, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn input_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(range) = self.active.clone() else {
+            return;
+        };
+        let value = self.input.read(cx).value().to_string();
+        if self.text[range.clone()] == value {
+            return;
+        }
+        let mut local = String::with_capacity(self.text.len() + value.len());
+        local.push_str(&self.text[..range.start]);
+        local.push_str(&value);
+        local.push_str(&self.text[range.end..]);
+        // Others' changes that arrived while text was composed are kept.
+        let current = self.editor.read(cx).body().read(cx).value().to_string();
+        let (text, start) = if current == self.text {
+            (local.clone(), range.start)
+        } else {
+            (
+                rebase(&self.text, &local, &current),
+                boundary(&current, map_offset(&self.text, &current, range.start)),
+            )
+        };
+        self.remote_waiting = false;
+        let end = boundary(&text, map_offset(&local, &text, range.start + value.len())).max(start);
+        if text[start..end] != value {
+            let source = text[start..end].to_owned();
+            let caret = map_offset(&value, &source, self.input.read(cx).cursor());
+            self.input.update(cx, |input, cx| {
+                input.set_value(source.clone(), window, cx);
+                let (line, column) = line_and_column(&source, caret);
+                input.set_cursor_position(Position::new(line, column), window, cx);
+            });
+        }
+        self.active = Some(start..end);
+        self.text = text.clone();
+        self.blocks = split(&self.text);
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(text, window, cx));
+        cx.notify();
+    }
+
+    /// Takes in the source editor's text after changes from others.
+    fn sync_from_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.editor.read(cx).body().read(cx).value().to_string();
+        if current == self.text {
+            return;
+        }
+        if self.input.read(cx).is_composing() {
+            // Replacing the edited block's text would end the composition.
+            self.remote_waiting = true;
+            return;
+        }
+        self.remote_waiting = false;
+        if let Some(active) = self.active.clone() {
+            let start = boundary(&current, map_offset(&self.text, &current, active.start));
+            let end = boundary(&current, map_offset(&self.text, &current, active.end)).max(start);
+            let source = current[start..end].to_owned();
+            let value = self.input.read(cx).value().to_string();
+            if source != value {
+                let caret = map_offset(&value, &source, self.input.read(cx).cursor());
+                let focused = self.input.focus_handle(cx).is_focused(window);
+                self.input.update(cx, |input, cx| {
+                    input.set_value(source.clone(), window, cx);
+                    if focused {
+                        let (line, column) = line_and_column(&source, caret);
+                        input.set_cursor_position(Position::new(line, column), window, cx);
+                    }
+                });
+            }
+            self.active = Some(start..end);
+        }
+        self.text = current;
+        self.blocks = split(&self.text);
+        self.decorate(cx);
+        cx.notify();
+    }
+
+    fn decorate(&mut self, cx: &mut Context<Self>) {
+        let decorations = match &self.active {
+            Some(active) => {
+                let source = self.input.read(cx).value().to_string();
+                let start = presence::char_offset(&self.text, active.start);
+                presence::decorations(&source, start, &self.carets, cx)
+            }
+            None => Vec::new(),
+        };
+        self.input
+            .update(cx, |input, cx| input.set_decorations(decorations, cx));
+    }
+
+    fn render_block(
+        &mut self,
+        index: usize,
+        block: &Block,
+        workspace: super::model::ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let source = self.text[block.range.clone()].to_owned();
+        let start = presence::char_offset(&self.text, block.range.start);
+        let end = presence::char_offset(&self.text, block.range.end);
+        let here: Vec<Caret> = self
+            .carets
+            .iter()
+            .filter(|caret| (start..=end).contains(&caret.head))
+            .cloned()
+            .collect();
+        let view = match self.views.get(&source) {
+            Some(view) => Some(view.clone()),
+            None if !B::renders_block(&source) => None,
+            None => {
+                let created =
+                    B::markdown_view(&self.backend, source.clone().into(), workspace, window, cx);
+                if let Some(view) = &created {
+                    self.views.insert(source.clone(), view.clone());
+                }
+                created
+            }
+        };
+        let content = match view {
+            Some(view) => view.into_any_element(),
+            None => TextView::markdown(
+                ElementId::NamedInteger("rendered-text".into(), index as u64),
+                source.clone(),
+            )
+            .into_any_element(),
+        };
+        let border = here
+            .first()
+            .map(|caret| presence::color(caret.color, cx))
+            .unwrap_or(transparent_black());
+        h_flex()
+            .id(ElementId::NamedInteger(
+                "rendered-block".into(),
+                index as u64,
+            ))
+            .w_full()
+            .items_start()
+            .gap_2()
+            .pl_2()
+            .border_l_2()
+            .border_color(border)
+            .rounded(cx.theme().radius)
+            .hover(|style| style.bg(cx.theme().muted))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.edit_block(index, true, window, cx)),
+            )
+            .child(div().flex_1().min_w_0().child(content))
+            .when(!here.is_empty(), |row| {
+                row.child(v_flex().children(here.iter().map(|caret| {
+                    Label::new(caret.name.clone())
+                        .text_xs()
+                        .text_color(presence::color(caret.color, cx))
+                })))
+            })
+            .into_any_element()
+    }
+}
+
+/// Applies the edit that turns `base` into `local` to `remote`, which
+/// differs from `base` by others' edits.
+fn rebase(base: &str, local: &str, remote: &str) -> String {
+    let Some((start, removed, inserted)) = super::text::splice(base, local) else {
+        return remote.to_owned();
+    };
+    let from = boundary(remote, map_offset(base, remote, start));
+    let to = boundary(remote, map_offset(base, remote, start + removed)).max(from);
+    format!("{}{inserted}{}", &remote[..from], &remote[to..])
+}
+
+/// The nearest character boundary at or before `offset`.
+fn boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+impl<B: Hooks> Focusable for RenderedEditor<B> {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl<B: Hooks> Render for RenderedEditor<B> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = self.editor.read(cx).workspace();
+        let blocks = self.blocks.clone();
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut input_shown = false;
+        let active = self.active.clone();
+        for (index, block) in blocks.iter().enumerate() {
+            let overlaps = active.as_ref().is_some_and(|active| {
+                block.range.start < active.end.max(active.start + 1)
+                    && block.range.end >= active.start
+            });
+            if overlaps {
+                if !input_shown {
+                    children.push(self.render_input(cx));
+                    input_shown = true;
+                }
+                continue;
+            }
+            if let Some(active) = &active
+                && !input_shown
+                && block.range.start >= active.end
+            {
+                children.push(self.render_input(cx));
+                input_shown = true;
+            }
+            children.push(self.render_block(index, block, workspace, window, cx));
+        }
+        if active.is_some() && !input_shown {
+            children.push(self.render_input(cx));
+        }
+        // Views of blocks that are gone are dropped.
+        let sources: std::collections::HashSet<&str> = blocks
+            .iter()
+            .map(|block| &self.text[block.range.clone()])
+            .collect();
+        self.views
+            .retain(|source, _| sources.contains(source.as_str()));
+        let empty = self.blocks.is_empty() && active.is_none();
+        div()
+            .id("rendered-editor")
+            .key_context("RenderedEditor")
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .px_6()
+                    .py_4()
+                    .gap_2()
+                    .children(children)
+                    .when(empty, |this| {
+                        this.child(
+                            Label::new("This document is empty. Click here to write.")
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    }),
+            )
+            .when(empty, |this| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        let end = this.text.len();
+                        this.edit_range(0..end, true, window, cx)
+                    }),
+                )
+            })
+    }
+}
+
+impl<B: Hooks> RenderedEditor<B> {
+    fn render_input(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("rendered-source")
+            .w_full()
+            .pl_2()
+            .border_l_2()
+            .border_color(cx.theme().ring)
+            .child(
+                Textarea::new(&self.input)
+                    .accessibility_id("rendered-source")
+                    .appearance(false)
+                    .aria_label("Markdown of the block being edited"),
+            )
+            .into_any_element()
+    }
+
+    /// The index of the block that holds a byte offset of the text.
+    pub fn block_index_at(&self, offset: usize) -> Option<usize> {
+        block_at(&self.blocks, offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rebase;
+
+    #[test]
+    fn local_edits_apply_on_top_of_others() {
+        assert_eq!(
+            rebase("# A\n\nbody", "# A\n\nbody text", "# A!\n\nbody"),
+            "# A!\n\nbody text"
+        );
+        assert_eq!(rebase("same", "same", "other"), "other");
+    }
+}

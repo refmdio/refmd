@@ -299,7 +299,7 @@ impl Workbench {
 
     /// The commands above the open document.
     pub(super) fn render_document_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let previewing = self.extra.preview.is_some();
+        let previewing = self.mode() == Some(crate::shared::layout::Mode::Preview);
         let can_share = self
             .workspace
             .is_some_and(|workspace| self.backend.engine().can_share(Id::from(workspace)));

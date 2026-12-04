@@ -30,20 +30,16 @@ actions!(
     ]
 );
 
-/// The key bindings of the application.
+/// The key bindings of the application. The workbench matches the shortcuts
+/// of its commands itself, from the keymap the user can change
+/// (`shared::commands`).
 pub fn bind_keys(cx: &mut App) {
     // Command on macOS, Control elsewhere.
     #[cfg(target_os = "macos")]
-    let keys = ["cmd-n", "cmd-shift-n", "cmd-k", "cmd-q", "cmd-/"];
+    let quit = "cmd-q";
     #[cfg(not(target_os = "macos"))]
-    let keys = ["ctrl-n", "ctrl-shift-n", "ctrl-k", "ctrl-q", "ctrl-/"];
-    cx.bind_keys([
-        KeyBinding::new(keys[0], NewDocument, None),
-        KeyBinding::new(keys[1], NewFolder, None),
-        KeyBinding::new(keys[2], FocusSearch, None),
-        KeyBinding::new(keys[3], Quit, None),
-        KeyBinding::new(keys[4], TogglePreview, None),
-    ]);
+    let quit = "ctrl-q";
+    cx.bind_keys([KeyBinding::new(quit, Quit, None)]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 

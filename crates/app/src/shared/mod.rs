@@ -3,13 +3,24 @@
 //! web client from its engine worker.
 
 pub mod backend;
+pub mod blocks;
+pub mod commands;
 pub mod editor;
+pub mod layout;
 pub mod model;
+pub mod presence;
+pub mod rendered;
+pub mod shortcuts;
+pub mod tabs;
 pub mod text;
 pub mod workbench;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod editing_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 pub use backend::{Backend, Features, Reply, settle, settle_in};
-pub use model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
+pub use model::{
+    BackendEvent, DocumentItem, ItemId, PresenceUpdate, SearchItem, Status, WorkspaceItem,
+};

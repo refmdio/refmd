@@ -1,0 +1,540 @@
+//! The commands of the workbench, their keyboard shortcuts, which the user
+//! can change, and the search of the command palette.
+//!
+//! The workbench matches shortcuts itself, before GPUI's key bindings, so that
+//! a shortcut the user removes or moves stops working at once on every
+//! platform. The keymap is a device setting of the account.
+
+use std::collections::BTreeMap;
+
+use gpui_kit::{Keystroke, Modifiers};
+use serde_json::{Value, json};
+
+/// The name of the device setting that holds the user's shortcuts.
+pub const SETTING: &str = "keymap";
+
+/// A command of the workbench.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Command {
+    ShowCommands,
+    KeyboardShortcuts,
+    NewDocument,
+    NewFolder,
+    NewWorkspace,
+    SearchDocuments,
+    EditSource,
+    EditRendered,
+    ShowPreview,
+    TogglePreview,
+    SplitRight,
+    SplitDown,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    FocusNextPane,
+    FocusPreviousPane,
+    MoveTabToNextPane,
+    ClosePane,
+}
+
+impl Command {
+    pub const ALL: [Command; 19] = [
+        Command::ShowCommands,
+        Command::KeyboardShortcuts,
+        Command::NewDocument,
+        Command::NewFolder,
+        Command::NewWorkspace,
+        Command::SearchDocuments,
+        Command::EditSource,
+        Command::EditRendered,
+        Command::ShowPreview,
+        Command::TogglePreview,
+        Command::SplitRight,
+        Command::SplitDown,
+        Command::CloseTab,
+        Command::NextTab,
+        Command::PreviousTab,
+        Command::FocusNextPane,
+        Command::FocusPreviousPane,
+        Command::MoveTabToNextPane,
+        Command::ClosePane,
+    ];
+
+    /// The stable name in the stored keymap.
+    pub fn id(self) -> &'static str {
+        match self {
+            Command::ShowCommands => "show_commands",
+            Command::KeyboardShortcuts => "keyboard_shortcuts",
+            Command::NewDocument => "new_document",
+            Command::NewFolder => "new_folder",
+            Command::NewWorkspace => "new_workspace",
+            Command::SearchDocuments => "search_documents",
+            Command::EditSource => "edit_source",
+            Command::EditRendered => "edit_rendered",
+            Command::ShowPreview => "show_preview",
+            Command::TogglePreview => "toggle_preview",
+            Command::SplitRight => "split_right",
+            Command::SplitDown => "split_down",
+            Command::CloseTab => "close_tab",
+            Command::NextTab => "next_tab",
+            Command::PreviousTab => "previous_tab",
+            Command::FocusNextPane => "focus_next_pane",
+            Command::FocusPreviousPane => "focus_previous_pane",
+            Command::MoveTabToNextPane => "move_tab_to_next_pane",
+            Command::ClosePane => "close_pane",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|command| command.id() == id)
+    }
+
+    /// The name shown in the palette and the shortcut settings.
+    pub fn title(self) -> &'static str {
+        match self {
+            Command::ShowCommands => "Show All Commands",
+            Command::KeyboardShortcuts => "Keyboard Shortcuts",
+            Command::NewDocument => "New Document",
+            Command::NewFolder => "New Folder",
+            Command::NewWorkspace => "New Workspace",
+            Command::SearchDocuments => "Search Documents",
+            Command::EditSource => "Edit Markdown Source",
+            Command::EditRendered => "Edit Rendered Document",
+            Command::ShowPreview => "Show Preview",
+            Command::TogglePreview => "Toggle Preview",
+            Command::SplitRight => "Split Right",
+            Command::SplitDown => "Split Down",
+            Command::CloseTab => "Close Tab",
+            Command::NextTab => "Next Tab",
+            Command::PreviousTab => "Previous Tab",
+            Command::FocusNextPane => "Focus Next Pane",
+            Command::FocusPreviousPane => "Focus Previous Pane",
+            Command::MoveTabToNextPane => "Move Tab to Next Pane",
+            Command::ClosePane => "Close Pane",
+        }
+    }
+
+    /// Whether the command needs an open document.
+    pub fn needs_document(self) -> bool {
+        matches!(
+            self,
+            Command::EditSource
+                | Command::EditRendered
+                | Command::ShowPreview
+                | Command::TogglePreview
+                | Command::SplitRight
+                | Command::SplitDown
+                | Command::CloseTab
+                | Command::NextTab
+                | Command::PreviousTab
+                | Command::MoveTabToNextPane
+        )
+    }
+
+    /// The shortcut a command has until the user changes it.
+    pub fn default_shortcut(self) -> Option<&'static str> {
+        // Command on macOS, Control elsewhere.
+        #[cfg(target_os = "macos")]
+        let shortcut = match self {
+            Command::ShowCommands => Some("cmd-shift-p"),
+            Command::KeyboardShortcuts => Some("cmd-,"),
+            Command::NewDocument => Some("cmd-n"),
+            Command::NewFolder => Some("cmd-shift-n"),
+            Command::SearchDocuments => Some("cmd-k"),
+            Command::EditRendered => Some("cmd-e"),
+            Command::TogglePreview => Some("cmd-/"),
+            Command::SplitRight => Some("cmd-\\"),
+            Command::CloseTab => Some("cmd-w"),
+            Command::NextTab => Some("ctrl-tab"),
+            Command::PreviousTab => Some("ctrl-shift-tab"),
+            _ => None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let shortcut = match self {
+            Command::ShowCommands => Some("ctrl-shift-p"),
+            Command::KeyboardShortcuts => Some("ctrl-,"),
+            Command::NewDocument => Some("ctrl-n"),
+            Command::NewFolder => Some("ctrl-shift-n"),
+            Command::SearchDocuments => Some("ctrl-k"),
+            Command::EditRendered => Some("ctrl-e"),
+            Command::TogglePreview => Some("ctrl-/"),
+            Command::SplitRight => Some("ctrl-\\"),
+            Command::CloseTab => Some("ctrl-w"),
+            Command::NextTab => Some("ctrl-tab"),
+            Command::PreviousTab => Some("ctrl-shift-tab"),
+            _ => None,
+        };
+        shortcut
+    }
+}
+
+/// A shortcut in its canonical text form, such as `ctrl-shift-p`.
+pub fn canonical(keystroke: &Keystroke) -> String {
+    let modifiers = &keystroke.modifiers;
+    let mut text = String::new();
+    for (on, name) in [
+        (modifiers.control, "ctrl-"),
+        (modifiers.alt, "alt-"),
+        (modifiers.shift, "shift-"),
+        (modifiers.platform, "cmd-"),
+        (modifiers.function, "fn-"),
+    ] {
+        if on {
+            text.push_str(name);
+        }
+    }
+    text.push_str(&keystroke.key.to_lowercase());
+    text
+}
+
+/// The modifiers and key of a shortcut written as text, such as
+/// `Ctrl-Shift-P`.
+fn split(text: &str) -> Option<(Modifiers, String)> {
+    let text = text.trim().to_lowercase();
+    let (prefix, key) = match text.strip_suffix("--") {
+        Some(prefix) => (prefix.to_owned(), "-".to_owned()),
+        None => {
+            let (prefix, key) = text.rsplit_once('-').unwrap_or(("", &text));
+            (prefix.to_owned(), key.to_owned())
+        }
+    };
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut modifiers = Modifiers::default();
+    for name in prefix.split('-').filter(|name| !name.is_empty()) {
+        match name {
+            "ctrl" | "control" => modifiers.control = true,
+            "alt" | "option" => modifiers.alt = true,
+            "shift" => modifiers.shift = true,
+            "cmd" | "super" | "win" | "platform" => modifiers.platform = true,
+            "fn" => modifiers.function = true,
+            _ => return None,
+        }
+    }
+    Some((modifiers, key))
+}
+
+/// The canonical form of a shortcut written as text, or `None`.
+pub fn parse(text: &str) -> Option<String> {
+    let (modifiers, key) = split(text)?;
+    Some(canonical(&Keystroke {
+        modifiers,
+        key,
+        key_char: None,
+    }))
+}
+
+/// The keystroke of a canonical shortcut, for showing it.
+pub fn keystroke(shortcut: &str) -> Option<Keystroke> {
+    let (modifiers, key) = split(shortcut)?;
+    Some(Keystroke {
+        modifiers,
+        key,
+        key_char: None,
+    })
+}
+
+/// Why a keystroke cannot become a shortcut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Without Control, Alt, or Command it would take over typing.
+    NeedsModifier,
+    /// Text editing uses it.
+    Reserved,
+}
+
+impl Refusal {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Refusal::NeedsModifier => {
+                "Use a shortcut with Ctrl, Alt, or Cmd, or a function key, so that it doesn't replace typing."
+            }
+            Refusal::Reserved => "Text editing uses this shortcut. Choose another one.",
+        }
+    }
+}
+
+const RESERVED: [&str; 10] = [
+    "c",
+    "v",
+    "x",
+    "z",
+    "a",
+    "y",
+    "shift-z",
+    "left",
+    "right",
+    "backspace",
+];
+
+/// Checks that a canonical shortcut can be assigned to a command.
+pub fn assignable(shortcut: &str) -> Result<(), Refusal> {
+    let (modifiers, key) = split(shortcut).ok_or(Refusal::NeedsModifier)?;
+    let keystroke = Keystroke {
+        modifiers,
+        key,
+        key_char: None,
+    };
+    let modifiers = &keystroke.modifiers;
+    let function_key = keystroke.key.len() > 1
+        && keystroke.key.starts_with('f')
+        && keystroke.key[1..].parse::<u8>().is_ok();
+    if !(modifiers.control || modifiers.alt || modifiers.platform || function_key) {
+        return Err(Refusal::NeedsModifier);
+    }
+    let rest = shortcut
+        .trim_start_matches("ctrl-")
+        .trim_start_matches("cmd-");
+    let primary_only = (modifiers.control || modifiers.platform) && !modifiers.alt;
+    if primary_only && RESERVED.contains(&rest) {
+        return Err(Refusal::Reserved);
+    }
+    Ok(())
+}
+
+/// The shortcuts of the commands: the defaults with the user's changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keymap {
+    /// Commands whose shortcut the user changed, to a shortcut or to none.
+    changes: BTreeMap<Command, Option<String>>,
+}
+
+impl Keymap {
+    pub fn shortcut(&self, command: Command) -> Option<String> {
+        match self.changes.get(&command) {
+            Some(changed) => changed.clone(),
+            None => command.default_shortcut().and_then(parse),
+        }
+    }
+
+    pub fn is_changed(&self, command: Command) -> bool {
+        self.changes.contains_key(&command)
+    }
+
+    /// The command a canonical shortcut runs.
+    pub fn command_for(&self, shortcut: &str) -> Option<Command> {
+        Command::ALL
+            .into_iter()
+            .find(|command| self.shortcut(*command).as_deref() == Some(shortcut))
+    }
+
+    /// The other command that already uses a shortcut.
+    pub fn conflict(&self, command: Command, shortcut: &str) -> Option<Command> {
+        self.command_for(shortcut).filter(|other| *other != command)
+    }
+
+    /// Gives a command a shortcut, taking it from any command that has it.
+    pub fn assign(&mut self, command: Command, shortcut: Option<String>) {
+        if let Some(shortcut) = &shortcut
+            && let Some(other) = self.conflict(command, shortcut)
+        {
+            self.set(other, None);
+        }
+        self.set(command, shortcut);
+    }
+
+    fn set(&mut self, command: Command, shortcut: Option<String>) {
+        if shortcut.as_deref() == command.default_shortcut().and_then(parse).as_deref() {
+            self.changes.remove(&command);
+        } else {
+            self.changes.insert(command, shortcut);
+        }
+    }
+
+    /// Restores a command's default shortcut, unless another command now
+    /// uses it.
+    pub fn reset(&mut self, command: Command) -> Result<(), Command> {
+        if let Some(default) = command.default_shortcut().and_then(parse)
+            && let Some(other) = self.conflict(command, &default)
+        {
+            return Err(other);
+        }
+        self.changes.remove(&command);
+        Ok(())
+    }
+
+    pub fn reset_all(&mut self) {
+        self.changes.clear();
+    }
+
+    pub fn to_json(&self) -> String {
+        let changes: serde_json::Map<String, Value> = self
+            .changes
+            .iter()
+            .map(|(command, shortcut)| (command.id().to_owned(), json!(shortcut)))
+            .collect();
+        json!({ "version": 1, "shortcuts": changes }).to_string()
+    }
+
+    /// A stored keymap; unknown commands and unreadable shortcuts are left
+    /// out.
+    pub fn from_json(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        if value["version"].as_u64() != Some(1) {
+            return None;
+        }
+        let mut keymap = Self::default();
+        for (id, shortcut) in value["shortcuts"].as_object()? {
+            let Some(command) = Command::from_id(id) else {
+                continue;
+            };
+            let shortcut = match shortcut {
+                Value::Null => None,
+                Value::String(text) => match parse(text) {
+                    Some(shortcut) if assignable(&shortcut).is_ok() => Some(shortcut),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            keymap.assign(command, shortcut);
+        }
+        Some(keymap)
+    }
+}
+
+/// How well `query` matches `text`: the characters of the query in order,
+/// ignoring case, scored higher when they are consecutive or start words.
+/// Returns the score and the byte offsets of the matched characters.
+pub fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
+    let query: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if query.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let mut score = 0;
+    let mut positions = Vec::with_capacity(query.len());
+    let mut wanted = 0;
+    let mut previous: Option<char> = None;
+    let mut last_match: Option<usize> = None;
+    for (index, (offset, character)) in text.char_indices().enumerate() {
+        if wanted == query.len() {
+            break;
+        }
+        let lower = character.to_lowercase().next().unwrap_or(character);
+        if lower == query[wanted] {
+            let word_start = previous.is_none_or(|p| !p.is_alphanumeric());
+            score += 1;
+            if word_start {
+                score += 8;
+            }
+            if last_match == Some(index.wrapping_sub(1)) {
+                score += 5;
+            }
+            if positions.is_empty() {
+                score -= (index as i32).min(10);
+            }
+            positions.push(offset);
+            last_match = Some(index);
+            wanted += 1;
+        }
+        previous = Some(character);
+    }
+    (wanted == query.len()).then_some((score, positions))
+}
+
+/// The commands that match a query, best first.
+pub fn search(query: &str, commands: &[Command]) -> Vec<(Command, Vec<usize>)> {
+    let mut found: Vec<(i32, usize, Command, Vec<usize>)> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(order, command)| {
+            fuzzy_match(query, command.title())
+                .map(|(score, positions)| (score, order, *command, positions))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found
+        .into_iter()
+        .map(|(_, _, command, positions)| (command, positions))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_has_a_unique_id_and_default() {
+        let ids: std::collections::BTreeSet<&str> = Command::ALL.iter().map(|c| c.id()).collect();
+        assert_eq!(ids.len(), Command::ALL.len());
+        let keymap = Keymap::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for command in Command::ALL {
+            assert_eq!(Command::from_id(command.id()), Some(command));
+            if let Some(shortcut) = keymap.shortcut(command) {
+                assert!(
+                    seen.insert(shortcut.clone()),
+                    "{shortcut} is assigned twice"
+                );
+                assert_eq!(assignable(&shortcut), Ok(()), "{shortcut}");
+            }
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_reassigned_without_conflicts() {
+        let mut keymap = Keymap::default();
+        let new_document = keymap.shortcut(Command::NewDocument).unwrap();
+        assert_eq!(
+            keymap.command_for(&new_document),
+            Some(Command::NewDocument)
+        );
+        assert_eq!(
+            keymap.conflict(Command::SplitDown, &new_document),
+            Some(Command::NewDocument)
+        );
+
+        keymap.assign(Command::SplitDown, Some(new_document.clone()));
+        assert_eq!(keymap.command_for(&new_document), Some(Command::SplitDown));
+        assert_eq!(keymap.shortcut(Command::NewDocument), None);
+
+        // The default cannot come back while another command holds it.
+        assert_eq!(keymap.reset(Command::NewDocument), Err(Command::SplitDown));
+        keymap.assign(Command::SplitDown, None);
+        assert_eq!(keymap.reset(Command::NewDocument), Ok(()));
+        assert_eq!(keymap.shortcut(Command::NewDocument), Some(new_document));
+        assert!(!keymap.is_changed(Command::SplitDown));
+    }
+
+    #[test]
+    fn keymaps_round_trip_through_json() {
+        let mut keymap = Keymap::default();
+        keymap.assign(Command::ClosePane, Some(parse("alt-shift-w").unwrap()));
+        keymap.assign(Command::NewDocument, None);
+        let restored = Keymap::from_json(&keymap.to_json()).unwrap();
+        assert_eq!(restored, keymap);
+        assert_eq!(restored.shortcut(Command::NewDocument), None);
+        assert_eq!(
+            Keymap::from_json(r#"{"version":1,"shortcuts":{"unknown":"ctrl-j","close_pane":"j"}}"#),
+            Some(Keymap::default())
+        );
+    }
+
+    #[test]
+    fn typing_and_editing_keys_are_refused() {
+        assert_eq!(assignable("j"), Err(Refusal::NeedsModifier));
+        assert_eq!(assignable("shift-j"), Err(Refusal::NeedsModifier));
+        assert_eq!(assignable("ctrl-c"), Err(Refusal::Reserved));
+        assert_eq!(assignable("cmd-v"), Err(Refusal::Reserved));
+        assert_eq!(assignable("ctrl-shift-c"), Ok(()));
+        assert_eq!(assignable("f5"), Ok(()));
+        assert_eq!(parse("Ctrl-Shift-P").as_deref(), Some("ctrl-shift-p"));
+    }
+
+    #[test]
+    fn the_palette_finds_commands_by_scattered_letters() {
+        assert!(fuzzy_match("spr", "Split Right").is_some());
+        assert!(fuzzy_match("xyz", "Split Right").is_none());
+        let (_, positions) = fuzzy_match("nd", "New Document").unwrap();
+        assert_eq!(positions, [0, 4]);
+        let found = search("sr", &Command::ALL);
+        assert_eq!(found[0].0, Command::SplitRight);
+        let found = search("prev", &Command::ALL);
+        assert_eq!(found[0].0, Command::PreviousTab);
+        assert_eq!(search("", &Command::ALL).len(), Command::ALL.len());
+    }
+}

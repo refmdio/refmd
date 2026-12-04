@@ -162,6 +162,35 @@ impl<B: Backend> DocumentEditor<B> {
         self.save_now(cx);
     }
 
+    /// Replaces the text, as an edit of the document, and saves it after a
+    /// pause; rendered editing writes its changes this way.
+    pub fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.body.read(cx).value() == text.as_str() {
+            return;
+        }
+        self.body
+            .update(cx, |body, cx| body.set_value(text, window, cx));
+        self.schedule_save(cx);
+    }
+
+    /// The selection in the text as character offsets: where it starts, and
+    /// the caret.
+    pub fn selection(&self, cx: &App) -> (usize, usize) {
+        let body = self.body.read(cx);
+        let value = body.value();
+        let range = body.selected_range();
+        let cursor = body.cursor();
+        let anchor = if cursor == range.start {
+            range.end
+        } else {
+            range.start
+        };
+        (
+            super::presence::char_offset(&value, anchor),
+            super::presence::char_offset(&value, cursor),
+        )
+    }
+
     /// Moves focus to the title, for a document just created.
     pub fn focus_title(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.title.update(cx, |title, cx| title.focus(window, cx));

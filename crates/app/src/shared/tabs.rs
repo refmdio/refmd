@@ -1,0 +1,1141 @@
+//! The documents open in the workbench: tabs in panes that split the window,
+//! each tab showing its document as Markdown source, rendered editing, or a
+//! preview; the commands that act on them, the command palette, the
+//! keyboard shortcuts, and the carets of others.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::command::{Command as Palette, CommandItem, CommandState};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::tab::{Tab as TabItem, TabBar};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::backend::settle_in;
+use super::commands::{self, Command, Keymap};
+use super::editor::{DocumentEditor, EditorEvent};
+use super::layout::{self, Axis, Layout, Mode, Node, PaneId, Tab};
+use super::model::{ItemId, PresenceUpdate};
+use super::presence::{self, HEARTBEAT_SECONDS, Peers};
+use super::rendered::RenderedEditor;
+use super::shortcuts::ShortcutsView;
+use super::text::display_title;
+use super::workbench::{Hooks, Place, Workbench};
+
+/// How long the layout waits for more changes before it is saved.
+const SAVE_LAYOUT_DELAY: Duration = Duration::from_millis(300);
+/// The shortest time between two presence messages.
+const PRESENCE_INTERVAL: Duration = Duration::from_millis(100);
+
+type Document = (ItemId, ItemId);
+type TabKey = (PaneId, ItemId, ItemId);
+
+/// The editors of an open tab.
+pub struct OpenTab<B: Hooks> {
+    pub editor: Entity<DocumentEditor<B>>,
+    pub rendered: Option<Entity<RenderedEditor<B>>>,
+    /// The client's preview, when it has one.
+    pub preview: Option<AnyView>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The state of tabs, panes, commands, and presence in a workbench.
+pub struct Editing<B: Hooks> {
+    pub layout: Layout,
+    open: BTreeMap<TabKey, OpenTab<B>>,
+    pub keymap: Keymap,
+    pub peers: Peers,
+    pub(crate) shortcuts: Option<WeakEntity<ShortcutsView<B>>>,
+    /// Whether the stored layout and keymap have been read; nothing is
+    /// saved before, so that they are not overwritten.
+    layout_loaded: bool,
+    save_layout: Option<Task<()>>,
+    /// The selection last sent, and the timer of the next message.
+    sent: Option<(Document, (usize, usize))>,
+    send: Option<Task<()>>,
+    tasks: Vec<Task<()>>,
+}
+
+impl<B: Hooks> Default for Editing<B> {
+    fn default() -> Self {
+        Self {
+            layout: Layout::default(),
+            open: BTreeMap::new(),
+            keymap: Keymap::default(),
+            peers: Peers::default(),
+            shortcuts: None,
+            layout_loaded: false,
+            save_layout: None,
+            sent: None,
+            send: None,
+            tasks: Vec::new(),
+        }
+    }
+}
+
+impl<B: Hooks> Workbench<B> {
+    /// Reads the stored layout and keymap, matches shortcuts, and follows
+    /// the carets of others.
+    pub(crate) fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let handle = window.window_handle();
+        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle {
+                return;
+            }
+            let handled = this
+                .update(cx, |this, cx| this.intercept(&event.keystroke, window, cx))
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        self.subscriptions.push(interceptor);
+
+        let reply = self.backend.setting(commands::SETTING);
+        settle_in(self, window, cx, reply, |this, result, _, cx| {
+            if let Ok(Some(text)) = result
+                && let Some(keymap) = Keymap::from_json(&text)
+            {
+                this.editing.keymap = keymap;
+                cx.notify();
+            }
+        });
+        let reply = self.backend.setting(layout::SETTING);
+        settle_in(self, window, cx, reply, |this, result, window, cx| {
+            if let Ok(Some(text)) = result
+                && let Some(stored) = Layout::from_json(&text)
+                && this.editing.layout.tabs().is_empty()
+            {
+                this.editing.layout = stored;
+                let tabs: Vec<(PaneId, Tab)> = this
+                    .editing
+                    .layout
+                    .tabs()
+                    .into_iter()
+                    .map(|(pane, _, tab)| (pane, tab.clone()))
+                    .collect();
+                for (pane, tab) in tabs {
+                    this.ensure_tab(pane, &tab, window, cx);
+                }
+                this.sync_editor(window, cx);
+            }
+            this.editing.layout_loaded = true;
+            cx.notify();
+        });
+
+        if let Some(mut updates) = self.backend.take_presence() {
+            let task = cx.spawn_in(window, async move |this, cx| {
+                use futures::StreamExt as _;
+                while let Some(update) = updates.next().await {
+                    if this
+                        .update(cx, |this, cx| this.presence_arrived(update, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            self.editing.tasks.push(task);
+        }
+        let heartbeat = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(HEARTBEAT_SECONDS))
+                    .await;
+                if this.update(cx, |this, cx| this.heartbeat(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.editing.tasks.push(heartbeat);
+    }
+
+    /// The layout of the open documents.
+    pub fn layout(&self) -> &Layout {
+        &self.editing.layout
+    }
+
+    /// The editors of the tab shown in the focused pane.
+    pub fn active_tab(&self) -> Option<&OpenTab<B>> {
+        let pane = self.editing.layout.focused_pane();
+        let tab = pane.active_tab()?;
+        self.editing
+            .open
+            .get(&(pane.id, tab.workspace, tab.resource))
+    }
+
+    /// The editors of a tab.
+    pub fn open_tab_at(&self, pane: PaneId, index: usize) -> Option<&OpenTab<B>> {
+        let tab = self.editing.layout.pane(pane)?.tabs.get(index)?;
+        self.editing.open.get(&(pane, tab.workspace, tab.resource))
+    }
+
+    /// Opens a document in a tab of the focused pane.
+    pub fn open_tab(
+        &mut self,
+        workspace: ItemId,
+        resource: ItemId,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing
+            .layout
+            .open(Tab::new(workspace, resource, title));
+        self.place = Place::Nothing;
+        let pane = self.editing.layout.focused;
+        if let Some(tab) = self.editing.layout.active_tab().cloned() {
+            self.ensure_tab(pane, &tab, window, cx);
+        }
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+
+    /// Creates the editors of a tab that has none yet.
+    fn ensure_tab(&mut self, pane: PaneId, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (pane, tab.workspace, tab.resource);
+        if !self.editing.open.contains_key(&key) {
+            if !self.is_open_elsewhere(tab.document(), None) {
+                self.backend.open_presence(tab.workspace, tab.resource);
+            }
+            let backend = self.backend.clone();
+            let (workspace, resource) = tab.document();
+            let title = tab.title.clone();
+            let editor =
+                cx.new(|cx| DocumentEditor::new(backend, workspace, resource, &title, window, cx));
+            let body = editor.read(cx).body().clone();
+            let subscriptions =
+                vec![
+                    cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
+                        match event {
+                            EditorEvent::Saved => {
+                                this.refresh_lists(cx);
+                                this.refresh_others(editor, window, cx);
+                            }
+                            EditorEvent::Failed(message) => {
+                                window.push_notification(message.clone(), cx)
+                            }
+                        }
+                    }),
+                    // The caret moves without an event.
+                    cx.observe(&body, |this, _, cx| this.selection_moved(cx)),
+                ];
+            self.editing.open.insert(
+                key,
+                OpenTab {
+                    editor,
+                    rendered: None,
+                    preview: None,
+                    _subscriptions: subscriptions,
+                },
+            );
+            self.show_carets(tab.document(), cx);
+        }
+        self.prepare_mode(key, tab.mode, window, cx);
+    }
+
+    /// Creates what a tab's mode shows.
+    fn prepare_mode(
+        &mut self,
+        key: TabKey,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.editing.open.get(&key) else {
+            return;
+        };
+        let editor = open.editor.clone();
+        match mode {
+            Mode::Source => {}
+            Mode::Rendered if open.rendered.is_none() => {
+                let backend = self.backend.clone();
+                let rendered = cx.new(|cx| RenderedEditor::new(backend, editor, window, cx));
+                let input = rendered.read(cx).input().clone();
+                let subscription = cx.observe(&input, |this, _, cx| this.selection_moved(cx));
+                if let Some(open) = self.editing.open.get_mut(&key) {
+                    open.rendered = Some(rendered);
+                    open._subscriptions.push(subscription);
+                }
+                self.show_carets((key.1, key.2), cx);
+            }
+            Mode::Preview => {
+                let text: SharedString = editor.read(cx).body().read(cx).value();
+                match open.preview.clone() {
+                    Some(view) => B::update_markdown_view(&view, text, cx),
+                    None => {
+                        let view = B::markdown_view(&self.backend, text, key.1, window, cx);
+                        if let Some(open) = self.editing.open.get_mut(&key) {
+                            open.preview = view;
+                        }
+                    }
+                }
+            }
+            Mode::Rendered => {}
+        }
+    }
+
+    fn is_open_elsewhere(&self, document: Document, except: Option<TabKey>) -> bool {
+        self.editing
+            .open
+            .keys()
+            .any(|key| (key.1, key.2) == document && Some(*key) != except)
+    }
+
+    /// Makes the focused pane's tab the open document of the workbench.
+    pub(crate) fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_tab().map(|open| open.editor.clone());
+        let changed =
+            active.as_ref().map(Entity::entity_id) != self.editor.as_ref().map(Entity::entity_id);
+        self.editor = active;
+        if let Some(tab) = self.editing.layout.active_tab().cloned() {
+            if self.workspace != Some(tab.workspace) {
+                self.workspace = Some(tab.workspace);
+                self.refresh_lists(cx);
+            }
+            if changed {
+                B::document_opened(self, window, cx);
+            }
+            self.send_presence(cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a tab and gives its pane focus.
+    pub fn activate_tab(
+        &mut self,
+        pane: PaneId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_editor(cx);
+        self.editing.layout.activate(pane, index);
+        self.place = Place::Nothing;
+        if let Some(tab) = self.editing.layout.active_tab().cloned() {
+            self.ensure_tab(pane, &tab, window, cx);
+        }
+        self.focus_active(window, cx);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+
+    /// Gives a pane focus without changing its tab.
+    pub fn focus_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.layout.focused != pane {
+            self.editing.layout.focus(pane);
+            self.sync_editor(window, cx);
+            self.layout_changed(cx);
+        }
+    }
+
+    /// Closes a tab, saving its document first.
+    pub fn close_tab(
+        &mut self,
+        pane: PaneId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.editing.layout.close(pane, index) else {
+            return;
+        };
+        let key = (pane, tab.workspace, tab.resource);
+        if let Some(open) = self.editing.open.remove(&key) {
+            open.editor.update(cx, |editor, cx| editor.save_now(cx));
+        }
+        if !self.is_open_elsewhere(tab.document(), None) {
+            self.backend.close_presence(tab.workspace, tab.resource);
+            self.editing.peers.forget(tab.document());
+        }
+        self.forget_closed_panes();
+        if let Some(tab) = self.editing.layout.active_tab().cloned() {
+            let focused = self.editing.layout.focused;
+            self.ensure_tab(focused, &tab, window, cx);
+        }
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+
+    /// Drops the editors of panes that no longer exist.
+    fn forget_closed_panes(&mut self) {
+        let panes: Vec<PaneId> = self.editing.layout.panes().iter().map(|p| p.id).collect();
+        let tabs: Vec<TabKey> = self
+            .editing
+            .layout
+            .tabs()
+            .iter()
+            .map(|(pane, _, tab)| (*pane, tab.workspace, tab.resource))
+            .collect();
+        self.editing
+            .open
+            .retain(|key, _| panes.contains(&key.0) && tabs.contains(key));
+    }
+
+    /// Changes how the focused pane's tab shows its document.
+    pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.editing.layout.focused_pane();
+        let (id, index) = (pane.id, pane.active);
+        let Some(tab) = pane.active_tab().cloned() else {
+            return;
+        };
+        if tab.mode == Mode::Source {
+            self.save_editor(cx);
+        }
+        self.editing.layout.set_mode(id, index, mode);
+        self.prepare_mode((id, tab.workspace, tab.resource), mode, window, cx);
+        self.focus_active(window, cx);
+        self.send_presence(cx);
+        self.layout_changed(cx);
+        cx.notify();
+    }
+
+    /// The mode of the focused pane's tab.
+    pub fn mode(&self) -> Option<Mode> {
+        self.editing.layout.active_tab().map(|tab| tab.mode)
+    }
+
+    /// Switches the focused tab between its preview and how it was edited.
+    pub fn toggle_preview_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mode() {
+            Some(Mode::Preview) => self.set_mode(Mode::Source, window, cx),
+            Some(_) => self.set_mode(Mode::Preview, window, cx),
+            None => {}
+        }
+    }
+
+    /// Moves keyboard focus into the focused tab's editor.
+    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.editing.layout.active_tab() else {
+            window.focus(&self.focus, cx);
+            return;
+        };
+        let mode = tab.mode;
+        let Some(open) = self.active_tab() else {
+            return;
+        };
+        match (mode, &open.rendered) {
+            (Mode::Rendered, Some(rendered)) => {
+                let rendered = rendered.clone();
+                match rendered.read(cx).active_range() {
+                    Some(_) => {
+                        let input = rendered.read(cx).input().clone();
+                        input.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                    None => window.focus(&rendered.focus_handle(cx), cx),
+                }
+            }
+            (Mode::Preview, _) => window.focus(&self.focus, cx),
+            _ => {
+                let body = open.editor.read(cx).body().clone();
+                body.update(cx, |body, cx| body.focus(window, cx));
+            }
+        }
+    }
+
+    /// Splits the focused pane.
+    pub fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.layout.active_tab().is_none() {
+            return;
+        }
+        self.save_editor(cx);
+        let pane = self.editing.layout.split(axis);
+        if let Some(tab) = self.editing.layout.active_tab().cloned() {
+            self.ensure_tab(pane, &tab, window, cx);
+        }
+        self.focus_active(window, cx);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+
+    /// Moves the focused tab to the next pane.
+    pub fn move_tab_to_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.editing.layout.focused_pane();
+        let Some(tab) = pane.active_tab().cloned() else {
+            return;
+        };
+        let from = (pane.id, tab.workspace, tab.resource);
+        self.save_editor(cx);
+        self.editing.layout.move_to_next_pane();
+        let to = self.editing.layout.focused;
+        // The tab keeps its editors in its new pane.
+        if let Some(open) = self.editing.open.remove(&from)
+            && to != from.0
+        {
+            self.editing
+                .open
+                .entry((to, tab.workspace, tab.resource))
+                .or_insert(open);
+        }
+        self.forget_closed_panes();
+        if let Some(tab) = self.editing.layout.active_tab().cloned() {
+            self.ensure_tab(to, &tab, window, cx);
+        }
+        self.focus_active(window, cx);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+
+    /// Closes the focused pane and its tabs.
+    pub fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.editing.layout.focused;
+        while self.editing.layout.panes().len() > 1
+            && self
+                .editing
+                .layout
+                .pane(pane)
+                .is_some_and(|p| !p.tabs.is_empty())
+        {
+            self.close_tab(pane, 0, window, cx);
+        }
+    }
+
+    fn cycle_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_editor(cx);
+        self.editing.layout.cycle_tab(forward);
+        let pane = self.editing.layout.focused_pane();
+        let (id, index) = (pane.id, pane.active);
+        self.activate_tab(id, index, window, cx);
+    }
+
+    fn cycle_pane(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_editor(cx);
+        self.editing.layout.cycle_pane(forward);
+        self.focus_active(window, cx);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.editing.layout.focused_pane();
+        if pane.active_tab().is_some() {
+            let (id, index) = (pane.id, pane.active);
+            self.close_tab(id, index, window, cx);
+        }
+    }
+
+    /// Runs a command.
+    pub fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if command.needs_document() && self.editing.layout.active_tab().is_none() {
+            return;
+        }
+        match command {
+            Command::ShowCommands => self.show_palette(window, cx),
+            Command::KeyboardShortcuts => self.show_shortcuts(window, cx),
+            Command::NewDocument => self.new_document(window, cx),
+            Command::NewFolder => self.new_folder(window, cx),
+            Command::NewWorkspace => self.new_workspace(window, cx),
+            Command::SearchDocuments => {
+                self.search
+                    .update(cx, |search, cx| search.focus(window, cx));
+            }
+            Command::EditSource => self.set_mode(Mode::Source, window, cx),
+            Command::EditRendered => match self.mode() {
+                Some(Mode::Rendered) => self.set_mode(Mode::Source, window, cx),
+                _ => self.set_mode(Mode::Rendered, window, cx),
+            },
+            Command::ShowPreview => self.set_mode(Mode::Preview, window, cx),
+            Command::TogglePreview => self.toggle_preview_mode(window, cx),
+            Command::SplitRight => self.split(Axis::Row, window, cx),
+            Command::SplitDown => self.split(Axis::Column, window, cx),
+            Command::CloseTab => self.close_active_tab(window, cx),
+            Command::NextTab => self.cycle_tab(true, window, cx),
+            Command::PreviousTab => self.cycle_tab(false, window, cx),
+            Command::FocusNextPane => self.cycle_pane(true, window, cx),
+            Command::FocusPreviousPane => self.cycle_pane(false, window, cx),
+            Command::MoveTabToNextPane => self.move_tab_to_next_pane(window, cx),
+            Command::ClosePane => self.close_pane(window, cx),
+        }
+    }
+
+    /// Handles a keystroke before key bindings do; returns whether it was
+    /// handled.
+    fn intercept(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let shortcut = commands::canonical(keystroke);
+        // A shortcut being recorded takes every keystroke.
+        if let Some(view) = self
+            .editing
+            .shortcuts
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            && view.read(cx).is_recording()
+        {
+            if is_modifier(&keystroke.key) {
+                return false;
+            }
+            view.update(cx, |view, cx| view.record(&shortcut, window, cx));
+            return true;
+        }
+        // Shortcuts act only while focus is in the workbench, not in a
+        // dialog.
+        if !self.focus.contains_focused(window, cx) {
+            return false;
+        }
+        if let Some(command) = self.editing.keymap.command_for(&shortcut) {
+            self.run_command(command, window, cx);
+            return true;
+        }
+        let plain = keystroke.modifiers == Modifiers::default();
+        if let Some(rendered) = self.active_tab().and_then(|open| open.rendered.clone())
+            && self.mode() == Some(Mode::Rendered)
+            && rendered
+                .read(cx)
+                .input()
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            match (plain, keystroke.key.as_str()) {
+                (true, "up" | "down") => {
+                    let up = keystroke.key == "up";
+                    return rendered.update(cx, |rendered, cx| rendered.navigate(up, window, cx));
+                }
+                (true, "escape") => {
+                    rendered.update(cx, |rendered, cx| rendered.stop_editing(window, cx));
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Changes the keymap and stores it.
+    pub(crate) fn set_keymap(&mut self, keymap: Keymap, cx: &mut Context<Self>) {
+        self.editing.keymap = keymap;
+        let reply = self
+            .backend
+            .set_setting(commands::SETTING, self.editing.keymap.to_json());
+        super::backend::settle(self, cx, reply, |_, _, _| {});
+        cx.notify();
+    }
+
+    /// The commands that can run now, in the palette's order.
+    fn available_commands(&self) -> Vec<Command> {
+        let open = self.editing.layout.active_tab().is_some();
+        Command::ALL
+            .into_iter()
+            .filter(|command| *command != Command::ShowCommands)
+            .filter(|command| open || !command.needs_document())
+            .collect()
+    }
+
+    /// Opens the command palette.
+    pub fn show_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| state.focus(window, cx));
+        let this = cx.entity().downgrade();
+        let commands = self.available_commands();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let query = state.read(cx).query(cx).to_string();
+            let found: Vec<Command> = commands::search(&query, &commands)
+                .into_iter()
+                .map(|(command, _)| command)
+                .collect();
+            let keymap = this
+                .upgrade()
+                .map(|this| this.read(cx).editing.keymap.clone())
+                .unwrap_or_default();
+            let items = found.iter().map(|command| {
+                let title = command.title();
+                let keystroke = keymap
+                    .shortcut(*command)
+                    .and_then(|shortcut| commands::keystroke(&shortcut));
+                CommandItem::new().label(title).child(move |_, _| {
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .gap_4()
+                        .child(Label::new(title))
+                        .when_some(keystroke.clone(), |row, keystroke| {
+                            row.child(Kbd::new(keystroke))
+                        })
+                })
+            });
+            let confirm_this = this.clone();
+            let confirmed = found.clone();
+            dialog.title("Commands").w(px(520.)).child(
+                Palette::new(&state)
+                    .placeholder("Type a command")
+                    .filterable(false)
+                    .items(items)
+                    .on_query(|_, window, _| window.refresh())
+                    .on_confirm(move |path, window, cx| {
+                        let Some(command) = confirmed.get(path.row).copied() else {
+                            return;
+                        };
+                        window.close_dialog(cx);
+                        confirm_this
+                            .update(cx, |this, cx| this.run_command(command, window, cx))
+                            .ok();
+                    })
+                    .on_cancel(|window, cx| window.close_dialog(cx)),
+            )
+        });
+    }
+
+    /// Opens the keyboard shortcut settings.
+    pub fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let keymap = self.editing.keymap.clone();
+        let view = cx.new(|cx| ShortcutsView::new(this, keymap, cx));
+        self.editing.shortcuts = Some(view.downgrade());
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Keyboard Shortcuts")
+                .w(px(560.))
+                .child(view.clone())
+        });
+    }
+
+    /// Saves the layout after a short pause.
+    fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.editing.layout_loaded {
+            return;
+        }
+        self.editing.save_layout = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_LAYOUT_DELAY).await;
+            this.update(cx, |this, cx| {
+                let reply = this
+                    .backend
+                    .set_setting(layout::SETTING, this.editing.layout.to_json());
+                super::backend::settle(this, cx, reply, |_, _, _| {});
+            })
+            .ok();
+        }));
+    }
+
+    /// Takes in changes of documents: the open editors merge them and tabs
+    /// of documents that are gone close.
+    pub(crate) fn documents_changed(
+        &mut self,
+        documents: &[Document],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editors: Vec<(TabKey, Entity<DocumentEditor<B>>)> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(key, _)| documents.contains(&(key.1, key.2)))
+            .map(|(key, open)| (*key, open.editor.clone()))
+            .collect();
+        self.check_open_documents(window, cx);
+        for (key, editor) in editors {
+            editor.update(cx, |editor, cx| editor.refresh(window, cx));
+            if self
+                .editing
+                .layout
+                .pane(key.0)
+                .and_then(|pane| pane.active_tab())
+                .is_some_and(|tab| tab.document() == (key.1, key.2) && tab.mode == Mode::Preview)
+            {
+                self.prepare_mode(key, Mode::Preview, window, cx);
+            }
+        }
+    }
+
+    /// Reads the documents of the workspaces with open tabs again.
+    fn check_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspaces: std::collections::BTreeSet<ItemId> = self
+            .editing
+            .layout
+            .tabs()
+            .iter()
+            .map(|(_, _, tab)| tab.workspace)
+            .collect();
+        for workspace in workspaces {
+            let reply = self.backend.documents(workspace);
+            settle_in(self, window, cx, reply, move |this, result, window, cx| {
+                // An empty list may only mean that nothing is stored yet.
+                if let Ok(documents) = result
+                    && !documents.is_empty()
+                {
+                    this.documents_listed(workspace, &documents, window, cx);
+                }
+            });
+        }
+    }
+
+    /// Updates tab titles from a workspace's documents and closes the tabs of
+    /// documents that are gone or in the trash.
+    fn documents_listed(
+        &mut self,
+        workspace: ItemId,
+        documents: &[super::model::DocumentItem],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for document in documents {
+            self.editing
+                .layout
+                .set_title((workspace, document.resource), &document.title);
+        }
+        let gone: Vec<(PaneId, usize)> = self
+            .editing
+            .layout
+            .tabs()
+            .into_iter()
+            .filter(|(_, _, tab)| {
+                tab.workspace == workspace
+                    && !documents
+                        .iter()
+                        .any(|d| d.resource == tab.resource && d.trashed.is_none())
+            })
+            .map(|(pane, index, _)| (pane, index))
+            .collect();
+        for (pane, index) in gone.into_iter().rev() {
+            self.close_tab(pane, index, window, cx);
+        }
+    }
+
+    /// Saves a tab and merges its document into the other tabs that show it.
+    fn refresh_others(
+        &mut self,
+        saved: &Entity<DocumentEditor<B>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let document = {
+            let saved = saved.read(cx);
+            (saved.workspace(), saved.resource())
+        };
+        let others: Vec<Entity<DocumentEditor<B>>> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(key, open)| (key.1, key.2) == document && open.editor != *saved)
+            .map(|(_, open)| open.editor.clone())
+            .collect();
+        for editor in others {
+            editor.update(cx, |editor, cx| editor.refresh(window, cx));
+        }
+    }
+
+    fn presence_arrived(&mut self, update: PresenceUpdate, cx: &mut Context<Self>) {
+        let document = (update.workspace, update.resource);
+        self.editing.peers.update(update);
+        self.show_carets(document, cx);
+        cx.notify();
+    }
+
+    fn heartbeat(&mut self, cx: &mut Context<Self>) {
+        if self.editing.peers.tick() {
+            let documents: Vec<Document> =
+                self.editing.open.keys().map(|key| (key.1, key.2)).collect();
+            for document in documents {
+                self.show_carets(document, cx);
+            }
+            cx.notify();
+        }
+        // Others drop carets that are not repeated.
+        self.editing.sent = None;
+        self.send_presence(cx);
+    }
+
+    /// Draws the carets of others in the editors of a document.
+    fn show_carets(&mut self, document: Document, cx: &mut Context<Self>) {
+        let carets = self.editing.peers.of(document);
+        for (key, open) in &self.editing.open {
+            if (key.1, key.2) != document {
+                continue;
+            }
+            let body = open.editor.read(cx).body().clone();
+            let text = body.read(cx).value().to_string();
+            let decorations = presence::decorations(&text, 0, &carets, cx);
+            body.update(cx, |body, cx| body.set_decorations(decorations, cx));
+            if let Some(rendered) = &open.rendered {
+                rendered.update(cx, |rendered, cx| rendered.set_carets(carets.clone(), cx));
+            }
+        }
+    }
+
+    /// The carets of others in a document.
+    pub fn carets(&self, document: Document) -> Vec<presence::Caret> {
+        self.editing.peers.of(document)
+    }
+
+    fn selection_moved(&mut self, cx: &mut Context<Self>) {
+        if self.editing.send.is_none() {
+            self.editing.send = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PRESENCE_INTERVAL).await;
+                this.update(cx, |this, cx| {
+                    this.editing.send = None;
+                    this.send_presence(cx);
+                })
+                .ok();
+            }));
+        }
+    }
+
+    /// Sends this device's selection in the focused tab if it changed.
+    fn send_presence(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.editing.layout.active_tab().cloned() else {
+            return;
+        };
+        let Some(open) = self.active_tab() else {
+            return;
+        };
+        let selection = match (tab.mode, &open.rendered) {
+            (Mode::Rendered, Some(rendered)) => rendered.read(cx).selection(cx),
+            (Mode::Preview, _) => None,
+            _ => Some(open.editor.read(cx).selection(cx)),
+        };
+        let Some(selection) = selection else {
+            return;
+        };
+        let current = (tab.document(), selection);
+        if self.editing.sent == Some(current) {
+            return;
+        }
+        self.editing.sent = Some(current);
+        self.backend
+            .send_presence(tab.workspace, tab.resource, selection.0, selection.1);
+    }
+
+    /// The panes and their tabs.
+    pub(crate) fn render_panes(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_node(&self.editing.layout.root, 0, cx)
+    }
+
+    fn render_node(&self, node: &Node, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        match node {
+            Node::Pane(pane) => self.render_pane(pane.id, cx),
+            Node::Split { axis, children } => {
+                let first = children
+                    .first()
+                    .map(|child| match child {
+                        Node::Pane(pane) => pane.id.0,
+                        Node::Split { .. } => depth as u32,
+                    })
+                    .unwrap_or(0);
+                let id =
+                    ElementId::NamedInteger("split".into(), u64::from(first) << 8 | depth as u64);
+                let group = match axis {
+                    Axis::Row => h_resizable(id),
+                    Axis::Column => v_resizable(id),
+                };
+                group
+                    .children(children.iter().map(|child| {
+                        resizable_panel().child(self.render_node(child, depth + 1, cx))
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_pane(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(pane) = self.editing.layout.pane(id) else {
+            return div().into_any_element();
+        };
+        let focused = self.editing.layout.focused == id;
+        let several = self.editing.layout.panes().len() > 1;
+        let mode = pane.active_tab().map(|tab| tab.mode);
+        let tabs = pane.tabs.iter().enumerate().map(|(index, tab)| {
+            let title = self.tab_title(tab);
+            let label: SharedString = title.clone().into();
+            TabItem::new()
+                .label(label.clone())
+                .aria_label(label.clone())
+                .suffix(
+                    Button::new(ElementId::NamedInteger(
+                        format!("close-tab-{}", id.0).into(),
+                        index as u64,
+                    ))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .tooltip(format!("Close {title}"))
+                    .accessibility_label(format!("Close {title}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(id, index, window, cx)
+                    })),
+                )
+        });
+        let mode_button = |label: &'static str, target: Mode, cx: &mut Context<Self>| {
+            Button::new(ElementId::NamedInteger(
+                format!("mode-{label}").into(),
+                u64::from(id.0),
+            ))
+            .ghost()
+            .xsmall()
+            .label(label)
+            .selected(mode == Some(target))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.editing.layout.focus(id);
+                this.set_mode(target, window, cx);
+            }))
+        };
+        let tab_bar = TabBar::new(ElementId::NamedInteger("tabs".into(), u64::from(id.0)))
+            .underline()
+            .selected_index(pane.active)
+            .children(tabs)
+            .on_click(cx.listener(move |this, index: &usize, window, cx| {
+                this.activate_tab(id, *index, window, cx)
+            }))
+            .suffix(
+                h_flex()
+                    .gap_1()
+                    .px_1()
+                    .child(mode_button("Source", Mode::Source, cx))
+                    .child(mode_button("Rendered", Mode::Rendered, cx))
+                    .child(mode_button("Preview", Mode::Preview, cx))
+                    .child(
+                        Button::new(ElementId::NamedInteger(
+                            "split-right".into(),
+                            u64::from(id.0),
+                        ))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::PanelRight)
+                        .tooltip("Split Right")
+                        .accessibility_label("Split Right")
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.editing.layout.focus(id);
+                                this.split(Axis::Row, window, cx);
+                            },
+                        )),
+                    ),
+            );
+        let carets = pane
+            .active_tab()
+            .map(|tab| self.editing.peers.of(tab.document()))
+            .unwrap_or_default();
+        v_flex()
+            .id(ElementId::NamedInteger("pane".into(), u64::from(id.0)))
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .when(several, |this| {
+                this.border_t_2().border_color(if focused {
+                    cx.theme().ring
+                } else {
+                    transparent_black()
+                })
+            })
+            .on_any_mouse_down(
+                cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
+            )
+            .child(tab_bar)
+            .when(!carets.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .id(ElementId::NamedInteger("present".into(), u64::from(id.0)))
+                        .test_support()
+                        .px_6()
+                        .pt_1()
+                        .gap_3()
+                        .text_xs()
+                        .children(carets.iter().map(|caret| {
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .size_2()
+                                        .rounded_full()
+                                        .bg(presence::color(caret.color, cx)),
+                                )
+                                .child(Label::new(caret.name.clone()).text_xs())
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_tab_content(id, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// What a pane shows of its active tab.
+    fn render_tab_content(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(pane) = self.editing.layout.pane(id) else {
+            return div().into_any_element();
+        };
+        let Some(tab) = pane.active_tab() else {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(Label::new("No document open").text_color(cx.theme().muted_foreground))
+                .into_any_element();
+        };
+        let Some(open) = self.editing.open.get(&(id, tab.workspace, tab.resource)) else {
+            return div().into_any_element();
+        };
+        match tab.mode {
+            Mode::Source => open.editor.clone().into_any_element(),
+            Mode::Rendered => match &open.rendered {
+                Some(rendered) => rendered.clone().into_any_element(),
+                None => open.editor.clone().into_any_element(),
+            },
+            Mode::Preview => match &open.preview {
+                Some(view) => view.clone().into_any_element(),
+                None => {
+                    let text = open.editor.read(cx).body().read(cx).value();
+                    div()
+                        .id(ElementId::NamedInteger("preview".into(), u64::from(id.0)))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .px_6()
+                        .py_4()
+                        .child(TextView::markdown(
+                            ElementId::NamedInteger("preview-text".into(), u64::from(id.0)),
+                            text,
+                        ))
+                        .into_any_element()
+                }
+            },
+        }
+    }
+
+    fn tab_title(&self, tab: &Tab) -> String {
+        if Some(tab.workspace) == self.workspace
+            && let Some(document) = self.documents.iter().find(|d| d.resource == tab.resource)
+        {
+            return display_title(&document.title);
+        }
+        display_title(&tab.title)
+    }
+}
+
+fn is_modifier(key: &str) -> bool {
+    matches!(
+        key,
+        "shift"
+            | "control"
+            | "ctrl"
+            | "alt"
+            | "option"
+            | "cmd"
+            | "platform"
+            | "super"
+            | "fn"
+            | "capslock"
+    )
+}
+
+/// The open editors of a workbench, for tests.
+#[cfg(test)]
+impl<B: Hooks> Editing<B> {
+    pub fn open_count(&self) -> usize {
+        self.open.len()
+    }
+}

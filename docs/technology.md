@@ -96,6 +96,16 @@ persistent storage, because browsers may otherwise evict an origin's data,
 including device keys and unsent changes. On iOS, persistent storage is granted
 to web apps added to the Home Screen.
 
+Documents open in tabs, in panes that split the window side by side or one
+above the other; each tab shows its document as Markdown source, in rendered
+editing, or as a preview. Every command is listed in a command palette, and its
+keyboard shortcut can be changed. The workbench matches shortcuts itself, before
+GPUI's key bindings, so a shortcut that is changed or removed stops working at
+once. The layout of the panes and tabs and the shortcuts are settings of the
+device for the account, stored in its local database. The carets and selections
+of others who have a document open are drawn in their colors, from encrypted
+presence messages ([Synchronization and Server API](sync.md), section 10).
+
 ### 3.1 Plugins
 
 A plugin is one WebAssembly module, which runs unchanged on every platform. Its
@@ -267,6 +277,21 @@ RaTeX lays out formulas with KaTeX's rules and fonts and produces SVG; katex-rs
 produces HTML and MathML, which the clients do not render. Glyphs are outlined
 from the KaTeX fonts embedded in the plugin, so the images need no fonts on the
 device.
+
+**Rendered editing block by block.** In rendered editing the document is
+drawn as its blocks: headings, paragraphs, lists, block quotes, tables, fenced
+code, and thematic breaks. The block under the caret is an ordinary GPUI Kit
+text field holding that block's Markdown, and every other block is drawn with
+GPUI Kit's Markdown view, or by the renderer plugins for diagrams and formulas.
+The text stays Markdown, so the source, rendered editing, and the preview always
+agree, and every edit is an edit of the collaborative text. The text field keeps
+input method composition, selection, undo, accessibility, and keyboard behavior
+identical to the source editor. A single editor that draws rendered Markdown
+and edits it in place would have to reimplement caret movement, hit testing,
+selection, and input method support over rendered text, which GPUI Kit's text
+fields provide only for text laid out as text; styling the Markdown in one text
+field with decorations cannot change sizes or hide the markup. Selection does
+not extend across blocks; the source mode covers edits that need it.
 
 **SVG for rich plugin output.** Plugins that produce rich pages, such as
 slides, return them as SVG images, which the client sanitizes and draws like

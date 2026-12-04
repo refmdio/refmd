@@ -5,7 +5,7 @@ use futures::future::LocalBoxFuture;
 use futures::stream::LocalBoxStream;
 use gpui_kit::SharedString;
 
-use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, WorkspaceItem};
+use super::model::{BackendEvent, DocumentItem, ItemId, PresenceUpdate, SearchItem, WorkspaceItem};
 
 /// The answer of a backend: a future that resolves on the interface's
 /// thread, with an error to show the user.
@@ -64,6 +64,41 @@ pub trait Backend: 'static {
 
     /// What the backend reports while the interface is open; taken once.
     fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>>;
+
+    /// A setting of this device for the account, such as the layout of the
+    /// window. Kept in memory until a client stores it.
+    fn setting(&self, name: &str) -> Reply<Option<String>> {
+        let key = (self.label().to_string(), name.to_owned());
+        let value = MEMORY.with(|memory| memory.borrow().get(&key).cloned());
+        Box::pin(futures::future::ready(Ok(value)))
+    }
+
+    fn set_setting(&self, name: &str, value: String) -> Reply<()> {
+        let key = (self.label().to_string(), name.to_owned());
+        MEMORY.with(|memory| memory.borrow_mut().insert(key, value));
+        Box::pin(futures::future::ready(Ok(())))
+    }
+
+    /// This device opened a document; others' carets in it are reported.
+    fn open_presence(&self, _workspace: ItemId, _resource: ItemId) {}
+
+    /// This device's caret and selection in an open document, as character
+    /// offsets of its text.
+    fn send_presence(&self, _workspace: ItemId, _resource: ItemId, _anchor: usize, _head: usize) {}
+
+    /// This device closed a document.
+    fn close_presence(&self, _workspace: ItemId, _resource: ItemId) {}
+
+    /// Others' carets and selections in the open documents; taken once.
+    fn take_presence(&self) -> Option<LocalBoxStream<'static, PresenceUpdate>> {
+        None
+    }
+}
+
+thread_local! {
+    /// Device settings of clients that do not store them yet.
+    static MEMORY: std::cell::RefCell<std::collections::BTreeMap<(String, String), String>> =
+        std::cell::RefCell::default();
 }
 
 fn unsupported<T: 'static>() -> Reply<T> {
