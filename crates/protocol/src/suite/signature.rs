@@ -55,8 +55,8 @@ impl SigningKey {
         let inner = self.inner.expanded_key().verifying_key();
         VerifyingKey {
             suite: self.suite,
-            encoded: inner.encode(),
-            inner,
+            encoded: Box::new(inner.encode()),
+            inner: Box::new(inner),
         }
     }
 
@@ -84,8 +84,8 @@ impl SigningKey {
 #[derive(Clone)]
 pub struct VerifyingKey {
     suite: SignatureSuite,
-    pub(crate) inner: ml_dsa::VerifyingKey<MlDsa87>,
-    encoded: EncodedVerifyingKey<MlDsa87>,
+    pub(crate) inner: Box<ml_dsa::VerifyingKey<MlDsa87>>,
+    encoded: Box<EncodedVerifyingKey<MlDsa87>>,
 }
 
 impl VerifyingKey {
@@ -97,8 +97,8 @@ impl VerifyingKey {
                     .map_err(|_| Error::InvalidLength)?;
                 Ok(Self {
                     suite,
-                    inner: ml_dsa::VerifyingKey::decode(&encoded),
-                    encoded,
+                    inner: Box::new(ml_dsa::VerifyingKey::decode(&encoded)),
+                    encoded: Box::new(encoded),
                 })
             }
         }

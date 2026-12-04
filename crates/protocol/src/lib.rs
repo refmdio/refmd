@@ -6,5 +6,7 @@
 //! from the operating system. Clients use it through `refmd-engine`, and the
 //! server uses it through the `refmd_nif` NIF.
 
+pub mod account;
+pub mod authorization;
 pub mod suite;
 pub mod wire;

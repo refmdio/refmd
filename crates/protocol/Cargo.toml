@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+base64ct = { version = "1.8.3", features = ["alloc"] }
 getrandom = "0.4.3"
 hkdf = "0.13.0"
 hmac = "0.13.0"
