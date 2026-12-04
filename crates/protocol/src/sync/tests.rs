@@ -397,6 +397,7 @@ mod large {
     use std::time::Instant;
 
     use super::*;
+    use crate::authorization::{AuthorizationLog, Operation};
     use crate::content::{ContentHeader, seal_update_batch};
     use crate::keys::{
         LinkId, LinkKeyInput, LinkSecrets, NewResourceKey, NewResourceKeys, wrap_link_keys,

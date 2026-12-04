@@ -204,11 +204,7 @@ impl<D: Directory> Context<'_, D> {
         items: &[VerifiedItem<'_>],
         link_keys: &[LinkKeys],
     ) -> Result<ResourceKeyVersions, (ResourceKeyVersions, usize, AcceptError)> {
-        let mut keys = ResourceKeyVersions {
-            resource,
-            versions: Vec::new(),
-            links: BTreeMap::new(),
-        };
+        let mut links: BTreeMap<Id, BTreeSet<u64>> = BTreeMap::new();
         for record in link_keys {
             if record
                 .tbs
@@ -223,12 +219,27 @@ impl<D: Directory> Context<'_, D> {
                     .iter()
                     .filter(|item| item.resource == resource)
                     .map(|item| item.version);
-                keys.links
-                    .entry(record.tbs.link)
-                    .or_default()
-                    .extend(versions);
+                links.entry(record.tbs.link).or_default().extend(versions);
             }
         }
+        self.accept_resource_key_items(resource, items, links)
+    }
+
+    /// Evaluates the verified key items of a resource, in version order, given
+    /// the key versions that accepted link keys wrap for each link. A holder
+    /// that accepts each link key record once, when it is admitted, uses this
+    /// instead of [`Context::accept_resource_keys`].
+    pub fn accept_resource_key_items(
+        &self,
+        resource: Id,
+        items: &[VerifiedItem<'_>],
+        links: BTreeMap<Id, BTreeSet<u64>>,
+    ) -> Result<ResourceKeyVersions, (ResourceKeyVersions, usize, AcceptError)> {
+        let mut keys = ResourceKeyVersions {
+            resource,
+            versions: Vec::new(),
+            links,
+        };
         for (index, item) in items.iter().enumerate() {
             match self.accept_resource_key(&keys, item) {
                 Ok(version) => keys.versions.push(version),

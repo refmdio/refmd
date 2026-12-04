@@ -1,16 +1,15 @@
 //! The verified state of a workspace, against which submitted and received
 //! objects are evaluated (sync, sections 6 and 7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::object::{AnyObject, Object, ObjectType, Submission};
 use crate::acceptance::{AcceptError, Context, ResourceKeyVersions, Verified};
 use crate::account::AccountLog;
 use crate::authorization::{AuthorizationEntry, AuthorizationLog, EntryError, Operation};
 use crate::content::ContentHeader;
-use crate::keys::{
-    GuestCertificate, LinkKeys, ResourceKeyBatch, ResourceKeyItem, guest_certificate_hash,
-};
+use crate::keys::{GuestCertificate, ResourceKeyBatch, ResourceKeyItem, guest_certificate_hash};
 use crate::wire::{Hash, Id, encode};
 
 /// Why a submission is rejected (sync, section 6).
@@ -85,10 +84,11 @@ pub struct Admitted {
     pub existing: bool,
 }
 
-/// The accepted key items of a resource and the versions they produce.
+/// The accepted key items of a resource and the versions they produce. The
+/// header of a batch, with its signature, is shared by all its items.
 #[derive(Clone, Debug)]
 struct ResourceEntry {
-    items: Vec<(ResourceKeyBatch, ResourceKeyItem)>,
+    items: Vec<(Arc<ResourceKeyBatch>, ResourceKeyItem)>,
     versions: ResourceKeyVersions,
 }
 
@@ -96,7 +96,8 @@ struct ResourceEntry {
 enum Undo {
     Entries(usize),
     Items(Id),
-    LinkKeys,
+    /// The number of link key entries each resource had before.
+    LinkKeys(Vec<(Id, usize)>),
     Guest(Hash),
     Sequence((Id, Hash, u64)),
     Versions(Id, ResourceKeyVersions),
@@ -108,7 +109,10 @@ pub struct WorkspaceView {
     log: AuthorizationLog,
     directory: Verified,
     resources: BTreeMap<Id, ResourceEntry>,
-    link_keys: Vec<LinkKeys>,
+    /// For each resource, the link and key version of every item of accepted
+    /// link keys. Each link key record is accepted once, when it is admitted;
+    /// its acceptance depends only on the logs, which never change it later.
+    link_items: BTreeMap<Id, Vec<(Id, u64)>>,
     sequences: BTreeMap<(Id, Hash, u64), Hash>,
     track_sequences: bool,
 }
@@ -129,7 +133,7 @@ impl WorkspaceView {
             log,
             directory,
             resources: BTreeMap::new(),
-            link_keys: Vec::new(),
+            link_items: BTreeMap::new(),
             sequences: BTreeMap::new(),
             track_sequences: true,
         })
@@ -230,8 +234,14 @@ impl WorkspaceView {
                         self.resources.remove(&resource);
                     }
                 }
-                Undo::LinkKeys => {
-                    self.link_keys.pop();
+                Undo::LinkKeys(lengths) => {
+                    for (resource, length) in lengths {
+                        if length == 0 {
+                            self.link_items.remove(&resource);
+                        } else if let Some(items) = self.link_items.get_mut(&resource) {
+                            items.truncate(length);
+                        }
+                    }
                 }
                 Undo::Guest(hash) => {
                     self.directory.guests.remove(&hash);
@@ -279,15 +289,9 @@ impl WorkspaceView {
                 summary.accounts.dedup();
             }
             AnyObject::ResourceKeys(keys) => {
-                let items: Vec<(ResourceKeyBatch, ResourceKeyItem)> = {
-                    let context = Context::new(&self.log, &self.directory);
-                    context.accept_resource_key_batch(keys)?;
-                    keys.items
-                        .iter()
-                        .map(|item| (keys.batch.clone(), item.clone()))
-                        .collect()
-                };
-                for (batch, item) in items {
+                Context::new(&self.log, &self.directory).accept_resource_key_batch(keys)?;
+                let batch = Arc::new(keys.batch.clone());
+                for item in &keys.items {
                     let resource = item.resource;
                     summary.resources.push(resource);
                     self.resources
@@ -301,7 +305,7 @@ impl WorkspaceView {
                             },
                         })
                         .items
-                        .push((batch, item));
+                        .push((Arc::clone(&batch), item.clone()));
                     undo.push(Undo::Items(resource));
                     self.reevaluate(resource, undo)?;
                 }
@@ -309,8 +313,13 @@ impl WorkspaceView {
             }
             AnyObject::LinkKeys(record) => {
                 Context::new(&self.log, &self.directory).accept_link_keys(record)?;
-                self.link_keys.push(record.clone());
-                undo.push(Undo::LinkKeys);
+                let mut lengths = BTreeMap::new();
+                for item in &record.tbs.items {
+                    let entries = self.link_items.entry(item.resource).or_default();
+                    lengths.entry(item.resource).or_insert(entries.len());
+                    entries.push((record.tbs.link, item.version));
+                }
+                undo.push(Undo::LinkKeys(lengths.into_iter().collect()));
                 let mut resources: Vec<Id> =
                     record.tbs.items.iter().map(|item| item.resource).collect();
                 resources.dedup();
@@ -450,8 +459,12 @@ impl WorkspaceView {
             .iter()
             .map(|(batch, item)| crate::acceptance::VerifiedItem::trusted(batch, item))
             .collect();
+        let mut links: BTreeMap<Id, BTreeSet<u64>> = BTreeMap::new();
+        for (link, version) in self.link_items.get(&resource).into_iter().flatten() {
+            links.entry(*link).or_default().insert(*version);
+        }
         let versions = context
-            .accept_resource_keys(resource, &verified, &self.link_keys)
+            .accept_resource_key_items(resource, &verified, links)
             .map_err(|(_, _, error)| error)?;
         let previous = std::mem::replace(
             &mut self
@@ -463,6 +476,19 @@ impl WorkspaceView {
         );
         undo.push(Undo::Versions(resource, previous));
         Ok(())
+    }
+
+    /// The number of distinct batch headers the view stores.
+    #[cfg(test)]
+    pub(crate) fn batch_header_count(&self) -> usize {
+        let mut headers: Vec<*const ResourceKeyBatch> = self
+            .resources
+            .values()
+            .flat_map(|entry| entry.items.iter().map(|(batch, _)| Arc::as_ptr(batch)))
+            .collect();
+        headers.sort();
+        headers.dedup();
+        headers.len()
     }
 
     fn check_guest_certificate(&self, certificate: &GuestCertificate) -> Result<(), Rejection> {
