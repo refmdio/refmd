@@ -24,11 +24,12 @@ Requirements:
 - Elixir 1.20 on Erlang/OTP 29
 - Rust through rustup; the pinned release in `rust-toolchain.toml` is
   installed on first use
-- PostgreSQL 19
+- Docker, or PostgreSQL 19
 
-Set up the project, then start the server:
+Start PostgreSQL, set up the project, then start the server:
 
 ```sh
+docker compose up -d --wait
 mix setup
 mix phx.server
 ```
