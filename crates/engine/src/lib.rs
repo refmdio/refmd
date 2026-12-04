@@ -2,3 +2,81 @@
 //! storage, and collaborative documents, built on `refmd-protocol`.
 //!
 //! The GPUI application and the command-line client use this crate.
+
+pub mod account;
+pub mod keystore;
+pub mod outbox;
+pub mod secrets;
+pub mod store;
+
+use refmd_protocol::wire::Id;
+
+/// An account or a workspace (sync, section 3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    Account(Id),
+    Workspace(Id),
+}
+
+impl Scope {
+    /// The kind and identifier as stored in the database.
+    pub fn key(self) -> (i64, [u8; 16]) {
+        match self {
+            Self::Account(id) => (0, id.0),
+            Self::Workspace(id) => (1, id.0),
+        }
+    }
+}
+
+/// A failure of the engine.
+#[derive(Debug)]
+pub enum Error {
+    /// An account already exists on this device.
+    AccountExists,
+    Store(store::StoreError),
+    Protocol(refmd_protocol::wire::Error),
+    Suite(refmd_protocol::suite::Error),
+    /// A structure this client built failed its own checks.
+    Internal(&'static str),
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::AccountExists => formatter.write_str("an account already exists on this device"),
+            Self::Store(error) => write!(formatter, "{error}"),
+            Self::Protocol(error) => write!(formatter, "{error}"),
+            Self::Suite(error) => write!(formatter, "{error}"),
+            Self::Internal(what) => write!(formatter, "internal error: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<store::StoreError> for Error {
+    fn from(error: store::StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(store::StoreError::Sqlite(error))
+    }
+}
+
+impl From<refmd_protocol::wire::Error> for Error {
+    fn from(error: refmd_protocol::wire::Error) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+impl From<refmd_protocol::suite::Error> for Error {
+    fn from(error: refmd_protocol::suite::Error) -> Self {
+        Self::Suite(error)
+    }
+}
+
+#[cfg(test)]
+mod tests;

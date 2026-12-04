@@ -16,7 +16,8 @@ pub const SIGNATURE_LEN: usize = 4627;
 #[cfg_attr(hax, hax_lib::opaque)]
 pub struct SigningKey {
     suite: SignatureSuite,
-    pub(crate) inner: ml_dsa::SigningKey<MlDsa87>,
+    // Boxed: the expanded key is tens of kilobytes.
+    pub(crate) inner: Box<ml_dsa::SigningKey<MlDsa87>>,
 }
 
 impl SigningKey {
@@ -37,7 +38,7 @@ impl SigningKey {
                 let seed = Seed::try_from(seed).map_err(|_| Error::InvalidLength)?;
                 Ok(Self {
                     suite,
-                    inner: ml_dsa::SigningKey::from_seed(&seed),
+                    inner: Box::new(ml_dsa::SigningKey::from_seed(&seed)),
                 })
             }
         }

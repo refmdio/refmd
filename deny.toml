@@ -45,6 +45,14 @@ allow = ["MPL-2.0"]
 crate = "option-ext"
 allow = ["MPL-2.0"]
 
+# Reviewed: these are the sources of SQLite (public-domain dedication, the
+# "blessing"), SQLCipher (BSD-3-Clause), and LibTomCrypt (public domain or
+# WTFPL), compiled into the client's local database. Both licenses are
+# permissive and impose no conditions on distribution under MIT or Apache-2.0.
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
 [licenses.private]
 ignore = true
 

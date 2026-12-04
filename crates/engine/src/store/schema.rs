@@ -1,0 +1,142 @@
+//! The database schema and its migrations (docs/storage.md, section 4).
+
+use rusqlite::Connection;
+
+use super::StoreError;
+
+/// The schema version that this client writes.
+pub const SCHEMA_VERSION: u32 = 1;
+
+const VERSION_1: &str = "
+CREATE TABLE settings (
+    name TEXT PRIMARY KEY,
+    value BLOB NOT NULL
+) STRICT;
+
+-- Device keys, account secrets, link secrets, and audit key seeds.
+CREATE TABLE secrets (
+    name TEXT PRIMARY KEY,
+    value BLOB NOT NULL
+) STRICT;
+
+CREATE TABLE workspace_keys (
+    workspace BLOB NOT NULL,
+    epoch INTEGER NOT NULL,
+    key BLOB NOT NULL,
+    PRIMARY KEY (workspace, epoch)
+) STRICT;
+
+CREATE TABLE resource_keys (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    version INTEGER NOT NULL,
+    key BLOB NOT NULL,
+    PRIMARY KEY (workspace, resource, version)
+) STRICT;
+
+-- Sender counters per base key and label (wire format, section 3.2). The
+-- count is reserved in blocks; `reserved` is the end of the current block.
+CREATE TABLE sender_counters (
+    base BLOB NOT NULL,
+    label TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    reserved INTEGER NOT NULL,
+    PRIMARY KEY (base, label)
+) STRICT;
+
+CREATE TABLE header_sequences (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    next INTEGER NOT NULL,
+    PRIMARY KEY (workspace, resource)
+) STRICT;
+
+-- Records of every account log the client has verified.
+CREATE TABLE account_records (
+    account BLOB NOT NULL,
+    sequence INTEGER NOT NULL,
+    record BLOB NOT NULL,
+    PRIMARY KEY (account, sequence)
+) STRICT;
+
+-- Objects received from the server, with their acceptance results.
+CREATE TABLE objects (
+    scope_kind INTEGER NOT NULL,
+    scope_id BLOB NOT NULL,
+    position INTEGER NOT NULL,
+    object_type INTEGER NOT NULL,
+    object BLOB NOT NULL,
+    stored_at INTEGER NOT NULL,
+    resource BLOB,
+    status INTEGER NOT NULL,
+    reason TEXT,
+    PRIMARY KEY (scope_kind, scope_id, position)
+) STRICT;
+
+CREATE INDEX objects_by_resource ON objects (scope_id, resource) WHERE resource IS NOT NULL;
+
+CREATE TABLE cursors (
+    scope_kind INTEGER NOT NULL,
+    scope_id BLOB NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (scope_kind, scope_id)
+) STRICT;
+
+CREATE TABLE outbox (
+    id INTEGER PRIMARY KEY,
+    scope_kind INTEGER NOT NULL,
+    scope_id BLOB NOT NULL,
+    submission BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE documents (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    state BLOB NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'markdown',
+    parent BLOB,
+    tags TEXT NOT NULL DEFAULT '',
+    trashed_at INTEGER,
+    PRIMARY KEY (workspace, resource)
+) STRICT;
+
+CREATE TABLE links (
+    workspace BLOB NOT NULL,
+    source BLOB NOT NULL,
+    target BLOB NOT NULL,
+    PRIMARY KEY (workspace, source, target)
+) STRICT;
+
+CREATE VIRTUAL TABLE search USING fts5(
+    title, body, tags,
+    workspace UNINDEXED, resource UNINDEXED,
+    tokenize = 'trigram'
+);
+
+CREATE TABLE attachment_chunks (
+    workspace BLOB NOT NULL,
+    attachment BLOB NOT NULL,
+    chunk INTEGER NOT NULL,
+    ciphertext BLOB NOT NULL,
+    uploaded INTEGER NOT NULL,
+    accessed_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace, attachment, chunk)
+) STRICT;
+";
+
+/// Brings the schema to [`SCHEMA_VERSION`].
+pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
+    let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema(version));
+    }
+    if version < 1 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(VERSION_1)?;
+        transaction.pragma_update(None, "user_version", 1)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}

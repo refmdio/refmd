@@ -1,0 +1,145 @@
+//! The encrypted local database (docs/storage.md).
+
+mod schema;
+
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, Transaction};
+use zeroize::Zeroizing;
+
+pub use schema::SCHEMA_VERSION;
+
+/// The 256-bit raw key of a database.
+pub struct DatabaseKey(Zeroizing<[u8; 32]>);
+
+impl DatabaseKey {
+    /// A fresh key from the system random number generator.
+    pub fn generate() -> Result<Self, getrandom::Error> {
+        let mut key = Zeroizing::new([0; 32]);
+        getrandom::fill(key.as_mut())?;
+        Ok(Self(key))
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// The `PRAGMA key` statement that applies the key as a raw key.
+    fn pragma(&self) -> Zeroizing<String> {
+        let mut hex = Zeroizing::new(String::with_capacity(64));
+        for byte in self.0.iter() {
+            hex.push(char::from_digit(u32::from(byte >> 4), 16).expect("digit"));
+            hex.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("digit"));
+        }
+        Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex.as_str()))
+    }
+}
+
+impl core::fmt::Debug for DatabaseKey {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("DatabaseKey(..)")
+    }
+}
+
+/// A failure of the local database.
+#[derive(Debug)]
+pub enum StoreError {
+    /// The key does not decrypt the database, or the file is not a database.
+    WrongKey,
+    /// The database was written by a newer version of the client.
+    NewerSchema(u32),
+    Sqlite(rusqlite::Error),
+}
+
+impl core::fmt::Display for StoreError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::WrongKey => formatter.write_str("the database key does not match"),
+            Self::NewerSchema(version) => write!(
+                formatter,
+                "database schema {version} is newer than this client"
+            ),
+            Self::Sqlite(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+/// The local database of one account on one server.
+pub struct Store {
+    connection: Connection,
+}
+
+impl Store {
+    /// Opens or creates the database at `path` with `key`.
+    pub fn open(path: &Path, key: &DatabaseKey) -> Result<Self, StoreError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        Self::unlock(Connection::open_with_flags(path, flags)?, key)
+    }
+
+    /// Opens an encrypted database that exists only in memory.
+    pub fn open_in_memory(key: &DatabaseKey) -> Result<Self, StoreError> {
+        Self::unlock(Connection::open_in_memory()?, key)
+    }
+
+    fn unlock(connection: Connection, key: &DatabaseKey) -> Result<Self, StoreError> {
+        // A wrong key is reported as an error, not logged.
+        connection.execute_batch("PRAGMA cipher_log_level = NONE;")?;
+        connection.execute_batch(&key.pragma())?;
+        // SQLCipher reports a wrong key on the first read.
+        let readable = connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        });
+        if readable.is_err() {
+            return Err(StoreError::WrongKey);
+        }
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA cipher_memory_security = ON;",
+        )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        connection.execute_batch("PRAGMA journal_mode = WAL;")?;
+        let mut store = Self { connection };
+        schema::migrate(&mut store.connection)?;
+        Ok(store)
+    }
+
+    /// Runs `body` in one transaction, which commits if it returns `Ok`.
+    pub fn transaction<T, E: From<rusqlite::Error>>(
+        &mut self,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let transaction = self.connection.transaction()?;
+        let value = body(&transaction)?;
+        transaction.commit()?;
+        Ok(value)
+    }
+
+    /// The connection, for reads.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// The schema version of the database.
+    pub fn schema_version(&self) -> Result<u32, StoreError> {
+        Ok(self
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

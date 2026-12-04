@@ -298,6 +298,21 @@ impl AccountLog {
         check_signature(&self.certification_key, label, record)
     }
 
+    /// The content of the record that follows the latest verified one.
+    pub fn next_content(
+        &self,
+        created: crate::wire::Timestamp,
+        body: AccountRecordBody,
+    ) -> AccountRecordContent {
+        AccountRecordContent {
+            account: self.account,
+            sequence: self.sequence + 1,
+            previous: self.last,
+            created,
+            body,
+        }
+    }
+
     /// The account.
     pub fn account(&self) -> Id {
         self.account
