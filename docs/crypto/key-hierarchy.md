@@ -150,33 +150,29 @@ scanning a QR code that contains both fingerprints.
 ## 4. Workspace Authorization Log
 
 Each workspace maintains an append-only, hash-chained **authorization log**.
-Its first entry, the creation entry, is signed by the creating member's device
-and names that member's account identity key fingerprint as the first owner.
+Its first entry, the creation entry, is signed by the creating member's device,
+names that member's account identity key fingerprint as the first owner, and
+defines the initial roles.
 
 Each later entry contains the workspace identifier, a sequence number, the
 SHA-384 hash of the previous entry, the author's device certificate hash, and
-one operation:
+one operation. The operations, the permissions they require, and the rules for
+evaluating them are specified in [Authorization](../security/authorization.md).
+Entries that add a member record the account identifier and the account
+identity key fingerprint. Entries that create a share link record the shared
+resource, the permission level, the expiry, the guest limit, and the link grant
+public key (section 7). Entries that replace workspace keys record the new
+epoch and the reason.
 
-- add a member, recording the account identifier, the account identity key
-  fingerprint, and a role;
-- change a member's role;
-- remove a member;
-- create a share link, recording the shared resource, the permission, the
-  expiry, the guest limit, and the link grant public key (section 7);
-- revoke a share link or a guest; or
-- replace the workspace key, recording the new epoch and the reason.
-
-An entry takes effect only if its author is permitted to perform the operation
-in the state produced by all previous entries. Roles and permissions are
-specified in the authorization specification. The server orders entries and
-accepts an entry only if it refers to the current last entry. A client whose
-entry is rejected retrieves the new entries, re-evaluates its change, and
-submits again.
+The server orders entries and accepts an entry only if it refers to the current
+last entry. A client whose entry is rejected retrieves the new entries,
+re-evaluates its change, and submits again.
 
 Clients verify the log incrementally, remember the latest entry they have
 verified, and reject a log that does not extend it. Every signed content change
 records the sequence number and hash of the latest entry its author had
-verified. A client that encounters a reference to an entry inconsistent with its
+verified when sending it, and is evaluated as specified in the authorization
+specification. A client that encounters a reference to an entry inconsistent with its
 own verified log reports the conflict and stops delivering keys to newly added
 principals until the conflict is resolved.
 
