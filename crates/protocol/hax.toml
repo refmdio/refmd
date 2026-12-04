@@ -30,6 +30,17 @@ select-clauses = [
   "+refmd_protocol::keys::resource::*::previous_key",
   "+refmd_protocol::keys::resource::*::matches",
   "+refmd_protocol::keys::derived::resource_key_check",
+  # Share links and guests.
+  "+refmd_protocol::keys::derived::*::derive",
+  "+refmd_protocol::keys::link::wrap_link_keys",
+  "+refmd_protocol::keys::link::verify_link_keys",
+  "+refmd_protocol::keys::link::*::unwrap_key",
+  "+refmd_protocol::keys::link::*::sign",
+  "+refmd_protocol::keys::link::verify_guest_certificate",
+  "+refmd_protocol::keys::link::guest_certificate_hash",
+  "+refmd_protocol::keys::link::deliver_guest_keys",
+  "+refmd_protocol::keys::link::open_guest_delivery",
+  "+refmd_protocol::keys::link::*::matches",
   # Update batches and snapshots.
   "+refmd_protocol::content::batch::seal_update_batch",
   "+refmd_protocol::content::batch::open_update_batch",

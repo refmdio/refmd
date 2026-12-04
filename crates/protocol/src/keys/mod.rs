@@ -29,6 +29,17 @@ pub fn random_key() -> Result<SymmetricKey, crate::wire::Error> {
     Ok(key)
 }
 
+/// The first of two errors, for loops that record an error and continue.
+fn first_error(
+    first: Option<crate::wire::Error>,
+    next: crate::wire::Error,
+) -> Option<crate::wire::Error> {
+    match first {
+        None => Some(next),
+        Some(first) => Some(first),
+    }
+}
+
 /// Converts decrypted bytes to a symmetric key.
 fn to_key(bytes: &[u8]) -> Result<SymmetricKey, crate::wire::Error> {
     let key: [u8; 32] = bytes

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::derived::{ResourceVersion, resource_key_check};
 use super::merkle::RESOURCE_KEY_TREE;
-use super::{SymmetricKey, to_key};
+use super::{SymmetricKey, first_error, to_key};
 use crate::suite::signature;
 use crate::wire::label::{aead, signature as label};
 use crate::wire::ops::{decrypt, encrypt, signed, verify_signed};
@@ -152,14 +152,6 @@ impl NewResourceKeys<'_> {
             wrapped,
             previous,
         })
-    }
-}
-
-/// The first of two errors.
-fn first_error(first: Option<Error>, next: Error) -> Option<Error> {
-    match first {
-        None => Some(next),
-        Some(first) => Some(first),
     }
 }
 

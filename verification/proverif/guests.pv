@@ -1,0 +1,186 @@
+(*****************************************************************)
+(* Share links and guests (key hierarchy, section 7; wire format,  *)
+(* section 7.3).                                                    *)
+(*                                                                 *)
+(* The honest member device S creates two links: LINK_P, whose     *)
+(* secret reaches only its guest through the URL fragment, and      *)
+(* LINK_L, whose secret has leaked to the attacker (threat model,   *)
+(* N9). Guests derive the link values from the secret, unwrap the   *)
+(* keys wrapped for their link, and receive later versions sealed   *)
+(* to their own key. The attacker controls the network and the      *)
+(* server, and holds the device key of M, a former member whose     *)
+(* signatures still verify against the states in which it was a     *)
+(* member: key records and deliveries are not discarded when their  *)
+(* signer later loses membership. Guests check every key against    *)
+(* the key check of the resource key item of its version, which     *)
+(* resource_keys.pv shows to come from a valid signer; here those   *)
+(* checks are a table that only honest processes write.             *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false false true true true true true false false *)
+
+free WORKSPACE, LINK_P, LINK_L, RESOURCE_P, RESOURCE_L, VERSION_1, VERSION_2: bitstring.
+free CERTIFICATE_S, CERTIFICATE_M, ACCOUNT_SEQUENCE, AUTHORIZATION, GENERATION: bitstring.
+free GUEST_P, LEVEL, EXPIRES: bitstring.
+
+free SK_S: bitstring [private].
+free SK_M: bitstring.
+
+(* Link secrets: one kept by its guest, one leaked. *)
+free LS_P: bitstring [private].
+free LS_L: bitstring.
+
+(* Resource keys: wrapped for LINK_P, for LINK_L, and a later version of
+   the resource of LINK_P delivered to its guest. *)
+free RK_P: bitstring [private].
+free RK_L: bitstring [private].
+free RK_P2: bitstring [private].
+
+(* Devices whose signatures on link keys and guest key deliveries verify,
+   and the key checks of resource key items. *)
+table memberDevice(bitstring, bitstring).
+table keyCheck(bitstring, bitstring, bitstring).
+
+event Committed(bitstring, bitstring, bitstring).
+event GuestCreated(bitstring, bitstring).
+event CertificateAccepted(bitstring, bitstring).
+event Unwrapped(bitstring, bitstring, bitstring, bitstring).
+event Delivered(bitstring, bitstring, bitstring).
+
+letfun signer(certificate: bitstring) =
+  refmd_protocol__wire__types__Signer__Signer(certificate, ACCOUNT_SEQUENCE, AUTHORIZATION).
+
+letfun secrets(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__Impl_1__derive(linkSecret,
+    refmd_protocol__keys__derived__LinkId__LinkId(WORKSPACE, link)).
+
+letfun wrappingKey(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__LinkSecrets__LinkSecrets__wrapping_key(secrets(linkSecret, link)).
+
+letfun grantKey(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__LinkSecrets__LinkSecrets__grant_key(secrets(linkSecret, link)).
+
+letfun keyCheckOf(resource: bitstring, version: bitstring, key: bitstring) =
+  refmd_protocol__keys__derived__resource_key_check(
+    refmd_protocol__keys__derived__ResourceVersion__ResourceVersion(WORKSPACE, resource, version), key).
+
+(* Reachability: guests of both links unwrap their keys, and the guest of
+   LINK_P receives a later version sealed to it. *)
+query r: bitstring, v: bitstring, k: bitstring; event(Unwrapped(LINK_P, r, v, k)).
+query r: bitstring, v: bitstring, k: bitstring; event(Unwrapped(LINK_L, r, v, k)).
+query r: bitstring, v: bitstring, k: bitstring; event(Delivered(r, v, k)).
+
+(* Authentication: whoever signed the link keys or the delivery, even a
+   former member that knows the leaked link linkSecret, a guest accepts only
+   keys that S committed for the resource and version. *)
+query l: bitstring, r: bitstring, v: bitstring, k: bitstring;
+  event(Unwrapped(l, r, v, k)) ==> event(Committed(r, v, k)).
+query r: bitstring, v: bitstring, k: bitstring;
+  event(Delivered(r, v, k)) ==> event(Committed(r, v, k)).
+
+(* Guest certificates of a link whose secret has not leaked are created only
+   by its guests. *)
+query vk: bitstring; event(CertificateAccepted(LINK_P, vk)) ==> event(GuestCreated(LINK_P, vk)).
+
+(* Secrecy: the keys of the link whose secret has not leaked, and the later
+   version delivered to its guest. *)
+query attacker(RK_P).
+query attacker(RK_P2).
+
+(* Sanity: anyone who holds a leaked link becomes a guest and reads what is
+   wrapped for the link (threat model, N9). *)
+query vk: bitstring; event(CertificateAccepted(LINK_L, vk)) ==> event(GuestCreated(LINK_L, vk)).
+query attacker(RK_L).
+
+let Creator() =
+  event Committed(RESOURCE_P, VERSION_1, RK_P);
+  event Committed(RESOURCE_L, VERSION_1, RK_L);
+  event Committed(RESOURCE_P, VERSION_2, RK_P2);
+  insert keyCheck(RESOURCE_P, VERSION_1, keyCheckOf(RESOURCE_P, VERSION_1, RK_P));
+  insert keyCheck(RESOURCE_L, VERSION_1, keyCheckOf(RESOURCE_L, VERSION_1, RK_L));
+  insert keyCheck(RESOURCE_P, VERSION_2, keyCheckOf(RESOURCE_P, VERSION_2, RK_P2));
+  out(c, refmd_protocol__keys__link__wrap_link_keys(WORKSPACE, LINK_P,
+    rust_primitives__hax__array_cons(
+      refmd_protocol__keys__link__LinkKeyInput__LinkKeyInput(RESOURCE_P, VERSION_1, RK_P),
+      rust_primitives__hax__array_nil()),
+    wrappingKey(LS_P, LINK_P), signer(CERTIFICATE_S), GENERATION, SK_S));
+  out(c, refmd_protocol__keys__link__wrap_link_keys(WORKSPACE, LINK_L,
+    rust_primitives__hax__array_cons(
+      refmd_protocol__keys__link__LinkKeyInput__LinkKeyInput(RESOURCE_L, VERSION_1, RK_L),
+      rust_primitives__hax__array_nil()),
+    wrappingKey(LS_L, LINK_L), signer(CERTIFICATE_S), GENERATION, SK_S)).
+
+(* A member accepts guest certificates under the link's grant key, and S
+   delivers the later version to the guests of LINK_P. *)
+let Member(linkSecret: bitstring, link: bitstring) =
+  in(c, certificate: bitstring);
+  let u = refmd_protocol__keys__link__verify_guest_certificate(certificate,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(
+      crypto__vk_of(grantKey(linkSecret, link)))) in
+  let content = refmd_protocol__wire__types__Signed__Signed__tbs(certificate) in
+  let vk = refmd_protocol__keys__link__GuestCertificateContent__GuestCertificateContent__signing_key(content) in
+  event CertificateAccepted(link, vk);
+  if link = LINK_P then
+  let context = refmd_protocol__keys__link__GuestKeyContext__GuestKeyContext(
+    WORKSPACE, link, refmd_protocol__keys__link__guest_certificate_hash(certificate)) in
+  let keys = refmd_protocol__keys__link__GuestKeys__GuestKeys(rust_primitives__hax__array_cons(
+    refmd_protocol__keys__link__GuestKeyItem__GuestKeyItem(RESOURCE_P, VERSION_2, RK_P2),
+    rust_primitives__hax__array_nil())) in
+  out(c, refmd_protocol__keys__link__deliver_guest_keys(context, keys, certificate,
+    signer(CERTIFICATE_S), SK_S)).
+
+(* A guest that opens the link: it creates its keys and certificate, unwraps
+   the keys wrapped for the link, and opens deliveries sealed to it. *)
+let Guest(linkSecret: bitstring, link: bitstring) =
+  new guestSigning: bitstring;
+  new guestEncryption: bitstring;
+  let vk = refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(guestSigning)) in
+  event GuestCreated(link, vk);
+  let certificate = refmd_protocol__keys__link__Impl_3__sign(
+    refmd_protocol__keys__link__GuestCertificateContent__GuestCertificateContent(
+      WORKSPACE, link, GUEST_P, vk,
+      refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(guestEncryption)),
+      LEVEL, EXPIRES),
+    grantKey(linkSecret, link)) in
+  out(c, certificate);
+  (
+    (* Link keys. *)
+    in(c, record: bitstring);
+    let content = refmd_protocol__wire__types__Signed__Signed__tbs(record) in
+    let certificateHash = refmd_protocol__wire__types__Signer__Signer__certificate(
+      refmd_protocol__keys__link__LinkKeysContent__LinkKeysContent__signer(content)) in
+    get memberDevice(=certificateHash, signing) in
+    let u = refmd_protocol__keys__link__verify_link_keys(record,
+      refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(signing)) in
+    if refmd_protocol__keys__link__LinkKeysContent__LinkKeysContent__link(content) = link then
+    let rust_primitives__hax__array_cons(item, rest) =
+      refmd_protocol__keys__link__LinkKeysContent__LinkKeysContent__items(content) in
+    let resource = refmd_protocol__keys__link__LinkKeyItem__LinkKeyItem__resource(item) in
+    let version = refmd_protocol__keys__link__LinkKeyItem__LinkKeyItem__version(item) in
+    get keyCheck(=resource, =version, check) in
+    let key = refmd_protocol__keys__link__Impl_2__unwrap_key(item, WORKSPACE, wrappingKey(linkSecret, link), check) in
+    event Unwrapped(link, resource, version, key)
+  | (* Deliveries sealed to the guest. *)
+    in(c, delivery: bitstring);
+    let content = refmd_protocol__wire__types__Signed__Signed__tbs(delivery) in
+    let certificateHash = refmd_protocol__wire__types__Signer__Signer__certificate(
+      refmd_protocol__keys__link__GuestKeyDeliveryContent__GuestKeyDeliveryContent__signer(content)) in
+    get memberDevice(=certificateHash, signing) in
+    let keys = refmd_protocol__keys__link__open_guest_delivery(delivery,
+      refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(signing), guestEncryption) in
+    let rust_primitives__hax__array_cons(item, rest) =
+      refmd_protocol__keys__link__GuestKeys__GuestKeys__items(keys) in
+    let resource = refmd_protocol__keys__link__GuestKeyItem__GuestKeyItem__resource(item) in
+    let version = refmd_protocol__keys__link__GuestKeyItem__GuestKeyItem__version(item) in
+    get keyCheck(=resource, =version, check) in
+    if refmd_protocol__keys__link__Impl_4__matches(item, WORKSPACE, check) = True() then
+    event Delivered(resource, version, refmd_protocol__keys__link__GuestKeyItem__GuestKeyItem__key(item))
+  ).
+
+process
+  insert memberDevice(CERTIFICATE_S, crypto__vk_of(SK_S));
+  insert memberDevice(CERTIFICATE_M, crypto__vk_of(SK_M));
+  ( Creator()
+  | !Member(LS_P, LINK_P) | !Member(LS_L, LINK_L)
+  | !Guest(LS_P, LINK_P) | !Guest(LS_L, LINK_L) )

@@ -6,7 +6,7 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use zeroize::Zeroizing;
 
 use super::derived::{ResourceVersion, resource_key_check};
-use super::{SymmetricKey, to_key};
+use super::{SymmetricKey, first_error, to_key};
 use crate::authorization::ShareLevel;
 use crate::suite::{kem, signature};
 use crate::wire::label::{aead, hash as hash_label, hpke as hpke_label, signature as label};
@@ -123,6 +123,9 @@ pub struct LinkKeyInput<'a> {
 /// Wraps resource keys under a link wrapping key and signs them together.
 /// `generation` is the sender's counter generation for the wrapping key, with
 /// room for one encryption per key.
+// In the protocol models an error ends the trace, so the error recorded in the
+// loop is never observed there.
+#[cfg_attr(hax, hax_lib::pv_unchecked_results)]
 pub fn wrap_link_keys(
     workspace: Id,
     link: Id,
@@ -132,26 +135,24 @@ pub fn wrap_link_keys(
     generation: u32,
     sender_key: &signature::SigningKey,
 ) -> Result<LinkKeys, Error> {
+    // The loop has no early exit, which the protocol models require; the
+    // first error is returned after it.
     let mut items = Vec::with_capacity(keys.len());
+    let mut error = None;
     for key in keys {
-        let version = ResourceVersion {
+        match link_key_item(
             workspace,
-            resource: key.resource,
-            version: key.version,
-        };
-        let wrapped = encrypt(
+            key,
             wrapping_key,
-            aead::LINK_KEY,
-            &version,
-            key.key,
             &signer.certificate,
             generation,
-        )?;
-        items.push(LinkKeyItem {
-            resource: key.resource,
-            version: key.version,
-            wrapped,
-        });
+        ) {
+            Ok(item) => items.push(item),
+            Err(failure) => error = first_error(error, failure),
+        }
+    }
+    if let Some(error) = error {
+        return Err(error);
     }
     let content = LinkKeysContent {
         workspace,
@@ -163,17 +164,45 @@ pub fn wrap_link_keys(
     signed(sender_key, label::LINK_KEY, content)
 }
 
+/// Wraps one resource key under a link wrapping key.
+fn link_key_item(
+    workspace: Id,
+    key: &LinkKeyInput<'_>,
+    wrapping_key: &[u8; 32],
+    certificate: &Hash,
+    generation: u32,
+) -> Result<LinkKeyItem, Error> {
+    let version = ResourceVersion {
+        workspace,
+        resource: key.resource,
+        version: key.version,
+    };
+    let wrapped = encrypt(
+        wrapping_key,
+        aead::LINK_KEY,
+        &version,
+        key.key,
+        certificate,
+        generation,
+    )?;
+    Ok(LinkKeyItem {
+        resource: key.resource,
+        version: key.version,
+        wrapped,
+    })
+}
+
 impl LinkKeysContent {
     /// Checks that there is at least one item, that each resource version
     /// appears at most once, and that the signer is the sender of every
     /// ciphertext.
     pub fn check_structure(&self) -> Result<(), Error> {
         let mut versions = BTreeSet::new();
-        let valid = !self.items.is_empty()
-            && self.items.iter().all(|item| {
-                versions.insert((item.resource, item.version))
-                    && item.wrapped.sender_certificate == self.signer.certificate
-            });
+        let mut valid = !self.items.is_empty();
+        for item in &self.items {
+            let unique = versions.insert((item.resource, item.version));
+            valid = valid && unique && item.wrapped.sender_certificate == self.signer.certificate;
+        }
         if valid {
             Ok(())
         } else {
@@ -338,6 +367,36 @@ pub fn deliver_guest_keys(
     )
 }
 
+/// Verifies a guest key delivery under its sender's device signing key and
+/// opens it with the guest's encryption key. The keys are not checked yet;
+/// [`open_guest_keys`] checks each against its resource key item.
+pub fn open_guest_delivery(
+    delivery: &GuestKeyDelivery,
+    sender_signing_key: &SignaturePublicKey,
+    guest_encryption_key: &kem::DecapsulationKey,
+) -> Result<GuestKeys, Error> {
+    verify_signed(sender_signing_key, label::GUEST_KEY, delivery)?;
+    decode(&open(
+        guest_encryption_key,
+        hpke_label::GUEST_KEY,
+        &delivery.tbs.context,
+        &delivery.tbs.sealed,
+    )?)
+}
+
+impl GuestKeyItem {
+    /// Whether the key matches `key_check`, the key check of the resource key
+    /// item of its version in `workspace`.
+    pub fn matches(&self, workspace: Id, key_check: &Hash) -> bool {
+        let version = ResourceVersion {
+            workspace,
+            resource: self.resource,
+            version: self.version,
+        };
+        resource_key_check(&version, &self.key) == *key_check
+    }
+}
+
 /// Verifies a guest key delivery under its sender's device signing key, opens
 /// it with the guest's encryption key, and checks every key against the
 /// `key_check` that `key_check` returns for its resource version. A delivery
@@ -348,22 +407,11 @@ pub fn open_guest_keys(
     guest_encryption_key: &kem::DecapsulationKey,
     key_check: impl Fn(Id, u64) -> Option<Hash>,
 ) -> Result<GuestKeys, Error> {
-    verify_signed(sender_signing_key, label::GUEST_KEY, delivery)?;
-    let context = &delivery.tbs.context;
-    let keys: GuestKeys = decode(&open(
-        guest_encryption_key,
-        hpke_label::GUEST_KEY,
-        context,
-        &delivery.tbs.sealed,
-    )?)?;
+    let keys = open_guest_delivery(delivery, sender_signing_key, guest_encryption_key)?;
+    let workspace = delivery.tbs.context.workspace;
     for item in &keys.items {
-        let version = ResourceVersion {
-            workspace: context.workspace,
-            resource: item.resource,
-            version: item.version,
-        };
         let expected = key_check(item.resource, item.version).ok_or(Error::InvalidValue)?;
-        if resource_key_check(&version, &item.key) != expected {
+        if !item.matches(workspace, &expected) {
             return Err(Error::InvalidValue);
         }
     }

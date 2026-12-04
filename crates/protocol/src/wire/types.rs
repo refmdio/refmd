@@ -273,6 +273,12 @@ pub struct Signed<T> {
 }
 
 impl<T: Encode> Encode for Signed<T> {
+    // Encodings are not part of the protocol models, which hash and sign
+    // structures.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body("rust_primitives__hax__Tuple0__Tuple0")
+    )]
     fn encode(&self, writer: &mut Writer) {
         self.tbs.encode(writer);
         self.signature.encode(writer);
