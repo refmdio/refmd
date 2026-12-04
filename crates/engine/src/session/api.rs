@@ -47,6 +47,22 @@ pub async fn server_retention(server: &Server) -> Result<crate::Retention, Sessi
     })
 }
 
+fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The error of a refused publication request, with the server's reason.
+fn publication_error(response: &http::Response) -> SessionError {
+    let reason = response
+        .json()
+        .and_then(|json| json["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("status {}", response.status));
+    SessionError::Connection(format!("the server refused the publication ({reason})"))
+}
+
 fn chunk_path(workspace: Id, attachment: Id, index: u32) -> String {
     format!(
         "/api/workspaces/{}/attachments/{}/chunks/{index}",
@@ -114,6 +130,50 @@ impl Api {
             return Err(SessionError::Auth(AuthError::SignedOut));
         }
         Ok(response)
+    }
+
+    /// Publishes a document as a web page and returns its address.
+    pub async fn publish(&self, workspace: Id, resource: Id) -> Result<String, SessionError> {
+        let publication = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .prepare_publication(workspace, resource, timestamp())?;
+        let body = serde_json::json!({
+            "request": Base64::encode_string(&refmd_protocol::wire::encode(&publication.request)),
+            "title": publication.title,
+            "markdown": publication.markdown,
+        });
+        let response = self
+            .request("POST", "/api/publications", Some(&body))
+            .await?;
+        if response.status != 200 && response.status != 201 {
+            return Err(publication_error(&response));
+        }
+        response
+            .json()
+            .and_then(|json| json["url"].as_str().map(str::to_owned))
+            .ok_or(SessionError::Auth(AuthError::Server(response.status)))
+    }
+
+    /// Withdraws a document's publication.
+    pub async fn withdraw(&self, workspace: Id, resource: Id) -> Result<(), SessionError> {
+        let request = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .withdraw_request(workspace, resource, timestamp())?;
+        let body = serde_json::json!({
+            "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
+        });
+        let response = self
+            .request("POST", "/api/publications/withdraw", Some(&body))
+            .await?;
+        if (200..300).contains(&response.status) {
+            Ok(())
+        } else {
+            Err(publication_error(&response))
+        }
     }
 
     /// Uploads one encrypted attachment chunk (sync, section 12).
@@ -326,6 +386,15 @@ mod tests {
                     "no credential to storage"
                 );
                 ("200 OK", "stored-bytes".to_owned())
+            } else if request.starts_with("POST /api/publications/withdraw") {
+                assert!(request.contains(r#""request":""#));
+                ("204 No Content", String::new())
+            } else if request.starts_with("POST /api/publications") {
+                assert!(request.contains(r##""markdown":"# Plan""##));
+                (
+                    "201 Created",
+                    r#"{"slug":"plan","url":"https://refmd.example/p/plan"}"#.to_owned(),
+                )
             } else if request.starts_with("GET /api/server") {
                 (
                     "200 OK",
@@ -402,6 +471,27 @@ mod tests {
             api.download_chunk(workspace, Id([1; 16]), 0).await.unwrap(),
             b"stored-bytes"
         );
+        // Publishing signs a request that binds the published text.
+        let (workspace, plan) = {
+            let mut engine = alice.lock().unwrap();
+            let mut server = crate::testing::LocalServer::default();
+            server.sync(&mut engine).unwrap();
+            let workspace = engine.create_workspace("Notes", 2).unwrap();
+            server.sync(&mut engine).unwrap();
+            let plan = engine
+                .create_document(workspace, "Plan", crate::document::KIND_MARKDOWN, None, 3)
+                .unwrap();
+            engine
+                .set_document_text(workspace, plan, "# Plan", 3)
+                .unwrap();
+            server.sync(&mut engine).unwrap();
+            (workspace, plan)
+        };
+        assert_eq!(
+            api.publish(workspace, plan).await.unwrap(),
+            "https://refmd.example/p/plan"
+        );
+        api.withdraw(workspace, plan).await.unwrap();
         let retention = server_retention(&api.server).await.unwrap();
         assert_eq!(retention.trash_days.default, 10);
         assert_eq!(retention.history_days.max, 400);

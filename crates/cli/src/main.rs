@@ -25,7 +25,7 @@ use refmd_engine::document::KIND_FOLDER;
 use refmd_engine::keystore::KeyStorage;
 use refmd_engine::platform_keys::PlatformKeyStorage;
 use refmd_engine::session::auth::{self, Server, encode_id};
-use refmd_engine::session::{Paths, Profile, SessionOptions, SignIn, http, resume, run_blocking};
+use refmd_engine::session::{Paths, Profile, SessionOptions, SignIn, resume, run_blocking};
 use refmd_engine::store::Store;
 use serde_json::{Value, json};
 
@@ -1030,97 +1030,54 @@ fn serve_mcp(
 }
 
 /// `publish`: uploads the document's Markdown text to the server, which
-/// serves it as a public page (sync, section 8.4).
+/// serves it as a public page, with a request this device signs (sync,
+/// section 8.4).
 fn publish(context: &Context, target: &str, withdraw: bool) -> Result<Report, CliError> {
     let mut online = context.open_online(&context.profile()?)?;
     let mut warnings = online.sync()?;
-    let (workspace, item, text) = {
+    let (workspace, item) = {
         let engine = online.lock()?;
         match path::resolve(&engine, &Path::parse(target)?)? {
-            Target::Item { workspace, item } if item.kind != KIND_FOLDER => {
-                let text = engine.document_text(workspace, item.resource)?;
-                (workspace, item, text)
-            }
+            Target::Item { workspace, item } if item.kind != KIND_FOLDER => (workspace, item),
             _ => return Err(CliError::usage(format!("{target} is not a document"))),
         }
     };
-    let session = online.session();
-    let token = run_blocking(session.credentials().access_token())??;
-    let authorization = format!("Bearer {}", token.as_str());
-    let base = session.server().url().clone();
-    let (workspace_text, resource_text) = (encode_id(&workspace), encode_id(&item.resource));
-    let response = if withdraw {
-        let url = base
-            .join(&format!(
-                "/api/publications/{workspace_text}/{resource_text}"
-            ))
-            .map_err(|error| CliError::failure(error.to_string()))?;
-        run_blocking(http::request(
-            "DELETE",
-            &url,
-            &[
-                ("Authorization", &authorization),
-                ("Accept", "application/json"),
-            ],
-            None,
-        ))?
-    } else {
-        let url = base
-            .join("/api/publications")
-            .map_err(|error| CliError::failure(error.to_string()))?;
-        let body = json!({
-            "workspace": workspace_text,
-            "resource": resource_text,
-            "title": item.title,
-            "markdown": text,
-        })
-        .to_string();
-        run_blocking(http::request(
-            "POST",
-            &url,
-            &[
-                ("Authorization", &authorization),
-                ("Accept", "application/json"),
-            ],
-            Some(("application/json", body.as_bytes())),
-        ))?
-    }
-    .map_err(|error| CliError::new(ErrorKind::Offline, error.to_string()))?;
-    let answer = response.json().unwrap_or(Value::Null);
-    let report = match (withdraw, response.status) {
-        (true, 204) => Report {
+    let api = online.session().api();
+    let report = if withdraw {
+        run_blocking(api.withdraw(workspace, item.resource))?.map_err(publication_error)?;
+        Report {
             text: format!("Withdrew the publication of {target}"),
             json: json!({ "withdrawn": true }),
             ..Report::default()
-        },
-        (false, 200) => Report {
-            text: format!(
-                "Published {target} as plaintext at {}",
-                answer["url"].as_str().unwrap_or_default()
-            ),
-            json: answer,
+        }
+    } else {
+        let url =
+            run_blocking(api.publish(workspace, item.resource))?.map_err(publication_error)?;
+        Report {
+            text: format!("Published {target} as plaintext at {url}"),
+            json: json!({ "url": url }),
             ..Report::default()
-        },
-        (_, 401) => {
-            return Err(CliError::signed_out(
-                "the sign-in has expired; run `refmd login`",
-            ));
-        }
-        (_, 403) => {
-            return Err(CliError::failure(
-                "you are not allowed to publish in this workspace",
-            ));
-        }
-        (_, 404) => return Err(CliError::not_found(format!("{target} is not published"))),
-        (_, status) => {
-            let reason = answer["error"].as_str().unwrap_or("unexpected answer");
-            return Err(CliError::failure(format!(
-                "the server answered {status}: {reason}"
-            )));
         }
     };
     warnings.extend(report.warnings.iter().cloned());
     Ok(Report { warnings, ..report })
+}
+
+/// The command-line error of a refused or failed publication.
+fn publication_error(error: refmd_engine::session::SessionError) -> CliError {
+    use refmd_engine::session::{AuthError, SessionError};
+    match error {
+        SessionError::Auth(AuthError::SignedOut) => {
+            CliError::signed_out("the sign-in has expired; run `refmd login`")
+        }
+        SessionError::Engine(refmd_engine::Error::Refused(_)) => {
+            CliError::failure("you are not allowed to publish in this workspace")
+        }
+        SessionError::Auth(AuthError::Http(error)) => {
+            CliError::new(ErrorKind::Offline, error.to_string())
+        }
+        other => CliError::failure(other.to_string()),
+    }
 }
 
 /// Opens the text in the user's editor in a file readable only by the user,

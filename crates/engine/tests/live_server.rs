@@ -242,10 +242,74 @@ fn signs_in_creates_an_account_and_synchronizes() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let engine = session.engine().lock().unwrap();
-    assert!(engine.scopes_with_outbox().unwrap().is_empty());
-    assert_eq!(engine.documents(workspace).unwrap()[0].resource, document);
-    assert!(!engine.workspaces().unwrap()[0].pending);
+    {
+        let engine = session.engine().lock().unwrap();
+        assert!(engine.scopes_with_outbox().unwrap().is_empty());
+        assert_eq!(engine.documents(workspace).unwrap()[0].resource, document);
+        assert!(!engine.workspaces().unwrap()[0].pending);
+    }
+
+    // Trash and restore travel as requests this device signs.
+    session
+        .engine()
+        .lock()
+        .unwrap()
+        .trash_document(workspace, document, now())
+        .unwrap();
+    session.changed();
+    for _ in 0..100 {
+        if session
+            .engine()
+            .lock()
+            .unwrap()
+            .pending_requests()
+            .unwrap()
+            .is_empty()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        session
+            .engine()
+            .lock()
+            .unwrap()
+            .pending_requests()
+            .unwrap()
+            .is_empty()
+    );
+    session
+        .engine()
+        .lock()
+        .unwrap()
+        .restore_document(workspace, document, now())
+        .unwrap();
+    session.changed();
+
+    // Publishing signs a request that binds the published text.
+    session
+        .engine()
+        .lock()
+        .unwrap()
+        .set_document_text(workspace, document, "# Published", now())
+        .unwrap();
+    session.changed();
+    let api = session.api();
+    let url = run_blocking(api.publish(workspace, document))
+        .unwrap()
+        .unwrap();
+    assert!(url.contains("/p/"), "{url}");
+    run_blocking(api.withdraw(workspace, document))
+        .unwrap()
+        .unwrap();
+    assert!(
+        !wait_for(&mut events, &|event| matches!(
+            event,
+            SessionEvent::Rejected(_)
+        )),
+        "nothing refused"
+    );
 }
 
 /// The `Location` header of the redirect to the loopback address: after the

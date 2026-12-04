@@ -385,13 +385,25 @@ impl Client {
         &self,
         joined: &JoinedScope,
         event: &str,
-        resource: Id,
-    ) -> Result<bool, ClientError> {
+        request: &refmd_protocol::sync::ServerRequest,
+    ) -> Result<Result<(), String>, ClientError> {
         let reply = joined
             .channel
-            .call(event, Payload::Binary(resource.0.to_vec()))
+            .call(event, Payload::Binary(encode(request)))
             .await?;
-        Ok(reply.status == ReplyStatus::Ok)
+        if reply.status == ReplyStatus::Ok {
+            return Ok(Ok(()));
+        }
+        let reason = reply
+            .deserialize::<serde_json::Value>()
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("reason")
+                    .and_then(|reason| reason.as_str().map(str::to_owned))
+            })
+            .unwrap_or_else(|| "invalid".to_owned());
+        Ok(Err(reason))
     }
 
     /// Stops the server from repeating an accepted invitation, on the account
