@@ -391,6 +391,78 @@ mod view {
             Err((0, Rejection::Invalid))
         );
     }
+
+    #[test]
+    fn guest_views_admit_excerpts_of_the_resources_they_receive() {
+        let fixture = fixture();
+        let (shared, other) = (Id::random().unwrap(), Id::random().unwrap());
+        let keys = NewResourceKeys {
+            workspace: fixture.workspace.workspace,
+            epoch: 0,
+            workspace_key: &[1; 32],
+            signer: signer(&fixture.owner.0, &fixture.owner.1, &fixture.log),
+            keys: [shared, other]
+                .iter()
+                .map(|resource| NewResourceKey {
+                    resource: *resource,
+                    version: 0,
+                    key: &[5; 32],
+                    previous: None,
+                })
+                .collect(),
+            wrap_generation: 0,
+            chain_generation: 0,
+        }
+        .sign(&fixture.owner.1.key)
+        .unwrap();
+        let index = keys
+            .items
+            .iter()
+            .position(|item| item.resource == shared)
+            .unwrap();
+        let excerpt = Submission {
+            objects: vec![object(AnyObject::ResourceKeyExcerpt(
+                keys.excerpt(index).unwrap(),
+            ))],
+        };
+
+        // The server's view admits only whole batches.
+        let mut server = fixture.view.clone();
+        assert_eq!(server.apply(&excerpt), Err((0, Rejection::Invalid)));
+
+        let mut guest = fixture.view.clone().for_guest();
+        let admitted = guest.apply(&excerpt).unwrap();
+        assert_eq!(admitted[0].summary.resources, vec![shared]);
+        assert_eq!(guest.resource_keys(&shared).unwrap().versions.len(), 1);
+        assert!(guest.resource_keys(&other).is_none());
+
+        // Content of the shared resource is admitted with the excerpt's key.
+        let header = ContentHeader {
+            workspace: fixture.workspace.workspace,
+            resource: shared,
+            key_version: 0,
+            signer: signer(&fixture.owner.0, &fixture.owner.1, &fixture.log),
+            sequence: 0,
+        };
+        let batch = seal_update_batch(header, &[5; 32], b"text", 0, &fixture.owner.1.key).unwrap();
+        guest
+            .apply(&Submission {
+                objects: vec![object(AnyObject::UpdateBatch(batch))],
+            })
+            .unwrap();
+
+        // An excerpt whose proof does not match its batch is refused.
+        let mut forged = keys.excerpt(index).unwrap();
+        forged.item.key_check = Hash([7; 48]);
+        let mut fresh = fixture.view.clone().for_guest();
+        assert!(
+            fresh
+                .apply(&Submission {
+                    objects: vec![object(AnyObject::ResourceKeyExcerpt(forged))],
+                })
+                .is_err()
+        );
+    }
 }
 
 #[test]

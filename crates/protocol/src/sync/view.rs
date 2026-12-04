@@ -116,6 +116,9 @@ pub struct WorkspaceView {
     link_items: BTreeMap<Id, Vec<(Id, u64)>>,
     sequences: BTreeMap<(Id, Hash, u64), Hash>,
     track_sequences: bool,
+    /// Whether resource key excerpts are admitted, for a guest's view of the
+    /// objects its link channel delivers (sync, section 9.3).
+    excerpts: bool,
 }
 
 impl WorkspaceView {
@@ -137,7 +140,16 @@ impl WorkspaceView {
             link_items: BTreeMap::new(),
             sequences: BTreeMap::new(),
             track_sequences: true,
+            excerpts: false,
         })
+    }
+
+    /// Admits resource key excerpts in place of whole resource key batches,
+    /// as a guest receives them. The server's views never admit excerpts:
+    /// only the server creates them, from batches it holds.
+    pub fn for_guest(mut self) -> Self {
+        self.excerpts = true;
+        self
     }
 
     /// Stops recording the header sequence numbers of content changes, for a
@@ -311,6 +323,26 @@ impl WorkspaceView {
                     self.reevaluate(resource, undo)?;
                 }
                 summary.signer_certificate = Some(keys.batch.tbs.signer.certificate);
+            }
+            AnyObject::ResourceKeyExcerpt(excerpt) if self.excerpts => {
+                Context::new(&self.log, &self.directory).accept_resource_key_excerpt(excerpt)?;
+                let resource = excerpt.item.resource;
+                self.resources
+                    .entry(resource)
+                    .or_insert_with(|| ResourceEntry {
+                        items: Vec::new(),
+                        versions: ResourceKeyVersions {
+                            resource,
+                            versions: Vec::new(),
+                            links: BTreeMap::new(),
+                        },
+                    })
+                    .items
+                    .push((Arc::new(excerpt.batch.clone()), excerpt.item.clone()));
+                undo.push(Undo::Items(resource));
+                self.reevaluate(resource, undo)?;
+                summary.resources.push(resource);
+                summary.signer_certificate = Some(excerpt.batch.tbs.signer.certificate);
             }
             AnyObject::LinkKeys(record) => {
                 Context::new(&self.log, &self.directory).accept_link_keys(record)?;
