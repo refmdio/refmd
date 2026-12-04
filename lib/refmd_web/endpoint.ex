@@ -9,7 +9,9 @@ defmodule RefmdWeb.Endpoint do
     store: :cookie,
     key: "_refmd_key",
     signing_salt: "Tvf3/7Iz",
-    same_site: "Lax"
+    same_site: "Lax",
+    # Production sends the cookie over HTTPS only.
+    secure: Application.compile_env(:refmd, :secure_cookies, false)
   ]
 
   # Phoenix reads `auth_token` only as a top-level socket option; clients

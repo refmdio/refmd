@@ -19,6 +19,9 @@ config :refmd, RefmdWeb.Endpoint,
     ]
   ]
 
+# Session cookies are sent over HTTPS only.
+config :refmd, :secure_cookies, true
+
 # Configure Swoosh API Client
 config :swoosh, api_client: Swoosh.ApiClient.Req
 

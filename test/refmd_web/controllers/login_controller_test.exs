@@ -17,6 +17,14 @@ defmodule RefmdWeb.LoginControllerTest do
     refute html =~ "Sign in with your organization"
   end
 
+  test "server pages allow only their own scripts and the response's inline script", %{conn: conn} do
+    conn = get(conn, ~p"/login")
+    [policy] = get_resp_header(conn, "content-security-policy")
+    [_, nonce] = Regex.run(~r/'nonce-([^']+)'/, policy)
+    assert policy =~ "frame-ancestors 'none'"
+    assert html_response(conn, 200) =~ ~s(<script nonce="#{nonce}">)
+  end
+
   defp sent_code do
     assert_email_sent(fn email ->
       [code] = Regex.run(~r/\b\d{8}\b/, email.text_body)

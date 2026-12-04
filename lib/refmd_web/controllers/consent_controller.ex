@@ -23,6 +23,7 @@ defmodule RefmdWeb.ConsentController do
     |> put_root_layout(html: {RefmdWeb.Layouts, :page_root})
     |> put_view(html: RefmdWeb.ConsentHTML)
     |> put_secure_browser_headers()
+    |> RefmdWeb.Plugs.PageSecurity.apply_policy()
     |> assign(:locale, Gettext.get_locale(RefmdWeb.Gettext))
     |> render(:ask,
       client: Map.get(@clients, params["client_id"], params["client_id"] || ""),

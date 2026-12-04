@@ -41,7 +41,7 @@
       <button id="passkey-sign-in" type="button" class="btn w-full">
         {gettext("Sign in with a passkey")}
       </button>
-      <script>
+      <script nonce={@csp_nonce}>
         // Signs in with a discoverable passkey (WebAuthn).
         (() => {
           const decode = (value) =>

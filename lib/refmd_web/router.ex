@@ -16,6 +16,7 @@ defmodule RefmdWeb.Router do
   # not render.
   pipeline :page do
     plug :put_root_layout, html: {RefmdWeb.Layouts, :page_root}
+    plug RefmdWeb.Plugs.PageSecurity
   end
 
   pipeline :api do
