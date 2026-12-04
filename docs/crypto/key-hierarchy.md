@@ -5,7 +5,8 @@ data, who holds each key, how keys are delivered and replaced, and what each
 signature attests. Algorithms and suite identifiers are specified in
 [Cryptographic Algorithms](algorithms.md). The claims this design satisfies are
 listed in the [threat model](../security/threat-model.md). All signed and
-encrypted structures use a canonical binary encoding specified separately.
+encrypted structures use the canonical binary encoding specified in
+[Wire Format](wire-format.md).
 
 ## 1. Overview
 
@@ -16,10 +17,11 @@ Account identity key (ML-DSA-87)
              └─ signs ─ Account encryption key record (ML-KEM-1024)
 
 Account encryption key ◀─ HPKE ─ Workspace key (per epoch)
-Workspace key ─ wraps ─ top-level folder and document keys
-Folder key    ─ wraps ─ child folder and document keys
-Document key  ─ HKDF  ─ content, metadata, attachment, comment, and presence keys
+Workspace key ─ wraps ─ every folder and document key
 Workspace key ─ HKDF  ─ workspace metadata key
+Resource key  ─ HKDF  ─ content, metadata, attachment, comment, and presence keys
+Derived key   ─ HKDF  ─ per-sender encryption keys
+Share link wrapping key ─ wraps ─ keys of the shared resource and its descendants
 Audit key pair (ML-KEM-1024) ◀─ HPKE ─ audit entries
 
 Share link secret ─ HKDF ─ link wrapping key, link grant key, link access token
@@ -186,9 +188,10 @@ The **workspace key** is 32 random bytes identified by an epoch number. It is
 delivered to each member account by HPKE (key encapsulation suite `0x0001`) to
 the account's current account encryption key. The HPKE `info` value binds the
 purpose label, the workspace identifier, the epoch, the recipient account
-identifier, and the account encryption key generation. Before delivering a key,
-the client verifies the recipient's account log against the account identity
-key fingerprint recorded in the authorization log.
+identifier, and the account encryption key generation. The delivery is signed by
+the sending member's device, because HPKE base mode does not authenticate the
+sender. Before delivering a key, the client verifies the recipient's account log
+against the account identity key fingerprint recorded in the authorization log.
 
 Each new epoch of the workspace key carries the previous epoch's key encrypted
 under the new one, so a member holding the current epoch can read data
@@ -198,14 +201,16 @@ HKDF-SHA384 derives a **workspace metadata key** from each epoch of the
 workspace key. It encrypts the workspace name, the names of roles, and other
 workspace settings that the server does not need to read.
 
-### 5.2 Resource key tree
+### 5.2 Resource keys
 
 Every folder and every document has a **resource key**: 32 random bytes
-identified by a version number. A resource key is encrypted with AES-256-GCM
-under the current key of its parent folder, or under the workspace key for a
-top-level resource. The associated data binds the purpose label, the workspace,
-the resource, its version, the parent, and the parent key's version or epoch.
-Holding a folder key therefore gives access to every resource beneath it.
+identified by a version number. Each resource key is encrypted with AES-256-GCM
+under the current workspace key, in a record signed by the device of the member
+that creates the version. The associated data binds the purpose label,
+the workspace, the resource, its version, and the workspace key epoch.
+
+The folder hierarchy is not visible in how keys are stored. A resource's parent
+is recorded only in its encrypted metadata.
 
 Each new version of a resource key carries the previous version encrypted under
 the new version, so a holder of the current key can read the resource's
@@ -214,9 +219,18 @@ history.
 ### 5.3 Derived keys
 
 HKDF-SHA384 derives, from each resource key version, separate keys for content,
-for metadata such as titles, folder names, and tags, for attachments, for
-comments, and for presence. The `info` value binds the purpose label, the
-resource, and the version.
+for metadata such as titles, folder names, parent references, and tags, for
+attachments, for comments, and for presence. The `info` value binds the purpose
+label, the resource, and the version.
+
+No principal encrypts directly with a derived key. A sender encrypts with its
+**sender key**, derived with HKDF-SHA384 from the derived key, the hash of the
+sender's device or guest certificate, and a 32-bit generation number. Each
+sender counts its own encryptions under each sender key and moves to the next
+generation before reaching 2<sup>31</sup> encryptions, so no key is used beyond
+the limit of its content encryption suite. Every encrypted object records the
+sender's generation, from which recipients derive the same key. The workspace
+metadata key is used in the same way.
 
 ### 5.4 Key replacement
 
@@ -229,7 +243,7 @@ makes it, together with the corresponding authorization or account log entry.
 | A device of a member is revoked | The same as removing a member, for every workspace of that account |
 | A share link expires or is revoked, or a guest is revoked | A new version of the keys of the shared resource and every resource beneath it |
 | A resource moves to a folder with different share links or guests | A new version of the keys of the moved resource and every resource beneath it |
-| A content key approaches the encryption limit of its suite | A new version of that resource key |
+| A sender approaches the encryption limit of a sender key | That sender's next generation of the sender key (section 5.3), with no coordination |
 | A principal loses `view_audit`, or a member holding it is removed | A new audit key pair (section 6.6) |
 
 Replacing keys generates new random keys and re-encrypts them under the new
@@ -237,8 +251,9 @@ parents. Existing ciphertext is not re-encrypted.
 
 ### 5.5 Moving a resource
 
-Moving a resource re-encrypts its key under the key of the new parent, and
-replaces keys as required by section 5.4.
+Moving a resource changes the parent reference in its encrypted metadata,
+updates the share link wrappings described in section 7, and replaces keys as
+required by section 5.4.
 
 ## 6. Content Changes
 
@@ -335,8 +350,9 @@ A **share link secret** is 256 bits from the system random number generator,
 carried in the URL fragment. HKDF-SHA384 derives three independent values from
 it:
 
-- the **link wrapping key**, under which the current key of the shared resource
-  is encrypted and stored on the server;
+- the **link wrapping key**, under which the current keys of the shared
+  resource and of every resource beneath it are encrypted and stored on the
+  server;
 - the **link grant key**, an ML-DSA-87 key pair generated from a 32-byte seed,
   whose public key is recorded in the authorization log entry that creates the
   link; and
@@ -346,17 +362,27 @@ it:
 When a browser opens a link, it derives these values, generates a guest signing
 key and a guest encryption key, and creates a **guest certificate** signed by
 the link grant key. The certificate binds the link, a guest identifier, both
-public keys, the link's permission, an expiry no later than the link's, and an
-optional display name. The server registers the guest only within the link's
+public keys, the link's permission, and an expiry no later than the link's. A guest may
+publish a display name in a separately signed profile. The server registers the guest only within the link's
 guest limit.
 
-A guest reads the resource through the link wrapping key. Later versions of
+The client that creates a link of a folder encrypts under the link wrapping key
+the keys of the folder and of every resource beneath it. A client that creates
+a resource in, or moves a resource into, a folder covered by share links adds
+the corresponding wrappings, and a client that moves a resource out removes
+them. The server therefore learns which resources each share link covers, but
+not the hierarchy of resources that no link covers.
+
+A guest reads the shared resources through the link wrapping key. Later versions of
 the resource key are encrypted to every active guest's encryption key and, while
 the link still accepts new guests, under the link wrapping key. A guest with
 edit permission signs update batches with its guest signing key.
 
 A **guest invitation** is a share link that accepts one guest and carries a
-display name.
+display name, encrypted for members, chosen by the inviting member.
+
+Wrappings under link wrapping keys and key deliveries to guests are signed by
+the device of the member that creates them.
 
 Revoking a guest excludes it from later key versions only if its link no longer
 accepts new guests, because any holder of the link secret can otherwise join
@@ -365,42 +391,9 @@ therefore also revokes or replaces the link.
 
 ## 8. Labels
 
-Every signature uses a FIPS 204 context string, and every key derivation and
-HPKE `info` value begins with a label, from the following list.
-
-| Use | Label |
-| --- | --- |
-| Authority record signature | `refmd.v1.authority-record` |
-| Device certificate signature | `refmd.v1.device-certificate` |
-| Device revocation signature | `refmd.v1.device-revocation` |
-| Account encryption key record signature | `refmd.v1.account-encryption-key` |
-| Recovery encapsulation key record signature | `refmd.v1.recovery-key` |
-| Authorization log entry signature | `refmd.v1.authorization-entry` |
-| Guest certificate signature | `refmd.v1.guest-certificate` |
-| Update batch signature | `refmd.v1.update-batch` |
-| Snapshot signature | `refmd.v1.snapshot` |
-| Device enrollment code | `refmd.v1.enrollment-code` |
-| Account secret transfer (HPKE) | `refmd.v1.account-secrets` |
-| Workspace key delivery (HPKE) | `refmd.v1.workspace-key` |
-| Restricted device key delivery (HPKE) | `refmd.v1.scoped-keys` |
-| Recovery backup (HPKE) | `refmd.v1.recovery-backup` |
-| Recovery key pair seed (HKDF) | `refmd.v1.recovery-seed` |
-| Resource key wrapping (AEAD associated data) | `refmd.v1.resource-key` |
-| Content key (HKDF) | `refmd.v1.content-key` |
-| Metadata key (HKDF) | `refmd.v1.metadata-key` |
-| Attachment key (HKDF) | `refmd.v1.attachment-key` |
-| Link wrapping key (HKDF) | `refmd.v1.link-wrapping-key` |
-| Link grant key seed (HKDF) | `refmd.v1.link-grant-key` |
-| Link access token (HKDF) | `refmd.v1.link-access-token` |
-| Previous workspace or resource key encrypted under the next (AEAD associated data) | `refmd.v1.key-chain` |
-| Workspace metadata key (HKDF) | `refmd.v1.workspace-metadata-key` |
-| Comment key (HKDF) | `refmd.v1.comment-key` |
-| Comment event signature | `refmd.v1.comment-event` |
-| Presence key (HKDF) | `refmd.v1.presence-key` |
-| CRDT peer identifier (SHA-384) | `refmd.v1.crdt-peer` |
-| Audit key delivery (HPKE) | `refmd.v1.audit-key` |
-| Audit entry (HPKE and signature) | `refmd.v1.audit-entry` |
-| Notification (HPKE and signature) | `refmd.v1.notification` |
+Every signature uses a FIPS 204 context string, and every key derivation, HPKE
+`info` value, AEAD associated data, and hash input begins with a label. The
+labels and the exact inputs are specified in [Wire Format](wire-format.md).
 
 ## 9. Rationale
 
@@ -417,6 +410,15 @@ newly added device can read everything as soon as it receives the account
 secrets, without waiting for other members to come online. Device encryption
 keys remain necessary so that, after a revocation, new account secrets reach
 only the remaining devices.
+
+**Resource keys wrapped by the workspace key.** Wrapping each resource key
+directly under the workspace key keeps the folder hierarchy out of the server's
+view. Only the subtrees covered by share links become visible, because the
+server must deliver their keys to guests.
+
+**Per-sender encryption keys.** Many devices encrypt under the keys of the same
+resource, and none of them can count the encryptions of the others. Deriving a
+key per sender lets each sender enforce the per-key limit of AES-GCM on its own.
 
 **Immediate replacement of all resource keys.** Replacing symmetric keys costs
 one AES-GCM encryption per resource, which is small even for thousands of
