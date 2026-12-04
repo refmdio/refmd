@@ -363,6 +363,11 @@ impl Engine {
     ) -> Result<(), Error> {
         let built = self.build_intent(workspace, intent, created)?;
         let encoded = intent.to_bytes();
+        // The added member is told once the addition is stored, since a
+        // notification goes only to members.
+        if let Intent::AddMember { account, .. } = intent {
+            self.remember_share(workspace, account)?;
+        }
         self.store_mut()
             .transaction(|transaction| -> Result<(), Error> {
                 outbox::queue_with_intent(

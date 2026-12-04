@@ -212,6 +212,16 @@ impl Engine {
             Some(&body),
             created,
         )?;
+        // Mentioned members, and others in the thread, are told; a failure
+        // to notify does not undo the comment.
+        let _ = self.notify_comment(
+            workspace,
+            resource,
+            thread.unwrap_or(comment),
+            comment,
+            text,
+            created,
+        );
         Ok(comment)
     }
 

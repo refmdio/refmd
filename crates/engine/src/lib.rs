@@ -18,6 +18,7 @@ pub mod invitations;
 pub mod keystore;
 pub mod links;
 pub mod members;
+pub mod notifications;
 pub mod outbox;
 #[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
 pub mod platform_keys;
@@ -46,6 +47,7 @@ pub use history::DocumentVersion;
 pub use invitations::AcceptedInvitation;
 pub use links::LinkSummary;
 pub use members::{Intent, MemberSummary, Rebuilt};
+pub use notifications::{NotificationItem, NotificationKind};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
 pub use refmd_protocol::authorization::ShareLevel;
 pub use refmd_protocol::authorization::{Permission, Permissions};

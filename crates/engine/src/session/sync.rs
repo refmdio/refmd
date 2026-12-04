@@ -470,6 +470,10 @@ async fn handle(
                 // A member's departure leaves a key replacement to the
                 // remaining members.
                 context.engine()?.replace_pending_keys(workspace, now())?;
+                // Members this device added are told once they are members.
+                context
+                    .engine()?
+                    .send_share_notifications(workspace, now())?;
                 // Documents that others added to a folder this device shared
                 // are wrapped for its links.
                 context.engine()?.wrap_uncovered(workspace, now())?;

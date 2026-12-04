@@ -1,0 +1,462 @@
+//! Notifications (requirement F-SHARE-5; key hierarchy, section 6.7): about
+//! mentions, replies, and shares, encrypted to the recipient's account
+//! encryption key and signed by the sender's device; and about security
+//! events, which this device derives from the account logs it has verified.
+
+use std::collections::BTreeSet;
+
+use refmd_protocol::acceptance::{Context, Principal};
+use refmd_protocol::account::AccountRecordBody;
+use refmd_protocol::content::{
+    NotificationBody, NotificationContext, NotificationType, open_notification, seal_notification,
+};
+use refmd_protocol::suite::{KemSuite, kem};
+use refmd_protocol::sync::{AnyObject, Object, Submission};
+use refmd_protocol::wire::{Id, Timestamp, decode};
+use rusqlite::params;
+
+use crate::secrets::{self, name};
+use crate::{Engine, Error, Scope, outbox};
+
+/// The device setting that records the members to tell they were added.
+const SHARES: &str = "notifications.shares";
+/// The device setting that records which notifications were read.
+const READ: &str = "notifications.read";
+/// The longest excerpt a notification carries.
+const EXCERPT: usize = 1024;
+
+/// What a notification is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationKind {
+    /// Someone mentioned this account in a comment.
+    Mention,
+    /// Someone replied in a thread this account took part in.
+    Reply,
+    /// Someone added this account to a workspace.
+    Share,
+    /// A device was added to this account.
+    DeviceAdded,
+    /// A device was removed from this account.
+    DeviceRemoved,
+    /// An account's keys were replaced, by removing a full device: this
+    /// account's, or another member's.
+    KeysReplaced,
+}
+
+/// A notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationItem {
+    /// Stable on this device, for marking it read.
+    pub id: String,
+    pub kind: NotificationKind,
+    pub workspace: Option<Id>,
+    pub resource: Option<Id>,
+    pub comment: Option<Id>,
+    pub excerpt: String,
+    /// The account it is from, or about.
+    pub account: Option<Id>,
+    pub at: Timestamp,
+    pub read: bool,
+}
+
+/// An excerpt of at most 1024 bytes, cut at a character boundary.
+fn excerpt(text: &str) -> Vec<u8> {
+    let mut end = text.len().min(EXCERPT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.as_bytes()[..end].to_vec()
+}
+
+/// The addresses a comment mentions: `@` followed by an email address.
+pub fn mentioned_addresses(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter_map(|word| word.strip_prefix('@'))
+        .map(|word| {
+            word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\''])
+                .to_ascii_lowercase()
+        })
+        .filter(|address| address.contains('@'))
+        .collect()
+}
+
+impl Engine {
+    /// Sends a notification to a member of a workspace.
+    pub fn send_notification(
+        &mut self,
+        recipient: Id,
+        body: &NotificationBody,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let workspace = body.workspace;
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let key = view
+            .directory()
+            .accounts
+            .get(&recipient)
+            .and_then(|log| log.usable_encryption_key())
+            .cloned()
+            .ok_or(Error::Refused("unknown recipient"))?;
+        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let notification = seal_notification(
+            NotificationContext {
+                workspace,
+                recipient_account: recipient,
+                encryption_generation: key.generation,
+                signer,
+            },
+            body,
+            &key.key,
+            &keys.signing,
+        )?;
+        outbox::queue(
+            self.store().connection(),
+            Scope::Workspace(workspace),
+            &Submission {
+                objects: vec![AnyObject::Notification(notification).to_object()],
+            },
+            created,
+        )?;
+        Ok(())
+    }
+
+    /// Notifies the members a comment mentions, and the others who wrote in
+    /// its thread.
+    pub(crate) fn notify_comment(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        thread: Id,
+        comment: Id,
+        text: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let Some(own) = self.account()? else {
+            return Ok(());
+        };
+        let members: Vec<Id> = self
+            .workspace(&workspace)
+            .map(|view| view.log().current().members().keys().copied().collect())
+            .unwrap_or_default();
+        let addresses = mentioned_addresses(text);
+        let mut notified = BTreeSet::from([own]);
+        for member in &members {
+            let Some(email) = self.member_email(*member) else {
+                continue;
+            };
+            if addresses.contains(&email.to_ascii_lowercase()) && notified.insert(*member) {
+                self.send_notification(
+                    *member,
+                    &NotificationBody {
+                        kind: NotificationType::Mention,
+                        workspace,
+                        resource,
+                        comment: Some(comment),
+                        excerpt: excerpt(text),
+                    },
+                    created,
+                )?;
+            }
+        }
+        let participants: Vec<Id> = self
+            .comments(workspace, resource)?
+            .into_iter()
+            .find(|candidate| candidate.thread == thread)
+            .map(|candidate| {
+                candidate
+                    .comments
+                    .iter()
+                    .filter_map(|entry| entry.author)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for participant in participants {
+            if members.contains(&participant) && notified.insert(participant) {
+                self.send_notification(
+                    participant,
+                    &NotificationBody {
+                        kind: NotificationType::Reply,
+                        workspace,
+                        resource,
+                        comment: Some(comment),
+                        excerpt: excerpt(text),
+                    },
+                    created,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The notifications of this account, newest first: those sent to it,
+    /// and the security events of the logs this device verified since it
+    /// joined the account.
+    pub fn notifications(&self) -> Result<Vec<NotificationItem>, Error> {
+        let Some(account) = self.account()? else {
+            return Ok(Vec::new());
+        };
+        let read = self.read_notifications()?;
+        let mut items = Vec::new();
+
+        // Sent to this account, which only full devices can open.
+        let connection = self.store().connection();
+        let account_key = match (
+            secrets::get_u32(connection, name::ENCRYPTION_GENERATION)?,
+            secrets::get(connection, name::ENCRYPTION_SEED)?,
+        ) {
+            (Some(generation), Some(seed)) => Some((
+                generation,
+                kem::DecapsulationKey::from_seed(KemSuite::MlKem1024HkdfSha384Aes256Gcm, &seed)?,
+            )),
+            _ => None,
+        };
+        if let Some((generation, key)) = &account_key {
+            let mut statement = connection.prepare(
+                "SELECT scope_id, position, stored_at, object FROM objects
+                 WHERE scope_kind = 1 AND object_type = 30 AND status = ?1",
+            )?;
+            let rows =
+                statement.query_map(params![crate::engine::Status::Accepted as i64], |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                    ))
+                })?;
+            for row in rows {
+                let (scope, position, stored, bytes) = row?;
+                let Ok(workspace) = <[u8; 16]>::try_from(scope.as_slice()).map(Id) else {
+                    continue;
+                };
+                let Ok(AnyObject::Notification(notification)) =
+                    decode::<Object>(&bytes).and_then(|object| object.parse())
+                else {
+                    continue;
+                };
+                let context = &notification.tbs.context;
+                if context.recipient_account != account
+                    || context.encryption_generation != *generation
+                    || context.workspace != workspace
+                {
+                    continue;
+                }
+                let Some(view) = self.workspace(&workspace) else {
+                    continue;
+                };
+                let checking = Context::new(view.log(), view.directory());
+                let Ok(signer) = checking.signer(&context.signer) else {
+                    continue;
+                };
+                let Ok(body) = open_notification(&notification, signer.signing_key, key) else {
+                    continue;
+                };
+                if body.workspace != workspace {
+                    continue;
+                }
+                let id = format!(
+                    "n.{}.{position}",
+                    workspace
+                        .0
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                );
+                items.push(NotificationItem {
+                    read: read.contains(&id),
+                    id,
+                    kind: match body.kind {
+                        NotificationType::Mention => NotificationKind::Mention,
+                        NotificationType::Reply => NotificationKind::Reply,
+                        NotificationType::Share => NotificationKind::Share,
+                    },
+                    workspace: Some(workspace),
+                    resource: Some(body.resource),
+                    comment: body.comment,
+                    excerpt: String::from_utf8_lossy(&body.excerpt).into_owned(),
+                    account: match signer.principal {
+                        Principal::Account(account) => Some(account),
+                        Principal::Guest { .. } => None,
+                    },
+                    at: stored as u64,
+                });
+            }
+        }
+
+        // Security events, from when this device joined the account.
+        let keys = self.device_keys_only()?;
+        let own_records = self.account_records(account)?;
+        let joined = own_records
+            .iter()
+            .find_map(|record| match &record.tbs.body {
+                AccountRecordBody::DeviceCertificate(certificate)
+                    if certificate.device == keys.device =>
+                {
+                    Some(record.tbs.created)
+                }
+                _ => None,
+            })
+            .unwrap_or(0);
+        let mut accounts: BTreeSet<Id> = BTreeSet::from([account]);
+        for workspace in self.workspace_ids() {
+            if let Some(view) = self.workspace(&workspace) {
+                accounts.extend(view.log().current().members().keys().copied());
+            }
+        }
+        for subject in accounts {
+            let records = if subject == account {
+                own_records.clone()
+            } else {
+                self.account_records(subject)?
+            };
+            for record in records {
+                let content = &record.tbs;
+                if content.created <= joined {
+                    continue;
+                }
+                let kind = match &content.body {
+                    AccountRecordBody::DeviceCertificate(certificate)
+                        if subject == account && certificate.device != keys.device =>
+                    {
+                        // Devices certified again after a key replacement are
+                        // not new.
+                        let known = self.account_log(&account).is_some_and(|log| {
+                            log.device(&certificate.device)
+                                .is_some_and(|device| device.certified_at < content.sequence)
+                        });
+                        if known {
+                            continue;
+                        }
+                        NotificationKind::DeviceAdded
+                    }
+                    AccountRecordBody::DeviceRevocation(_) if subject == account => {
+                        NotificationKind::DeviceRemoved
+                    }
+                    AccountRecordBody::Authority(authority) if authority.generation > 0 => {
+                        NotificationKind::KeysReplaced
+                    }
+                    _ => continue,
+                };
+                let id = format!(
+                    "s.{}.{}",
+                    subject
+                        .0
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>(),
+                    content.sequence
+                );
+                items.push(NotificationItem {
+                    read: read.contains(&id),
+                    id,
+                    kind,
+                    workspace: None,
+                    resource: None,
+                    comment: None,
+                    excerpt: String::new(),
+                    account: Some(subject),
+                    at: content.created,
+                });
+            }
+        }
+        items.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
+        Ok(items)
+    }
+
+    fn pending_shares(&self) -> Result<BTreeSet<(Id, Id)>, Error> {
+        Ok(self
+            .device_setting(SHARES)?
+            .map(|bytes| {
+                bytes
+                    .as_chunks::<32>()
+                    .0
+                    .iter()
+                    .map(|chunk| {
+                        let mut workspace = [0; 16];
+                        let mut account = [0; 16];
+                        workspace.copy_from_slice(&chunk[..16]);
+                        account.copy_from_slice(&chunk[16..]);
+                        (Id(workspace), Id(account))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    fn save_shares(&self, shares: &BTreeSet<(Id, Id)>) -> Result<(), Error> {
+        let bytes: Vec<u8> = shares
+            .iter()
+            .flat_map(|(workspace, account)| workspace.0.into_iter().chain(account.0))
+            .collect();
+        self.set_device_setting(SHARES, Some(&bytes))
+    }
+
+    pub(crate) fn remember_share(&self, workspace: Id, account: Id) -> Result<(), Error> {
+        let mut shares = self.pending_shares()?;
+        shares.insert((workspace, account));
+        self.save_shares(&shares)
+    }
+
+    /// Tells the members this device added to a workspace, once their
+    /// addition is stored. Returns whether it queued a notification.
+    pub fn send_share_notifications(
+        &mut self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        let mut shares = self.pending_shares()?;
+        let due: Vec<Id> = shares
+            .iter()
+            .filter(|(in_workspace, _)| *in_workspace == workspace)
+            .map(|(_, account)| *account)
+            .filter(|account| {
+                self.workspace(&workspace)
+                    .is_some_and(|view| view.log().current().members().contains_key(account))
+            })
+            .collect();
+        if due.is_empty() {
+            return Ok(false);
+        }
+        let name = self.workspace_name(workspace).unwrap_or_default();
+        for account in &due {
+            self.send_notification(
+                *account,
+                &NotificationBody {
+                    kind: NotificationType::Share,
+                    workspace,
+                    resource: workspace,
+                    comment: None,
+                    excerpt: excerpt(&name),
+                },
+                created,
+            )?;
+            shares.remove(&(workspace, *account));
+        }
+        self.save_shares(&shares)?;
+        Ok(true)
+    }
+
+    fn read_notifications(&self) -> Result<BTreeSet<String>, Error> {
+        Ok(self
+            .device_setting(READ)?
+            .map(|bytes| {
+                String::from_utf8_lossy(&bytes)
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Marks notifications as read on this device.
+    pub fn mark_notifications_read(&self, ids: &[String]) -> Result<(), Error> {
+        let mut read = self.read_notifications()?;
+        read.extend(ids.iter().cloned());
+        let text = read.into_iter().collect::<Vec<_>>().join("\n");
+        self.set_device_setting(READ, Some(text.as_bytes()))
+    }
+}
+
+#[cfg(test)]
+#[path = "notifications_tests.rs"]
+mod tests;
