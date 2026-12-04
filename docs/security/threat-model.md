@@ -26,9 +26,9 @@ this document lists as not protected.
   external identity provider, grants access to the service. It never grants
   the ability to decrypt protected content.
 - **Account identity key.** A signing key generated on a client and controlled
-  by the account. It certifies the account's devices.
+  by the account. It authorizes the key that certifies the account's devices.
 - **Device.** One client installation with its own signing and decryption keys,
-  certified by its account's identity key. Automation clients, such as
+  certified under its account's identity key. Automation clients, such as
   command-line tools and agents, are devices whose certificates restrict their
   permissions.
 - **Workspace.** A set of folders and documents together with its members. A
