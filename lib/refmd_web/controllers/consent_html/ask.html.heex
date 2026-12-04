@@ -1,0 +1,28 @@
+<Layouts.app flash={@flash}>
+  <div class="mx-auto max-w-sm space-y-6">
+    <.header>{gettext("Allow %{client} to use your account?", client: @client)}</.header>
+    <p>
+      {gettext(
+        "%{client} on this computer asks to sign in to your RefMD account. Allow it only if you just started signing in there.",
+        client: @client
+      )}
+    </p>
+    <p :if={@port} class="text-sm opacity-75">
+      {gettext("It is waiting on local port %{port}.", port: @port)}
+    </p>
+    <div class="flex gap-3">
+      <.form for={%{}} action={~p"/oauth/consent"}>
+        <input type="hidden" name="digest" value={@digest} />
+        <input type="hidden" name="return_to" value={@return_to} />
+        <input type="hidden" name="decision" value="approve" />
+        <.button class="btn btn-primary">{gettext("Allow")}</.button>
+      </.form>
+      <.form for={%{}} action={~p"/oauth/consent"}>
+        <input type="hidden" name="digest" value={@digest} />
+        <input type="hidden" name="return_to" value={@return_to} />
+        <input type="hidden" name="decision" value="deny" />
+        <.button class="btn">{gettext("Deny")}</.button>
+      </.form>
+    </div>
+  </div>
+</Layouts.app>

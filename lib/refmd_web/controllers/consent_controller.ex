@@ -1,0 +1,54 @@
+defmodule RefmdWeb.ConsentController do
+  @moduledoc """
+  The consent page of the OAuth authorization server: the signed-in user
+  approves or denies a native or command-line client's request.
+  """
+
+  use RefmdWeb, :controller
+
+  @clients %{
+    "refmd-desktop" => "RefMD for desktop",
+    "refmd-cli" => "the RefMD command line"
+  }
+
+  @doc "Renders the consent page for the authorization request in `conn`."
+  def ask(conn, digest) do
+    params = URI.decode_query(conn.query_string)
+    redirect = URI.parse(params["redirect_uri"] || "")
+
+    conn
+    |> put_format("html")
+    |> Phoenix.Controller.fetch_flash()
+    |> put_layout(false)
+    |> put_root_layout(html: {RefmdWeb.Layouts, :page_root})
+    |> put_view(html: RefmdWeb.ConsentHTML)
+    |> put_secure_browser_headers()
+    |> assign(:locale, Gettext.get_locale(RefmdWeb.Gettext))
+    |> render(:ask,
+      client: Map.get(@clients, params["client_id"], params["client_id"] || ""),
+      port: redirect.port,
+      digest: digest,
+      return_to: conn.request_path <> "?" <> conn.query_string
+    )
+    |> halt()
+  end
+
+  @doc "Records the user's decision and returns to the authorization request."
+  def decide(conn, %{"digest" => digest, "decision" => decision, "return_to" => return_to})
+      when decision in ["approve", "deny"] do
+    if String.starts_with?(return_to, "/oauth/authorize?") and
+         RefmdWeb.AuthZ.digest_of(return_to) == digest do
+      conn
+      |> put_session(:oauth_consent, %{
+        "digest" => digest,
+        "decision" => decision,
+        "at" => System.system_time(:second)
+      })
+      |> redirect(to: return_to)
+    else
+      conn |> put_status(400) |> text("Invalid request")
+    end
+  end
+
+  def decide(conn, _params), do: conn |> put_status(400) |> text("Invalid request")
+end

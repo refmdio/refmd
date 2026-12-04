@@ -42,6 +42,29 @@ defmodule RefmdWeb.OAuthTest do
       |> RefmdWeb.Session.sign_in(user)
       |> get(path)
 
+    # The signed-in user approves the request on a consent page.
+    page = html_response(conn, 200)
+    assert page =~ "Allow RefMD for desktop to use your account?"
+    [digest] = Regex.run(~r/name="digest" value="([^"]+)"/, page, capture: :all_but_first)
+
+    conn =
+      conn
+      |> recycle()
+      |> post("/oauth/consent", %{
+        "digest" => digest,
+        "decision" => "approve",
+        "return_to" => path
+      })
+
+    assert redirected_to(conn) == path
+
+    # A request with other parameters needs its own approval.
+    {_other_verifier, other_challenge} = pkce()
+
+    assert conn |> recycle() |> get(authorize_path(other_challenge)) |> html_response(200) =~
+             "Allow"
+
+    conn = conn |> recycle() |> get(path)
     callback = URI.parse(redirected_to(conn))
     assert "#{callback.scheme}://#{callback.host}:#{callback.port}#{callback.path}" == @redirect
     params = URI.decode_query(callback.query)

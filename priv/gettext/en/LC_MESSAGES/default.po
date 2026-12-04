@@ -185,3 +185,28 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "Your RefMD confirmation code is %{code}.\n\nEnter it within 15 minutes to finish creating your account. If you did not create an account, you can ignore this email.\n"
 msgstr ""
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:5
+#, elixir-autogen, elixir-format
+msgid "%{client} on this computer asks to sign in to your RefMD account. Allow it only if you just started signing in there."
+msgstr ""
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:18
+#, elixir-autogen, elixir-format
+msgid "Allow"
+msgstr ""
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:3
+#, elixir-autogen, elixir-format
+msgid "Allow %{client} to use your account?"
+msgstr ""
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:24
+#, elixir-autogen, elixir-format
+msgid "Deny"
+msgstr ""
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:11
+#, elixir-autogen, elixir-format
+msgid "It is waiting on local port %{port}."
+msgstr ""

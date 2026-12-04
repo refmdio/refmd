@@ -41,6 +41,7 @@ defmodule RefmdWeb.Router do
     get "/login/code", LoginController, :code_form
     post "/login/code", LoginController, :code
     post "/logout", LoginController, :sign_out
+    post "/oauth/consent", ConsentController, :decide
 
     post "/login/passkey/options", PasskeyController, :authentication_options
     post "/login/passkey", PasskeyController, :authenticate

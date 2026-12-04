@@ -2,8 +2,13 @@ defmodule Refmd.AuthZ.ConsentPolicy do
   @moduledoc """
   The resource owner of an authorization request is the user signed in to the
   browser session. A browser without a session is sent to the login page,
-  which returns to the authorization request afterwards. The clients are the
-  server's own applications, so a signed-in user's consent is implied.
+  which returns to the authorization request afterwards.
+
+  The user approves every authorization request on a consent page. Without
+  that, any program on the user's computer could obtain tokens silently by
+  opening an authorization request in the browser while the user is signed
+  in. The page's decision is kept in the session for this exact request for
+  five minutes.
   """
 
   @behaviour AttestoPhoenix.ConsentPolicy
@@ -34,5 +39,25 @@ defmodule Refmd.AuthZ.ConsentPolicy do
   end
 
   @impl true
-  def consent(_conn, _request, subject), do: {:consented, subject}
+  def consent(conn, _request, subject) do
+    conn = fetch_session(conn)
+    digest = request_digest(conn)
+    now = System.system_time(:second)
+
+    case get_session(conn, :oauth_consent) do
+      %{"digest" => ^digest, "decision" => "approve", "at" => at} when now - at < 300 ->
+        {:consented, subject}
+
+      %{"digest" => ^digest, "decision" => "deny"} ->
+        {:denied, :access_denied}
+
+      _ ->
+        {:halt, RefmdWeb.ConsentController.ask(conn, digest)}
+    end
+  end
+
+  @doc "Identifies an authorization request by its parameters."
+  def request_digest(conn) do
+    :crypto.hash(:sha256, conn.query_string) |> Base.url_encode64(padding: false)
+  end
 end

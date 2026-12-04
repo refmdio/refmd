@@ -77,8 +77,11 @@ client secret.
    the SHA-256 hash of a random `code_verifier`, and
    `code_challenge_method=S256`. The port may be any port.
 2. A browser without a session is sent to the login page and returns to the
-   authorization request after login. The server then redirects the browser to
-   the redirect URI with `code` and the same `state`.
+   authorization request after login. The user then approves the request on a
+   consent page, which names the client and its loopback port, so that no
+   other program on the computer obtains tokens silently from the browser
+   session. The server then redirects the browser to the redirect URI with
+   `code` and the same `state`.
 3. The client sends `POST /oauth/token` with a form-encoded body of
    `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, and
    `code_verifier`, and receives `access_token`, `token_type`, `expires_in`,
