@@ -486,6 +486,12 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     // show the same text.
     press(cx, handle, "escape");
     cx.read(|cx| assert_eq!(rendered.read(cx).active_range(), None));
+    press(cx, handle, "enter");
+    cx.read(|cx| {
+        let input = rendered.read(cx).input().read(cx).value();
+        assert_eq!(input.as_ref(), "# Alphaか");
+    });
+    press(cx, handle, "escape");
     press(cx, handle, "ctrl-/");
     cx.read(|cx| assert_eq!(workbench.read(cx).mode(), Some(Mode::Preview)));
     press(cx, handle, "ctrl-/");

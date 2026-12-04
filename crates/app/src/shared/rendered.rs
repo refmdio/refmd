@@ -40,6 +40,8 @@ pub struct RenderedEditor<B: Hooks> {
     carets: Vec<Caret>,
     /// A change from others arrived while text was being composed.
     remote_waiting: bool,
+    /// The block edited last, which Enter edits again.
+    last_block: usize,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -85,6 +87,7 @@ impl<B: Hooks> RenderedEditor<B> {
             views: HashMap::new(),
             carets: Vec::new(),
             remote_waiting: false,
+            last_block: 0,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -152,7 +155,14 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         };
         let range = block.range.clone();
+        self.last_block = index;
         self.edit_range(range, at_end, window, cx);
+    }
+
+    /// Edits the block edited last again, from the keyboard.
+    pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.last_block.min(self.blocks.len().saturating_sub(1));
+        self.edit_block(index, true, window, cx);
     }
 
     fn edit_range(

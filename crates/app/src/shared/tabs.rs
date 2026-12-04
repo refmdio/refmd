@@ -591,8 +591,20 @@ impl<B: Hooks> Workbench<B> {
             return true;
         }
         let plain = keystroke.modifiers == Modifiers::default();
-        if let Some(rendered) = self.active_tab().and_then(|open| open.rendered.clone())
-            && self.mode() == Some(Mode::Rendered)
+        let rendered = self
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .filter(|_| self.mode() == Some(Mode::Rendered));
+        // Enter starts editing a document drawn rendered.
+        if let Some(rendered) = &rendered
+            && plain
+            && keystroke.key == "enter"
+            && rendered.focus_handle(cx).is_focused(window)
+        {
+            rendered.update(cx, |rendered, cx| rendered.resume(window, cx));
+            return true;
+        }
+        if let Some(rendered) = rendered
             && rendered
                 .read(cx)
                 .input()
