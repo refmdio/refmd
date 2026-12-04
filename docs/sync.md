@@ -481,7 +481,8 @@ only by the server.
 ## 10. Presence
 
 A client with a document open joins its `resource` topic and pushes `presence`
-events carrying a `PresenceMessage`. The server relays each message to the
+events carrying a `PresenceMessage` (wire format, section 8.5), whose state is
+its caret and selection in the document. The server relays each message to the
 other clients joined to the topic and stores nothing. It relays at most 20
 messages per second from one connection, each of at most 16 KiB, and drops the
 rest. It closes the channel with a `removed` event when the principal loses

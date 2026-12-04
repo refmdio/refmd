@@ -424,6 +424,20 @@ impl Client {
         Ok(())
     }
 
+    /// The presence topic of a document (sync, section 10), not yet joined.
+    pub async fn presence_channel(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<NativeChannel, ClientError> {
+        let topic = format!(
+            "resource:{}:{}",
+            base64url(&workspace.0),
+            base64url(&resource.0)
+        );
+        Ok(self.socket.channel(topic, json!({})).await?)
+    }
+
     /// Leaves the channel of a joined scope.
     pub async fn leave(&self, joined: JoinedScope) -> Result<(), ClientError> {
         joined.channel.leave().await?;

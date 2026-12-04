@@ -50,6 +50,7 @@ pub(super) struct Context {
     pub wake: Arc<Notify>,
     pub stop: Arc<Notify>,
     pub events: mpsc::UnboundedSender<SessionEvent>,
+    pub presence: Arc<crate::presence::PresenceHub>,
 }
 
 /// Why a connection ended.
@@ -212,6 +213,9 @@ async fn joined_loop(
     let mut was_connected = true;
     // The scopes that have not caught up since the connection (re)started.
     let mut catching_up: Option<BTreeSet<Scope>> = Some(joined.keys().copied().collect());
+    let presence = context.presence.serve(context.engine.clone(), client);
+    tokio::pin!(presence);
+    let mut presence_done = false;
     loop {
         if catching_up.as_ref().is_some_and(BTreeSet::is_empty) {
             catching_up = None;
@@ -220,6 +224,7 @@ async fn joined_loop(
         }
         tokio::select! {
             _ = context.stop.notified() => return Ok(Exit::Stopped),
+            () = &mut presence, if !presence_done => presence_done = true,
             _ = context.wake.notified() => {
                 flush_all(context, client, &mut joined, &sender).await?;
             }

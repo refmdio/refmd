@@ -1,0 +1,473 @@
+//! Presence: the cursors and selections of the people who have a document
+//! open, encrypted with the presence key of the document and relayed by the
+//! server without being stored (sync, section 10; wire format, section 8.5).
+//!
+//! A position travels as a stable position in the collaborative document, so
+//! it lands on the same text for the receiver even when the two copies have
+//! not merged the same edits yet. Presence messages are not signed: the
+//! sender they name is not authenticated (threat model, N14).
+
+use std::collections::BTreeMap;
+
+use refmd_protocol::acceptance::accept_presence;
+use refmd_protocol::content::{PresenceContext, PresenceMessage, open_presence, seal_presence};
+use refmd_protocol::wire::label::aead;
+use refmd_protocol::wire::{Decode, Encode, Hash, Id, Reader, Writer, decode, encode};
+use rusqlite::Connection;
+
+use crate::{Engine, Error, counters, document};
+
+/// How many encryptions are reserved at once under one presence key.
+const RESERVE: u32 = 256;
+
+/// `PresenceState`: what a presence message carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenceState {
+    /// When the sender sent it, in milliseconds since the Unix epoch.
+    pub sent: u64,
+    /// The stable position where the selection starts, which is the caret
+    /// when nothing is selected.
+    pub anchor: Vec<u8>,
+    /// The stable position of the caret.
+    pub head: Vec<u8>,
+}
+
+impl Encode for PresenceState {
+    fn encode(&self, writer: &mut Writer) {
+        writer.u64(self.sent);
+        writer.opaque(u16::MAX.into(), &self.anchor);
+        writer.opaque(u16::MAX.into(), &self.head);
+    }
+}
+
+impl Decode for PresenceState {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, refmd_protocol::wire::Error> {
+        Ok(Self {
+            sent: reader.u64()?,
+            anchor: reader.opaque(0, u16::MAX.into())?.to_vec(),
+            head: reader.opaque(0, u16::MAX.into())?.to_vec(),
+        })
+    }
+}
+
+/// Another device's cursor and selection in a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// The device certificate hash the message names.
+    pub device: Hash,
+    /// The member the device belongs to, if it is a member's device.
+    pub account: Option<Id>,
+    /// What to call the person: an email address, or a short account name.
+    pub name: String,
+    /// Character offsets in the document's text, now.
+    pub anchor: usize,
+    pub head: usize,
+    pub sent: u64,
+}
+
+/// The encryptions reserved for presence messages, per presence key.
+#[derive(Default)]
+pub struct Generations {
+    reserved: BTreeMap<Vec<u8>, (u32, u32)>,
+}
+
+impl Generations {
+    fn next(&mut self, connection: &Connection, base: Vec<u8>) -> Result<u32, Error> {
+        if let Some((generation, left)) = self.reserved.get_mut(&base)
+            && *left > 0
+        {
+            *left -= 1;
+            return Ok(*generation);
+        }
+        let generation = counters::reserve(connection, &base, aead::PRESENCE.as_str(), RESERVE)?;
+        self.reserved.insert(base, (generation, RESERVE - 1));
+        Ok(generation)
+    }
+}
+
+impl Engine {
+    /// Seals this device's selection in a document, given as character
+    /// offsets of its text, into an encoded `PresenceMessage`.
+    pub fn seal_presence(
+        &self,
+        workspace: Id,
+        resource: Id,
+        anchor: usize,
+        head: usize,
+        sent: u64,
+        generations: &mut Generations,
+    ) -> Result<Vec<u8>, Error> {
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let latest = view.log().current();
+        let version = view
+            .resource_keys(&resource)
+            .and_then(|keys| keys.current_at(latest.sequence()))
+            .ok_or(Error::Refused("no key for the document"))?
+            .version;
+        let connection = self.store().connection();
+        let key = document::resource_key(connection, workspace, resource, version)?
+            .ok_or(Error::Refused("no key for the document"))?;
+        let (_, certificate, _, _) = self.identity()?;
+        let text = document::load(connection, workspace, resource, &certificate)?;
+        let state = PresenceState {
+            sent,
+            anchor: text.cursor_at(anchor).unwrap_or_default(),
+            head: text.cursor_at(head).unwrap_or_default(),
+        };
+        let mut base = b"presence".to_vec();
+        base.extend_from_slice(&workspace.0);
+        base.extend_from_slice(&resource.0);
+        base.extend_from_slice(&version.to_be_bytes());
+        let generation = generations.next(connection, base)?;
+        let context = PresenceContext {
+            workspace,
+            resource,
+            key_version: version,
+        };
+        let message = seal_presence(context, &key, &encode(&state), &certificate, generation)?;
+        Ok(encode(&message))
+    }
+
+    /// Opens an encoded `PresenceMessage` from another device about a
+    /// document.
+    pub fn open_presence(&self, workspace: Id, resource: Id, bytes: &[u8]) -> Result<Peer, Error> {
+        let message: PresenceMessage = decode(bytes)?;
+        if message.context.workspace != workspace || message.context.resource != resource {
+            return Err(Error::Refused("presence for another document"));
+        }
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let keys = view
+            .resource_keys(&resource)
+            .ok_or(Error::Refused("no key for the document"))?;
+        accept_presence(&message, keys, view.log().current())
+            .map_err(|_| Error::Refused("presence"))?;
+        let connection = self.store().connection();
+        let key =
+            document::resource_key(connection, workspace, resource, message.context.key_version)?
+                .ok_or(Error::Refused("no key for the document"))?;
+        let plaintext = open_presence(&message, &key)?;
+        let state: PresenceState = decode(&plaintext)?;
+        let (_, own, _, _) = self.identity()?;
+        let device = message.ciphertext.sender_certificate;
+        if device == own {
+            return Err(Error::Refused("own presence"));
+        }
+        let text = document::load(connection, workspace, resource, &own)?;
+        let length = text.body().len_unicode();
+        let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
+        let head = text
+            .cursor_offset(&state.head)
+            .unwrap_or(anchor)
+            .min(length);
+        let account = self.members(workspace)?.into_iter().find_map(|member| {
+            self.account_log(&member.account)?
+                .devices()
+                .any(|known| known.certificate_hash == device)
+                .then_some(member.account)
+        });
+        let name = match account {
+            Some(account) => self.member_email(account).unwrap_or_else(|| {
+                let short: String = account.0[..3].iter().map(|b| format!("{b:02x}")).collect();
+                format!("Account {short}")
+            }),
+            None => "Guest".to_owned(),
+        };
+        Ok(Peer {
+            device,
+            account,
+            name,
+            anchor,
+            head,
+            sent: state.sent,
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use hub::{PresenceEvent, PresenceHub};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod hub {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    use phoenix_channel_client::SubscriptionEvent;
+    use phoenix_channel_runtime::Payload;
+    use phoenix_channel_runtime_native::NativeChannel;
+    use refmd_protocol::wire::Id;
+    use tokio::sync::mpsc;
+
+    use super::{Generations, Peer};
+    use crate::Engine;
+    use crate::client::Client;
+
+    type Document = (Id, Id);
+
+    enum Command {
+        Open(Document),
+        Update(Document, usize, usize),
+        Close(Document),
+    }
+
+    /// A cursor or selection of another device arrived.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct PresenceEvent {
+        pub workspace: Id,
+        pub resource: Id,
+        pub peer: Peer,
+    }
+
+    /// The presence of the documents this device has open: what it sends,
+    /// and what other devices send, through the session's connection.
+    pub struct PresenceHub {
+        commands: mpsc::UnboundedSender<Command>,
+        receiver: tokio::sync::Mutex<mpsc::UnboundedReceiver<Command>>,
+        events: mpsc::UnboundedSender<PresenceEvent>,
+        taken: Mutex<Option<mpsc::UnboundedReceiver<PresenceEvent>>>,
+        /// The open documents and the last selection sent for each, sent
+        /// again after a reconnection.
+        open: Mutex<BTreeMap<Document, Option<(usize, usize)>>>,
+    }
+
+    impl Default for PresenceHub {
+        fn default() -> Self {
+            let (commands, receiver) = mpsc::unbounded_channel();
+            let (events, taken) = mpsc::unbounded_channel();
+            Self {
+                commands,
+                receiver: tokio::sync::Mutex::new(receiver),
+                events,
+                taken: Mutex::new(Some(taken)),
+                open: Mutex::default(),
+            }
+        }
+    }
+
+    impl PresenceHub {
+        /// Joins the presence of a document that this device opened.
+        pub fn open(&self, workspace: Id, resource: Id) {
+            if let Ok(mut open) = self.open.lock() {
+                open.entry((workspace, resource)).or_insert(None);
+            }
+            let _ = self.commands.send(Command::Open((workspace, resource)));
+        }
+
+        /// Sends this device's selection in an open document, as character
+        /// offsets of its text.
+        pub fn update(&self, workspace: Id, resource: Id, anchor: usize, head: usize) {
+            if let Ok(mut open) = self.open.lock() {
+                open.insert((workspace, resource), Some((anchor, head)));
+            }
+            let _ = self
+                .commands
+                .send(Command::Update((workspace, resource), anchor, head));
+        }
+
+        /// Leaves the presence of a document that this device closed.
+        pub fn close(&self, workspace: Id, resource: Id) {
+            if let Ok(mut open) = self.open.lock() {
+                open.remove(&(workspace, resource));
+            }
+            let _ = self.commands.send(Command::Close((workspace, resource)));
+        }
+
+        /// What other devices send; taken once.
+        pub fn take_events(&self) -> Option<mpsc::UnboundedReceiver<PresenceEvent>> {
+            self.taken.lock().ok()?.take()
+        }
+
+        /// Serves presence on a connection until it ends: joins the open
+        /// documents' topics, sends this device's selections, and reports
+        /// the others'.
+        pub(crate) async fn serve(&self, engine: Arc<Mutex<Engine>>, client: &Client) {
+            let mut commands = self.receiver.lock().await;
+            let mut joined: BTreeMap<Document, NativeChannel> = BTreeMap::new();
+            let mut generations = Generations::default();
+            let open: Vec<(Document, Option<(usize, usize)>)> = self
+                .open
+                .lock()
+                .map(|open| open.iter().map(|(document, at)| (*document, *at)).collect())
+                .unwrap_or_default();
+            for (document, at) in open {
+                self.join(&engine, client, &mut joined, document).await;
+                if let Some((anchor, head)) = at {
+                    send(&engine, &joined, &mut generations, document, anchor, head).await;
+                }
+            }
+            // Commands queued while disconnected are covered by the above.
+            let mut seen = BTreeSet::new();
+            while let Ok(command) = commands.try_recv() {
+                if let Command::Close(document) = command {
+                    seen.insert(document);
+                }
+            }
+            for document in seen {
+                if let Some(channel) = joined.remove(&document) {
+                    let _ = channel.leave().await;
+                }
+            }
+            while let Some(command) = commands.recv().await {
+                match command {
+                    Command::Open(document) => {
+                        self.join(&engine, client, &mut joined, document).await;
+                    }
+                    Command::Update(document, anchor, head) => {
+                        if !joined.contains_key(&document) {
+                            self.join(&engine, client, &mut joined, document).await;
+                        }
+                        send(&engine, &joined, &mut generations, document, anchor, head).await;
+                    }
+                    Command::Close(document) => {
+                        if let Some(channel) = joined.remove(&document) {
+                            let _ = channel.leave().await;
+                        }
+                    }
+                }
+            }
+        }
+
+        async fn join(
+            &self,
+            engine: &Arc<Mutex<Engine>>,
+            client: &Client,
+            joined: &mut BTreeMap<Document, NativeChannel>,
+            document: Document,
+        ) {
+            if joined.contains_key(&document) {
+                return;
+            }
+            let Ok(channel) = client.presence_channel(document.0, document.1).await else {
+                return;
+            };
+            let mut messages = channel.subscribe("presence");
+            if channel.join().await.is_err() {
+                return;
+            }
+            let engine = engine.clone();
+            let events = self.events.clone();
+            tokio::spawn(async move {
+                while let Ok(event) = messages.next().await {
+                    let SubscriptionEvent::Message(Payload::Binary(bytes)) = event else {
+                        continue;
+                    };
+                    let peer = engine.lock().ok().and_then(|engine| {
+                        engine.open_presence(document.0, document.1, &bytes).ok()
+                    });
+                    if let Some(peer) = peer
+                        && events
+                            .send(PresenceEvent {
+                                workspace: document.0,
+                                resource: document.1,
+                                peer,
+                            })
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            joined.insert(document, channel);
+        }
+    }
+
+    async fn send(
+        engine: &Arc<Mutex<Engine>>,
+        joined: &BTreeMap<Document, NativeChannel>,
+        generations: &mut Generations,
+        document: Document,
+        anchor: usize,
+        head: usize,
+    ) {
+        let Some(channel) = joined.get(&document) else {
+            return;
+        };
+        let sent = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0);
+        let sealed = engine.lock().ok().and_then(|engine| {
+            engine
+                .seal_presence(document.0, document.1, anchor, head, sent, generations)
+                .ok()
+        });
+        if let Some(bytes) = sealed {
+            let _ = channel.cast("presence", Payload::Binary(bytes)).await;
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::document::KIND_MARKDOWN;
+    use crate::store::{DatabaseKey, Store};
+    use crate::testing::LocalServer;
+
+    fn engine() -> Engine {
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn members_see_each_other_s_selection_after_their_edits() {
+        let mut server = LocalServer::default();
+        let mut alice = engine();
+        alice.create_account(1).unwrap();
+        server.sync(&mut alice).unwrap();
+        let mut bob = engine();
+        let b = bob.create_account(1).unwrap().account;
+        server.sync(&mut bob).unwrap();
+        for record in bob.account_records(b).unwrap() {
+            alice.add_account_record(b, &record).unwrap();
+        }
+        let workspace = alice.create_workspace("Team", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        let editor = alice
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        let log = alice.account_log(&b).unwrap().clone();
+        alice.add_member(workspace, &log, editor, 3).unwrap();
+        let plan = alice
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        alice
+            .set_document_text(workspace, plan, "Goals: ship the client", 3)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        // Alice selects "ship"; Bob has meanwhile typed before it.
+        let mut generations = Generations::default();
+        let sealed = alice
+            .seal_presence(workspace, plan, 7, 11, 42, &mut generations)
+            .unwrap();
+        bob.set_document_text(workspace, plan, "Q3 goals: ship the client", 4)
+            .unwrap();
+        let peer = bob.open_presence(workspace, plan, &sealed).unwrap();
+        assert_eq!((peer.anchor, peer.head, peer.sent), (10, 14, 42));
+        assert_eq!(peer.account, alice.account().unwrap());
+
+        // A device ignores its own messages and messages about another
+        // document.
+        assert!(alice.open_presence(workspace, plan, &sealed).is_err());
+        assert!(bob.open_presence(workspace, workspace, &sealed).is_err());
+        // Later messages reuse the reserved generation.
+        let again = alice
+            .seal_presence(workspace, plan, 0, 0, 43, &mut generations)
+            .unwrap();
+        assert_eq!(bob.open_presence(workspace, plan, &again).unwrap().sent, 43);
+    }
+
+    #[test]
+    fn presence_states_round_trip() {
+        let state = PresenceState {
+            sent: 7,
+            anchor: vec![1, 2, 3],
+            head: Vec::new(),
+        };
+        assert_eq!(decode::<PresenceState>(&encode(&state)).unwrap(), state);
+    }
+}

@@ -826,6 +826,23 @@ struct {
 
 Presence messages are not signed.
 
+The presence state is:
+
+```
+struct {
+    uint64 sent;                 /* milliseconds since the Unix epoch */
+    opaque anchor<0..2^16-1>;    /* stable position where the selection starts */
+    opaque head<0..2^16-1>;      /* stable position of the caret */
+} PresenceState;
+```
+
+`anchor` and `head` are stable positions in the collaborative document's body
+text, which follow the text around them through concurrent edits; they are
+equal when nothing is selected. A client sends its state when its caret or
+selection changes, at most 10 times per second, and again every 10 seconds
+while the document stays open; it stops showing another device's state that
+has not been repeated for 30 seconds.
+
 ### 8.6 Audit entries
 
 ```

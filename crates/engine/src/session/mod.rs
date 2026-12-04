@@ -388,6 +388,7 @@ pub struct Session {
     wake: Arc<Notify>,
     stop: Arc<Notify>,
     events: Option<mpsc::UnboundedReceiver<SessionEvent>>,
+    presence: Arc<crate::presence::PresenceHub>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -408,7 +409,9 @@ impl Session {
         let wake = Arc::new(Notify::new());
         let stop = Arc::new(Notify::new());
         let (sender, events) = mpsc::unbounded_channel();
+        let presence = Arc::new(crate::presence::PresenceHub::default());
         let context = sync::Context {
+            presence: presence.clone(),
             engine: engine.clone(),
             server: server.clone(),
             account,
@@ -439,8 +442,14 @@ impl Session {
             wake,
             stop,
             events: Some(events),
+            presence,
             thread: Some(thread),
         })
+    }
+
+    /// The presence of the documents open on this device (sync, section 10).
+    pub fn presence(&self) -> &Arc<crate::presence::PresenceHub> {
+        &self.presence
     }
 
     /// The engine, shared with the synchronization loop.
