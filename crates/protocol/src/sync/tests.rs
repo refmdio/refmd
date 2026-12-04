@@ -1137,18 +1137,24 @@ mod scenario {
         // Server requests signed by the member's and the owner's devices, at a
         // fixed time that the server's tests use as their clock.
         let requested = 1_800_000_000_000;
+        // The server recognizes a request by its content, so a repeated
+        // operation is a new request with a later creation time.
+        let request_at =
+            |account: &TestAccount, device: &TestDevice, operation, content: Hash, created: u64| {
+                let request = ServerRequestContent {
+                    workspace: workspace.workspace,
+                    resource,
+                    operation,
+                    created,
+                    content,
+                    signer: signer(account, device, &log),
+                }
+                .sign(&device.key)
+                .unwrap();
+                b64(&encode(&request))
+            };
         let request = |account: &TestAccount, device: &TestDevice, operation, content: Hash| {
-            let request = ServerRequestContent {
-                workspace: workspace.workspace,
-                resource,
-                operation,
-                created: requested,
-                content,
-                signer: signer(account, device, &log),
-            }
-            .sign(&device.key)
-            .unwrap();
-            b64(&encode(&request))
+            request_at(account, device, operation, content, requested)
         };
         let published = b"# Published\n";
         let requests = serde_json::json!({
@@ -1159,7 +1165,7 @@ mod scenario {
             "owner_trash": request(&owner.0, &owner.1, ServerOperation::Trash, Hash::ZERO),
             "owner_restore": request(&owner.0, &owner.1, ServerOperation::Restore, Hash::ZERO),
             "owner_purge": request(&owner.0, &owner.1, ServerOperation::Purge, Hash::ZERO),
-            "owner_purge_again": request(&owner.0, &owner.1, ServerOperation::Purge, Hash::ZERO),
+            "owner_purge_again": request_at(&owner.0, &owner.1, ServerOperation::Purge, Hash::ZERO, requested + 1),
             "owner_publish": request(&owner.0, &owner.1, ServerOperation::Publish, publication_hash(published)),
             "owner_withdraw": request(&owner.0, &owner.1, ServerOperation::Withdraw, Hash::ZERO),
             "member_publish": request(&member.0, &member.1, ServerOperation::Publish, publication_hash(published)),
