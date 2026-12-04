@@ -127,8 +127,12 @@ defmodule Refmd.Sync.ScopeServer do
         {:error, {:rejected, rejection, state}} ->
           {{:error, rejection}, state}
 
+        # Another node stored objects meanwhile, possibly this submission.
         {:error, :stale} when attempts > 1 ->
-          store(state, submission, objects, principal, attempts - 1)
+          case existing_positions(state, objects) do
+            {:existing, positions} -> {{:ok, positions}, state}
+            :not_found -> store(state, submission, objects, principal, attempts - 1)
+          end
 
         {:error, _} ->
           # The view may hold objects that were not stored.
@@ -140,8 +144,15 @@ defmodule Refmd.Sync.ScopeServer do
     end
   rescue
     error in Postgrex.Error ->
-      reason = if unique_violation?(error), do: :duplicate, else: :invalid
-      {{:error, rejection(reason, 0, nil)}, undo(state, objects)}
+      # A concurrent identical resubmission is answered with its positions.
+      case unique_violation?(error) and existing_positions(state, objects) do
+        {:existing, positions} ->
+          {{:ok, positions}, undo(state, objects)}
+
+        _ ->
+          reason = if unique_violation?(error), do: :duplicate, else: :invalid
+          {{:error, rejection(reason, 0, nil)}, undo(state, objects)}
+      end
   end
 
   defp reset(state), do: %{state | view: nil, position: 0}
