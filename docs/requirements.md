@@ -1,0 +1,189 @@
+# Requirements
+
+RefMD is an end-to-end encrypted, local-first Markdown workspace for
+individuals and small teams. It offers the editing model and extensibility of a
+personal knowledge base, real-time collaboration, and sharing, while the server
+stores only ciphertext. It can be self-hosted or used as a hosted service.
+
+Security properties are specified in the [threat model](security/threat-model.md)
+and the [cryptographic specifications](crypto/). This document states what the
+product does and the qualities it must have.
+
+## 1. Functional Requirements
+
+### 1.1 Editing
+
+- **F-EDIT-1** Members edit Markdown documents together in real time. Concurrent
+  edits merge without conflicts.
+- **F-EDIT-2** A document can be shown in source, rendered-editing (WYSIWYG),
+  or preview mode. The mode is chosen per tab.
+- **F-EDIT-3** Documents open in tabs, and the window can be split into
+  multiple panes. The layout is restored when the application restarts.
+- **F-EDIT-4** A command palette lists every command. Users can change keyboard
+  shortcuts.
+- **F-EDIT-5** Editors see the cursors and selections of other people editing
+  the same document. Presence information is encrypted like content.
+
+### 1.2 Organization
+
+- **F-ORG-1** A user can belong to multiple workspaces. Each workspace contains
+  a tree of folders and documents.
+- **F-ORG-2** Documents can carry tags.
+- **F-ORG-3** Documents can link to each other, and each document lists the
+  documents that link to it.
+- **F-ORG-4** Full-text search covers titles, bodies, and tags. Search indexes
+  are built and queried on the client.
+- **F-ORG-5** Deleted documents and folders move to a trash, from which they can
+  be restored until the trash is emptied or its retention period ends.
+
+### 1.3 History and Files
+
+- **F-HIST-1** Each document keeps a history of versions. Users can view a past
+  version and restore it.
+- **F-HIST-2** Documents can embed attachments, such as images. Attachments are
+  encrypted like content.
+- **F-HIST-3** Users can import Markdown files and folders, including Obsidian
+  vaults, and export documents as Markdown files. Export produces plaintext and
+  is an explicit action.
+
+### 1.4 Sharing and Collaboration
+
+- **F-SHARE-1** Workspace owners invite members and assign roles.
+- **F-SHARE-2** Members can create share links to a document or folder. Each
+  link grants either view or edit permission, and can have an expiry and a guest
+  limit. People who open a link participate as guests without an account. A
+  guest invitation is a share link for one named guest.
+- **F-SHARE-3** Members and guests with the corresponding permission can
+  comment on documents. Comments are encrypted like content.
+- **F-SHARE-4** Members with the corresponding permission can publish a document
+  as a public web page. Publication stores the document as plaintext and is an
+  explicit action.
+- **F-SHARE-5** Users receive notifications about mentions, shares, and security
+  events, such as a new device or a changed identity key. Notification content
+  is encrypted, except where it describes server-visible events.
+
+### 1.5 Extensions
+
+- **F-EXT-1** Plugins extend the client with commands, views, and document
+  processing. Plugins run isolated from the application and from each other,
+  and receive only the capabilities a user grants them, such as reading the
+  current document, writing to it, or contacting a specific network origin.
+- **F-EXT-2** A plugin's network access is an explicit transfer of plaintext
+  outside end-to-end encryption and requires the user's grant for each origin.
+- **F-EXT-3** Synchronization with Git repositories is provided as an official
+  plugin.
+- **F-EXT-4** Integration with AI tools through the Model Context Protocol is
+  provided as an official plugin.
+- **F-EXT-5** Automation clients without a user interface, such as command-line
+  tools, participate as devices with restricted permissions.
+
+### 1.6 Accounts and Administration
+
+- **F-ACCT-1** A deployment supports four login methods: password, passkey,
+  OpenID Connect, and one-time codes sent by email. The operator chooses which
+  methods are enabled. Each user registers at least one enabled method.
+- **F-ACCT-2** An operator can issue a one-time login code from the server's
+  command line, for users who have lost every registered method.
+- **F-ACCT-3** Registration can be restricted to invited users.
+- **F-ACCT-4** Operators administer a self-hosted deployment through a
+  command-line tool.
+- **F-ACCT-5** An audit log records security-relevant changes, such as
+  membership, roles, share links, and devices, and records encrypted activity
+  entries describing who performed which action on which resource. Members with
+  the corresponding permission can read the audit log of their workspace.
+
+## 2. Non-Functional Requirements
+
+### 2.1 Platforms
+
+| Platform | Supported versions |
+| --- | --- |
+| macOS | 13 and later |
+| Windows | 10 (22H2) and 11 |
+| Linux | Current releases of major distributions, on Wayland and X11 |
+| Web | The two most recent major versions of Chrome, Edge, Firefox, and Safari |
+| iOS and Android | Supported; the implementation approach is chosen after evaluating browser and native options |
+
+All platforms provide the same functionality, except where a platform lacks a
+capability, such as file system access in a browser.
+
+### 2.2 Scale
+
+Each workspace supports at least:
+
+| Measure | Value |
+| --- | --- |
+| Members | 50 |
+| Documents and folders | 10,000 |
+| Concurrent editors of one document | 10 |
+| Markdown text of one document | 1 MiB |
+| One attachment | 100 MiB |
+
+### 2.3 Performance
+
+Targets apply to a desktop client on a current laptop and to a web client in a
+current browser on the same hardware, with a network round-trip time of at most
+100 ms to the server.
+
+| Measure | Target |
+| --- | --- |
+| An edit becomes visible to other editors (95th percentile) | 250 ms |
+| Opening a locally cached document of 100 KiB | 500 ms |
+| Opening a document of 100 KiB that is not cached | 2 s |
+| Replacing all keys of a workspace with 10,000 resources | 2 s |
+| Search across 10,000 documents | 200 ms |
+| Initial web download, compressed, excluding fonts loaded on demand | 10 MiB |
+
+### 2.4 Offline Use
+
+- Users can open, edit, and create documents without a network connection.
+  Local data is stored encrypted on the device.
+- Changes made offline synchronize when the connection returns and merge with
+  concurrent changes.
+- Changes to membership, roles, share links, and devices require a connection.
+
+### 2.5 Accessibility
+
+- The desktop and web clients meet WCAG 2.2 level AA.
+- The desktop client exposes its interface to platform assistive technology on
+  macOS, Windows, and Linux.
+- The web client exposes its interface to screen readers through a document
+  object model that mirrors the application's accessibility tree.
+- Every function is operable with a keyboard alone.
+
+### 2.6 Internationalization
+
+- The interface is available in English and Japanese.
+- Content supports all of Unicode, and text input supports input method editors
+  on every platform.
+- The web client loads fonts for Japanese and other large scripts on demand.
+
+### 2.7 Deployment and Operation
+
+- RefMD can be self-hosted or used as a hosted service. Both use the same
+  server software.
+- A deployment can run on a single node, and a documented standard
+  configuration provides redundancy: multiple application nodes, a replicated
+  PostgreSQL database with failover, and S3-compatible object storage.
+- Operators can back up and restore the database and object storage, including
+  restoration to a point in time. Backups contain ciphertext, account data,
+  server-visible metadata, and published documents.
+- History and trash retention periods are configurable by the operator.
+- Native client releases are signed.
+
+### 2.8 Technology
+
+- The server is written in Elixir with Phoenix and Ash, and stores data in
+  PostgreSQL.
+- The desktop, web, and command-line clients are written in Rust. The desktop
+  and web interfaces use GPUI and GPUI Kit, and share one cryptographic and
+  synchronization core.
+- The software is licensed under MIT or Apache-2.0, at the user's option.
+
+## 3. Decisions Pending Evaluation
+
+| Topic | Options |
+| --- | --- |
+| Mobile clients | GPUI web client in the mobile browser, or GPUI's experimental mobile platform |
+| Screen reader support in the web client | Own implementation, an existing library, or a contribution to GPUI |
+| Plugin runtime | WebAssembly, or a JavaScript runtime such as GPUI Kit's shell |
