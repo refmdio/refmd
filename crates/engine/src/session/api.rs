@@ -132,6 +132,21 @@ impl Api {
         Ok(response)
     }
 
+    /// Ends every session of the account and refuses the tokens issued
+    /// before now, which closes the connections of every device, this one
+    /// included: the only way to stop a removed device from receiving
+    /// ciphertext (threat model, N18). This device must sign in again.
+    pub async fn sign_out_everywhere(&self) -> Result<(), SessionError> {
+        let response = self
+            .request("POST", "/api/sign-out-everywhere", None)
+            .await?;
+        if (200..300).contains(&response.status) {
+            Ok(())
+        } else {
+            Err(SessionError::Auth(AuthError::Server(response.status)))
+        }
+    }
+
     /// Publishes a document as a web page and returns its address.
     pub async fn publish(&self, workspace: Id, resource: Id) -> Result<String, SessionError> {
         let publication = self
@@ -386,6 +401,9 @@ mod tests {
                     "no credential to storage"
                 );
                 ("200 OK", "stored-bytes".to_owned())
+            } else if request.starts_with("POST /api/sign-out-everywhere") {
+                assert!(request.contains("Authorization: Bearer access-1"));
+                ("204 No Content", String::new())
             } else if request.starts_with("POST /api/publications/withdraw") {
                 assert!(request.contains(r#""request":""#));
                 ("204 No Content", String::new())
@@ -492,6 +510,7 @@ mod tests {
             "https://refmd.example/p/plan"
         );
         api.withdraw(workspace, plan).await.unwrap();
+        api.sign_out_everywhere().await.unwrap();
         let retention = server_retention(&api.server).await.unwrap();
         assert_eq!(retention.trash_days.default, 10);
         assert_eq!(retention.history_days.max, 400);

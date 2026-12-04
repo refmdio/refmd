@@ -7,12 +7,19 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_engine::{AddingDevice, DeviceSummary, Id};
 
 use super::backend::{Backend, describe, now};
+
+pub enum AccountEvent {
+    /// Every device was signed out; this one must sign in again.
+    SignedOutEverywhere,
+}
 
 pub struct AccountPanel {
     backend: Rc<Backend>,
@@ -22,7 +29,13 @@ pub struct AccountPanel {
     /// The device being removed, waiting for the recovery key.
     removing: Option<DeviceSummary>,
     recovery: Entity<InputState>,
+    /// A device was just removed: signing out every device is offered.
+    removed: Option<String>,
+    signing_out: bool,
+    _task: Option<Task<()>>,
 }
+
+impl EventEmitter<AccountEvent> for AccountPanel {}
 
 impl AccountPanel {
     pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -34,6 +47,9 @@ impl AccountPanel {
             error: None,
             removing: None,
             recovery,
+            removed: None,
+            signing_out: false,
+            _task: None,
         };
         panel.refresh(cx);
         panel
@@ -113,6 +129,7 @@ impl AccountPanel {
             Ok(()) => {
                 self.removing = None;
                 self.error = None;
+                self.removed = Some(device_label(&device));
                 self.backend.changed();
             }
             Err(refmd_engine::Error::Refused("recovery key")) => {
@@ -124,6 +141,101 @@ impl AccountPanel {
             Err(error) => self.error = Some(describe(&error).into()),
         }
         self.refresh(cx);
+    }
+
+    /// Whether signing out every device is offered.
+    pub fn offers_sign_out_everywhere(&self) -> bool {
+        self.removed.is_some() && self.backend.api().is_some()
+    }
+
+    fn confirm_sign_out_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title("Sign out all devices?")
+                .description(
+                    "Every device of your account is signed out, this one included, and must sign in again. Your notes and keys stay on your devices.",
+                )
+                .confirm()
+                .ok_text("Sign Out All Devices")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.sign_out_everywhere(cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn sign_out_everywhere(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.backend.api() else {
+            return;
+        };
+        self.signing_out = true;
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            refmd_engine::session::run_blocking(api.sign_out_everywhere())
+                .and_then(|result| result)
+                .map_err(|error| error.to_string())
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.signing_out = false;
+                match result {
+                    Ok(()) => {
+                        this.removed = None;
+                        cx.emit(AccountEvent::SignedOutEverywhere);
+                    }
+                    Err(error) => this.error = Some(error.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_removed(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(Label::new(format!("Removed {name}")).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                Label::new(
+                    "If it may still be signed in, sign out all devices so it can't receive anything more. You'll sign in again here.",
+                )
+                .text_sm()
+                .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("dismiss-removed")
+                            .ghost()
+                            .label("Not Now")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.removed = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("sign-out-everywhere")
+                            .danger()
+                            .label("Sign Out All Devices…")
+                            .loading(self.signing_out)
+                            .disabled(self.signing_out)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_sign_out_everywhere(window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub fn removing(&self) -> Option<Id> {
@@ -305,6 +417,12 @@ impl Render for AccountPanel {
             .when_some(self.removing.clone(), |this, device| {
                 this.child(self.render_removing(&device, cx))
             })
+            .when_some(
+                self.removed
+                    .clone()
+                    .filter(|_| self.backend.api().is_some()),
+                |this, name| this.child(self.render_removed(&name, cx)),
+            )
             .child(self.render_adding(cx))
             .when_some(self.error.clone(), |this, error| {
                 this.child(Label::new(error).text_color(cx.theme().danger))

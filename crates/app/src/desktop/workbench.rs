@@ -344,11 +344,19 @@ impl Workbench {
     /// Opens the account sheet: devices and adding a device.
     pub fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
-        let panel = self
-            .extra
-            .account
-            .get_or_insert_with(|| cx.new(|cx| AccountPanel::new(backend, window, cx)))
-            .clone();
+        if self.extra.account.is_none() {
+            let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
+            let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
+                let super::account::AccountEvent::SignedOutEverywhere = event;
+                window.close_sheet(cx);
+                cx.emit(WorkbenchEvent::SignInAgain);
+            });
+            self.subscriptions.push(subscription);
+            self.extra.account = Some(panel);
+        }
+        let Some(panel) = self.extra.account.clone() else {
+            return;
+        };
         panel.update(cx, |panel, cx| panel.refresh(cx));
         let title = format!("Account on {}", self.backend.label());
         window.open_sheet(cx, move |sheet, _, _| {
