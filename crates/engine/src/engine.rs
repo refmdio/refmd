@@ -70,6 +70,10 @@ pub struct Engine {
     store: Store,
     accounts: BTreeMap<Id, AccountLog>,
     workspaces: BTreeMap<Id, WorkspaceView>,
+    /// Resources this device restored, with how many trash-state pushes that
+    /// still list them may yet be stale: a push the server queued before
+    /// handling the restore arrives after it.
+    pub(crate) restoring: BTreeMap<(Id, Id), u8>,
 }
 
 impl Engine {
@@ -80,6 +84,7 @@ impl Engine {
             store,
             accounts: BTreeMap::new(),
             workspaces: BTreeMap::new(),
+            restoring: BTreeMap::new(),
         };
         engine.load_accounts()?;
         engine.load_workspaces()?;

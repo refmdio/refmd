@@ -137,15 +137,6 @@ impl SharePanel {
     }
 
     /// The server's host, as share link URLs name it.
-    fn host(&self) -> String {
-        let origin = self.backend.label();
-        origin
-            .split_once("://")
-            .map_or(origin, |(_, host)| host)
-            .trim_end_matches('/')
-            .to_owned()
-    }
-
     fn create(&mut self, cx: &mut Context<Self>) {
         let level = LEVELS[self.level].0;
         let created = self.backend.engine().create_share_link(
@@ -170,7 +161,7 @@ impl SharePanel {
         let url = self
             .backend
             .engine()
-            .share_link_url(self.workspace, link, &self.host())
+            .share_link_url(self.workspace, link, self.backend.label())
             .ok()
             .flatten();
         if let Some(url) = url {

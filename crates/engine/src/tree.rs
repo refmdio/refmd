@@ -31,6 +31,9 @@ impl ServerRequest {
     }
 }
 
+/// How many trash-state pushes after a restore may predate it.
+const STALE_PUSHES: u8 = 3;
+
 impl Engine {
     /// Moves a document or folder into the folder `parent`, or to the top
     /// level. A folder cannot move into itself or a folder beneath it.
@@ -111,6 +114,7 @@ impl Engine {
         self.edit_document(workspace, resource, created, |document| {
             document.set_trashed(None)
         })?;
+        self.restoring.insert((workspace, resource), STALE_PUSHES);
         self.queue_request(workspace, "restore", resource)
     }
 
@@ -125,7 +129,50 @@ impl Engine {
         if !trashed {
             return Err(Error::Refused("not in the trash"));
         }
+        // What is beneath a folder goes with it. The server deletes only
+        // resources marked as in the trash, so each one beneath is moved to
+        // the trash with a signed change first, then purged before the
+        // folder.
+        let descendants = self.descendants(workspace, resource)?;
+        let created = self
+            .all_documents(workspace)?
+            .iter()
+            .find(|document| document.resource == resource)
+            .and_then(|document| document.trashed)
+            .unwrap_or(0);
+        for document in &descendants {
+            if document.trashed.is_none() {
+                self.trash_document(workspace, document.resource, created)?;
+            }
+        }
+        for document in descendants.iter().rev() {
+            self.queue_request(workspace, "purge", document.resource)?;
+        }
         self.queue_request(workspace, "purge", resource)
+    }
+
+    /// The resources beneath a folder, as this device knows them, nearest
+    /// first.
+    fn descendants(&self, workspace: Id, folder: Id) -> Result<Vec<DocumentSummary>, Error> {
+        let all = self.all_documents(workspace)?;
+        let mut found: Vec<DocumentSummary> = Vec::new();
+        let mut frontier = vec![folder];
+        while let Some(parent) = frontier.pop() {
+            for document in all
+                .iter()
+                .filter(|document| document.parent == Some(parent))
+            {
+                if document.resource != folder
+                    && !found
+                        .iter()
+                        .any(|known| known.resource == document.resource)
+                {
+                    frontier.push(document.resource);
+                    found.push(document.clone());
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// The documents and folders in the trash.
@@ -139,17 +186,22 @@ impl Engine {
 
     /// Forgets a purged resource on this device.
     pub fn forget_document(&mut self, workspace: Id, resource: Id) -> Result<(), Error> {
+        // Whatever is still known beneath a purged folder goes with it.
+        let mut resources = vec![resource];
+        resources.extend(
+            self.descendants(workspace, resource)?
+                .into_iter()
+                .map(|document| document.resource),
+        );
         let connection = self.store().connection();
-        for table in ["documents", "resource_keys"] {
-            connection.execute(
-                &format!("DELETE FROM {table} WHERE workspace = ?1 AND resource = ?2"),
-                params![workspace.0.to_vec(), resource.0.to_vec()],
-            )?;
+        for resource in resources {
+            for table in ["documents", "resource_keys", "search"] {
+                connection.execute(
+                    &format!("DELETE FROM {table} WHERE workspace = ?1 AND resource = ?2"),
+                    params![workspace.0.to_vec(), resource.0.to_vec()],
+                )?;
+            }
         }
-        connection.execute(
-            "DELETE FROM search WHERE workspace = ?1 AND resource = ?2",
-            params![workspace.0.to_vec(), resource.0.to_vec()],
-        )?;
         Ok(())
     }
 
@@ -169,6 +221,11 @@ impl Engine {
         }
         let documents = self.all_documents(workspace)?;
         let queued: Vec<ServerRequest> = self.pending_requests()?;
+        // A restore the server has handled is no longer listed; until then,
+        // a few pushes queued before it may still list the resource.
+        self.restoring.retain(|(restored_in, resource), _| {
+            *restored_in != workspace || marked.iter().any(|(marked, _)| marked == resource)
+        });
         let mut restored = Vec::new();
         for (resource, by) in marked {
             let Some(document) = documents
@@ -181,6 +238,13 @@ impl Engine {
                 .iter()
                 .any(|request| request.workspace == workspace && request.resource == *resource);
             if document.trashed.is_none() && !pending {
+                if let Some(remaining) = self.restoring.get_mut(&(workspace, *resource))
+                    && *remaining > 0
+                {
+                    // Probably a push from before this device's restore.
+                    *remaining -= 1;
+                    continue;
+                }
                 self.queue_request(workspace, "restore", *resource)?;
                 restored.push((*resource, *by));
             }

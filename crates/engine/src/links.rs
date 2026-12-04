@@ -116,16 +116,28 @@ impl Engine {
         &self,
         workspace: Id,
         link: Id,
-        host: &str,
+        server: &str,
     ) -> Result<Option<Zeroizing<String>>, Error> {
+        // `server` is the server's origin, such as `http://localhost:4000`
+        // in development, or a bare host, which is reached over HTTPS.
+        let (scheme, host) = match server.split_once("://") {
+            Some((scheme, rest)) => (scheme, rest),
+            None => ("https", server),
+        };
+        let host = host.split(['/', '?', '#']).next().unwrap_or_default();
         Ok(self.stored_link(link)?.map(|stored| {
-            ShareLinkUrl {
+            let url = ShareLinkUrl {
                 host: host.to_owned(),
                 workspace,
                 link,
                 secret: stored.secret,
             }
-            .to_url()
+            .to_url();
+            if scheme.eq_ignore_ascii_case("http") {
+                Zeroizing::new(format!("http://{}", &url["https://".len()..]))
+            } else {
+                url
+            }
         }))
     }
 

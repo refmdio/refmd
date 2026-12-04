@@ -102,3 +102,125 @@ fn moves_trashes_restores_and_purges_documents() {
     assert!(alice.trashed_documents(workspace).unwrap().is_empty());
     assert_eq!(parent(&alice, archive), Some(projects));
 }
+
+fn engine_with_workspace() -> (
+    LocalServer,
+    Engine,
+    refmd_protocol::wire::Id,
+    refmd_protocol::wire::Id,
+) {
+    let mut server = LocalServer::default();
+    let mut alice =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    (server, alice, workspace, account)
+}
+
+/// The server accepts every queued request.
+fn accept_requests(engine: &mut Engine) -> Vec<(String, refmd_protocol::wire::Id)> {
+    let mut sent = Vec::new();
+    for request in engine.pending_requests().unwrap() {
+        engine.remove_request(request.id).unwrap();
+        sent.push((request.event, request.resource));
+    }
+    sent
+}
+
+#[test]
+fn trash_pushes_from_before_a_restore_raise_no_warning() {
+    let (mut server, mut alice, workspace, account) = engine_with_workspace();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Trashed and restored within seconds; the server handled both.
+    alice.trash_document(workspace, plan, 4).unwrap();
+    accept_requests(&mut alice);
+    alice.restore_document(workspace, plan, 5).unwrap();
+    accept_requests(&mut alice);
+    server.sync(&mut alice).unwrap();
+    // The push the server queued after the trash arrives late.
+    assert!(
+        alice
+            .reconcile_trash(workspace, &[(plan, account)])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(alice.pending_requests().unwrap().is_empty());
+    // The push after the restore no longer lists it.
+    assert!(alice.reconcile_trash(workspace, &[]).unwrap().is_empty());
+    // A mark that appears afterwards without a signed change is undone.
+    assert_eq!(
+        alice
+            .reconcile_trash(workspace, &[(plan, account)])
+            .unwrap(),
+        vec![(plan, account)]
+    );
+
+    // A server that keeps listing a restored resource is caught after the
+    // pushes that may be stale.
+    let other = alice
+        .create_document(workspace, "Other", KIND_MARKDOWN, None, 6)
+        .unwrap();
+    alice.trash_document(workspace, other, 7).unwrap();
+    accept_requests(&mut alice);
+    alice.restore_document(workspace, other, 8).unwrap();
+    accept_requests(&mut alice);
+    let mut warned = false;
+    for _ in 0..4 {
+        warned |= !alice
+            .reconcile_trash(workspace, &[(other, account)])
+            .unwrap()
+            .is_empty();
+        accept_requests(&mut alice);
+    }
+    assert!(warned);
+}
+
+#[test]
+fn purging_a_folder_purges_what_is_beneath_it() {
+    let (mut server, mut alice, workspace, _) = engine_with_workspace();
+    let folder = alice
+        .create_document(workspace, "Old", KIND_FOLDER, None, 3)
+        .unwrap();
+    let inner = alice
+        .create_document(workspace, "Inner", KIND_FOLDER, Some(folder), 3)
+        .unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let note = alice
+        .create_document(workspace, "Note", KIND_MARKDOWN, Some(inner), 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.trash_document(workspace, folder, 4).unwrap();
+    // A document moved into the folder after it went to the trash.
+    alice
+        .move_document(workspace, plan, Some(folder), 5)
+        .unwrap();
+    accept_requests(&mut alice);
+    server.sync(&mut alice).unwrap();
+
+    alice.purge_document(workspace, folder).unwrap();
+    let sent = accept_requests(&mut alice);
+    // Each resource beneath is marked as in the trash, then purged, before
+    // the folder.
+    for resource in [inner, plan, note] {
+        let trash = sent
+            .iter()
+            .position(|request| *request == ("trash".into(), resource));
+        let purge = sent
+            .iter()
+            .position(|request| *request == ("purge".into(), resource));
+        assert!(trash.unwrap() < purge.unwrap());
+    }
+    assert_eq!(sent.last(), Some(&("purge".to_owned(), folder)));
+    server.sync(&mut alice).unwrap();
+
+    alice.forget_document(workspace, folder).unwrap();
+    assert!(alice.all_documents(workspace).unwrap().is_empty());
+}

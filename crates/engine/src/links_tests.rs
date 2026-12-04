@@ -66,6 +66,22 @@ fn links_wrap_what_they_cover_and_revocation_replaces_keys() {
     let parsed = ShareLinkUrl::parse(&url).unwrap();
     assert_eq!((parsed.workspace, parsed.link), (workspace, link));
     assert!(url.starts_with("https://refmd.example/s/"));
+    // The scheme follows the server's: development servers use plain HTTP.
+    let local = alice
+        .share_link_url(workspace, link, "http://localhost:4000")
+        .unwrap()
+        .unwrap();
+    assert!(
+        local.starts_with("http://localhost:4000/s/"),
+        "{}",
+        local.as_str()
+    );
+    assert!(local.ends_with(&url["https://refmd.example".len()..]));
+    let secure = alice
+        .share_link_url(workspace, link, "https://refmd.example/")
+        .unwrap()
+        .unwrap();
+    assert_eq!(secure.as_str(), url.as_str());
     assert!(wrapped(&alice, workspace, shared, link));
     assert!(wrapped(&alice, workspace, plan, link));
     assert!(!wrapped(&alice, workspace, private, link));
