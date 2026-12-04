@@ -246,6 +246,7 @@ impl Workspace {
             None => (0, Hash::ZERO),
             Some(last) => (last.tbs.sequence + 1, authorization_entry_hash(last)),
         };
+        let operation = with_sender(operation, device.certificate);
         let content = AuthorizationEntryContent {
             workspace: self.workspace,
             sequence,
@@ -323,4 +324,29 @@ pub(crate) fn replace(epoch: u64, reason: KeyReplacementReason) -> Operation {
         key_check: Hash([epoch as u8; 48]),
         previous_key: metadata().ciphertext,
     })
+}
+
+/// Sets the sender of every ciphertext in an operation to the author's
+/// certificate, as the author's client does when it encrypts them.
+pub(crate) fn with_sender(mut operation: Operation, author: Hash) -> Operation {
+    let set = |metadata: &mut EncryptedMetadata| metadata.ciphertext.sender_certificate = author;
+    match &mut operation {
+        Operation::CreateWorkspace(creation) => {
+            creation
+                .roles
+                .iter_mut()
+                .for_each(|role| set(&mut role.name));
+            set(&mut creation.settings.private_settings);
+        }
+        Operation::DefineRole(role) | Operation::ChangeRole(role) => set(&mut role.name),
+        Operation::CreateShareLink(link) => {
+            if let Some(name) = link.invitee_name.as_mut() {
+                set(name);
+            }
+        }
+        Operation::ReplaceWorkspaceKey(replace) => replace.previous_key.sender_certificate = author,
+        Operation::ChangeSettings(settings) => set(&mut settings.private_settings),
+        _ => {}
+    }
+    operation
 }

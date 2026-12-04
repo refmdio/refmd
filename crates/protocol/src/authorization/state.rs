@@ -57,6 +57,8 @@ pub enum EntryError {
     NoOwner,
     /// An epoch or generation does not increase by one.
     WrongGeneration,
+    /// A ciphertext inside the entry names a sender other than the author.
+    Malformed,
 }
 
 impl fmt::Display for EntryError {
@@ -150,6 +152,7 @@ impl WorkspaceState {
         if !content.previous.is_zero() {
             return Err(EntryError::BrokenChain);
         }
+        check_senders(content)?;
         let author = verify_author(entry, accounts)?;
         if author.log.fingerprint() != creation.owner_fingerprint {
             return Err(EntryError::FingerprintMismatch);
@@ -226,6 +229,7 @@ impl WorkspaceState {
         if content.previous != self.last {
             return Err(EntryError::BrokenChain);
         }
+        check_senders(content)?;
         let author = verify_author(entry, accounts)?;
         let member = *self
             .members
@@ -669,6 +673,31 @@ pub fn required_for_level(level: ShareLevel) -> Permissions {
         ShareLevel::Edit => {
             Permissions::of(&[Permission::Share, Permission::Comment, Permission::Edit])
         }
+    }
+}
+
+/// The sender of every ciphertext inside an entry is its author (wire format,
+/// section 9).
+fn check_senders(content: &AuthorizationEntryContent) -> Result<(), EntryError> {
+    let author = content.author_certificate;
+    let metadata = |metadata: &EncryptedMetadata| metadata.ciphertext.sender_certificate == author;
+    let valid = match &content.operation {
+        Operation::CreateWorkspace(creation) => {
+            creation.roles.iter().all(|role| metadata(&role.name))
+                && metadata(&creation.settings.private_settings)
+        }
+        Operation::DefineRole(role) | Operation::ChangeRole(role) => metadata(&role.name),
+        Operation::CreateShareLink(link) => link.invitee_name.as_ref().is_none_or(metadata),
+        Operation::ReplaceWorkspaceKey(replace) => {
+            replace.previous_key.sender_certificate == author
+        }
+        Operation::ChangeSettings(settings) => metadata(&settings.private_settings),
+        _ => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(EntryError::Malformed)
     }
 }
 

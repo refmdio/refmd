@@ -669,3 +669,20 @@ fn content_references_resolve_to_verified_states() {
         Err(StateError::Conflict(..))
     ));
 }
+
+#[test]
+fn ciphertexts_inside_entries_name_their_author() {
+    let (owner, owner_device) = person();
+    let (mut workspace, mut log) = Workspace::create(&owner, &owner_device);
+    let mut entry = workspace.entry(
+        &owner,
+        &owner_device,
+        Operation::DefineRole(role(Permissions::NONE)),
+    );
+    if let Operation::DefineRole(definition) = &mut entry.tbs.operation {
+        definition.name.ciphertext.sender_certificate = Hash([3; 48]);
+    }
+    let entry =
+        crate::wire::ops::signed(&owner_device.key, label::AUTHORIZATION_ENTRY, entry.tbs).unwrap();
+    assert_eq!(workspace.apply(&mut log, entry), Err(EntryError::Malformed));
+}
