@@ -122,6 +122,23 @@ impl DocumentEditor {
         &self.body
     }
 
+    /// Inserts text at the caret, as a change of the document.
+    pub fn insert_at_cursor(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.body.read(cx).value().to_string();
+        let cursor = self.body.read(cx).cursor().min(current.len());
+        let mut cursor = cursor;
+        while !current.is_char_boundary(cursor) {
+            cursor -= 1;
+        }
+        let updated = format!("{}{text}{}", &current[..cursor], &current[cursor..]);
+        let caret = position(&updated, cursor + text.len());
+        self.body.update(cx, |body, cx| {
+            body.set_value(updated.clone(), window, cx);
+            body.set_cursor_position(caret, window, cx);
+        });
+        self.save_now(cx);
+    }
+
     /// Moves focus to the title, for a document just created.
     pub fn focus_title(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.title.update(cx, |title, cx| title.focus(window, cx));

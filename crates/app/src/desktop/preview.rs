@@ -34,6 +34,8 @@ const RENDER_WIDTH: u32 = 720;
 const TIME_LIMIT: Duration = Duration::from_secs(5);
 /// The name of the custom Markdown node of a rendered block.
 const NODE: &str = "refmd-rendered-block";
+/// The name of the custom Markdown node of an attached image.
+const IMAGE_NODE: &str = "refmd-attached-image";
 
 /// The official renderers: the plugin module of each language.
 fn plugin_of(language: &str) -> Option<&'static str> {
@@ -311,6 +313,133 @@ impl Services for NoServices {
     }
 }
 
+/// The images a document embeds as attachments, loaded from the engine and,
+/// for attachments uploaded by others, downloaded on demand.
+#[derive(Clone)]
+pub struct AttachmentImages {
+    engine: Arc<Mutex<refmd_engine::Engine>>,
+    api: Option<refmd_engine::session::api::Api>,
+    workspace: refmd_engine::Id,
+    cache: Arc<Mutex<HashMap<refmd_engine::Id, Rendered>>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl AttachmentImages {
+    pub fn new(
+        engine: Arc<Mutex<refmd_engine::Engine>>,
+        api: Option<refmd_engine::session::api::Api>,
+        workspace: refmd_engine::Id,
+    ) -> Self {
+        Self {
+            engine,
+            api,
+            workspace,
+            cache: Arc::default(),
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.cache
+            .lock()
+            .map(|cache| {
+                cache
+                    .values()
+                    .any(|image| matches!(image, Rendered::Pending))
+            })
+            .unwrap_or(false)
+    }
+
+    /// The image of an attachment, starting to load it if needed.
+    fn get(&self, attachment: refmd_engine::Id) -> Rendered {
+        if let Some(image) = self
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&attachment).cloned())
+        {
+            return image;
+        }
+        if let Some(image) = self.load(attachment) {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.insert(attachment, image.clone());
+            }
+            return image;
+        }
+        let Some(api) = self.api.clone() else {
+            return Rendered::Failed("The attachment isn't on this device.".into());
+        };
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(attachment, Rendered::Pending);
+        }
+        let images = self.clone();
+        let workspace = self.workspace;
+        let _ = std::thread::Builder::new()
+            .name("refmd-attachment".into())
+            .spawn(move || {
+                let fetched = refmd_engine::session::run_blocking(
+                    api.fetch_attachment(workspace, attachment),
+                );
+                let image = match fetched {
+                    Ok(Ok(())) => images.load(attachment).unwrap_or_else(|| {
+                        Rendered::Failed("The attachment couldn't be read.".into())
+                    }),
+                    Ok(Err(error)) => Rendered::Failed(error.to_string()),
+                    Err(error) => Rendered::Failed(error.to_string()),
+                };
+                if let Ok(mut cache) = images.cache.lock() {
+                    cache.insert(attachment, image);
+                }
+                images.generation.fetch_add(1, Ordering::Relaxed);
+            });
+        Rendered::Pending
+    }
+
+    /// The image from the attachment's local chunks, once they are all here.
+    fn load(&self, attachment: refmd_engine::Id) -> Option<Rendered> {
+        let data = self
+            .engine
+            .lock()
+            .ok()?
+            .attachment_data(self.workspace, attachment);
+        let data = match data {
+            Ok(Some(data)) => data,
+            Ok(None) => return None,
+            Err(error) => return Some(Rendered::Failed(error.to_string())),
+        };
+        let Some(format) = super::attach::image_format(&data) else {
+            return Some(Rendered::Failed("The attachment isn't an image.".into()));
+        };
+        if format == ImageFormat::Svg {
+            let text = String::from_utf8_lossy(&data);
+            return Some(match sanitize_svg(&text) {
+                Ok(svg) => {
+                    let (width, height) = svg_size(&svg);
+                    Rendered::Image(
+                        Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())),
+                        width,
+                        height,
+                    )
+                }
+                Err(error) => Rendered::Failed(error.to_string()),
+            });
+        }
+        // Raster images draw at their own size, up to the render width.
+        Some(Rendered::Image(
+            Arc::new(Image::from_bytes(format, data.to_vec())),
+            0.,
+            0.,
+        ))
+    }
+}
+
+/// An image a document embeds from an attachment.
+#[derive(Clone, Debug)]
+struct EmbeddedImage {
+    attachment: refmd_engine::Id,
+    alt: String,
+}
+
 /// A fenced block that a renderer draws.
 #[derive(Clone, Debug)]
 struct Block {
@@ -322,6 +451,7 @@ struct Block {
 pub struct Preview {
     text: SharedString,
     renderers: Renderers,
+    images: Option<AttachmentImages>,
     seen: u64,
     _poll: Option<Task<()>>,
 }
@@ -333,9 +463,39 @@ impl Preview {
         Self {
             text: text.into(),
             renderers,
+            images: None,
             seen,
             _poll: None,
         }
+    }
+
+    /// Draws the document's attached images from `images`.
+    pub fn with_images(mut self, images: AttachmentImages) -> Self {
+        self.images = Some(images);
+        self
+    }
+
+    /// Whether an attached image is ready to draw.
+    pub fn image_ready(&self, attachment: refmd_engine::Id) -> bool {
+        self.images.as_ref().is_some_and(|images| {
+            images
+                .cache
+                .lock()
+                .map(|cache| matches!(cache.get(&attachment), Some(Rendered::Image(..))))
+                .unwrap_or(false)
+        })
+    }
+
+    fn generation(&self) -> u64 {
+        self.renderers.generation()
+            + self
+                .images
+                .as_ref()
+                .map_or(0, |images| images.generation.load(Ordering::Relaxed))
+    }
+
+    fn busy(&self) -> bool {
+        self.renderers.busy() || self.images.as_ref().is_some_and(AttachmentImages::busy)
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -350,7 +510,7 @@ impl Preview {
     /// Draws again whenever a queued rendering finishes, until none is
     /// queued.
     fn poll(&mut self, cx: &mut Context<Self>) {
-        if self._poll.is_some() || !self.renderers.busy() {
+        if self._poll.is_some() || !self.busy() {
             return;
         }
         self._poll = Some(cx.spawn(async move |this, cx| {
@@ -359,12 +519,12 @@ impl Preview {
                     .timer(Duration::from_millis(50))
                     .await;
                 let Ok(done) = this.update(cx, |this, cx| {
-                    let generation = this.renderers.generation();
+                    let generation = this.generation();
                     if generation != this.seen {
                         this.seen = generation;
                         cx.notify();
                     }
-                    !this.renderers.busy()
+                    !this.busy()
                 }) else {
                     return;
                 };
@@ -384,10 +544,34 @@ impl Preview {
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let renderers = self.renderers.clone();
+        let images = self.images.clone();
         let dark = cx.theme().mode.is_dark();
         let view = TextView::markdown("document-preview", self.text.clone())
             .selectable(true)
             .markdown_block_parser(|node, _| match node {
+                markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
+                    [markdown_ast::Node::Image(image)] => {
+                        let attachment = super::attach::attachment_of(&image.url)?;
+                        Some(
+                            MarkdownNode::new(
+                                IMAGE_NODE,
+                                EmbeddedImage {
+                                    attachment,
+                                    alt: image.alt.clone(),
+                                },
+                            )
+                            .text(image.alt.clone())
+                            .accessibility_label(
+                                if image.alt.is_empty() {
+                                    "Attached image".to_owned()
+                                } else {
+                                    image.alt.clone()
+                                },
+                            ),
+                        )
+                    }
+                    _ => None,
+                },
                 markdown_ast::Node::Code(code) => {
                     let language = code.lang.as_deref()?.to_ascii_lowercase();
                     plugin_of(&language)?;
@@ -404,6 +588,34 @@ impl Render for Preview {
                     )
                 }
                 _ => None,
+            })
+            .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
+                let Some(embedded) = node.data::<EmbeddedImage>() else {
+                    return div().into_any_element();
+                };
+                let muted = cx.theme().muted_foreground;
+                match images
+                    .as_ref()
+                    .map(|images| images.get(embedded.attachment))
+                {
+                    Some(Rendered::Image(image, width, height)) if width > 0. => {
+                        img(image).w(px(width)).h(px(height)).into_any_element()
+                    }
+                    Some(Rendered::Image(image, _, _)) => {
+                        img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
+                    }
+                    Some(Rendered::Pending) => Label::new(format!("Loading {}…", embedded.alt))
+                        .text_sm()
+                        .text_color(muted)
+                        .into_any_element(),
+                    Some(Rendered::Failed(error)) => {
+                        Label::new(format!("Couldn't show {}: {error}", embedded.alt))
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .into_any_element()
+                    }
+                    None => div().into_any_element(),
+                }
             })
             .markdown_block_renderer(NODE, move |node, _, cx| {
                 let Some(block) = node.data::<Block>() else {

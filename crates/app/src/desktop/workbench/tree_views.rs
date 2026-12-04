@@ -317,6 +317,13 @@ impl Workbench {
                 )
             })
             .child(
+                Button::new("attach-file")
+                    .ghost()
+                    .small()
+                    .label("Attach…")
+                    .on_click(cx.listener(|this, _, window, cx| this.attach_file(window, cx))),
+            )
+            .child(
                 Button::new("toggle-comments")
                     .ghost()
                     .small()

@@ -1150,3 +1150,70 @@ fn comments_on_a_document_and_resolves_the_thread(cx: &mut TestAppContext) {
         "sent"
     );
 }
+
+#[gpui_kit::test]
+fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("logo.svg");
+    std::fs::write(
+        &path,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/><script>alert(1)</script></svg>"#,
+    )
+    .unwrap();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan, window, cx);
+            workbench.attach_path(&path, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let text = engine
+        .lock()
+        .unwrap()
+        .document_text(workspace, plan)
+        .unwrap();
+    assert!(text.starts_with("![logo.svg](attachment:"), "{text}");
+    let attachment = crate::desktop::attach::attachment_of(
+        text.split('(').nth(1).unwrap().trim_end_matches(')'),
+    )
+    .unwrap();
+    assert!(
+        engine
+            .lock()
+            .unwrap()
+            .attachment_data(workspace, attachment)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(engine.lock().unwrap().pending_chunks().unwrap().len(), 1);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-preview", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let preview = cx.read(|cx| workbench.read(cx).preview().unwrap().clone());
+    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment)));
+}

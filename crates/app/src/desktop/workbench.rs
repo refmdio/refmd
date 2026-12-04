@@ -624,6 +624,68 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Asks for a file and attaches it to the open document at the cursor.
+    pub fn attach_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_none() {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.attach_path(&path, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Attaches a file to the open document at the cursor.
+    pub fn attach_path(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(error) => {
+                window.push_notification(format!("Couldn't read the file: {error}."), cx);
+                return;
+            }
+        };
+        let (workspace, resource) = {
+            let editor = editor.read(cx);
+            (editor.workspace(), editor.resource())
+        };
+        let attached = self
+            .backend
+            .engine()
+            .add_attachment(workspace, resource, &data, now());
+        match attached {
+            Ok(attachment) => {
+                let link = super::attach::markdown_link(path, attachment);
+                editor.update(cx, |editor, cx| editor.insert_at_cursor(&link, window, cx));
+                self.backend.changed();
+            }
+            Err(refmd_engine::Error::Refused("too_large")) => {
+                window.push_notification("Files up to 100 MB can be attached.", cx)
+            }
+            Err(error) => window.push_notification(describe(&error), cx),
+        }
+    }
+
     /// Switches the open document between its text and its preview.
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
@@ -636,7 +698,12 @@ impl Workbench {
         } else {
             self.save_editor(cx);
             let text = editor.read(cx).body().read(cx).value();
-            self.preview = Some(cx.new(|cx| Preview::new(text, cx)));
+            let images = super::preview::AttachmentImages::new(
+                self.backend.shared_engine(),
+                self.backend.api(),
+                editor.read(cx).workspace(),
+            );
+            self.preview = Some(cx.new(|cx| Preview::new(text, cx).with_images(images)));
         }
         cx.notify();
     }

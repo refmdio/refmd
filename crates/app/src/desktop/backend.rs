@@ -85,6 +85,11 @@ impl Backend {
         self
     }
 
+    /// The server's HTTP API, for a backend with a session.
+    pub fn api(&self) -> Option<Api> {
+        self.session.borrow().as_ref().map(Session::api)
+    }
+
     /// How to reach the server for invitations.
     pub fn inviter(&self) -> Inviter {
         match self.session.borrow().as_ref() {
