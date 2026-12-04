@@ -133,24 +133,24 @@ impl Command {
 
     /// The shortcut a command has until the user changes it.
     pub fn default_shortcut(self) -> Option<&'static str> {
-        // Command on macOS, Control elsewhere.
-        #[cfg(target_os = "macos")]
-        let shortcut = match self {
-            Command::ShowCommands => Some("cmd-shift-p"),
-            Command::KeyboardShortcuts => Some("cmd-,"),
-            Command::NewDocument => Some("cmd-n"),
-            Command::NewFolder => Some("cmd-shift-n"),
-            Command::SearchDocuments => Some("cmd-k"),
-            Command::EditRendered => Some("cmd-e"),
-            Command::TogglePreview => Some("cmd-/"),
-            Command::SplitRight => Some("cmd-\\"),
-            Command::CloseTab => Some("cmd-w"),
-            Command::NextTab => Some("ctrl-tab"),
-            Command::PreviousTab => Some("ctrl-shift-tab"),
-            _ => None,
-        };
-        #[cfg(not(target_os = "macos"))]
-        let shortcut = match self {
+        // Command on macOS, natively or in a browser; Control elsewhere.
+        if crate::command_key() {
+            return match self {
+                Command::ShowCommands => Some("cmd-shift-p"),
+                Command::KeyboardShortcuts => Some("cmd-,"),
+                Command::NewDocument => Some("cmd-n"),
+                Command::NewFolder => Some("cmd-shift-n"),
+                Command::SearchDocuments => Some("cmd-k"),
+                Command::EditRendered => Some("cmd-e"),
+                Command::TogglePreview => Some("cmd-/"),
+                Command::SplitRight => Some("cmd-\\"),
+                Command::CloseTab => Some("cmd-w"),
+                Command::NextTab => Some("ctrl-tab"),
+                Command::PreviousTab => Some("ctrl-shift-tab"),
+                _ => None,
+            };
+        }
+        match self {
             Command::ShowCommands => Some("ctrl-shift-p"),
             Command::KeyboardShortcuts => Some("ctrl-,"),
             Command::NewDocument => Some("ctrl-n"),
@@ -163,8 +163,7 @@ impl Command {
             Command::NextTab => Some("ctrl-tab"),
             Command::PreviousTab => Some("ctrl-shift-tab"),
             _ => None,
-        };
-        shortcut
+        }
     }
 }
 

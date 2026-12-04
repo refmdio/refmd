@@ -72,7 +72,7 @@ pub struct Generations {
 }
 
 impl Generations {
-    fn next(&mut self, connection: &Connection, base: Vec<u8>) -> Result<u32, Error> {
+    pub(crate) fn next(&mut self, connection: &Connection, base: Vec<u8>) -> Result<u32, Error> {
         if let Some((generation, left)) = self.reserved.get_mut(&base)
             && *left > 0
         {

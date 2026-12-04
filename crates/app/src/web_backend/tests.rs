@@ -44,6 +44,7 @@ struct Worker {
     documents: BTreeMap<String, Vec<Document>>,
     texts: BTreeMap<(String, String), String>,
     requests: Vec<Call>,
+    settings: BTreeMap<String, String>,
     next: u8,
 }
 
@@ -137,7 +138,17 @@ impl Worker {
                 document.title = title;
                 Answer::Done
             }
-            Call::TrashDocument { .. } => Answer::Done,
+            Call::TrashDocument { .. }
+            | Call::OpenPresence { .. }
+            | Call::SendPresence { .. }
+            | Call::ClosePresence { .. } => Answer::Done,
+            Call::Setting { name } => Answer::Setting {
+                value: self.settings.get(&name).cloned(),
+            },
+            Call::SetSetting { name, value } => {
+                self.settings.insert(name, value);
+                Answer::Done
+            }
             other => return Err(format!("unsupported request: {other:?}")),
         })
     }
@@ -362,4 +373,61 @@ fn unexpected_and_failed_answers_are_errors() {
         worker.0.borrow().requests.last(),
         Some(Call::TrashDocument { .. })
     ));
+}
+
+#[test]
+fn settings_and_presence_go_through_the_worker() {
+    use crate::shared::Backend as _;
+    use futures::StreamExt as _;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    futures::executor::block_on(backend.set_setting("layout", "split".into())).unwrap();
+    assert_eq!(
+        futures::executor::block_on(backend.setting("layout")).unwrap(),
+        Some("split".to_owned())
+    );
+    assert_eq!(
+        futures::executor::block_on(backend.setting("keymap")).unwrap(),
+        None
+    );
+
+    let (workspace, resource) = (ItemId([1; 16]), ItemId([2; 16]));
+    backend.open_presence(workspace, resource);
+    backend.send_presence(workspace, resource, 3, 7);
+    backend.close_presence(workspace, resource);
+    let sent: Vec<Call> = worker
+        .0
+        .borrow()
+        .requests
+        .iter()
+        .rev()
+        .take(3)
+        .cloned()
+        .collect();
+    assert!(matches!(
+        sent[1],
+        Call::SendPresence {
+            anchor: 3,
+            head: 7,
+            ..
+        }
+    ));
+
+    // Others' selections arrive apart from the interface's events.
+    let mut updates = backend.take_presence().unwrap();
+    backend.report(WorkerMessage::Presence {
+        workspace: workspace.encode(),
+        resource: resource.encode(),
+        device: "ab".into(),
+        name: "ada@example.com".into(),
+        anchor: 1,
+        head: 4,
+    });
+    let update = futures::executor::block_on(updates.next()).unwrap();
+    assert_eq!(
+        (update.name.as_str(), update.anchor, update.head),
+        ("ada@example.com", 1, 4)
+    );
+    assert!(backend.take_presence().is_none(), "taken once");
 }

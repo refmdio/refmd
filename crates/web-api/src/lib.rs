@@ -224,6 +224,34 @@ pub enum Call {
     },
     /// Deletes this browser's copy of the open link.
     LeaveLink,
+
+    // Device settings of the interface, such as its layout and shortcuts.
+    Setting {
+        name: String,
+    },
+    SetSetting {
+        name: String,
+        value: String,
+    },
+
+    // Presence (sync, section 10): others' carets arrive as
+    // [`WorkerMessage::Presence`]; these requests are answered with
+    // [`Reply::Done`].
+    OpenPresence {
+        workspace: String,
+        resource: String,
+    },
+    /// This browser's selection, as character offsets of the text.
+    SendPresence {
+        workspace: String,
+        resource: String,
+        anchor: u64,
+        head: u64,
+    },
+    ClosePresence {
+        workspace: String,
+        resource: String,
+    },
 }
 
 /// The guest of an open share link.
@@ -458,6 +486,9 @@ pub enum Reply {
     Guest {
         guest: Guest,
     },
+    Setting {
+        value: Option<String>,
+    },
 }
 
 /// The connection state.
@@ -511,6 +542,16 @@ pub enum WorkerMessage {
     },
     /// Every scope has caught up since the connection started.
     CaughtUp,
+    /// Another person's caret and selection in an open document, as
+    /// character offsets of its text.
+    Presence {
+        workspace: String,
+        resource: String,
+        device: String,
+        name: String,
+        anchor: u64,
+        head: u64,
+    },
 }
 
 #[cfg(test)]

@@ -132,6 +132,16 @@ pub(super) fn with_engine<T>(
     })?
 }
 
+/// Runs `body` with the open session's presence.
+fn with_presence(body: impl FnOnce(&super::presence::WebPresence)) -> Result<Reply, String> {
+    SESSION.with(|session| {
+        let session = session.borrow();
+        let session = session.as_ref().ok_or("no session is open")?;
+        body(session.presence());
+        Ok(Reply::Done)
+    })
+}
+
 /// Tells the session that local changes wait to be sent.
 pub(super) fn changed() {
     SESSION.with(|session| {
@@ -257,6 +267,42 @@ async fn answer(call: Call) -> Result<Reply, String> {
             Ok(Reply::Done)
         }
         Call::SignOut => sign_out().await.map(|()| Reply::Done),
+        Call::Setting { name } => with_engine(|engine| {
+            Ok(Reply::Setting {
+                value: engine
+                    .device_setting(&format!("ui.{name}"))?
+                    .and_then(|bytes| String::from_utf8(bytes).ok()),
+            })
+        }),
+        Call::SetSetting { name, value } => with_engine(|engine| {
+            engine.set_device_setting(&format!("ui.{name}"), Some(value.as_bytes()))?;
+            Ok(Reply::Done)
+        }),
+        Call::OpenPresence {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_presence(|presence| presence.open(workspace, resource))
+        }
+        Call::SendPresence {
+            workspace,
+            resource,
+            anchor,
+            head,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_presence(|presence| {
+                presence.update(workspace, resource, anchor as usize, head as usize)
+            })
+        }
+        Call::ClosePresence {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_presence(|presence| presence.close(workspace, resource))
+        }
         Call::AddThisDevice => add_this_device()
             .await
             .map(|start| Reply::Started { start }),
@@ -406,6 +452,7 @@ fn open(engine: Engine, account: Id) {
                 }
                 SessionEvent::Warning(message) => WorkerMessage::Warning { message },
                 SessionEvent::CaughtUp => WorkerMessage::CaughtUp,
+                SessionEvent::Presence(event) => super::presence::message(event),
             });
         }),
     );

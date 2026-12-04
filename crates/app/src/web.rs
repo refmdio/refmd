@@ -29,6 +29,20 @@ use crate::web_backend::{self, WebBackend};
 /// The backend of the shared interface, over the engine worker.
 type Backend = WebBackend<Bridge>;
 
+/// Whether the browser runs on macOS (or iPadOS), whose shortcuts use the
+/// Command key.
+pub fn on_mac() -> bool {
+    web_sys::window()
+        .map(|window| window.navigator())
+        .and_then(|navigator| {
+            navigator
+                .platform()
+                .ok()
+                .or_else(|| navigator.user_agent().ok())
+        })
+        .is_some_and(|platform| platform.contains("Mac") || platform.contains("iP"))
+}
+
 /// A message for the user about a failed request.
 fn failure(error: &str) -> String {
     format!("Something went wrong: {error}.")

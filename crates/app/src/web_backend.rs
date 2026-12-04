@@ -16,7 +16,8 @@ use refmd_web_api::{Call, Reply as Answer, WorkerMessage};
 
 use crate::shared::workbench::{Hooks, Workbench};
 use crate::shared::{
-    Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, Status, WorkspaceItem,
+    Backend, BackendEvent, DocumentItem, Features, ItemId, PresenceUpdate, Reply, SearchItem,
+    Status, WorkspaceItem,
 };
 
 /// Delivers requests to the engine worker and returns its answers.
@@ -30,6 +31,8 @@ pub struct WebBackend<T: Transport> {
     label: SharedString,
     sender: mpsc::UnboundedSender<BackendEvent>,
     events: RefCell<Option<mpsc::UnboundedReceiver<BackendEvent>>>,
+    presence_sender: mpsc::UnboundedSender<PresenceUpdate>,
+    presence: RefCell<Option<mpsc::UnboundedReceiver<PresenceUpdate>>>,
 }
 
 impl<T: Transport> WebBackend<T> {
@@ -38,19 +41,29 @@ impl<T: Transport> WebBackend<T> {
     pub fn new(transport: Rc<T>, label: impl Into<SharedString>, status: Status) -> Self {
         let (sender, events) = mpsc::unbounded();
         let _ = sender.unbounded_send(BackendEvent::Status(status));
+        let (presence_sender, presence) = mpsc::unbounded();
         Self {
             transport,
             label: label.into(),
             sender,
             events: RefCell::new(Some(events)),
+            presence_sender,
+            presence: RefCell::new(Some(presence)),
         }
     }
 
     /// Passes on a report of the worker that the interface shows.
     pub fn report(&self, message: WorkerMessage) {
-        if let Some(event) = event(message) {
+        if let Some(update) = presence(&message) {
+            let _ = self.presence_sender.unbounded_send(update);
+        } else if let Some(event) = event(message) {
             let _ = self.sender.unbounded_send(event);
         }
+    }
+
+    /// Sends a request whose answer the interface does not wait for.
+    fn notify(&self, call: Call) {
+        drop(self.transport.call(call));
     }
 
     /// Sends a request and turns its answer into a value with `take`, which
@@ -84,6 +97,29 @@ fn ids(texts: Vec<String>) -> Vec<ItemId> {
         .collect()
 }
 
+/// Another person's selection, from a worker report.
+pub fn presence(message: &WorkerMessage) -> Option<PresenceUpdate> {
+    let WorkerMessage::Presence {
+        workspace,
+        resource,
+        device,
+        name,
+        anchor,
+        head,
+    } = message
+    else {
+        return None;
+    };
+    Some(PresenceUpdate {
+        workspace: ItemId::decode(workspace)?,
+        resource: ItemId::decode(resource)?,
+        device: device.clone(),
+        name: name.clone(),
+        anchor: *anchor as usize,
+        head: *head as usize,
+    })
+}
+
 /// The interface's event for a worker report, if the interface shows it.
 pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
     Some(match message {
@@ -113,7 +149,8 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
         | WorkerMessage::Response { .. }
         | WorkerMessage::Released
         | WorkerMessage::Enrollment { .. }
-        | WorkerMessage::CaughtUp => return None,
+        | WorkerMessage::CaughtUp
+        | WorkerMessage::Presence { .. } => return None,
     })
 }
 
@@ -268,6 +305,53 @@ impl<T: Transport> Backend for WebBackend<T> {
             .borrow_mut()
             .take()
             .map(|events| events.boxed_local())
+    }
+
+    fn setting(&self, name: &str) -> Reply<Option<String>> {
+        let call = Call::Setting {
+            name: name.to_owned(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Setting { value } => Some(value),
+            _ => None,
+        })
+    }
+
+    fn set_setting(&self, name: &str, value: String) -> Reply<()> {
+        self.done(Call::SetSetting {
+            name: name.to_owned(),
+            value,
+        })
+    }
+
+    fn open_presence(&self, workspace: ItemId, resource: ItemId) {
+        self.notify(Call::OpenPresence {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+        });
+    }
+
+    fn send_presence(&self, workspace: ItemId, resource: ItemId, anchor: usize, head: usize) {
+        self.notify(Call::SendPresence {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+            anchor: anchor as u64,
+            head: head as u64,
+        });
+    }
+
+    fn close_presence(&self, workspace: ItemId, resource: ItemId) {
+        self.notify(Call::ClosePresence {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+        });
+    }
+
+    fn take_presence(&self) -> Option<LocalBoxStream<'static, PresenceUpdate>> {
+        self.presence
+            .borrow_mut()
+            .take()
+            .map(|updates| updates.boxed_local())
     }
 }
 

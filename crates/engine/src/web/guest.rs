@@ -23,6 +23,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::http;
 use super::messages::{Status, encode_id};
+use super::presence::WebPresence;
 use super::session::SessionEvent;
 use crate::guest::GuestEngine;
 use crate::{Changes, Error, Scope, outbox};
@@ -45,6 +46,7 @@ const RETRYABLE: [&str; 2] = ["pending", "quota"];
 /// The open session of a guest.
 pub struct GuestSession {
     engine: SharedGuest,
+    presence: Rc<WebPresence>,
     wake: mpsc::UnboundedSender<()>,
     stop: mpsc::UnboundedSender<()>,
 }
@@ -52,6 +54,7 @@ pub struct GuestSession {
 struct Context {
     engine: SharedGuest,
     events: Rc<dyn Fn(SessionEvent)>,
+    presence: Rc<WebPresence>,
 }
 
 struct Signals {
@@ -75,17 +78,29 @@ impl GuestSession {
     pub fn start(engine: SharedGuest, events: Rc<dyn Fn(SessionEvent)>) -> Self {
         let (wake, wake_receiver) = mpsc::unbounded();
         let (stop, stop_receiver) = mpsc::unbounded();
+        let presence = Rc::new(WebPresence::default());
         spawn_local(run(
             Context {
                 engine: engine.clone(),
                 events,
+                presence: presence.clone(),
             },
             Signals {
                 wake: wake_receiver,
                 stop: stop_receiver,
             },
         ));
-        Self { engine, wake, stop }
+        Self {
+            engine,
+            presence,
+            wake,
+            stop,
+        }
+    }
+
+    /// The presence of the documents the page has open.
+    pub fn presence(&self) -> &WebPresence {
+        &self.presence
     }
 
     pub fn engine(&self) -> &SharedGuest {
@@ -258,8 +273,19 @@ async fn joined(context: &Context, signals: &mut Signals, socket: &Socket) -> Re
 
     let mut status = socket.status_changes();
     let mut was_connected = true;
+    let events_for_presence = context.events.clone();
+    let presence = context
+        .presence
+        .serve(
+            context.engine.clone(),
+            socket,
+            Rc::new(move |event| events_for_presence(SessionEvent::Presence(event))),
+        )
+        .fuse();
+    futures::pin_mut!(presence);
     loop {
         futures::select! {
+            () = presence => {}
             _ = signals.stop.next() => return Ok(Exit::Stopped),
             _ = signals.wake.next() => flush(context, &channel).await?,
             event = events.next() => match event {

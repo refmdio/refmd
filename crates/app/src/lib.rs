@@ -43,6 +43,19 @@ pub fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
+/// Whether shortcuts use the Command key: on macOS, natively or in a
+/// browser.
+pub fn command_key() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::on_mac()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
 /// The smallest window in which every screen keeps its primary task.
 pub fn minimum_window_size() -> Size<Pixels> {
     size(px(720.), px(480.))

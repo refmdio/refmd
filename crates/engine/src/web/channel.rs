@@ -129,6 +129,11 @@ impl Client {
         Ok(Self { socket, engine })
     }
 
+    /// The socket, for the topics the client does not manage itself.
+    pub fn socket(&self) -> &Socket {
+        &self.socket
+    }
+
     /// The socket's status, which changes as it disconnects and reconnects.
     pub fn status_changes(&self) -> SocketStatusChanges {
         self.socket.status_changes()

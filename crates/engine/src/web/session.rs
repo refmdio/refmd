@@ -17,6 +17,7 @@ use super::channel::{
 };
 use super::http::{self, TokenError};
 use super::messages::{Status, encode_id};
+use super::presence::WebPresence;
 use crate::{AcceptedInvitation, Changes, Enrolling, Error, Scope, outbox};
 
 /// Delays between attempts to connect.
@@ -61,6 +62,8 @@ pub enum SessionEvent {
     /// Every joined scope has caught up since the connection (re)started,
     /// and the outbox was sent.
     CaughtUp,
+    /// Another device's selection in an open document.
+    Presence(super::presence::PresenceEvent),
 }
 
 /// A failure of the synchronization loop.
@@ -115,6 +118,7 @@ impl From<TokenError> for SyncError {
 pub struct WebSession {
     engine: SharedEngine,
     account: Id,
+    presence: Rc<WebPresence>,
     wake: mpsc::UnboundedSender<()>,
     stop: mpsc::UnboundedSender<()>,
 }
@@ -124,6 +128,7 @@ struct Context {
     engine: SharedEngine,
     account: Id,
     events: Rc<dyn Fn(SessionEvent)>,
+    presence: Rc<WebPresence>,
 }
 
 /// Signals from the user interface.
@@ -149,10 +154,12 @@ impl WebSession {
     pub fn start(engine: SharedEngine, account: Id, events: Rc<dyn Fn(SessionEvent)>) -> Self {
         let (wake, wake_receiver) = mpsc::unbounded();
         let (stop, stop_receiver) = mpsc::unbounded();
+        let presence = Rc::new(WebPresence::default());
         let context = Context {
             engine: engine.clone(),
             account,
             events,
+            presence: presence.clone(),
         };
         spawn_local(run(
             context,
@@ -164,9 +171,15 @@ impl WebSession {
         Self {
             engine,
             account,
+            presence,
             wake,
             stop,
         }
+    }
+
+    /// The presence of the documents the page has open.
+    pub fn presence(&self) -> &WebPresence {
+        &self.presence
     }
 
     /// The engine, shared with the synchronization loop.
@@ -322,6 +335,16 @@ async fn joined_loop(
 
     let mut status = client.status_changes();
     let mut was_connected = true;
+    let events_for_presence = context.events.clone();
+    let presence = context
+        .presence
+        .serve(
+            context.engine.clone(),
+            client.socket(),
+            Rc::new(move |event| events_for_presence(SessionEvent::Presence(event))),
+        )
+        .fuse();
+    futures::pin_mut!(presence);
     // The scopes that have not caught up since the connection (re)started.
     let mut catching_up: Option<BTreeSet<Scope>> = Some(joined.keys().copied().collect());
     loop {
@@ -331,6 +354,7 @@ async fn joined_loop(
             context.emit(SessionEvent::CaughtUp);
         }
         futures::select! {
+            () = presence => {}
             _ = signals.stop.next() => return Ok(Exit::Stopped),
             _ = signals.wake.next() => {
                 flush_all(context, client, &mut joined, &sender).await?;

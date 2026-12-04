@@ -11,6 +11,7 @@ pub mod http;
 pub mod keys;
 pub mod messages;
 pub mod opfs;
+pub mod presence;
 pub mod session;
 pub mod tabs;
 pub mod worker;

@@ -45,6 +45,16 @@ fn with_guest<T>(body: impl FnOnce(&mut GuestEngine) -> Result<T, Error>) -> Res
     })?
 }
 
+fn with_presence(body: impl FnOnce(&super::presence::WebPresence, Id)) -> Result<Reply, String> {
+    GUEST.with(|guest| {
+        let guest = guest.borrow();
+        let guest = guest.as_ref().ok_or("no link is open")?;
+        let workspace = guest.engine().borrow().workspace();
+        body(guest.presence(), workspace);
+        Ok(Reply::Done)
+    })
+}
+
 fn changed() {
     GUEST.with(|guest| {
         if let Some(guest) = guest.borrow().as_ref() {
@@ -142,6 +152,7 @@ async fn open_link(url: &str) -> Result<Reply, String> {
                 SessionEvent::Changed(changes) => super::messages::changed(&changes),
                 SessionEvent::Rejected(reason) => WorkerMessage::Rejected { reason },
                 SessionEvent::Warning(message) => WorkerMessage::Warning { message },
+                SessionEvent::Presence(event) => super::presence::message(event),
                 _ => return,
             });
         }),
@@ -196,7 +207,12 @@ pub fn handles(call: &Call) -> bool {
         | Call::DocumentText { .. }
         | Call::SetText { .. }
         | Call::Rename { .. }
-        | Call::Search { .. } => active(),
+        | Call::Search { .. }
+        | Call::Setting { .. }
+        | Call::SetSetting { .. }
+        | Call::OpenPresence { .. }
+        | Call::SendPresence { .. }
+        | Call::ClosePresence { .. } => active(),
         _ => false,
     }
 }
@@ -272,6 +288,28 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                 }
                 Ok(Reply::Hits { hits })
             })
+        }
+        // A guest's interface keeps its settings for the page only.
+        Call::Setting { .. } => Ok(Reply::Setting { value: None }),
+        Call::SetSetting { .. } => Ok(Reply::Done),
+        Call::OpenPresence { resource, .. } => {
+            let resource = id(&resource)?;
+            with_presence(|presence, workspace| presence.open(workspace, resource))
+        }
+        Call::SendPresence {
+            resource,
+            anchor,
+            head,
+            ..
+        } => {
+            let resource = id(&resource)?;
+            with_presence(|presence, workspace| {
+                presence.update(workspace, resource, anchor as usize, head as usize)
+            })
+        }
+        Call::ClosePresence { resource, .. } => {
+            let resource = id(&resource)?;
+            with_presence(|presence, workspace| presence.close(workspace, resource))
         }
         _ => Err("A guest of a link can't do this.".into()),
     }
