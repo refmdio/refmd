@@ -3,9 +3,9 @@ defmodule RefmdWeb.ScopeStream do
   Catch-up and live delivery of a scope's objects to one channel
   (`docs/sync.md`, section 4.1).
 
-  The channel subscribes to the scope before catching up, so that objects
-  stored meanwhile wait in its mailbox; objects at or before the position
-  already pushed are skipped.
+  Catch-up reads object metadata in pages and loads and pushes the bytes of
+  the visible objects 4 MiB at a time, pausing while the connection is
+  backed up, so memory stays bounded however large the scope is.
   """
 
   import Ecto.Query
@@ -15,12 +15,23 @@ defmodule RefmdWeb.ScopeStream do
   alias Refmd.Repo
   alias Refmd.Sync.{Codec, Scopes}
 
-  @page 256
+  # Rows of metadata read per catch-up step, and the most bytes loaded and
+  # pushed at once (one larger object is pushed alone).
+  @page 1000
   @batch_bytes 4 * 1024 * 1024
+  # A catch-up step waits while the connection has this many messages queued,
+  # so a slow client does not make the server buffer the whole scope.
+  @max_queued 32
 
   @doc """
   Subscribes the channel to its scope and schedules the catch-up from
-  `cursor`. `visible?` decides which objects the channel's principal receives.
+  `cursor`. `visible?` decides from an object's metadata whether the
+  channel's principal receives it; `expand` turns a visible object into the
+  objects to send, for example excerpts for guests.
+
+  Until the catch-up completes, announcements of newly stored objects are
+  dropped: each catch-up step reads the database after them, so it delivers
+  those objects itself.
   """
   def start(socket, kind, id, cursor, visible?, expand \\ &List.wrap/1) do
     Phoenix.PubSub.subscribe(Refmd.PubSub, Scopes.topic(kind, id))
@@ -29,37 +40,60 @@ defmodule RefmdWeb.ScopeStream do
     socket
     |> assign(:scope, {kind, id})
     |> assign(:position, cursor)
+    |> assign(:catching_up, true)
     |> assign(:visible?, visible?)
     |> assign(:expand, expand)
   end
 
-  # The objects a channel's principal receives for stored objects: the
-  # visible ones, each expanded, for example into excerpts for guests.
-  defp deliverable(socket, rows) do
-    rows
-    |> Enum.filter(fn row -> socket.assigns.visible?.(row) end)
-    |> Enum.flat_map(fn row -> socket.assigns.expand.(row) end)
-  end
-
-  @doc "Pushes every stored object after the channel's position."
+  @doc "Runs one step of the catch-up, and schedules the next until done."
   def catch_up(socket) do
+    if busy?(socket) do
+      Process.send_after(self(), :catch_up, 50)
+      socket
+    else
+      step(socket)
+    end
+  end
+
+  defp busy?(%{transport_pid: pid}) when is_pid(pid) do
+    case Process.info(pid, :message_queue_len) do
+      {:message_queue_len, queued} -> queued > @max_queued
+      nil -> false
+    end
+  end
+
+  defp busy?(_socket), do: false
+
+  defp step(socket) do
     {kind, id} = socket.assigns.scope
-    catch_up(socket, kind, id)
-  end
-
-  defp catch_up(socket, kind, id) do
     rows = page(kind, id, socket.assigns.position)
-    visible = deliverable(socket, rows)
     complete? = length(rows) < @page
-    push_batches(socket, visible, complete?)
+    visible = Enum.filter(rows, fn row -> socket.assigns.visible?.(row) end)
 
-    position =
-      rows |> List.last() |> then(&if(&1, do: &1.position, else: socket.assigns.position))
+    chunks = chunk_by_size(visible)
+    count = length(chunks)
 
+    chunks
+    |> Enum.with_index(1)
+    |> Enum.each(fn {chunk, index} ->
+      objects = chunk |> load_bytes() |> Enum.flat_map(fn row -> socket.assigns.expand.(row) end)
+      push_batch(socket, objects, complete? and index == count)
+    end)
+
+    if complete? and count == 0, do: push_batch(socket, [], true)
+
+    position = if rows == [], do: socket.assigns.position, else: List.last(rows).position
     socket = assign(socket, :position, position)
-    if complete?, do: socket, else: catch_up(socket, kind, id)
+
+    if complete? do
+      assign(socket, :catching_up, false)
+    else
+      send(self(), :catch_up)
+      socket
+    end
   end
 
+  # Metadata of the next page of retained objects, without their bytes.
   defp page(kind, id, cursor) do
     from(o in "objects",
       where: o.scope_kind == ^to_string(kind) and o.scope_id == ^id,
@@ -67,10 +101,11 @@ defmodule RefmdWeb.ScopeStream do
       order_by: o.position,
       limit: @page,
       select: %{
+        id: o.id,
+        size: fragment("octet_length(?)", o.bytes),
         position: o.position,
         stored_at: o.stored_at,
         object_type: o.object_type,
-        bytes: o.bytes,
         recipient_account: o.recipient_account,
         recipient_guest: o.recipient_guest,
         resource_ids: o.resource_ids,
@@ -88,7 +123,37 @@ defmodule RefmdWeb.ScopeStream do
     end)
   end
 
+  # Groups rows into chunks of at most 4 MiB of bytes.
+  defp chunk_by_size(rows) do
+    Enum.chunk_while(
+      rows,
+      {[], 0},
+      fn row, {chunk, size} ->
+        if chunk != [] and size + row.size > @batch_bytes,
+          do: {:cont, Enum.reverse(chunk), {[row], row.size}},
+          else: {:cont, {[row | chunk], size + row.size}}
+      end,
+      fn
+        {[], _} -> {:cont, {[], 0}}
+        {chunk, _} -> {:cont, Enum.reverse(chunk), {[], 0}}
+      end
+    )
+  end
+
+  defp load_bytes(rows) do
+    ids = Enum.map(rows, & &1.id)
+
+    bytes =
+      from(o in "objects", where: o.id in ^ids, select: {o.id, o.bytes})
+      |> Repo.all()
+      |> Map.new()
+
+    Enum.map(rows, &Map.put(&1, :bytes, Map.fetch!(bytes, &1.id)))
+  end
+
   @doc "Pushes objects that a scope server announced as stored."
+  def stored(%{assigns: %{catching_up: true}} = socket, _entries), do: socket
+
   def stored(socket, entries) do
     fresh =
       entries
@@ -112,42 +177,19 @@ defmodule RefmdWeb.ScopeStream do
         socket
 
       _ ->
-        push_batches(socket, deliverable(socket, fresh), true)
+        objects =
+          fresh
+          |> Enum.filter(fn row -> socket.assigns.visible?.(row) end)
+          |> Enum.flat_map(fn row -> socket.assigns.expand.(row) end)
+
+        push_batch(socket, objects, true)
         assign(socket, :position, List.last(fresh).position)
     end
   end
 
-  # Splits objects into batches of at most 4 MiB, unless one object is larger.
-  defp push_batches(socket, objects, caught_up?) do
-    objects
-    |> Enum.chunk_while(
-      {[], 0},
-      fn object, {batch, size} ->
-        bytes = byte_size(object.bytes) + 32
-
-        if batch != [] and size + bytes > @batch_bytes do
-          {:cont, Enum.reverse(batch), {[object], bytes}}
-        else
-          {:cont, {[object | batch], size + bytes}}
-        end
-      end,
-      fn
-        {[], _} -> {:cont, {[], 0}}
-        {batch, _} -> {:cont, Enum.reverse(batch), {[], 0}}
-      end
-    )
-    |> then(fn batches -> if batches == [] and caught_up?, do: [[]], else: batches end)
-    |> Enum.with_index(1)
-    |> then(fn indexed -> Enum.map(indexed, &{&1, length(indexed)}) end)
-    |> Enum.each(fn {{batch, index}, count} ->
-      tuples = Enum.map(batch, &{&1.position, &1.stored_at, &1.object_type, &1.bytes})
-
-      push(
-        socket,
-        "objects",
-        {:binary, Codec.encode_batch(tuples, caught_up? and index == count)}
-      )
-    end)
+  defp push_batch(socket, objects, caught_up?) do
+    tuples = Enum.map(objects, &{&1.position, &1.stored_at, &1.object_type, &1.bytes})
+    push(socket, "objects", {:binary, Codec.encode_batch(tuples, caught_up?)})
   end
 
   @doc """

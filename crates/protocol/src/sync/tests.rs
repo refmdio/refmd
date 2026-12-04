@@ -130,8 +130,14 @@ fn messages_round_trip_and_reject_non_canonical_inputs() {
         decode::<ResourceRequest>(&encode(&resource)).unwrap(),
         resource
     );
-    let ack = Acknowledgment { position: 3 };
-    assert_eq!(decode::<Acknowledgment>(&encode(&ack)).unwrap(), ack);
+    let page = ResourceObjectsRequest {
+        resource: Id([3; 16]),
+        after: 3,
+    };
+    assert_eq!(
+        decode::<ResourceObjectsRequest>(&encode(&page)).unwrap(),
+        page
+    );
 }
 
 mod view {
@@ -384,6 +390,164 @@ mod view {
             }),
             Err((0, Rejection::Invalid))
         );
+    }
+}
+
+mod large {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::content::{ContentHeader, seal_update_batch};
+    use crate::keys::{
+        LinkId, LinkKeyInput, LinkSecrets, NewResourceKey, NewResourceKeys, wrap_link_keys,
+    };
+    use crate::testing::*;
+    use crate::wire::{SignaturePublicKey, Signer};
+
+    const RESOURCES: usize = 10_000;
+    const LINKS: usize = 100;
+
+    /// A batch of 10,000 items and 100 share links whose link keys cover 100
+    /// resources each, admitted in both orders. Each link key record is
+    /// verified once, and the batch header is stored once for all its items.
+    #[test]
+    fn large_batches_with_many_links_stay_bounded() {
+        let owner = person();
+        let (mut workspace, mut log) = Workspace::create(&owner.0, &owner.1);
+        let signer = |log: &AuthorizationLog| Signer {
+            certificate: owner.1.certificate,
+            account_sequence: owner.0.sequence(),
+            authorization: log.current_ref(),
+        };
+        let mut links = Vec::new();
+        for _ in 0..LINKS {
+            let link = Id::random().unwrap();
+            let secrets = LinkSecrets::derive(
+                &[4; 32],
+                &LinkId {
+                    workspace: workspace.workspace,
+                    link,
+                },
+            )
+            .unwrap();
+            let mut create = crate::testing::link(crate::authorization::ShareLevel::View);
+            create.link = link;
+            create.expires = None;
+            create.grant_key = SignaturePublicKey(secrets.grant_key.verifying_key());
+            let entry = workspace.entry(&owner.0, &owner.1, Operation::CreateShareLink(create));
+            workspace.apply(&mut log, entry).unwrap();
+            links.push((link, secrets));
+        }
+        let key = [5u8; 32];
+        let resources: Vec<Id> = (0..RESOURCES).map(|_| Id::random().unwrap()).collect();
+        let keys = NewResourceKeys {
+            workspace: workspace.workspace,
+            epoch: 0,
+            workspace_key: &[1; 32],
+            signer: signer(&log),
+            keys: resources
+                .iter()
+                .map(|resource| NewResourceKey {
+                    resource: *resource,
+                    version: 0,
+                    key: &key,
+                    previous: None,
+                })
+                .collect(),
+            wrap_generation: 0,
+            chain_generation: 0,
+        }
+        .sign(&owner.1.key)
+        .unwrap();
+        let link_keys: Vec<Object> = links
+            .iter()
+            .enumerate()
+            .map(|(index, (link, secrets))| {
+                let input: Vec<LinkKeyInput<'_>> = resources[index * 100..(index + 1) * 100]
+                    .iter()
+                    .map(|resource| LinkKeyInput {
+                        resource: *resource,
+                        version: 0,
+                        key: &key,
+                    })
+                    .collect();
+                let record = wrap_link_keys(
+                    workspace.workspace,
+                    *link,
+                    &input,
+                    &secrets.wrapping_key,
+                    signer(&log),
+                    0,
+                    &owner.1.key,
+                )
+                .unwrap();
+                AnyObject::LinkKeys(record).to_object()
+            })
+            .collect();
+        let entries: Vec<Object> = workspace
+            .entries
+            .iter()
+            .skip(1)
+            .map(|entry| AnyObject::AuthorizationEntry(entry.clone()).to_object())
+            .collect();
+        let batch = Submission {
+            objects: vec![AnyObject::ResourceKeys(keys).to_object()],
+        };
+        let link_submission = Submission { objects: link_keys };
+
+        for links_first in [false, true] {
+            let mut view = WorkspaceView::create(&workspace.entries[0], workspace.accounts.clone())
+                .unwrap()
+                .without_sequence_tracking();
+            view.apply(&Submission {
+                objects: entries.clone(),
+            })
+            .unwrap();
+            let started = Instant::now();
+            if links_first {
+                view.apply(&link_submission).unwrap();
+                view.apply(&batch).unwrap();
+            } else {
+                view.apply(&batch).unwrap();
+                view.apply(&link_submission).unwrap();
+            }
+            let elapsed = started.elapsed();
+            eprintln!(
+                "10,000 items and {LINKS} link key records, links first: {links_first}: {elapsed:?}"
+            );
+            assert!(elapsed.as_secs() < 60, "admission took {elapsed:?}");
+            let last = resources[RESOURCES - 1];
+            let versions = view.resource_keys(&last).unwrap();
+            assert!(versions.is_wrapped_for(links[LINKS - 1].0, 0));
+            let headers = view.batch_header_count();
+            assert_eq!(headers, 1, "one stored header for 10,000 items");
+
+            // Content of one resource needs no state change.
+            let header = ContentHeader {
+                workspace: workspace.workspace,
+                resource: last,
+                key_version: 0,
+                signer: signer(&log),
+                sequence: 0,
+            };
+            let content = Submission {
+                objects: vec![
+                    AnyObject::UpdateBatch(
+                        seal_update_batch(header, &key, b"text", 0, &owner.1.key).unwrap(),
+                    )
+                    .to_object(),
+                ],
+            };
+            assert!(!content.changes_view());
+            assert!(batch.changes_view() && link_submission.changes_view());
+            let before = format!("{view:?}");
+            view.apply(&content).unwrap();
+            assert_eq!(
+                format!("{view:?}"),
+                before,
+                "content leaves the view unchanged"
+            );
+        }
     }
 }
 

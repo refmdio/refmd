@@ -15,6 +15,7 @@ defmodule RefmdWeb.SyncChannelsTest do
       owner: Base.decode64!(scenario["owner"]),
       member: Base.decode64!(scenario["member"]),
       workspace: Base.decode64!(scenario["workspace"]),
+      resource: Base.decode64!(scenario["resource"]),
       steps: steps
     }
   end
@@ -165,5 +166,33 @@ defmodule RefmdWeb.SyncChannelsTest do
     }
 
     assert {[6], true} = batch_positions(records)
+  end
+
+  test "members page through the objects of one resource", context do
+    %{owner: owner, workspace: workspace, steps: steps} = context
+    resource = context.resource
+
+    for {step, index} <- Enum.with_index(Enum.take(steps, 6)) do
+      principal = if step["scope"] == "account", do: Base.decode64!(step["id"]), else: owner
+
+      assert {:ok, _} =
+               Refmd.Sync.Scopes.submit(
+                 String.to_existing_atom(step["scope"]),
+                 Base.decode64!(step["id"]),
+                 step["submission"],
+                 principal
+               ),
+             "step #{index}"
+    end
+
+    topic = "workspace:" <> id64(workspace)
+    {:ok, _, channel} = subscribe_and_join(connect!(owner), topic, %{})
+    ref = push(channel, "resource", {:binary, resource <> <<0::64>>})
+    assert_reply ref, :ok, {:binary, page}
+    assert {[first | _] = positions, true} = batch_positions(page)
+
+    ref = push(channel, "resource", {:binary, resource <> <<first::64>>})
+    assert_reply ref, :ok, {:binary, rest}
+    assert {^positions, true} = {[first | elem(batch_positions(rest), 0)], true}
   end
 end

@@ -94,17 +94,38 @@ defmodule RefmdWeb.WorkspaceChannel do
     end
   end
 
-  def handle_in("resource", {:binary, <<resource::binary-size(16)>>}, socket) do
+  # The retained objects of one resource after `after`, at most about 4 MiB
+  # per reply; `caught_up` is set when no more remain.
+  def handle_in("resource", {:binary, <<resource::binary-size(16)>>}, socket),
+    do: handle_in("resource", {:binary, <<resource::binary, 0::64>>}, socket)
+
+  def handle_in("resource", {:binary, <<resource::binary-size(16), cursor::64>>}, socket) do
     {:workspace, workspace} = socket.assigns.scope
     account = socket.assigns.account
 
-    objects =
+    rows =
       from(o in "objects",
         where: o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),
-        where: fragment("? = ANY(?)", ^resource, o.resource_ids),
+        where: o.position > ^cursor and fragment("? = ANY(?)", ^resource, o.resource_ids),
         where:
           is_nil(o.recipient_guest) and
             (is_nil(o.recipient_account) or o.recipient_account == ^account),
+        order_by: o.position,
+        limit: 1000,
+        select: {o.id, o.position, fragment("octet_length(?)", o.bytes)}
+      )
+      |> Repo.all()
+
+    {chosen, _} =
+      Enum.reduce_while(rows, {[], 0}, fn {id, _position, size}, {chosen, total} ->
+        if chosen != [] and total + size > 4 * 1024 * 1024,
+          do: {:halt, {chosen, total}},
+          else: {:cont, {[id | chosen], total + size}}
+      end)
+
+    objects =
+      from(o in "objects",
+        where: o.id in ^chosen,
         order_by: o.position,
         select: {o.position, o.stored_at, o.object_type, o.bytes}
       )
@@ -114,7 +135,8 @@ defmodule RefmdWeb.WorkspaceChannel do
          bytes}
       end)
 
-    {:reply, {:ok, {:binary, Codec.encode_batch(objects, true)}}, socket}
+    complete? = length(chosen) == length(rows) and length(rows) < 1000
+    {:reply, {:ok, {:binary, Codec.encode_batch(objects, complete?)}}, socket}
   end
 
   # Trash state for the trash retention period (docs/sync.md, section 8.4).

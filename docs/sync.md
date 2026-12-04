@@ -240,13 +240,14 @@ Clients push the following events and receive a reply to each.
 | --- | --- | --- |
 | `submit` | `Submission` | `{"positions": [...]}`, or an error (section 6) |
 | `account_records` | `struct { Id account; uint64 from; } AccountRecordsRequest` | An `ObjectBatch` of the account's records from sequence number `from` on |
-| `resource` | `struct { Id resource; } ResourceRequest` | An `ObjectBatch` of every retained object of the resource |
+| `resource` | `struct { Id resource; uint64 after; } ResourceObjectsRequest` | An `ObjectBatch` of the resource's retained objects after position `after`, of at most 4 MiB unless one object is larger, with `caught_up` set when no more remain |
 
 `account_records` serves the account log of any principal of the workspace.
 The log of an account being invited is returned by the lookup of section 11.3. When a principal's account log
 grows, the server pushes the new records on the workspace channels as
 `account_records` events with the same payload as the reply. `resource` lets a
-client open a document before its catch-up reaches it.
+client open a document before its catch-up reaches it; the client repeats it
+with the last position received until `caught_up` is set.
 
 When an authorization log entry removes the principal of a workspace or link
 channel, or revokes the link, the server pushes a `removed` event with the

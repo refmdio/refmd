@@ -87,6 +87,32 @@ macro_rules! object_types {
     };
 }
 
+impl ObjectType {
+    /// Whether admitting an object of this type changes a workspace view's
+    /// state: the authorization log, resource key versions, link keys, or
+    /// guest certificates. Other objects are evaluated against that state and
+    /// change only the header sequence numbers that a view tracks for
+    /// resubmissions, which a view created with
+    /// [`super::WorkspaceView::without_sequence_tracking`] does not.
+    pub const fn changes_view(self) -> bool {
+        matches!(
+            self,
+            Self::AuthorizationEntry | Self::ResourceKeys | Self::LinkKeys | Self::GuestCertificate
+        )
+    }
+}
+
+impl Submission {
+    /// Whether any object of the submission changes a workspace view's state
+    /// ([`ObjectType::changes_view`]). A submission that does not can be
+    /// evaluated concurrently against the same state.
+    pub fn changes_view(&self) -> bool {
+        self.objects
+            .iter()
+            .any(|object| object.object_type.changes_view())
+    }
+}
+
 /// Whether an object belongs to an account or a workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopeKind {
@@ -185,10 +211,12 @@ pub struct ResourceRequest {
     pub resource: Id,
 }
 
-/// `Acknowledgment`.
+/// `ResourceObjectsRequest`: the retained objects of a resource after a
+/// position (sync, section 4.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Acknowledgment {
-    pub position: u64,
+pub struct ResourceObjectsRequest {
+    pub resource: Id,
+    pub after: u64,
 }
 
 impl Encode for ObjectType {
@@ -354,16 +382,18 @@ impl Decode for ResourceRequest {
     }
 }
 
-impl Encode for Acknowledgment {
+impl Encode for ResourceObjectsRequest {
     fn encode(&self, writer: &mut Writer) {
-        writer.u64(self.position);
+        self.resource.encode(writer);
+        writer.u64(self.after);
     }
 }
 
-impl Decode for Acknowledgment {
+impl Decode for ResourceObjectsRequest {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
-            position: reader.u64()?,
+            resource: Id::decode(reader)?,
+            after: reader.u64()?,
         })
     }
 }
