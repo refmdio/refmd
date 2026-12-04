@@ -72,6 +72,17 @@ pub trait Hooks: Backend + Sized {
         editor
     }
 
+    /// What shows beside one pane's document, such as its comments: the
+    /// pane's workspace and document, and whether it has focus.
+    fn pane_side(
+        _: &Workbench<Self>,
+        _: (ItemId, ItemId),
+        _: bool,
+        _: &mut Context<Workbench<Self>>,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     /// The view of a folder or the trash, when the client has one.
     fn place_view(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Option<AnyElement> {
         None

@@ -79,6 +79,10 @@ impl CommentsPanel {
         &self.threads
     }
 
+    pub fn workspace(&self) -> Id {
+        self.workspace
+    }
+
     pub fn resource(&self) -> Id {
         self.resource
     }

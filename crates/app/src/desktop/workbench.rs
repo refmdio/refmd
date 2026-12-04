@@ -4,8 +4,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{IconName, Sizable as _, WindowExt as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use refmd_engine::{Changes, Id};
 
@@ -194,20 +193,20 @@ impl Hooks for Backend {
         Some(workbench.render_document_bar(cx).into_any_element())
     }
 
-    fn document_content(
+    /// The comments of a document show beside the pane that has it open
+    /// and has focus.
+    fn pane_side(
         workbench: &Workbench,
-        editor: AnyElement,
-        _: &mut Context<Workbench>,
-    ) -> AnyElement {
-        let content = editor;
-        h_flex()
-            .size_full()
-            .items_start()
-            .child(div().flex_1().min_w_0().h_full().child(content))
-            .when_some(workbench.extra.comments.clone(), |this, comments| {
-                this.child(comments)
-            })
-            .into_any_element()
+        (workspace, resource): (ItemId, ItemId),
+        focused: bool,
+        cx: &mut Context<Workbench>,
+    ) -> Option<AnyElement> {
+        let comments = workbench.extra.comments.clone()?;
+        let shown = {
+            let comments = comments.read(cx);
+            (Id::from(workspace), Id::from(resource)) == (comments.workspace(), comments.resource())
+        };
+        (focused && shown).then(|| comments.into_any_element())
     }
 
     fn place_view(workbench: &Workbench, cx: &mut Context<Workbench>) -> Option<AnyElement> {

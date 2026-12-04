@@ -1067,12 +1067,23 @@ impl<B: Hooks> Workbench<B> {
                         })),
                 )
             })
-            .child(
-                div()
+            .child({
+                let side = pane
+                    .active_tab()
+                    .and_then(|tab| B::pane_side(self, (tab.workspace, tab.resource), focused, cx));
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_tab_content(id, cx)),
-            )
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_tab_content(id, cx)),
+                    )
+                    .children(side)
+            })
             .into_any_element()
     }
 
