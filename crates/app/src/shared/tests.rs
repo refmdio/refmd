@@ -1,0 +1,328 @@
+//! Headless tests of the shared interface against a backend that answers
+//! later, as the web client's engine worker does.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::stream::{LocalBoxStream, StreamExt as _};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AppContext as _, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+
+use super::workbench::{Hooks, Workbench};
+use super::{
+    Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, Status, WorkspaceItem,
+};
+
+/// A future that is pending once before it is ready, like a message to a
+/// worker and its answer.
+struct Later(bool);
+
+impl Future for Later {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
+fn later<T: 'static>(result: Result<T, String>) -> Reply<T> {
+    Box::pin(async move {
+        Later(false).await;
+        result
+    })
+}
+
+#[derive(Default)]
+struct State {
+    workspaces: Vec<WorkspaceItem>,
+    documents: BTreeMap<ItemId, Vec<DocumentItem>>,
+    texts: BTreeMap<(ItemId, ItemId), String>,
+    next: u8,
+}
+
+struct Fake {
+    state: RefCell<State>,
+    events: RefCell<Option<UnboundedReceiver<BackendEvent>>>,
+}
+
+impl Fake {
+    fn new() -> (Rc<Self>, UnboundedSender<BackendEvent>) {
+        let (sender, receiver) = unbounded();
+        let fake = Self {
+            state: RefCell::default(),
+            events: RefCell::new(Some(receiver)),
+        };
+        (Rc::new(fake), sender)
+    }
+
+    fn id(&self) -> ItemId {
+        let mut state = self.state.borrow_mut();
+        state.next += 1;
+        ItemId([state.next; 16])
+    }
+}
+
+impl Backend for Fake {
+    fn label(&self) -> SharedString {
+        "refmd.example".into()
+    }
+
+    fn features(&self) -> Features {
+        Features::default()
+    }
+
+    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+        later(Ok(self.state.borrow().workspaces.clone()))
+    }
+
+    fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
+        let documents = self.state.borrow().documents.get(&workspace).cloned();
+        later(Ok(documents.unwrap_or_default()))
+    }
+
+    fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
+        let text = self
+            .state
+            .borrow()
+            .texts
+            .get(&(workspace, resource))
+            .cloned();
+        later(Ok(text.unwrap_or_default()))
+    }
+
+    fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
+        let state = self.state.borrow();
+        let hits = state
+            .texts
+            .iter()
+            .filter(|(_, text)| text.contains(&query))
+            .filter_map(|((workspace, resource), _)| {
+                let title = state
+                    .documents
+                    .get(workspace)?
+                    .iter()
+                    .find(|d| d.resource == *resource)?
+                    .title
+                    .clone();
+                Some(SearchItem {
+                    workspace: *workspace,
+                    resource: *resource,
+                    title,
+                })
+            })
+            .collect();
+        later(Ok(hits))
+    }
+
+    fn create_workspace(&self, name: String) -> Reply<ItemId> {
+        let id = self.id();
+        self.state.borrow_mut().workspaces.push(WorkspaceItem {
+            workspace: id,
+            name: Some(name),
+            pending: false,
+        });
+        later(Ok(id))
+    }
+
+    fn create_document(
+        &self,
+        workspace: ItemId,
+        title: String,
+        kind: String,
+        parent: Option<ItemId>,
+    ) -> Reply<ItemId> {
+        let id = self.id();
+        self.state
+            .borrow_mut()
+            .documents
+            .entry(workspace)
+            .or_default()
+            .push(DocumentItem {
+                resource: id,
+                title,
+                kind,
+                parent,
+                trashed: None,
+            });
+        later(Ok(id))
+    }
+
+    fn set_text(&self, workspace: ItemId, resource: ItemId, text: String) -> Reply<()> {
+        self.state
+            .borrow_mut()
+            .texts
+            .insert((workspace, resource), text);
+        later(Ok(()))
+    }
+
+    fn rename(&self, workspace: ItemId, resource: ItemId, title: String) -> Reply<()> {
+        let mut state = self.state.borrow_mut();
+        let document = state
+            .documents
+            .get_mut(&workspace)
+            .and_then(|documents| documents.iter_mut().find(|d| d.resource == resource));
+        match document {
+            Some(document) => {
+                document.title = title;
+                later(Ok(()))
+            }
+            None => later(Err("No such document.".to_owned())),
+        }
+    }
+
+    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
+        self.events
+            .borrow_mut()
+            .take()
+            .map(|events| events.boxed_local())
+    }
+}
+
+impl Hooks for Fake {
+    type Extra = ();
+
+    fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+}
+
+fn window_options() -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(1100.), px(760.)),
+        ))),
+        ..Default::default()
+    }
+}
+
+#[gpui_kit::test]
+fn works_with_a_backend_that_answers_later(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let (backend, events) = Fake::new();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+
+    // A workspace created through the dialog is listed once the backend
+    // answers.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("empty-action").visible());
+        window.click("new-workspace", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("name-input", cx);
+        window.input("Team notes", cx);
+        window.click("create-named", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let workspace = cx.read(|cx| {
+        let workbench = workbench.read(cx);
+        assert_eq!(workbench.workspaces().len(), 1);
+        workbench.selected_workspace().unwrap()
+    });
+
+    // A new document opens with its title focused, and edits are saved after
+    // a pause in typing.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("document-title").focused(), Some(true));
+        window.input("Plan", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Hello", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let document = cx.read(|cx| workbench.read(cx).editor().unwrap().read(cx).resource());
+    {
+        let state = backend.state.borrow();
+        assert_eq!(state.texts[&(workspace, document)], "Hello");
+        assert_eq!(state.documents[&workspace][0].title, "Plan");
+    }
+
+    // Changes from others reach the open editor, and the connection's state
+    // is shown.
+    backend
+        .state
+        .borrow_mut()
+        .texts
+        .insert((workspace, document), "Remote: Hello".to_owned());
+    events
+        .unbounded_send(BackendEvent::Changed {
+            workspaces: vec![workspace],
+            documents: vec![(workspace, document)],
+            account: false,
+        })
+        .unwrap();
+    events
+        .unbounded_send(BackendEvent::Status(Status::Online))
+        .unwrap();
+    cx.run_until_parked();
+    let shown = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert_eq!(shown, "Remote: Hello");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("sync-status").label(), Some("Synced"));
+    })
+    .unwrap();
+
+    // Search finds the document once the backend answers.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("search", cx);
+        window.input("Remote", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| workbench.read(cx).result_titles()),
+        vec!["Plan".to_owned()]
+    );
+}

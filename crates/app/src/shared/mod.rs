@@ -8,5 +8,8 @@ pub mod model;
 pub mod text;
 pub mod workbench;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
 pub use backend::{Backend, Features, Reply, settle, settle_in};
 pub use model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
