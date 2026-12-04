@@ -18,6 +18,7 @@ use refmd_engine::{AddingDevice, DeviceSummary, Id, Permission, Permissions};
 use refmd_protocol::account::ScopeEntry;
 
 use super::backend::{Backend, describe, now};
+use crate::i18n::{tr, tr_with};
 
 pub enum AccountEvent {
     /// Every device was signed out; this one must sign in again.
@@ -47,7 +48,8 @@ impl EventEmitter<AccountEvent> for AccountPanel {}
 
 impl AccountPanel {
     pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let recovery = cx.new(|cx| InputState::new(window, cx).placeholder("Recovery key"));
+        let recovery =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("common.recovery_key")));
         let mut panel = Self {
             backend,
             devices: Vec::new(),
@@ -112,7 +114,7 @@ impl AccountPanel {
     fn approve(&mut self, cx: &mut Context<Self>) {
         let result = if self.limited {
             if self.limited_workspaces.is_empty() {
-                self.error = Some("Choose the workspaces the device may use.".into());
+                self.error = Some(tr("account.choose_workspaces").into());
                 cx.notify();
                 return;
             }
@@ -158,7 +160,7 @@ impl AccountPanel {
         let key = self.recovery.read(cx).value().trim().to_owned();
         let key = (!key.is_empty()).then_some(key);
         if device.full && key.is_none() {
-            self.error = Some("Enter your recovery key.".into());
+            self.error = Some(tr("enroll.enter_recovery_key").into());
             cx.notify();
             return;
         }
@@ -174,10 +176,7 @@ impl AccountPanel {
                 self.backend.changed();
             }
             Err(refmd_engine::Error::Refused("recovery key")) => {
-                self.error = Some(
-                    "That recovery key doesn't open this account's backup. Check it and try again."
-                        .into(),
-                )
+                self.error = Some(tr("account.wrong_recovery_key").into())
             }
             Err(error) => self.error = Some(describe(&error).into()),
         }
@@ -194,15 +193,14 @@ impl AccountPanel {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title("Sign out all devices?")
-                .description(
-                    "Every device of your account is signed out, this one included, and must sign in again. Your notes and keys stay on your devices.",
-                )
+                .title(tr("account.sign_out_all_title"))
+                .description(tr("account.sign_out_all_hint"))
                 .confirm()
-                .ok_text("Sign Out All Devices")
+                .ok_text(tr("account.sign_out_all"))
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.sign_out_everywhere(cx)).ok();
+                    this.update(cx, |this, cx| this.sign_out_everywhere(cx))
+                        .ok();
                     true
                 })
         });
@@ -244,13 +242,14 @@ impl AccountPanel {
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(cx.theme().border)
-            .child(Label::new(format!("Removed {name}")).font_weight(FontWeight::SEMIBOLD))
             .child(
-                Label::new(
-                    "If it may still be signed in, sign out all devices so it can't receive anything more. You'll sign in again here.",
-                )
-                .text_sm()
-                .text_color(cx.theme().muted_foreground),
+                Label::new(tr_with("account.removed_device", &[("name", name)]))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                Label::new(tr("account.removed_hint"))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
             )
             .child(
                 h_flex()
@@ -259,7 +258,7 @@ impl AccountPanel {
                     .child(
                         Button::new("dismiss-removed")
                             .ghost()
-                            .label("Not Now")
+                            .label(tr("common.not_now"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.removed = None;
                                 cx.notify();
@@ -268,7 +267,7 @@ impl AccountPanel {
                     .child(
                         Button::new("sign-out-everywhere")
                             .danger()
-                            .label("Sign Out All Devices…")
+                            .label(tr("account.sign_out_all_ellipsis"))
                             .loading(self.signing_out)
                             .disabled(self.signing_out)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -298,20 +297,27 @@ impl AccountPanel {
             .border_1()
             .border_color(cx.theme().border)
             .child(
-                Label::new(format!("Remove {}?", device_label(device)))
-                    .font_weight(FontWeight::SEMIBOLD),
+                Label::new(tr_with(
+                    "account.remove_title",
+                    &[("name", &device_label(device))],
+                ))
+                .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 Label::new(if device.full {
-                    "It loses access to your account. Your account's keys and the keys of every workspace are replaced, so it can't read what's written afterwards. Enter your recovery key to confirm."
+                    tr("account.remove_full_hint")
                 } else {
-                    "It loses access to your account."
+                    tr("account.remove_limited_hint")
                 })
                 .text_sm()
                 .text_color(muted),
             )
             .when(device.full, |this| {
-                this.child(Input::new(&self.recovery).id("revoke-recovery-key").aria_label("Recovery key"))
+                this.child(
+                    Input::new(&self.recovery)
+                        .id("revoke-recovery-key")
+                        .aria_label(tr("common.recovery_key")),
+                )
             })
             .child(
                 h_flex()
@@ -320,7 +326,7 @@ impl AccountPanel {
                     .child(
                         Button::new("cancel-remove-device")
                             .ghost()
-                            .label("Cancel")
+                            .label(tr("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.removing = None;
                                 this.error = None;
@@ -330,7 +336,7 @@ impl AccountPanel {
                     .child(
                         Button::new("confirm-remove-device")
                             .danger()
-                            .label("Remove Device")
+                            .label(tr("account.remove_device"))
                             .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
                     ),
             )
@@ -350,7 +356,7 @@ impl AccountPanel {
                     .child(
                         Button::new("access-full")
                             .small()
-                            .label("Full Access")
+                            .label(tr("account.full_access_choice"))
                             .selected(!self.limited)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.limited = false;
@@ -360,7 +366,7 @@ impl AccountPanel {
                     .child(
                         Button::new("access-limited")
                             .small()
-                            .label("Limited Access")
+                            .label(tr("account.limited_access_choice"))
                             .selected(self.limited)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.limited = true;
@@ -370,35 +376,40 @@ impl AccountPanel {
             )
             .child(
                 Label::new(if self.limited {
-                    "Approve only if the codes match. The device, such as a command-line tool, reads only the workspaces you choose and can't manage your account or members."
+                    tr("account.limited_hint")
                 } else {
-                    "Approve only if the codes match. The device gets full access to your account."
+                    tr("account.full_hint")
                 })
                 .text_sm()
                 .text_color(muted),
             )
             .when(self.limited, |this| {
-                this.children(workspaces.into_iter().enumerate().map(|(index, workspace)| {
-                    let id = workspace.workspace;
-                    let name = workspace
-                        .name
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| "Unnamed workspace".into());
-                    Checkbox::new(("limited-workspace", index))
-                        .label(name)
-                        .checked(self.limited_workspaces.contains(&id))
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if *checked {
-                                this.limited_workspaces.insert(id);
-                            } else {
-                                this.limited_workspaces.remove(&id);
-                            }
-                            cx.notify();
-                        }))
-                }))
+                this.children(
+                    workspaces
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, workspace)| {
+                            let id = workspace.workspace;
+                            let name = workspace
+                                .name
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or_else(|| tr("common.unnamed_workspace").into());
+                            Checkbox::new(("limited-workspace", index))
+                                .label(name)
+                                .checked(self.limited_workspaces.contains(&id))
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if *checked {
+                                        this.limited_workspaces.insert(id);
+                                    } else {
+                                        this.limited_workspaces.remove(&id);
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                )
                 .child(
                     Checkbox::new("limited-edit")
-                        .label("Can change documents")
+                        .label(tr("account.can_edit"))
                         .checked(self.limited_edit)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.limited_edit = *checked;
@@ -418,29 +429,26 @@ impl AccountPanel {
         let muted = cx.theme().muted_foreground;
         let cancel = Button::new("cancel-adding")
             .ghost()
-            .label("Cancel")
+            .label(tr("common.cancel"))
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         match &self.adding {
             AddingDevice::Idle => h_flex()
                 .child(
                     Button::new("add-device")
-                        .label("Add a Device")
+                        .label(tr("account.add_device"))
                         .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                 )
                 .into_any_element(),
             AddingDevice::Waiting => v_flex()
                 .w_full()
                 .gap_2()
-                .child(Label::new(
-                    "On the new device, sign in to this server with the same account. This device is waiting for it.",
-                )
-                .text_color(muted))
+                .child(Label::new(tr("account.adding_hint")).text_color(muted))
                 .child(h_flex().justify_end().child(cancel))
                 .into_any_element(),
             AddingDevice::Confirm { code, .. } => v_flex()
                 .w_full()
                 .gap_3()
-                .child(Label::new("Check that the new device shows this code."))
+                .child(Label::new(tr("account.check_code")))
                 .child(
                     div()
                         .id("adding-code")
@@ -460,7 +468,7 @@ impl AccountPanel {
                     h_flex().justify_end().gap_2().child(cancel).child(
                         Button::new("approve-device")
                             .primary()
-                            .label("Codes Match")
+                            .label(tr("account.codes_match"))
                             .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
                     ),
                 )
@@ -472,13 +480,13 @@ impl AccountPanel {
 /// A short, stable label for a device without a name.
 fn device_label(device: &DeviceSummary) -> String {
     if device.this_device {
-        return "This device".to_owned();
+        return tr("account.this_device").to_string();
     }
     let short: String = device.device.0[..3]
         .iter()
         .map(|byte| format!("{byte:02X}"))
         .collect();
-    format!("Device {short}")
+    tr_with("account.device_named", &[("short", &short)]).to_string()
 }
 
 impl Render for AccountPanel {
@@ -490,15 +498,15 @@ impl Render for AccountPanel {
             .w_full()
             .min_w_0()
             .gap_4()
-            .child(Label::new("Devices").font_weight(FontWeight::SEMIBOLD))
+            .child(Label::new(tr("account.devices")).font_weight(FontWeight::SEMIBOLD))
             .child(
                 v_flex()
                     .gap_1()
                     .children(self.devices.iter().enumerate().map(|(index, device)| {
                         let detail = match (device.revoked, device.full) {
-                            (true, _) => "Removed",
-                            (false, true) => "Full access",
-                            (false, false) => "Limited access",
+                            (true, _) => tr("account.removed"),
+                            (false, true) => tr("account.full_access"),
+                            (false, false) => tr("account.limited_access"),
                         };
                         let removable = !device.this_device && !device.revoked;
                         let target = device.clone();
@@ -518,7 +526,7 @@ impl Render for AccountPanel {
                                     Button::new(("remove-device", index))
                                         .ghost()
                                         .xsmall()
-                                        .label("Remove")
+                                        .label(tr("common.remove"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.removing = Some(target.clone());
                                             this.error = None;

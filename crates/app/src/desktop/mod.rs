@@ -62,6 +62,39 @@ impl Platform {
     }
 }
 
+/// The file in the data directory that records the language the user chose
+/// on this device.
+const LANGUAGE_FILE: &str = "language";
+
+/// The language the user chose on this device, if any.
+pub fn chosen_language(platform: &Platform) -> Option<crate::i18n::Language> {
+    let paths = &platform.options.as_ref()?.paths;
+    let text = std::fs::read_to_string(paths.root().join(LANGUAGE_FILE)).ok()?;
+    crate::i18n::Language::from_tag(text.trim())
+}
+
+/// Records the language the user chose, or `None` to follow the system, and
+/// applies it.
+pub fn choose_language(platform: &Platform, language: Option<crate::i18n::Language>) {
+    if let Some(options) = &platform.options {
+        let path = options.paths.root().join(LANGUAGE_FILE);
+        let _ = match language {
+            Some(language) => std::fs::create_dir_all(options.paths.root())
+                .and_then(|()| std::fs::write(&path, language.tag())),
+            None => std::fs::remove_file(&path).or(Ok(())),
+        };
+    }
+    crate::i18n::apply(language, crate::i18n::system_language().as_deref());
+}
+
+/// Applies the language the user chose, or the system's.
+pub fn apply_language(platform: &Platform) {
+    crate::i18n::apply(
+        chosen_language(platform),
+        crate::i18n::system_language().as_deref(),
+    );
+}
+
 enum Screen {
     Starting,
     SignIn(Entity<SignInView>),

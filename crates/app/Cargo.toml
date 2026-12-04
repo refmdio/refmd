@@ -13,12 +13,15 @@ gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fas
 # The interface shared by both clients (src/shared).
 futures = "0.3.34"
 refmd-web-api = { path = "../web-api" }
+# The interface's languages (src/i18n.rs, locales/).
+rust-i18n = "4.2.4"
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
 refmd-plugins = { path = "../plugins" }
+sys-locale = "0.3.2"
 refmd-protocol = { path = "../protocol" }
 base64ct = { version = "1.8.3", features = ["alloc"] }
 serde = { version = "1.0.229", features = ["derive"] }

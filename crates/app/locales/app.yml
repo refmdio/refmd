@@ -1,0 +1,333 @@
+_version: 2
+# The interface's messages, keyed by stable identifiers. Each has an English
+# (en) and a Japanese (ja) text; %{name} marks a value filled in.
+count.documents.one:
+  en: "%{count} document"
+  ja: "%{count} 件の文書"
+count.documents.other:
+  en: "%{count} documents"
+  ja: "%{count} 件の文書"
+time.utc:
+  en: "%{year}-%{month}-%{day} %{hour}:%{minute} UTC"
+  ja: "%{year}年%{month}月%{day}日 %{hour}:%{minute} UTC"
+language.label:
+  en: "Language"
+  ja: "言語"
+language.system:
+  en: "Same as the System"
+  ja: "システムと同じ"
+error.no_workspace:
+  en: "This workspace isn't ready on this device yet. Wait for it to sync, then try again."
+  ja: "このワークスペースはまだこのデバイスで準備できていません。同期を待ってから、もう一度お試しください。"
+error.no_account:
+  en: "Create your account first."
+  ja: "先にアカウントを作成してください。"
+error.other:
+  en: "Something went wrong: %{error}."
+  ja: "問題が発生しました: %{error}。"
+fonts.missing_japanese:
+  en: "No font for Japanese text is installed, so Japanese may not display. Install one, such as Noto Sans CJK JP."
+  ja: "日本語のフォントがインストールされていないため、日本語が表示されないことがあります。Noto Sans CJK JP などをインストールしてください。"
+sign_in.enter_address:
+  en: "Enter the address of your RefMD server."
+  ja: "RefMD サーバーのアドレスを入力してください。"
+sign_in.no_data_folder:
+  en: "This system has no folder for application data."
+  ja: "このシステムにはアプリケーションデータ用のフォルダがありません。"
+sign_in.encrypted:
+  en: "Your notes are encrypted on this device. The server stores only encrypted data."
+  ja: "ノートはこのデバイスで暗号化されます。サーバーには暗号化されたデータだけが保存されます。"
+sign_in.server:
+  en: "Server"
+  ja: "サーバー"
+sign_in.server_hint:
+  en: "The address your organization or host gave you."
+  ja: "組織やホスティング事業者から案内されたアドレスです。"
+sign_in.continue_in_browser:
+  en: "Continue in Browser"
+  ja: "ブラウザで続ける"
+sign_in.browser_hint:
+  en: "Sign in on the page that opened in your browser, then allow RefMD to use your account. RefMD continues when you're done."
+  ja: "ブラウザで開いたページでサインインし、RefMD によるアカウントの利用を許可してください。完了すると RefMD が続行します。"
+common.cancel:
+  en: "Cancel"
+  ja: "キャンセル"
+sign_in.open_again:
+  en: "Open Sign-In Page Again"
+  ja: "サインインページをもう一度開く"
+sign_in.setup_hint:
+  en: "This device will hold your account's keys. You can add your other devices later."
+  ja: "このデバイスにアカウントの鍵を保管します。ほかのデバイスはあとで追加できます。"
+sign_in.create_account:
+  en: "Create Account"
+  ja: "アカウントを作成"
+sign_in.recovery_hint:
+  en: "You need this key to remove a lost device or to recover your account. RefMD shows it only once and can't recover it for you."
+  ja: "紛失したデバイスの削除やアカウントの復元にはこのキーが必要です。RefMD はこのキーを一度しか表示せず、代わりに復元することもできません。"
+common.copy:
+  en: "Copy"
+  ja: "コピー"
+sign_in.recovery_stored:
+  en: "I've stored my recovery key somewhere safe"
+  ja: "リカバリーキーを安全な場所に保管しました"
+common.continue:
+  en: "Continue"
+  ja: "続ける"
+sign_in.bad_address:
+  en: "Check the server address: %{error}."
+  ja: "サーバーのアドレスを確認してください: %{error}。"
+sign_in.start_failed:
+  en: "Couldn't start signing in: %{error}."
+  ja: "サインインを開始できませんでした: %{error}。"
+sign_in.incomplete:
+  en: "The sign-in didn't complete: %{error}."
+  ja: "サインインが完了しませんでした: %{error}。"
+sign_in.open_failed:
+  en: "Couldn't open your account: %{error}."
+  ja: "アカウントを開けませんでした: %{error}。"
+sign_in.prepare_failed:
+  en: "Couldn't prepare this device: %{error}."
+  ja: "このデバイスを準備できませんでした: %{error}。"
+sign_in.create_failed:
+  en: "Couldn't create your account: %{error}."
+  ja: "アカウントを作成できませんでした: %{error}。"
+sign_in.title:
+  en: "Sign in to RefMD"
+  ja: "RefMD にサインイン"
+sign_in.browser_title:
+  en: "Continue in your browser"
+  ja: "ブラウザで続けてください"
+sign_in.setup_title:
+  en: "Set up your account"
+  ja: "アカウントを設定"
+sign_in.recovery_title:
+  en: "Save your recovery key"
+  ja: "リカバリーキーを保存"
+enroll.enter_recovery_key:
+  en: "Enter your recovery key."
+  ja: "リカバリーキーを入力してください。"
+enroll.compare_hint:
+  en: "Check that your other device shows this code, then approve this device there."
+  ja: "ほかのデバイスに同じコードが表示されていることを確認し、そのデバイスでこのデバイスを承認してください。"
+enroll.connecting:
+  en: "Connecting to your other device…"
+  ja: "ほかのデバイスに接続しています…"
+enroll.added:
+  en: "This device is added. Opening your notes…"
+  ja: "このデバイスが追加されました。ノートを開いています…"
+enroll.offline:
+  en: "This device is offline. It continues when the connection returns."
+  ja: "このデバイスはオフラインです。接続が戻ると続行します。"
+enroll.waiting_hint:
+  en: "On a device where you already use RefMD, open Account and choose Add a Device."
+  ja: "すでに RefMD を使っているデバイスで「アカウント」を開き、「デバイスを追加」を選んでください。"
+common.recovery_key:
+  en: "Recovery key"
+  ja: "リカバリーキー"
+common.back:
+  en: "Back"
+  ja: "戻る"
+enroll.restore:
+  en: "Restore Account"
+  ja: "アカウントを復元"
+enroll.use_recovery_key:
+  en: "Use Recovery Key Instead"
+  ja: "代わりにリカバリーキーを使う"
+enroll.title:
+  en: "Add this device to your account"
+  ja: "このデバイスをアカウントに追加"
+enroll.hint:
+  en: "Your account's keys are on your other devices. One of them adds this device, or your recovery key restores the account here."
+  ja: "アカウントの鍵はほかのデバイスにあります。そのいずれかでこのデバイスを追加するか、リカバリーキーでこのデバイスにアカウントを復元してください。"
+account.choose_workspaces:
+  en: "Choose the workspaces the device may use."
+  ja: "このデバイスが使えるワークスペースを選んでください。"
+account.wrong_recovery_key:
+  en: "That recovery key doesn't open this account's backup. Check it and try again."
+  ja: "このリカバリーキーではアカウントのバックアップを開けません。確認して、もう一度お試しください。"
+account.sign_out_all_title:
+  en: "Sign out all devices?"
+  ja: "すべてのデバイスからサインアウトしますか?"
+account.sign_out_all_hint:
+  en: "Every device of your account is signed out, this one included, and must sign in again. Your notes and keys stay on your devices."
+  ja: "このデバイスを含め、アカウントのすべてのデバイスがサインアウトし、サインインし直す必要があります。ノートと鍵は各デバイスに残ります。"
+account.sign_out_all:
+  en: "Sign Out All Devices"
+  ja: "すべてのデバイスからサインアウト"
+account.removed_hint:
+  en: "If it may still be signed in, sign out all devices so it can't receive anything more. You'll sign in again here."
+  ja: "まだサインインしている可能性がある場合は、すべてのデバイスからサインアウトして、以後何も受け取れないようにしてください。このデバイスでもサインインし直します。"
+common.not_now:
+  en: "Not Now"
+  ja: "今はしない"
+account.sign_out_all_ellipsis:
+  en: "Sign Out All Devices…"
+  ja: "すべてのデバイスからサインアウト…"
+account.remove_full_hint:
+  en: "It loses access to your account. Your account's keys and the keys of every workspace are replaced, so it can't read what's written afterwards. Enter your recovery key to confirm."
+  ja: "このデバイスはアカウントにアクセスできなくなります。アカウントの鍵とすべてのワークスペースの鍵が置き換えられるため、以後に書かれた内容は読めません。確認のためリカバリーキーを入力してください。"
+account.remove_limited_hint:
+  en: "It loses access to your account."
+  ja: "このデバイスはアカウントにアクセスできなくなります。"
+account.remove_device:
+  en: "Remove Device"
+  ja: "デバイスを削除"
+account.full_access_choice:
+  en: "Full Access"
+  ja: "フルアクセス"
+account.limited_access_choice:
+  en: "Limited Access"
+  ja: "限定アクセス"
+account.limited_hint:
+  en: "Approve only if the codes match. The device, such as a command-line tool, reads only the workspaces you choose and can't manage your account or members."
+  ja: "コードが一致する場合のみ承認してください。コマンドラインツールなどのこのデバイスは、選んだワークスペースだけを読み、アカウントやメンバーを管理することはできません。"
+account.full_hint:
+  en: "Approve only if the codes match. The device gets full access to your account."
+  ja: "コードが一致する場合のみ承認してください。このデバイスはアカウントにフルアクセスできるようになります。"
+common.unnamed_workspace:
+  en: "Unnamed workspace"
+  ja: "名前のないワークスペース"
+account.can_edit:
+  en: "Can change documents"
+  ja: "文書を変更できる"
+account.add_device:
+  en: "Add a Device"
+  ja: "デバイスを追加"
+account.adding_hint:
+  en: "On the new device, sign in to this server with the same account. This device is waiting for it."
+  ja: "新しいデバイスで、同じアカウントでこのサーバーにサインインしてください。このデバイスはそれを待っています。"
+account.check_code:
+  en: "Check that the new device shows this code."
+  ja: "新しいデバイスにこのコードが表示されていることを確認してください。"
+account.codes_match:
+  en: "Codes Match"
+  ja: "コードが一致"
+account.this_device:
+  en: "This device"
+  ja: "このデバイス"
+account.devices:
+  en: "Devices"
+  ja: "デバイス"
+account.removed:
+  en: "Removed"
+  ja: "削除済み"
+account.full_access:
+  en: "Full access"
+  ja: "フルアクセス"
+account.limited_access:
+  en: "Limited access"
+  ja: "限定アクセス"
+common.remove:
+  en: "Remove"
+  ja: "削除"
+account.removed_device:
+  en: "Removed %{name}"
+  ja: "%{name} を削除しました"
+account.remove_title:
+  en: "Remove %{name}?"
+  ja: "%{name} を削除しますか?"
+account.device_named:
+  en: "Device %{short}"
+  ja: "デバイス %{short}"
+members.enter_email:
+  en: "Enter an email address."
+  ja: "メールアドレスを入力してください。"
+members.enter_retention:
+  en: "Enter the retention periods in days."
+  ja: "保持期間を日数で入力してください。"
+members.settings_saved:
+  en: "Settings saved."
+  ja: "設定を保存しました。"
+members.settings:
+  en: "Settings"
+  ja: "設定"
+members.name:
+  en: "Name"
+  ja: "名前"
+members.trash_days:
+  en: "Trash kept for (days)"
+  ja: "ゴミ箱の保持期間(日)"
+members.history_days:
+  en: "History kept for (days)"
+  ja: "履歴の保持期間(日)"
+members.save_settings:
+  en: "Save Settings"
+  ja: "設定を保存"
+members.leave_hint:
+  en: "You lose access to its documents. A member can add you again."
+  ja: "このワークスペースの文書にアクセスできなくなります。メンバーがもう一度追加できます。"
+members.leave:
+  en: "Leave Workspace"
+  ja: "ワークスペースから退出"
+members.remove_hint:
+  en: "They lose access to the workspace. Its keys are replaced, so they can't read what's written afterwards."
+  ja: "このメンバーはワークスペースにアクセスできなくなります。鍵が置き換えられるため、以後に書かれた内容は読めません。"
+members.remove_from:
+  en: "Remove from Workspace"
+  ja: "ワークスペースから削除"
+members.invite_by_email:
+  en: "Invite by email"
+  ja: "メールで招待"
+members.email_address:
+  en: "Email address"
+  ja: "メールアドレス"
+members.invite:
+  en: "Invite"
+  ja: "招待"
+members.add_to_workspace:
+  en: "Add to Workspace"
+  ja: "ワークスペースに追加"
+members.waiting:
+  en: "Waiting to be added"
+  ja: "追加待ち"
+members.decline:
+  en: "Decline"
+  ja: "断る"
+members.members:
+  en: "Members"
+  ja: "メンバー"
+common.you:
+  en: "You"
+  ja: "あなた"
+common.account_named:
+  en: "Account %{short}"
+  ja: "アカウント %{short}"
+members.already_member:
+  en: "%{email} is already a member."
+  ja: "%{email} はすでにメンバーです。"
+members.invited:
+  en: "Invitation sent to %{email}. They're added when they create their account."
+  ja: "%{email} に招待を送りました。アカウントが作成されると追加されます。"
+members.invite_failed:
+  en: "Couldn't invite %{email}: %{error}."
+  ja: "%{email} を招待できませんでした: %{error}。"
+members.added:
+  en: "Added %{email}."
+  ja: "%{email} を追加しました。"
+members.declined:
+  en: "Declined %{email}."
+  ja: "%{email} を断りました。"
+members.unavailable:
+  en: "unavailable"
+  ja: "利用できません"
+members.compare_safety:
+  en: "Compare this safety number with %{email} in person or on a call. Add them only if it matches theirs."
+  ja: "この安全番号を %{email} と対面または通話で照合してください。相手の番号と一致した場合のみ追加してください。"
+members.retention_limits:
+  en: "This server keeps the trash for %{trash_min}–%{trash_max} days and history for %{history_min}–%{history_max} days."
+  ja: "このサーバーでは、ゴミ箱は %{trash_min}〜%{trash_max} 日、履歴は %{history_min}〜%{history_max} 日保持できます。"
+members.day_range:
+  en: "%{min}–%{max} days"
+  ja: "%{min}〜%{max} 日"
+members.leave_title:
+  en: "Leave this workspace?"
+  ja: "このワークスペースから退出しますか?"
+members.remove_title:
+  en: "Remove %{name}?"
+  ja: "%{name} を削除しますか?"
+members.confirm_email:
+  en: "Confirm %{email}"
+  ja: "%{email} を確認"
+members.created_account:
+  en: "%{email} created an account"
+  ja: "%{email} がアカウントを作成しました"

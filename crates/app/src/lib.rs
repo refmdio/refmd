@@ -3,7 +3,11 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod desktop;
+pub mod i18n;
 pub mod shared;
+
+// The interface's messages (locales/app.yml), with English for any missing.
+rust_i18n::i18n!("locales", fallback = "en");
 #[cfg(target_arch = "wasm32")]
 mod web;
 // The web client's backend; tested on native targets.
@@ -82,6 +86,7 @@ pub fn open(cx: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     open_window(options, cx, |window, cx| {
         let platform = desktop::Platform::system();
+        desktop::apply_language(&platform);
         cx.new(|cx| desktop::RefmdApp::new(platform, window, cx))
     })
     .expect("failed to open the application window");

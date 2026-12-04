@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::i18n::{tr, tr_with};
 use refmd_engine::session::api::{Api, Invited};
 use refmd_engine::session::tokio_mpsc::UnboundedReceiver;
 use refmd_engine::session::{Session, SessionEvent};
@@ -184,12 +185,9 @@ pub fn now() -> u64 {
 /// A message for the user about an engine failure.
 pub fn describe(error: &Error) -> String {
     match error {
-        Error::NoWorkspace => {
-            "This workspace isn't ready on this device yet. Wait for it to sync, then try again."
-                .to_owned()
-        }
-        Error::NoAccount => "Create your account first.".to_owned(),
-        other => format!("Something went wrong: {other}."),
+        Error::NoWorkspace => tr("error.no_workspace").to_string(),
+        Error::NoAccount => tr("error.no_account").to_string(),
+        other => tr_with("error.other", &[("error", &other.to_string())]).to_string(),
     }
 }
 

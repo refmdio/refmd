@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use super::Platform;
 use super::backend::now;
+use crate::i18n::{tr, tr_with};
 
 /// A session the sign-in produced, for the window to take.
 pub type ReadySession = Rc<RefCell<Option<Session>>>;
@@ -100,27 +101,33 @@ impl SignInView {
     fn begin(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let text = self.server.read(cx).value().to_string();
         if text.trim().is_empty() {
-            self.error = Some("Enter the address of your RefMD server.".into());
+            self.error = Some(tr("sign_in.enter_address").into());
             cx.notify();
             return;
         }
         let server = match Server::parse(&text) {
             Ok(server) => server,
             Err(error) => {
-                self.error = Some(format!("Check the server address: {error}.").into());
+                self.error = Some(tr_with(
+                    "sign_in.bad_address",
+                    &[("error", &error.to_string())],
+                ));
                 cx.notify();
                 return;
             }
         };
         let Some(options) = self.platform.options.clone() else {
-            self.error = Some("This system has no folder for application data.".into());
+            self.error = Some(tr("sign_in.no_data_folder").into());
             cx.notify();
             return;
         };
         let sign_in = match SignIn::begin(options, server) {
             Ok(sign_in) => sign_in,
             Err(error) => {
-                self.error = Some(format!("Couldn't start signing in: {error}.").into());
+                self.error = Some(tr_with(
+                    "sign_in.start_failed",
+                    &[("error", &error.to_string())],
+                ));
                 cx.notify();
                 return;
             }
@@ -143,7 +150,10 @@ impl SignInView {
             Ok(signed_in) => signed_in,
             Err(error) => {
                 self.step = Step::Server;
-                self.error = Some(format!("The sign-in didn't complete: {error}.").into());
+                self.error = Some(tr_with(
+                    "sign_in.incomplete",
+                    &[("error", &error.to_string())],
+                ));
                 cx.notify();
                 return;
             }
@@ -158,7 +168,10 @@ impl SignInView {
                 }
                 Err(error) => {
                     self.step = Step::Server;
-                    self.error = Some(format!("Couldn't open your account: {error}.").into());
+                    self.error = Some(tr_with(
+                        "sign_in.open_failed",
+                        &[("error", &error.to_string())],
+                    ));
                 }
             }
         } else {
@@ -170,7 +183,10 @@ impl SignInView {
                 }
                 Err(error) => {
                     self.step = Step::Server;
-                    self.error = Some(format!("Couldn't prepare this device: {error}.").into());
+                    self.error = Some(tr_with(
+                        "sign_in.prepare_failed",
+                        &[("error", &error.to_string())],
+                    ));
                 }
             }
         }
@@ -197,7 +213,10 @@ impl SignInView {
             }
             Err(error) => {
                 self.step = Step::Server;
-                self.error = Some(format!("Couldn't create your account: {error}.").into());
+                self.error = Some(tr_with(
+                    "sign_in.create_failed",
+                    &[("error", &error.to_string())],
+                ));
             }
         }
         self.busy = false;
@@ -213,11 +232,8 @@ impl SignInView {
     fn render_server(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .gap_4()
-            .child(heading("Sign in to RefMD"))
-            .child(muted(
-                "Your notes are encrypted on this device. The server stores only encrypted data.",
-                cx,
-            ))
+            .child(heading(tr("sign_in.title")))
+            .child(muted(tr("sign_in.encrypted"), cx))
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(message(notice, IconName::Info, cx))
             })
@@ -225,8 +241,8 @@ impl SignInView {
                 Form::new()
                     .child(
                         Field::new()
-                            .label("Server")
-                            .description("The address your organization or host gave you.")
+                            .label(tr("sign_in.server"))
+                            .description(tr("sign_in.server_hint"))
                             .child(Input::new(&self.server).id("server-address")),
                     )
                     .when_some(self.error.clone(), |form, error| {
@@ -235,7 +251,7 @@ impl SignInView {
                     .footer(
                         Button::new("sign-in")
                             .primary()
-                            .label("Continue in Browser")
+                            .label(tr("sign_in.continue_in_browser"))
                             .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx))),
                     ),
             )
@@ -246,11 +262,8 @@ impl SignInView {
         let url = url.to_owned();
         v_flex()
             .gap_4()
-            .child(heading("Continue in your browser"))
-            .child(muted(
-                "Sign in on the page that opened in your browser, then allow RefMD to use your account. RefMD continues when you're done.",
-                cx,
-            ))
+            .child(heading(tr("sign_in.browser_title")))
+            .child(muted(tr("sign_in.browser_hint"), cx))
             .child(
                 h_flex()
                     .gap_2()
@@ -258,12 +271,12 @@ impl SignInView {
                     .child(
                         Button::new("cancel-sign-in")
                             .ghost()
-                            .label("Cancel")
+                            .label(tr("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     )
                     .child(
                         Button::new("open-browser")
-                            .label("Open Sign-In Page Again")
+                            .label(tr("sign_in.open_again"))
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     ),
             )
@@ -273,11 +286,8 @@ impl SignInView {
     fn render_create(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .gap_4()
-            .child(heading("Set up your account"))
-            .child(muted(
-                "This device will hold your account's keys. You can add your other devices later.",
-                cx,
-            ))
+            .child(heading(tr("sign_in.setup_title")))
+            .child(muted(tr("sign_in.setup_hint"), cx))
             .when_some(self.error.clone(), |this, error| {
                 this.child(message(error, IconName::CircleAlert, cx))
             })
@@ -285,7 +295,7 @@ impl SignInView {
                 h_flex().justify_end().child(
                     Button::new("create-account")
                         .primary()
-                        .label("Create Account")
+                        .label(tr("sign_in.create_account"))
                         .loading(self.busy)
                         .disabled(self.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.create_account(cx))),
@@ -298,11 +308,8 @@ impl SignInView {
         let copy = key.to_owned();
         v_flex()
             .gap_4()
-            .child(heading("Save your recovery key"))
-            .child(muted(
-                "You need this key to remove a lost device or to recover your account. RefMD shows it only once and can't recover it for you.",
-                cx,
-            ))
+            .child(heading(tr("sign_in.recovery_title")))
+            .child(muted(tr("sign_in.recovery_hint"), cx))
             .child(
                 div()
                     .id("recovery-key")
@@ -319,7 +326,7 @@ impl SignInView {
                     Button::new("copy-recovery-key")
                         .small()
                         .icon(IconName::Copy)
-                        .label("Copy")
+                        .label(tr("common.copy"))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                         }),
@@ -327,7 +334,7 @@ impl SignInView {
             )
             .child(
                 Checkbox::new("recovery-key-stored")
-                    .label("I've stored my recovery key somewhere safe")
+                    .label(tr("sign_in.recovery_stored"))
                     .checked(stored)
                     .on_change(cx.listener(|this, value, _, cx| {
                         if let Step::RecoveryKey { stored, .. } = &mut this.step {
@@ -340,10 +347,15 @@ impl SignInView {
                 h_flex().justify_end().child(
                     Button::new("finish-setup")
                         .primary()
-                        .label("Continue")
+                        .label(tr("common.continue"))
                         .disabled(!stored)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Step::RecoveryKey { session, stored: true, .. } = &this.step {
+                            if let Step::RecoveryKey {
+                                session,
+                                stored: true,
+                                ..
+                            } = &this.step
+                            {
                                 cx.emit(SignInEvent::Ready(session.clone()));
                             }
                         })),
@@ -353,11 +365,11 @@ impl SignInView {
     }
 }
 
-fn heading(text: &'static str) -> impl IntoElement {
+fn heading(text: SharedString) -> impl IntoElement {
     Label::new(text).text_xl().font_weight(FontWeight::SEMIBOLD)
 }
 
-fn muted(text: &'static str, cx: &App) -> impl IntoElement {
+fn muted(text: SharedString, cx: &App) -> impl IntoElement {
     Label::new(text).text_color(cx.theme().muted_foreground)
 }
 

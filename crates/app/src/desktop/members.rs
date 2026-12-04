@@ -18,6 +18,7 @@ use refmd_engine::session::api::Invited;
 use refmd_engine::{AcceptedInvitation, Id, Intent, MemberSummary};
 
 use super::backend::{Backend, describe, now};
+use crate::i18n::{tr, tr_with};
 
 pub enum MembersEvent {
     /// This account left the workspace.
@@ -190,7 +191,7 @@ impl MembersPanel {
 
     fn display_name(&self, member: &MemberSummary) -> String {
         if member.you {
-            return "You".to_owned();
+            return tr("common.you").to_string();
         }
         self.backend
             .engine()
@@ -200,14 +201,14 @@ impl MembersPanel {
                     .iter()
                     .map(|byte| format!("{byte:02X}"))
                     .collect();
-                format!("Account {short}")
+                tr_with("common.account_named", &[("short", &short)]).to_string()
             })
     }
 
     fn invite(&mut self, cx: &mut Context<Self>) {
         let email = self.email.read(cx).value().trim().to_lowercase();
         if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
-            self.message = Some(("Enter an email address.".into(), true));
+            self.message = Some((tr("members.enter_email").into(), true));
             cx.notify();
             return;
         }
@@ -242,7 +243,10 @@ impl MembersPanel {
             Ok(Invited::Account(account)) => {
                 let member = self.members.iter().any(|member| member.account == account);
                 if member {
-                    (format!("{email} is already a member.").into(), false)
+                    (
+                        tr_with("members.already_member", &[("email", &email)]),
+                        false,
+                    )
                 } else {
                     // The server says which account the address belongs to;
                     // the member confirms its identity before it is added.
@@ -256,15 +260,15 @@ impl MembersPanel {
                     .backend
                     .engine()
                     .remember_invitation(self.workspace, &email, role);
-                (
-                    format!(
-                        "Invitation sent to {email}. They're added when they create their account."
-                    )
-                    .into(),
-                    false,
-                )
+                (tr_with("members.invited", &[("email", &email)]), false)
             }
-            Err(error) => (format!("Couldn't invite {email}: {error}.").into(), true),
+            Err(error) => (
+                tr_with(
+                    "members.invite_failed",
+                    &[("email", &email), ("error", &error.to_string())],
+                ),
+                true,
+            ),
         });
         self.refresh(cx);
     }
@@ -283,7 +287,7 @@ impl MembersPanel {
         self.message = Some(match result {
             Ok(()) => {
                 self.backend.changed();
-                (format!("Added {email}.").into(), false)
+                (tr_with("members.added", &[("email", &email)]), false)
             }
             Err(error) => (describe(&error).into(), true),
         });
@@ -299,9 +303,15 @@ impl MembersPanel {
             Ok(()) => {
                 self.backend.changed();
                 if add {
-                    (format!("Added {}.", invitation.email).into(), false)
+                    (
+                        tr_with("members.added", &[("email", &invitation.email)]),
+                        false,
+                    )
                 } else {
-                    (format!("Declined {}.", invitation.email).into(), false)
+                    (
+                        tr_with("members.declined", &[("email", &invitation.email)]),
+                        false,
+                    )
                 }
             }
             Err(error) => (describe(&error).into(), true),
@@ -316,15 +326,10 @@ impl MembersPanel {
             .backend
             .engine()
             .safety_number(account)
-            .unwrap_or_else(|| "unavailable".to_owned());
+            .unwrap_or_else(|| tr("members.unavailable").to_string());
         v_flex()
             .gap_2()
-            .child(
-                Label::new(format!(
-                    "Compare this safety number with {email} in person or on a call. Add them only if it matches theirs."
-                ))
-                .text_sm(),
-            )
+            .child(Label::new(tr_with("members.compare_safety", &[("email", email)])).text_sm())
             .child(
                 div()
                     .id("safety-number")
@@ -349,20 +354,21 @@ impl MembersPanel {
         let (Some(trash), Some(history)) =
             (number(&self.trash_days, cx), number(&self.history_days, cx))
         else {
-            self.message = Some(("Enter the retention periods in days.".into(), true));
+            self.message = Some((tr("members.enter_retention").into(), true));
             cx.notify();
             return;
         };
         if !retention.trash_days.contains(trash) || !retention.history_days.contains(history) {
             self.message = Some((
-                format!(
-                    "This server keeps the trash for {}–{} days and history for {}–{} days.",
-                    retention.trash_days.min,
-                    retention.trash_days.max,
-                    retention.history_days.min,
-                    retention.history_days.max
-                )
-                .into(),
+                tr_with(
+                    "members.retention_limits",
+                    &[
+                        ("trash_min", &retention.trash_days.min.to_string()),
+                        ("trash_max", &retention.trash_days.max.to_string()),
+                        ("history_min", &retention.history_days.min.to_string()),
+                        ("history_max", &retention.history_days.max.to_string()),
+                    ],
+                ),
                 true,
             ));
             cx.notify();
@@ -380,7 +386,7 @@ impl MembersPanel {
         self.message = Some(match result {
             Ok(()) => {
                 self.backend.changed();
-                ("Settings saved.".into(), false)
+                (tr("members.settings_saved").into(), false)
             }
             Err(error) => (describe(&error).into(), true),
         });
@@ -390,10 +396,10 @@ impl MembersPanel {
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let retention = self.backend.engine().retention();
         let field =
-            |label: &'static str, hint: String, input: &Entity<InputState>, id: &'static str| {
+            |label: SharedString, hint: String, input: &Entity<InputState>, id: &'static str| {
                 v_flex()
                     .gap_1()
-                    .child(Label::new(label).text_sm())
+                    .child(Label::new(label.clone()).text_sm())
                     .child(Input::new(input).id(id).aria_label(label))
                     .child(
                         Label::new(hint)
@@ -403,33 +409,44 @@ impl MembersPanel {
             };
         v_flex()
             .gap_2()
-            .child(Label::new("Settings").font_weight(FontWeight::SEMIBOLD))
+            .child(Label::new(tr("members.settings")).font_weight(FontWeight::SEMIBOLD))
             .child(
-                v_flex().gap_1().child(Label::new("Name").text_sm()).child(
-                    Input::new(&self.settings_name)
-                        .id("workspace-name")
-                        .aria_label("Name"),
-                ),
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(tr("members.name")).text_sm())
+                    .child(
+                        Input::new(&self.settings_name)
+                            .id("workspace-name")
+                            .aria_label(tr("members.name")),
+                    ),
             )
             .child(
                 h_flex()
                     .gap_3()
                     .items_start()
                     .child(field(
-                        "Trash kept for (days)",
-                        format!(
-                            "{}–{} days",
-                            retention.trash_days.min, retention.trash_days.max
-                        ),
+                        tr("members.trash_days"),
+                        tr_with(
+                            "members.day_range",
+                            &[
+                                ("min", &retention.trash_days.min.to_string()),
+                                ("max", &retention.trash_days.max.to_string()),
+                            ],
+                        )
+                        .to_string(),
                         &self.trash_days,
                         "trash-days",
                     ))
                     .child(field(
-                        "History kept for (days)",
-                        format!(
-                            "{}–{} days",
-                            retention.history_days.min, retention.history_days.max
-                        ),
+                        tr("members.history_days"),
+                        tr_with(
+                            "members.day_range",
+                            &[
+                                ("min", &retention.history_days.min.to_string()),
+                                ("max", &retention.history_days.max.to_string()),
+                            ],
+                        )
+                        .to_string(),
                         &self.history_days,
                         "history-days",
                     )),
@@ -437,7 +454,7 @@ impl MembersPanel {
             .child(
                 h_flex().justify_end().child(
                     Button::new("save-settings")
-                        .label("Save Settings")
+                        .label(tr("members.save_settings"))
                         .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
                 ),
             )
@@ -473,15 +490,15 @@ impl MembersPanel {
             let this = this.clone();
             let (title, description, action) = if leaving {
                 (
-                    "Leave this workspace?".to_owned(),
-                    "You lose access to its documents. A member can add you again.",
-                    "Leave Workspace",
+                    tr("members.leave_title"),
+                    tr("members.leave_hint"),
+                    tr("members.leave"),
                 )
             } else {
                 (
-                    format!("Remove {name}?"),
-                    "They lose access to the workspace. Its keys are replaced, so they can't read what's written afterwards.",
-                    "Remove",
+                    tr_with("members.remove_title", &[("name", &name)]),
+                    tr("members.remove_hint"),
+                    tr("common.remove"),
                 )
             };
             alert
@@ -549,9 +566,9 @@ impl MembersPanel {
                         Button::new("remove-member")
                             .danger()
                             .label(if target.you {
-                                "Leave Workspace"
+                                tr("members.leave")
                             } else {
-                                "Remove from Workspace"
+                                tr("members.remove_from")
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.confirm_remove(target.clone(), window, cx)
@@ -600,11 +617,14 @@ impl Render for MembersPanel {
                 this.child(
                     v_flex()
                         .gap_2()
-                        .child(Label::new("Invite by email").font_weight(FontWeight::SEMIBOLD))
+                        .child(
+                            Label::new(tr("members.invite_by_email"))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
                         .child(
                             Input::new(&self.email)
                                 .id("invite-email")
-                                .aria_label("Email address"),
+                                .aria_label(tr("members.email_address")),
                         )
                         .child(
                             RadioGroup::horizontal("invite-role")
@@ -621,7 +641,7 @@ impl Render for MembersPanel {
                             h_flex().justify_end().child(
                                 Button::new("invite-member")
                                     .primary()
-                                    .label("Invite")
+                                    .label(tr("members.invite"))
                                     .loading(self.busy)
                                     .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
                             ),
@@ -637,7 +657,7 @@ impl Render for MembersPanel {
                         .border_1()
                         .border_color(cx.theme().border)
                         .child(
-                            Label::new(format!("Confirm {email}"))
+                            Label::new(tr_with("members.confirm_email", &[("email", &email)]))
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(self.render_identity(&email, account, cx))
@@ -648,7 +668,7 @@ impl Render for MembersPanel {
                                 .child(
                                     Button::new("cancel-invite")
                                         .ghost()
-                                        .label("Cancel")
+                                        .label(tr("common.cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirming = None;
                                             cx.notify();
@@ -657,7 +677,7 @@ impl Render for MembersPanel {
                                 .child(
                                     Button::new("confirm-invite")
                                         .primary()
-                                        .label("Add to Workspace")
+                                        .label(tr("members.add_to_workspace"))
                                         .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                                 ),
                         ),
@@ -667,7 +687,7 @@ impl Render for MembersPanel {
                 this.child(
                     v_flex()
                         .gap_2()
-                        .child(Label::new("Waiting to be added").font_weight(FontWeight::SEMIBOLD))
+                        .child(Label::new(tr("members.waiting")).font_weight(FontWeight::SEMIBOLD))
                         .children(self.accepted.iter().enumerate().map(|(index, invitation)| {
                             let add = invitation.clone();
                             let decline = invitation.clone();
@@ -678,9 +698,9 @@ impl Render for MembersPanel {
                                 .rounded(cx.theme().radius)
                                 .border_1()
                                 .border_color(cx.theme().border)
-                                .child(Label::new(format!(
-                                    "{} created an account",
-                                    invitation.email
+                                .child(Label::new(tr_with(
+                                    "members.created_account",
+                                    &[("email", &invitation.email)],
                                 )))
                                 .child(self.render_identity(
                                     &invitation.email,
@@ -694,7 +714,7 @@ impl Render for MembersPanel {
                                         .child(
                                             Button::new(("decline-invited", index))
                                                 .ghost()
-                                                .label("Decline")
+                                                .label(tr("members.decline"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.settle(decline.clone(), false, cx)
                                                 })),
@@ -702,7 +722,7 @@ impl Render for MembersPanel {
                                         .child(
                                             Button::new(("add-invited", index))
                                                 .primary()
-                                                .label("Add to Workspace")
+                                                .label(tr("members.add_to_workspace"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.settle(add.clone(), true, cx)
                                                 })),
@@ -725,7 +745,7 @@ impl Render for MembersPanel {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(Label::new("Members").font_weight(FontWeight::SEMIBOLD))
+                    .child(Label::new(tr("members.members")).font_weight(FontWeight::SEMIBOLD))
                     .children(rows),
             )
             .when_some(selected, |this, member| {
