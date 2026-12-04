@@ -187,8 +187,14 @@ impl Engine {
         Ok(WorkspaceSettings {
             trash_retention_days: trash,
             history_retention_days: history,
-            private_settings: self
-                .encrypt_workspace_metadata(workspace, &encode(&PrivateSettings { name }))?,
+            private_settings: self.encrypt_workspace_metadata(
+                workspace,
+                &encode(&PrivateSettings {
+                    name,
+                    // Recommended plugins are kept as they are.
+                    recommended_plugins: self.recommended_plugins(workspace),
+                }),
+            )?,
         })
     }
 

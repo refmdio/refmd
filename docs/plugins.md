@@ -328,8 +328,10 @@ theme, keyboard operation, and accessibility.
   capabilities is not granted them until the user grants them again.
 - **Recommended plugins.** A member holding `manage_workspace` can list
   recommended plugins in the workspace settings, each with its identifier,
-  source URL, and module hash. Members are offered to install them, as
-  installations of their own.
+  source URL, and module hash, which are encrypted with the workspace's other
+  private settings (wire format, `RecommendedPlugin`). Members are offered to
+  install them, as installations of their own; a module whose hash differs
+  from the recommended one is refused.
 
 Installed modules, their grants, and their settings are device settings
 (storage, section 4).

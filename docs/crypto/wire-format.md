@@ -433,7 +433,16 @@ struct {
     EncryptedMetadata private_settings; /* plaintext: PrivateSettings */
 } WorkspaceSettings;
 
-struct { opaque name<1..2^16-1>; } PrivateSettings;
+struct {
+    opaque id<1..255>;                  /* the plugin's manifest identifier */
+    opaque url<1..2^16-1>;              /* an HTTPS URL of its module */
+    Hash module;                        /* SHA-384 of the module */
+} RecommendedPlugin;
+
+struct {
+    opaque name<1..2^16-1>;
+    RecommendedPlugin recommended_plugins<0..2^16-1>;
+} PrivateSettings;
 
 struct {
     Hash owner_fingerprint;

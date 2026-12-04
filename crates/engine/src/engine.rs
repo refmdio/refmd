@@ -299,6 +299,7 @@ impl Engine {
                 ];
                 let private_settings = metadata(&encode(&PrivateSettings {
                     name: workspace_name.as_bytes().to_vec(),
+                    recommended_plugins: Vec::new(),
                 }))?;
                 let content = AuthorizationEntryContent {
                     workspace,

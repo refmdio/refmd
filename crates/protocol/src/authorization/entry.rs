@@ -84,6 +84,17 @@ pub struct WorkspaceSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivateSettings {
     pub name: Vec<u8>,
+    /// Plugins that members are offered to install (plugins, section 7).
+    pub recommended_plugins: Vec<RecommendedPlugin>,
+}
+
+/// `RecommendedPlugin`: a plugin by its manifest identifier, the HTTPS URL of
+/// its module, and the SHA-384 hash of the module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecommendedPlugin {
+    pub id: Vec<u8>,
+    pub url: Vec<u8>,
+    pub module: Hash,
 }
 
 /// `CreateWorkspace`.
@@ -314,6 +325,7 @@ impl Decode for WorkspaceSettings {
 impl Encode for PrivateSettings {
     fn encode(&self, writer: &mut Writer) {
         writer.opaque(U16_MAX, &self.name);
+        writer.vector(U16_MAX, &self.recommended_plugins);
     }
 }
 
@@ -321,6 +333,25 @@ impl Decode for PrivateSettings {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
             name: reader.opaque(1, U16_MAX)?.to_vec(),
+            recommended_plugins: reader.vector(0, U16_MAX)?,
+        })
+    }
+}
+
+impl Encode for RecommendedPlugin {
+    fn encode(&self, writer: &mut Writer) {
+        writer.opaque(255, &self.id);
+        writer.opaque(U16_MAX, &self.url);
+        self.module.encode(writer);
+    }
+}
+
+impl Decode for RecommendedPlugin {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            id: reader.opaque(1, 255)?.to_vec(),
+            url: reader.opaque(1, U16_MAX)?.to_vec(),
+            module: Hash::decode(reader)?,
         })
     }
 }

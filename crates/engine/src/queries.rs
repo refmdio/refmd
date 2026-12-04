@@ -112,11 +112,25 @@ impl Engine {
 
     /// The name of a workspace, decrypted from its settings.
     pub fn workspace_name(&self, workspace: Id) -> Option<String> {
+        String::from_utf8(self.private_settings(workspace)?.name).ok()
+    }
+
+    /// The plugins a workspace recommends to its members (plugins,
+    /// section 7).
+    pub fn recommended_plugins(
+        &self,
+        workspace: Id,
+    ) -> Vec<refmd_protocol::authorization::RecommendedPlugin> {
+        self.private_settings(workspace)
+            .map(|settings| settings.recommended_plugins)
+            .unwrap_or_default()
+    }
+
+    fn private_settings(&self, workspace: Id) -> Option<PrivateSettings> {
         let view = self.workspace(&workspace)?;
         let metadata = view.log().current().settings().private_settings.clone();
         let plaintext = self.decrypt_workspace_metadata(workspace, &metadata).ok()?;
-        let settings: PrivateSettings = decode(&plaintext).ok()?;
-        String::from_utf8(settings.name).ok()
+        decode(&plaintext).ok()
     }
 
     /// The documents and folders of a workspace stored on this device, by
