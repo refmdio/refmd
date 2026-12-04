@@ -6,6 +6,7 @@ pub mod backend;
 pub mod comments;
 pub mod editor;
 pub mod enroll;
+pub mod history;
 pub mod members;
 pub mod preview;
 pub mod share;

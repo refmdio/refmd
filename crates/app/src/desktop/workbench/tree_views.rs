@@ -324,6 +324,13 @@ impl Workbench {
                     .on_click(cx.listener(|this, _, window, cx| this.attach_file(window, cx))),
             )
             .child(
+                Button::new("open-history")
+                    .ghost()
+                    .small()
+                    .label("History")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
+            )
+            .child(
                 Button::new("toggle-comments")
                     .ghost()
                     .small()

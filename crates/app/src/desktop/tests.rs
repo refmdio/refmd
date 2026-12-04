@@ -1217,3 +1217,121 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
     let preview = cx.read(|cx| workbench.read(cx).preview().unwrap().clone());
     assert!(cx.read(|cx| preview.read(cx).image_ready(attachment)));
 }
+
+#[gpui_kit::test]
+fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let shared = Shared::new();
+    let desktop = shared.engine();
+    let created = desktop.lock().unwrap().create_account(1).unwrap();
+    shared.sync(&desktop);
+    let workspace = desktop
+        .lock()
+        .unwrap()
+        .create_workspace("Notes", 2)
+        .unwrap();
+    shared.sync(&desktop);
+    let plan = {
+        let mut engine = desktop.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "First draft", 3)
+            .unwrap();
+        plan
+    };
+    shared.sync(&desktop);
+    let first = desktop
+        .lock()
+        .unwrap()
+        .document_versions(workspace, plan)
+        .unwrap()[0];
+    // A later edit from another device of the account: a version of its own.
+    let laptop = shared.engine();
+    laptop
+        .lock()
+        .unwrap()
+        .prepare_device(created.account)
+        .unwrap();
+    shared.sync(&laptop);
+    laptop
+        .lock()
+        .unwrap()
+        .restore_with_recovery_key(&created.recovery_key, 4)
+        .unwrap();
+    shared.sync(&laptop);
+    shared.sync(&laptop);
+    laptop
+        .lock()
+        .unwrap()
+        .set_document_text(workspace, plan, "Rewritten", 5)
+        .unwrap();
+    shared.sync(&laptop);
+    shared.sync(&desktop);
+    let engine = desktop.clone();
+    let backend = Rc::new(shared.backend(&desktop));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("open-history", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let panel = cx.read(|cx| workbench.read(cx).history_panel().unwrap().clone());
+    let index = cx.read(|cx| {
+        panel
+            .read(cx)
+            .versions()
+            .iter()
+            .position(|version| *version == first)
+            .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("version", index), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).shown_text().map(str::to_owned))
+            .as_deref(),
+        Some("First draft")
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("restore-version", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, plan)
+            .unwrap(),
+        "First draft"
+    );
+    let shown = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert_eq!(shown, "First draft");
+}

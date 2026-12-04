@@ -57,6 +57,7 @@ pub struct Workbench {
     /// The preview of the open document, while it is shown.
     preview: Option<Entity<Preview>>,
     share: Option<Entity<super::share::SharePanel>>,
+    history: Option<Entity<super::history::HistoryPanel>>,
     /// The comments beside the open document, while they are shown.
     comments: Option<Entity<super::comments::CommentsPanel>>,
     folder_name: Entity<InputState>,
@@ -125,6 +126,7 @@ impl Workbench {
             preview: None,
             share: None,
             comments: None,
+            history: None,
             folder_name,
             search,
             results: Vec::new(),
@@ -684,6 +686,38 @@ impl Workbench {
             }
             Err(error) => window.push_notification(describe(&error), cx),
         }
+    }
+
+    /// The history panel, once opened.
+    pub fn history_panel(&self) -> Option<&Entity<super::history::HistoryPanel>> {
+        self.history.as_ref()
+    }
+
+    /// Opens the history of the open document.
+    pub fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        self.save_editor(cx);
+        let (workspace, resource) = {
+            let editor = editor.read(cx);
+            (editor.workspace(), editor.resource())
+        };
+        let backend = self.backend.clone();
+        let panel =
+            cx.new(|cx| super::history::HistoryPanel::new(backend, workspace, resource, cx));
+        let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            let super::history::HistoryEvent::Restored = event;
+            if let Some(editor) = &this.editor {
+                editor.update(cx, |editor, cx| editor.refresh(window, cx));
+            }
+            window.close_sheet(cx);
+        });
+        self._subscriptions.push(subscription);
+        self.history = Some(panel.clone());
+        window.open_sheet(cx, move |sheet, _, _| {
+            sheet.title("History").size(px(440.)).child(panel.clone())
+        });
     }
 
     /// Switches the open document between its text and its preview.
