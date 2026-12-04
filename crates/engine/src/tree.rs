@@ -140,6 +140,41 @@ impl Engine {
         Ok(())
     }
 
+    /// Reconciles the server's trash marks with the documents' signed
+    /// metadata (sync, section 8.4): a resource the server marks as trashed
+    /// whose metadata says it is not is restored on the server, since the
+    /// mark alone would let retention delete it. Returns the resources
+    /// restored, with the account the server says marked each, if this
+    /// account may restore them.
+    pub fn reconcile_trash(
+        &mut self,
+        workspace: Id,
+        marked: &[(Id, Id)],
+    ) -> Result<Vec<(Id, Id)>, Error> {
+        if self.require(workspace, Permission::Delete).is_err() {
+            return Ok(Vec::new());
+        }
+        let documents = self.all_documents(workspace)?;
+        let queued: Vec<ServerRequest> = self.pending_requests()?;
+        let mut restored = Vec::new();
+        for (resource, by) in marked {
+            let Some(document) = documents
+                .iter()
+                .find(|document| document.resource == *resource)
+            else {
+                continue;
+            };
+            let pending = queued
+                .iter()
+                .any(|request| request.workspace == workspace && request.resource == *resource);
+            if document.trashed.is_none() && !pending {
+                self.queue_request(workspace, "restore", *resource)?;
+                restored.push((*resource, *by));
+            }
+        }
+        Ok(restored)
+    }
+
     /// The requests that wait to be sent to the server, oldest first.
     pub fn pending_requests(&self) -> Result<Vec<ServerRequest>, Error> {
         let mut statement = self

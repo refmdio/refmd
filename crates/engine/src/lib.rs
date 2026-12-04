@@ -10,6 +10,7 @@ pub mod counters;
 pub mod document;
 pub mod engine;
 pub mod enrollment;
+pub mod invitations;
 pub mod keystore;
 pub mod links;
 pub mod members;
@@ -29,6 +30,7 @@ pub mod web;
 
 pub use engine::{Changes, Engine};
 pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
+pub use invitations::AcceptedInvitation;
 pub use links::LinkSummary;
 pub use members::{Intent, MemberSummary, Rebuilt};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};

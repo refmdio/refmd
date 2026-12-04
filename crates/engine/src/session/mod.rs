@@ -130,6 +130,12 @@ pub enum SessionEvent {
     Rejected(String),
     /// The progress of adding this device to its account.
     Enrollment(crate::Enrolling),
+    /// An invited address created an account, which a member must confirm
+    /// before it is added (sync, section 11.3).
+    InvitationAccepted(crate::AcceptedInvitation),
+    /// Something the user should know, such as a server change that the
+    /// device undid.
+    Warning(String),
     /// Every joined scope has caught up since the connection (re)started,
     /// and the outbox was sent; what remains queued waits for the server.
     CaughtUp,

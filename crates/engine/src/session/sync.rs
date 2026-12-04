@@ -330,6 +330,7 @@ async fn flush_all(
         }
         flush_scope(context, client, joined, scope).await?;
     }
+    flush_dismissals(context, client, joined).await?;
     // Requests about resources follow the changes they describe.
     let requests = context.engine()?.pending_requests()?;
     for request in requests {
@@ -456,17 +457,36 @@ async fn handle(
             account,
             workspace,
         } => {
-            if add_invited(context, &email, account, workspace).await? {
-                if let Some(channel) = joined.get(&scope) {
-                    let _ = client.dismiss_invitation(channel, &email, workspace).await;
+            if let Some(invitation) =
+                accepted_invitation(context, &email, account, workspace).await?
+            {
+                context.emit(SessionEvent::InvitationAccepted(invitation));
+            }
+            flush_dismissals(context, client, joined).await?;
+        }
+        ScopeEvent::TrashState(marks) => {
+            if let Scope::Workspace(workspace) = scope {
+                let restored = context.engine()?.reconcile_trash(workspace, &marks)?;
+                for (resource, by) in restored {
+                    let (title, name) = {
+                        let engine = context.engine()?;
+                        let title = engine
+                            .all_documents(workspace)?
+                            .into_iter()
+                            .find(|document| document.resource == resource)
+                            .map(|document| document.title)
+                            .unwrap_or_default();
+                        let name = engine.member_email(by).unwrap_or_else(|| {
+                            format!("the account {}", super::auth::encode_id(&by))
+                        });
+                        (title, name)
+                    };
+                    context.emit(SessionEvent::Warning(format!(
+                        "The server marked “{title}” as in the trash without a signed change; \
+                         this device restored it. The server names {name} as having done it."
+                    )));
                 }
-                let scope = Scope::Workspace(workspace);
-                join_workspace(context, client, joined, sender, workspace).await;
-                flush_scope(context, client, joined, scope).await?;
-                context.changed(Changes {
-                    workspaces: BTreeSet::from([workspace]),
-                    ..Changes::default()
-                });
+                flush_all(context, client, joined, sender).await?;
             }
         }
         ScopeEvent::Closed => {
@@ -484,28 +504,31 @@ async fn handle(
     Ok(())
 }
 
-/// Adds the account an invited address created to the workspace, if this
-/// device may; returns whether the invitation is settled.
-async fn add_invited(
+/// Records an invited address's new account for a member to confirm, after
+/// verifying its log; an account that is already a member settles the
+/// invitation. Nothing is added without the member's confirmation, because
+/// the server's mapping from email address to account is not trusted.
+async fn accepted_invitation(
     context: &Context,
     email: &str,
     account: Id,
     workspace: Id,
-) -> Result<bool, SessionError> {
+) -> Result<Option<crate::AcceptedInvitation>, SessionError> {
     use refmd_protocol::authorization::Permission;
     {
         let engine = context.engine()?;
         let Some(view) = engine.workspace(&workspace) else {
-            return Ok(false);
+            return Ok(None);
         };
         if view.log().current().members().contains_key(&account) {
-            return Ok(true);
+            engine.queue_dismissal(workspace, email)?;
+            return Ok(None);
         }
         let permitted = engine
             .permissions(workspace)
             .is_some_and(|permissions| permissions.contains(Permission::ManageMembers));
         if !permitted {
-            return Ok(false);
+            return Ok(None);
         }
     }
     let api = super::api::Api::new(
@@ -514,20 +537,37 @@ async fn add_invited(
         context.engine.clone(),
     );
     if api.lookup_account(email).await? != Some(account) {
-        return Ok(false);
+        return Ok(None);
     }
-    let mut engine = context.engine()?;
-    let Some(role) = engine.invitation_role(workspace, email)? else {
-        return Ok(false);
+    let invitation = crate::AcceptedInvitation {
+        email: email.trim().to_lowercase(),
+        account,
+        workspace,
     };
-    match engine.change_members(workspace, crate::Intent::AddMember { account, role }, now()) {
-        Ok(()) => Ok(true),
-        Err(error) => {
-            drop(engine);
-            context.emit(SessionEvent::Rejected(error.to_string()));
-            Ok(false)
+    context.engine()?.record_accepted_invitation(&invitation)?;
+    Ok(Some(invitation))
+}
+
+/// Sends the dismissals of settled invitations on the account channel.
+async fn flush_dismissals(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+) -> Result<(), SessionError> {
+    let Some(channel) = joined.get(&Scope::Account(context.account)) else {
+        return Ok(());
+    };
+    let dismissals = context.engine()?.pending_dismissals()?;
+    for (workspace, email) in dismissals {
+        if client
+            .dismiss_invitation(channel, &email, workspace)
+            .await
+            .is_ok()
+        {
+            context.engine()?.dismissed(workspace, &email)?;
         }
     }
+    Ok(())
 }
 
 /// Requests the logs of accounts that a workspace's entries name and this

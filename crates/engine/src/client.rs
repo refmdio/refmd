@@ -78,6 +78,9 @@ pub enum ScopeEvent {
     AccountRecords(Changes),
     /// The server closed the channel, for example after a removal.
     Closed,
+    /// The server's trash marks of the workspace, as (resource, account that
+    /// marked it) (sync, section 8.4).
+    TrashState(Vec<(Id, Id)>),
     /// An invited email address created its account (sync, section 11.3).
     InvitationAccepted {
         email: String,
@@ -183,6 +186,7 @@ impl Client {
         let mut records = channel.subscribe("account_records");
         let mut removed = channel.subscribe("removed");
         let mut invitations = channel.subscribe("invitation_accepted");
+        let mut trash = channel.subscribe("trash_state");
         let reply = channel.join().await.map_err(|_| ClientError::Forbidden)?;
 
         let (caught_up_sender, caught_up) = watch::channel(false);
@@ -237,6 +241,30 @@ impl Client {
                     && let Ok(changes) = add_records(&engine, &batch)
                 {
                     let _ = sender.send((scope, ScopeEvent::AccountRecords(changes)));
+                }
+            }
+        });
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = trash.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(value) = json_payload(&payload)
+                {
+                    let marks = value["trashed"]
+                        .as_array()
+                        .map(|marks| {
+                            marks
+                                .iter()
+                                .filter_map(|mark| {
+                                    Some((
+                                        decode_id(mark["resource"].as_str()?)?,
+                                        decode_id(mark["by"].as_str()?)?,
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let _ = sender.send((scope, ScopeEvent::TrashState(marks)));
                 }
             }
         });
