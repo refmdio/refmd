@@ -1,0 +1,680 @@
+//! The tools of the MCP server (docs/mcp.md, section 2).
+
+use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+use refmd_engine::session::auth::encode_id;
+use refmd_engine::{DocumentSummary, Id};
+use serde_json::{Map, Value, json};
+
+use super::access::{Access, Action};
+use super::items;
+use crate::commands::{self, now};
+use crate::error::{CliError, ErrorKind};
+use crate::path::{self, Path, Segment};
+use crate::remote::Remote;
+
+/// The most items `list_documents` returns at once.
+const MAX_ITEMS: u64 = 5000;
+/// The most results `search_documents` returns at once.
+const MAX_RESULTS: u64 = 100;
+
+/// A tool's definition.
+pub struct Tool {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    /// Whether the tool changes workspaces.
+    pub changes: bool,
+    pub destructive: bool,
+    pub idempotent: bool,
+    pub input: fn() -> Value,
+}
+
+impl Tool {
+    /// The tool as `tools/list` describes it.
+    pub fn describe(&self) -> Value {
+        json!({
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "inputSchema": (self.input)(),
+            "annotations": {
+                "title": self.title,
+                "readOnlyHint": !self.changes,
+                "destructiveHint": self.destructive,
+                "idempotentHint": self.idempotent,
+                "openWorldHint": false,
+            },
+        })
+    }
+}
+
+const DOCUMENT: &str = "The document: its `uri` from a previous result, such as refmd://items/..., or its \
+     path, such as `Notes/Projects/Plan`.";
+const ITEM: &str = "The document or folder: its `uri` from a previous result, or its path.";
+const PATH: &str = "A path: the workspace's name, then folder titles and the title, separated by `/`, such \
+     as `Notes/Projects/Plan`. Write `\\/` for a slash inside a title.";
+
+fn schema(properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// Every tool, in a stable order.
+pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "list_workspaces",
+        title: "List workspaces",
+        description: "Lists the user's RefMD workspaces with their names and identifiers.",
+        changes: false,
+        destructive: false,
+        idempotent: true,
+        input: || schema(json!({}), &[]),
+    },
+    Tool {
+        name: "list_documents",
+        title: "List documents",
+        description: "Lists the documents and folders of a workspace or folder, with their paths and URIs. \
+                      Without arguments, lists every workspace's items.",
+        changes: false,
+        destructive: false,
+        idempotent: true,
+        input: || {
+            schema(
+                json!({
+                    "workspace": { "type": "string", "description": "The workspace's name." },
+                    "folder": { "type": "string", "description": "A folder's path or URI, to list only what it contains." },
+                    "recursive": { "type": "boolean", "default": true, "description": "Includes the contents of folders." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_ITEMS, "default": 500 },
+                }),
+                &[],
+            )
+        },
+    },
+    Tool {
+        name: "search_documents",
+        title: "Search documents",
+        description: "Searches the titles and text of documents for a word or phrase, ignoring case, and \
+                      returns the matching documents with an excerpt.",
+        changes: false,
+        destructive: false,
+        idempotent: true,
+        input: || {
+            schema(
+                json!({
+                    "query": { "type": "string", "minLength": 1, "description": "The word or phrase." },
+                    "workspace": { "type": "string", "description": "The workspace's name, to search only it." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "default": 20 },
+                }),
+                &["query"],
+            )
+        },
+    },
+    Tool {
+        name: "read_document",
+        title: "Read a document",
+        description: "Returns a document's text, which is Markdown for Markdown documents.",
+        changes: false,
+        destructive: false,
+        idempotent: true,
+        input: || {
+            schema(
+                json!({ "document": { "type": "string", "description": DOCUMENT } }),
+                &["document"],
+            )
+        },
+    },
+    Tool {
+        name: "create_document",
+        title: "Create a document",
+        description: "Creates a Markdown document at a path that does not exist yet.",
+        changes: true,
+        destructive: false,
+        idempotent: false,
+        input: || {
+            schema(
+                json!({
+                    "path": { "type": "string", "description": PATH },
+                    "text": { "type": "string", "default": "", "description": "The document's Markdown text." },
+                    "create_folders": { "type": "boolean", "default": false, "description": "Creates missing folders on the path." },
+                }),
+                &["path"],
+            )
+        },
+    },
+    Tool {
+        name: "edit_document",
+        title: "Edit a document",
+        description: "Changes parts of a document's text. Each edit replaces `old_text`, which must occur \
+                      exactly once in the text as it is after the previous edits, with `new_text`. Include \
+                      enough surrounding text to make `old_text` unique. Read the document first. Either \
+                      every edit applies or none does.",
+        changes: true,
+        destructive: false,
+        idempotent: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "edits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_text": { "type": "string", "minLength": 1 },
+                                "new_text": { "type": "string" },
+                            },
+                            "required": ["old_text", "new_text"],
+                            "additionalProperties": false,
+                        },
+                    },
+                }),
+                &["document", "edits"],
+            )
+        },
+    },
+    Tool {
+        name: "replace_document",
+        title: "Replace a document's text",
+        description: "Replaces a document's whole text. Prefer edit_document for changes to parts of it; \
+                      concurrent edits by others to the replaced parts are overwritten.",
+        changes: true,
+        destructive: true,
+        idempotent: true,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "text": { "type": "string", "description": "The new Markdown text." },
+                }),
+                &["document", "text"],
+            )
+        },
+    },
+    Tool {
+        name: "create_folder",
+        title: "Create a folder",
+        description: "Creates a folder at a path.",
+        changes: true,
+        destructive: false,
+        idempotent: false,
+        input: || {
+            schema(
+                json!({
+                    "path": { "type": "string", "description": PATH },
+                    "create_folders": { "type": "boolean", "default": false, "description": "Creates missing folders on the path and accepts an existing folder." },
+                }),
+                &["path"],
+            )
+        },
+    },
+    Tool {
+        name: "move_item",
+        title: "Move a document or folder",
+        description: "Moves a document or folder into another folder of the same workspace, or to the top of \
+                      the workspace when no destination is given.",
+        changes: true,
+        destructive: false,
+        idempotent: true,
+        input: || {
+            schema(
+                json!({
+                    "item": { "type": "string", "description": ITEM },
+                    "destination": { "type": "string", "description": "The destination folder's path or URI, or the workspace's name for its top level." },
+                }),
+                &["item"],
+            )
+        },
+    },
+    Tool {
+        name: "rename_item",
+        title: "Rename a document or folder",
+        description: "Gives a document or folder a new title.",
+        changes: true,
+        destructive: false,
+        idempotent: true,
+        input: || {
+            schema(
+                json!({
+                    "item": { "type": "string", "description": ITEM },
+                    "title": { "type": "string", "minLength": 1, "description": "The new title, taken as it is." },
+                }),
+                &["item", "title"],
+            )
+        },
+    },
+    Tool {
+        name: "trash_item",
+        title: "Move to the trash",
+        description: "Moves a document or folder, with everything in it, to the trash, from which the user can \
+                      restore it.",
+        changes: true,
+        destructive: true,
+        idempotent: true,
+        input: || {
+            schema(
+                json!({ "item": { "type": "string", "description": ITEM } }),
+                &["item"],
+            )
+        },
+    },
+];
+
+/// The tools offered within `access`.
+pub fn offered(access: &Access) -> impl Iterator<Item = &'static Tool> {
+    TOOLS
+        .iter()
+        .filter(|tool| !tool.changes || access.allows_changes())
+}
+
+/// The result of a tool.
+pub struct Output {
+    pub content: Vec<Value>,
+    pub structured: Option<Value>,
+}
+
+impl Output {
+    /// Structured data, with its JSON as the text content.
+    fn data(value: Value) -> Self {
+        Self {
+            content: vec![text(&value.to_string())],
+            structured: Some(value),
+        }
+    }
+}
+
+fn text(text: &str) -> Value {
+    json!({ "type": "text", "text": text })
+}
+
+/// Arguments of a tool call.
+struct Arguments<'a>(&'a Map<String, Value>);
+
+impl Arguments<'_> {
+    fn string(&self, name: &str) -> Result<String, CliError> {
+        self.optional_string(name)?
+            .ok_or_else(|| CliError::usage(format!("`{name}` is required")))
+    }
+
+    fn optional_string(&self, name: &str) -> Result<Option<String>, CliError> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(_) => Err(CliError::usage(format!("`{name}` must be a string"))),
+        }
+    }
+
+    fn boolean(&self, name: &str, default: bool) -> Result<bool, CliError> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(default),
+            Some(Value::Bool(value)) => Ok(*value),
+            Some(_) => Err(CliError::usage(format!("`{name}` must be true or false"))),
+        }
+    }
+
+    fn limit(&self, default: u64, maximum: u64) -> Result<usize, CliError> {
+        match self.0.get("limit") {
+            None | Some(Value::Null) => Ok(default as usize),
+            Some(value) => match value.as_u64() {
+                Some(limit) if (1..=maximum).contains(&limit) => Ok(limit as usize),
+                _ => Err(CliError::usage(format!(
+                    "`limit` must be from 1 to {maximum}"
+                ))),
+            },
+        }
+    }
+}
+
+/// Runs the tools against an engine within a scope.
+pub struct Runner<'a> {
+    pub remote: &'a mut dyn Remote,
+    pub access: &'a Access,
+}
+
+impl Runner<'_> {
+    /// Calls the tool `name`, which must be offered.
+    pub fn call(&mut self, name: &str, arguments: &Map<String, Value>) -> Result<Output, CliError> {
+        let arguments = Arguments(arguments);
+        match name {
+            "list_workspaces" => self.list_workspaces(),
+            "list_documents" => self.list_documents(&arguments),
+            "search_documents" => self.search(&arguments),
+            "read_document" => self.read(&arguments),
+            "create_document" => self.create_document(&arguments),
+            "edit_document" => self.edit(&arguments),
+            "replace_document" => self.replace(&arguments),
+            "create_folder" => self.create_folder(&arguments),
+            "move_item" => self.move_item(&arguments),
+            "rename_item" => self.rename(&arguments),
+            "trash_item" => self.trash(&arguments),
+            _ => Err(CliError::usage(format!("unknown tool {name}"))),
+        }
+    }
+
+    fn list_workspaces(&mut self) -> Result<Output, CliError> {
+        let engine = self.remote.lock()?;
+        let workspaces: Vec<Value> = self
+            .access
+            .workspaces(&engine)?
+            .iter()
+            .map(|summary| {
+                json!({
+                    "id": encode_id(&summary.workspace),
+                    "name": summary.name,
+                })
+            })
+            .collect();
+        Ok(Output::data(json!({ "workspaces": workspaces })))
+    }
+
+    fn list_documents(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let limit = arguments.limit(500, MAX_ITEMS)?;
+        let recursive = arguments.boolean("recursive", true)?;
+        let engine = self.remote.lock()?;
+        let roots: Vec<(Id, Option<Id>)> = match (
+            arguments.optional_string("folder")?,
+            arguments.optional_string("workspace")?,
+        ) {
+            (Some(folder), _) => vec![items::folder(&engine, self.access, &folder, Action::Read)?],
+            (None, Some(workspace)) => {
+                vec![(
+                    items::workspace(&engine, self.access, &workspace, Action::Read)?,
+                    None,
+                )]
+            }
+            (None, None) => self
+                .access
+                .workspaces(&engine)?
+                .into_iter()
+                .map(|summary| (summary.workspace, None))
+                .collect(),
+        };
+        let mut listed = Vec::new();
+        let mut truncated = false;
+        'roots: for (workspace, parent) in roots {
+            let documents = engine.documents(workspace)?;
+            let mut found = Vec::new();
+            commands::collect(&documents, parent, recursive, &mut found);
+            for item in found {
+                if listed.len() == limit {
+                    truncated = true;
+                    break 'roots;
+                }
+                listed.push(items::describe(&engine, workspace, &documents, &item));
+            }
+        }
+        Ok(Output::data(
+            json!({ "items": listed, "truncated": truncated }),
+        ))
+    }
+
+    fn search(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let query = arguments.string("query")?;
+        if query.trim().is_empty() {
+            return Err(CliError::usage("`query` is empty"));
+        }
+        let limit = arguments.limit(20, MAX_RESULTS)?;
+        let engine = self.remote.lock()?;
+        let only = arguments
+            .optional_string("workspace")?
+            .map(|workspace| items::workspace(&engine, self.access, &workspace, Action::Read))
+            .transpose()?;
+        let mut results = Vec::new();
+        for hit in engine.search(query.trim())? {
+            if !self.access.sees(hit.workspace) || only.is_some_and(|only| only != hit.workspace) {
+                continue;
+            }
+            let documents = engine.documents(hit.workspace)?;
+            let Some(item) = documents.iter().find(|item| item.resource == hit.resource) else {
+                continue;
+            };
+            let mut result = items::describe(&engine, hit.workspace, &documents, item);
+            let text = engine
+                .document_text(hit.workspace, item.resource)
+                .unwrap_or_default();
+            result["excerpt"] = json!(items::snippet(&text, query.trim()));
+            results.push(result);
+            if results.len() == limit {
+                break;
+            }
+        }
+        Ok(Output::data(json!({ "results": results })))
+    }
+
+    fn read(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let documents = engine.documents(workspace)?;
+        let text = engine.document_text(workspace, item.resource)?;
+        let mut metadata = items::describe(&engine, workspace, &documents, &item);
+        metadata["characters"] = json!(text.chars().count());
+        Ok(Output {
+            content: vec![self::text(&metadata.to_string()), self::text(&text)],
+            structured: Some(json!({ "document": metadata, "text": text })),
+        })
+    }
+
+    /// Sends a change to the server. A change that cannot be sent now stays
+    /// on this device and is sent later, so it is reported as a warning.
+    fn send(&mut self) -> Vec<String> {
+        match self.remote.sync() {
+            Ok(warnings) => warnings,
+            Err(error)
+                if error.kind == ErrorKind::Offline || error.kind == ErrorKind::SignedOut =>
+            {
+                vec![format!(
+                    "the change is kept on this device and sent later: {error}"
+                )]
+            }
+            Err(error) => vec![error.message],
+        }
+    }
+
+    /// The description of an item after a change, with the warnings of
+    /// sending it.
+    fn changed(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        mut extra: Map<String, Value>,
+    ) -> Result<Output, CliError> {
+        let warnings = self.send();
+        let engine = self.remote.lock()?;
+        let documents = engine.all_documents(workspace)?;
+        let mut value = documents
+            .iter()
+            .find(|item| item.resource == resource)
+            .map(|item| items::describe(&engine, workspace, &documents, item))
+            .unwrap_or_else(|| json!({ "uri": items::uri(workspace, resource) }));
+        if let Value::Object(object) = &mut value {
+            object.append(&mut extra);
+            if !warnings.is_empty() {
+                object.insert("warnings".into(), json!(warnings));
+            }
+        }
+        Ok(Output::data(value))
+    }
+
+    fn create_document(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let target = arguments.string("path")?;
+        let text = arguments.optional_string("text")?.unwrap_or_default();
+        let create_folders = arguments.boolean("create_folders", false)?;
+        let parsed = Path::parse(&target)?;
+        let (workspace, resource) = {
+            let mut engine = self.remote.lock()?;
+            let workspace = path::resolve_workspace(&engine, &parsed.workspace)?;
+            items::check(self.access, workspace, Action::Edit, &target)?;
+            let (workspace, parent, last) =
+                commands::parent_of(&mut engine, &parsed, create_folders)?;
+            let documents = engine.documents(workspace)?;
+            if path::find_child(&documents, parent, last)?.is_some() {
+                return Err(CliError::usage(format!(
+                    "{target} already exists; use edit_document or replace_document to change it"
+                )));
+            }
+            let Segment::Title(title) = last else {
+                return Err(CliError::usage(
+                    "give the new document's title, not an identifier",
+                ));
+            };
+            let resource =
+                engine.create_document(workspace, title, KIND_MARKDOWN, parent, now())?;
+            engine.set_document_text(workspace, resource, &text, now())?;
+            (workspace, resource)
+        };
+        self.changed(workspace, resource, Map::new())
+    }
+
+    fn edit(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let edits = match arguments.0.get("edits") {
+            Some(Value::Array(edits)) if !edits.is_empty() => edits,
+            _ => return Err(CliError::usage("`edits` must list at least one edit")),
+        };
+        let (workspace, resource) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Edit)?;
+            let mut text = engine.document_text(workspace, item.resource)?;
+            for (index, edit) in edits.iter().enumerate() {
+                let number = index + 1;
+                let (Some(old), Some(new)) = (
+                    edit.get("old_text").and_then(Value::as_str),
+                    edit.get("new_text").and_then(Value::as_str),
+                ) else {
+                    return Err(CliError::usage(format!(
+                        "edit {number} needs the strings `old_text` and `new_text`"
+                    )));
+                };
+                if old.is_empty() {
+                    return Err(CliError::usage(format!(
+                        "edit {number} has an empty `old_text`"
+                    )));
+                }
+                let found: Vec<usize> = text
+                    .match_indices(old)
+                    .map(|(position, _)| position)
+                    .collect();
+                match found.as_slice() {
+                    [position] => text.replace_range(*position..position + old.len(), new),
+                    [] => {
+                        return Err(CliError::usage(format!(
+                            "edit {number}: `old_text` does not occur in the document; read it again and copy \
+                             the text exactly; no edit was applied"
+                        )));
+                    }
+                    several => {
+                        return Err(CliError::usage(format!(
+                            "edit {number}: `old_text` occurs {} times; include more surrounding text; no \
+                             edit was applied",
+                            several.len()
+                        )));
+                    }
+                }
+            }
+            engine.set_document_text(workspace, item.resource, &text, now())?;
+            (workspace, item.resource)
+        };
+        let mut extra = Map::new();
+        extra.insert("edits".into(), json!(edits.len()));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn replace(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let text = arguments.string("text")?;
+        let (workspace, resource, changed) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Edit)?;
+            let changed = engine.set_document_text(workspace, item.resource, &text, now())?;
+            (workspace, item.resource, changed)
+        };
+        let mut extra = Map::new();
+        extra.insert("changed".into(), json!(changed));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn create_folder(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let target = arguments.string("path")?;
+        let create_folders = arguments.boolean("create_folders", false)?;
+        {
+            let engine = self.remote.lock()?;
+            let workspace = path::resolve_workspace(&engine, &Path::parse(&target)?.workspace)?;
+            items::check(self.access, workspace, Action::Edit, &target)?;
+        }
+        let report = commands::mkdir(&*self.remote, &target, create_folders)?;
+        let workspace = report.json["workspace"]
+            .as_str()
+            .and_then(refmd_engine::session::auth::decode_id);
+        let folder = report.json["id"]
+            .as_str()
+            .and_then(refmd_engine::session::auth::decode_id);
+        match (workspace, folder) {
+            (Some(workspace), Some(folder)) => self.changed(workspace, folder, Map::new()),
+            _ => Err(CliError::failure(
+                "the folder was created but could not be described",
+            )),
+        }
+    }
+
+    fn move_item(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("item")?;
+        let destination = arguments.optional_string("destination")?;
+        let (workspace, resource) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) = items::item(&engine, self.access, &reference, Action::Edit)?;
+            let parent = match &destination {
+                None => None,
+                Some(destination) => {
+                    let (target, parent) =
+                        items::folder(&engine, self.access, destination, Action::Edit)?;
+                    if target != workspace {
+                        return Err(CliError::usage("items move only within their workspace"));
+                    }
+                    parent
+                }
+            };
+            engine.move_document(workspace, item.resource, parent, now())?;
+            (workspace, item.resource)
+        };
+        self.changed(workspace, resource, Map::new())
+    }
+
+    fn rename(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("item")?;
+        let title = arguments.string("title")?;
+        if title.trim().is_empty() {
+            return Err(CliError::usage("`title` is empty"));
+        }
+        let (workspace, resource) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) = items::item(&engine, self.access, &reference, Action::Edit)?;
+            engine.rename_document(workspace, item.resource, &title, now())?;
+            (workspace, item.resource)
+        };
+        self.changed(workspace, resource, Map::new())
+    }
+
+    fn trash(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("item")?;
+        let (workspace, item) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item): (Id, DocumentSummary) =
+                items::item(&engine, self.access, &reference, Action::Delete)?;
+            engine.trash_document(workspace, item.resource, now())?;
+            (workspace, item)
+        };
+        let mut extra = Map::new();
+        extra.insert("trashed".into(), json!(true));
+        if item.kind == KIND_FOLDER {
+            extra.insert("folder".into(), json!(true));
+        }
+        self.changed(workspace, item.resource, extra)
+    }
+}

@@ -86,6 +86,7 @@ not yet one of the account's devices, it is added in one of two ways
 | `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
 | `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file or a directory into a workspace or folder (section 6). |
 | `refmd publish PATH [--withdraw]` | Publishes a document as a public web page, or withdraws it. |
+| `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). |
 
 `refmd help COMMAND` describes each command's options.
 

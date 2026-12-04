@@ -23,6 +23,8 @@ pub struct Report {
     /// Printed exactly, without a trailing newline, as the body of `cat`.
     pub raw: bool,
     pub warnings: Vec<String>,
+    /// Prints nothing, for commands that own standard output.
+    pub silent: bool,
 }
 
 impl Report {
@@ -173,7 +175,7 @@ pub fn ls(
 }
 
 /// The items under `parent`, folders first, depth-first when recursive.
-fn collect(
+pub(crate) fn collect(
     documents: &[DocumentSummary],
     parent: Option<Id>,
     recursive: bool,
@@ -237,14 +239,14 @@ pub fn cat(remote: &dyn Remote, target: &str) -> Result<Report, CliError> {
         text,
         json,
         raw: true,
-        warnings: Vec::new(),
+        ..Report::default()
     })
 }
 
 /// Resolves the parent folder of a new item, creating missing folders when
 /// `parents` is set. Returns the workspace, the parent, and the new item's
 /// last segment.
-fn parent_of<'p>(
+pub(crate) fn parent_of<'p>(
     engine: &mut Engine,
     parsed: &'p Path,
     parents: bool,

@@ -7,8 +7,11 @@
 mod commands;
 mod error;
 mod files;
+mod mcp;
 mod path;
 mod remote;
+#[cfg(test)]
+mod testing;
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -198,6 +201,21 @@ enum Command {
         #[command(flatten)]
         change: Change,
     },
+    /// Serves the account's documents to AI tools as a Model Context
+    /// Protocol server over standard input and output.
+    Mcp {
+        /// Offers only the tools that read.
+        #[arg(long)]
+        read_only: bool,
+        /// Makes only this workspace visible, by name or `@id`; may be
+        /// repeated.
+        #[arg(long = "workspace", value_name = "WORKSPACE")]
+        workspaces: Vec<String>,
+        /// Uses the copy on this device without connecting; changes are sent
+        /// by the next command that synchronizes.
+        #[arg(long)]
+        offline: bool,
+    },
     /// Publishes a document as a public web page, as plaintext.
     Publish {
         path: String,
@@ -315,6 +333,9 @@ fn main() -> ExitCode {
 }
 
 fn print_report(report: &Report, json: bool) {
+    if report.silent {
+        return;
+    }
     for warning in &report.warnings {
         if json {
             eprintln!("{}", json!({ "warning": warning }));
@@ -624,6 +645,11 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             commands::import(remote, &source, &path, overwrite)
         }),
         Command::Publish { path, withdraw } => publish(&context, &path, withdraw),
+        Command::Mcp {
+            read_only,
+            workspaces,
+            offline,
+        } => serve_mcp(&context, read_only, &workspaces, offline),
     }
 }
 
@@ -950,6 +976,55 @@ fn status(context: &Context) -> Result<Report, CliError> {
     Ok(Report {
         text: lines.join("\n"),
         json: json!({ "profiles": entries }),
+        ..Report::default()
+    })
+}
+
+/// `mcp`: serves the account's documents over standard input and output
+/// until standard input ends.
+fn serve_mcp(
+    context: &Context,
+    read_only: bool,
+    workspaces: &[String],
+    offline: bool,
+) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let mut remote: Box<dyn Remote> = if offline {
+        Box::new(context.open_offline(&profile)?)
+    } else {
+        let mut online = context.open_online(&profile)?;
+        // Serve what this device holds even if the server is unreachable;
+        // the session keeps synchronizing in the background.
+        match online.sync() {
+            Ok(warnings) => print_warnings(&warnings),
+            Err(error) if error.kind == ErrorKind::Offline => eprintln!("refmd: {error}"),
+            Err(error) => return Err(error),
+        }
+        Box::new(online)
+    };
+    let visible = if workspaces.is_empty() {
+        None
+    } else {
+        let engine = remote.lock()?;
+        let mut visible = std::collections::BTreeSet::new();
+        for workspace in workspaces {
+            let parsed = Path::parse(workspace)?;
+            if !parsed.items.is_empty() {
+                return Err(CliError::usage(format!(
+                    "--workspace {workspace} names more than a workspace"
+                )));
+            }
+            visible.insert(path::resolve_workspace(&engine, &parsed.workspace)?);
+        }
+        Some(visible)
+    };
+    let access = mcp::access::Access::new(visible, read_only);
+    eprintln!("refmd: serving the Model Context Protocol on standard input and output");
+    let stdin = std::io::stdin().lock();
+    let stdout = std::io::stdout().lock();
+    mcp::Server::new(&mut *remote, access).serve(stdin, stdout)?;
+    Ok(Report {
+        silent: true,
         ..Report::default()
     })
 }

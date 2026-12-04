@@ -1,0 +1,226 @@
+//! References to workspaces, folders, and documents: resource URIs and paths
+//! (docs/mcp.md, section 3).
+
+use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+use refmd_engine::session::auth::{decode_id, encode_id};
+use refmd_engine::{DocumentSummary, Engine, Id};
+use serde_json::{Value, json};
+
+use super::access::{Access, Action};
+use crate::error::CliError;
+use crate::path::{self, Path, Target};
+
+/// The prefix of item URIs: `refmd://items/{workspace}/{item}`.
+pub const URI_PREFIX: &str = "refmd://items/";
+
+/// The URI of an item.
+pub fn uri(workspace: Id, item: Id) -> String {
+    format!("{URI_PREFIX}{}/{}", encode_id(&workspace), encode_id(&item))
+}
+
+/// Parses an item URI into its workspace and item.
+pub fn parse_uri(text: &str) -> Option<(Id, Id)> {
+    let rest = text.strip_prefix(URI_PREFIX)?;
+    let (workspace, item) = rest.split_once('/')?;
+    Some((decode_id(workspace)?, decode_id(item)?))
+}
+
+/// The media type of a document's text.
+pub fn mime_type(kind: &str) -> &'static str {
+    if kind == KIND_MARKDOWN {
+        "text/markdown"
+    } else {
+        "text/plain"
+    }
+}
+
+/// An item as tools and resources describe it.
+pub fn describe(
+    engine: &Engine,
+    workspace: Id,
+    documents: &[DocumentSummary],
+    item: &DocumentSummary,
+) -> Value {
+    let name = engine.workspace_name(workspace).unwrap_or_default();
+    json!({
+        "uri": uri(workspace, item.resource),
+        "id": encode_id(&item.resource),
+        "workspace": encode_id(&workspace),
+        "path": path::item_path(&name, documents, item),
+        "title": item.title,
+        "kind": item.kind,
+    })
+}
+
+/// Checks `action` in `workspace` for `reference`, reporting a workspace
+/// outside the scope as the reference not existing, so that the scope does
+/// not reveal what lies outside it.
+pub(crate) fn check(
+    access: &Access,
+    workspace: Id,
+    action: Action,
+    reference: &str,
+) -> Result<(), CliError> {
+    access
+        .check(workspace, action)
+        .map_err(|error| match error.kind {
+            crate::error::ErrorKind::NotFound => {
+                CliError::not_found(format!("{reference} does not exist"))
+            }
+            _ => error,
+        })
+}
+
+/// Resolves a workspace given by name, `@id`, or path within the scope.
+pub fn workspace(
+    engine: &Engine,
+    access: &Access,
+    reference: &str,
+    action: Action,
+) -> Result<Id, CliError> {
+    let parsed = Path::parse(reference)?;
+    let workspace = path::resolve_workspace(engine, &parsed.workspace)?;
+    check(access, workspace, action, reference)?;
+    Ok(workspace)
+}
+
+/// Resolves a document or folder given by its URI or path within the scope.
+pub fn item(
+    engine: &Engine,
+    access: &Access,
+    reference: &str,
+    action: Action,
+) -> Result<(Id, DocumentSummary), CliError> {
+    if let Some((workspace, id)) = parse_uri(reference) {
+        check(access, workspace, action, reference)?;
+        let found = engine
+            .documents(workspace)?
+            .into_iter()
+            .find(|item| item.resource == id)
+            .ok_or_else(|| {
+                CliError::not_found(format!("{reference} does not exist or is in the trash"))
+            })?;
+        return Ok((workspace, found));
+    }
+    if reference.contains("://") {
+        return Err(CliError::usage(format!(
+            "{reference} is not a RefMD URI; give a URI from a previous result or a path"
+        )));
+    }
+    let parsed = Path::parse(reference)?;
+    let workspace = path::resolve_workspace(engine, &parsed.workspace)?;
+    check(access, workspace, action, reference)?;
+    match path::resolve(engine, &parsed)? {
+        Target::Item { workspace, item } => Ok((workspace, item)),
+        Target::Workspace(_) => Err(CliError::usage(format!(
+            "{reference} is a workspace; give a document or folder"
+        ))),
+    }
+}
+
+/// Resolves a document, not a folder.
+pub fn document(
+    engine: &Engine,
+    access: &Access,
+    reference: &str,
+    action: Action,
+) -> Result<(Id, DocumentSummary), CliError> {
+    let (workspace, item) = item(engine, access, reference, action)?;
+    if item.kind == KIND_FOLDER {
+        return Err(CliError::usage(format!(
+            "{reference} is a folder, not a document"
+        )));
+    }
+    Ok((workspace, item))
+}
+
+/// Resolves the folder a reference names: `None` for a workspace's top level.
+pub fn folder(
+    engine: &Engine,
+    access: &Access,
+    reference: &str,
+    action: Action,
+) -> Result<(Id, Option<Id>), CliError> {
+    if parse_uri(reference).is_some() {
+        let (workspace, item) = item(engine, access, reference, action)?;
+        if item.kind != KIND_FOLDER {
+            return Err(CliError::usage(format!("{reference} is not a folder")));
+        }
+        return Ok((workspace, Some(item.resource)));
+    }
+    let parsed = Path::parse(reference)?;
+    let workspace = path::resolve_workspace(engine, &parsed.workspace)?;
+    check(access, workspace, action, reference)?;
+    let target = path::resolve(engine, &parsed)?;
+    let folder = target
+        .as_folder()
+        .ok_or_else(|| CliError::usage(format!("{reference} is not a folder")))?;
+    Ok((workspace, folder))
+}
+
+/// An excerpt of `text` around the first case-insensitive occurrence of
+/// `query`, or its beginning.
+pub fn snippet(text: &str, query: &str) -> String {
+    const BEFORE: usize = 60;
+    const LENGTH: usize = 200;
+    let characters: Vec<char> = text.chars().collect();
+    let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let found = (!needle.is_empty())
+        .then(|| {
+            (0..characters.len()).find(|start| {
+                let mut lowered = characters[*start..]
+                    .iter()
+                    .flat_map(|character| character.to_lowercase());
+                needle
+                    .iter()
+                    .all(|expected| lowered.next() == Some(*expected))
+            })
+        })
+        .flatten();
+    let start = found.map_or(0, |index| index.saturating_sub(BEFORE));
+    let end = (start + LENGTH).min(characters.len());
+    let mut excerpt: String = characters[start..end]
+        .iter()
+        .map(|character| {
+            if character.is_whitespace() {
+                ' '
+            } else {
+                *character
+            }
+        })
+        .collect();
+    excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        excerpt.insert(0, '…');
+    }
+    if end < characters.len() {
+        excerpt.push('…');
+    }
+    excerpt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_and_parses_uris() {
+        let (workspace, item) = (Id([1; 16]), Id([250; 16]));
+        let text = uri(workspace, item);
+        assert!(text.starts_with("refmd://items/"));
+        assert_eq!(parse_uri(&text), Some((workspace, item)));
+        assert_eq!(parse_uri("refmd://items/x/y"), None);
+        assert_eq!(parse_uri("file:///tmp/x"), None);
+    }
+
+    #[test]
+    fn makes_snippets_around_matches() {
+        assert_eq!(snippet("Hello\nWorld", "world"), "Hello World");
+        let long = format!("{}needle{}", "a".repeat(100), "b".repeat(300));
+        let excerpt = snippet(&long, "NEEDLE");
+        assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
+        assert!(excerpt.contains("needle"));
+        assert_eq!(snippet("会議の議事録です", "議事録"), "会議の議事録です");
+        assert_eq!(snippet("", "x"), "");
+    }
+}

@@ -49,3 +49,12 @@ fn rejects_invalid_arguments() {
     assert_eq!(insecure.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&insecure.stderr).contains("https"));
 }
+
+#[test]
+fn mcp_needs_a_sign_in_and_keeps_standard_output_clean() {
+    let directory = tempfile::tempdir().unwrap();
+    let mcp = refmd(directory.path(), &["mcp", "--read-only"]);
+    assert_eq!(mcp.status.code(), Some(3));
+    assert!(mcp.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&mcp.stderr).contains("refmd login"));
+}
