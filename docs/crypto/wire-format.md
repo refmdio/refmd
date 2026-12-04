@@ -1,0 +1,898 @@
+# Wire Format
+
+This document specifies the exact encoding of every structure that RefMD
+clients sign, encrypt, hash, or exchange through the server, and the exact
+inputs of every cryptographic operation. The keys and protocols are described
+in the [key hierarchy](key-hierarchy.md), the algorithms in
+[Cryptographic Algorithms](algorithms.md), and the permission rules in
+[Authorization](../security/authorization.md).
+
+## 1. Conventions
+
+Structures are written in the presentation language of TLS 1.3 (RFC 8446,
+Section 3), with the following rules:
+
+- Integers are unsigned and big-endian.
+- `opaque name[n]` is a fixed-length byte string of *n* bytes.
+- `T name<floor..ceiling>` is a variable-length vector prefixed by its length in
+  bytes. The prefix is 1, 2, or 4 bytes: the smallest of these that can
+  represent *ceiling*.
+- `optional<T>` is encoded as `struct { uint8 present; select (present) { case
+  0: struct {}; case 1: T value; }; }`.
+- Enumerations are `uint16` unless stated otherwise.
+- Text is UTF-8.
+
+**Canonical decoding.** A decoder rejects an input that contains an unknown
+enumeration value, a `present` byte other than 0 or 1, a vector length outside
+its bounds or not a multiple of its element size, a field whose length differs
+from the size required by its suite (section 2), or bytes after the end of the
+structure. Every value therefore has exactly one encoding, and signatures and
+hashes are computed over that encoding.
+
+**Size limit.** A decoder rejects any top-level structure larger than 8 MiB.
+
+## 2. Common Types
+
+```
+opaque Id[16];            /* random, from the system random number generator */
+opaque Hash[48];          /* SHA-384 output */
+uint64 Timestamp;         /* milliseconds since 1970-01-01T00:00:00Z */
+opaque Label<1..255>;     /* ASCII, from section 10 */
+
+struct {
+    uint16 suite;                       /* signature suite */
+    opaque key<1..2^16-1>;
+} SignaturePublicKey;
+
+struct {
+    uint16 suite;                       /* key encapsulation suite */
+    opaque key<1..2^16-1>;
+} KemPublicKey;
+
+struct {
+    uint16 suite;                       /* signature suite */
+    opaque value<1..2^16-1>;
+} Signature;
+
+struct {
+    uint16 suite;                       /* key encapsulation suite */
+    opaque enc<1..2^16-1>;
+    opaque ciphertext<16..2^32-1>;
+} HpkeCiphertext;
+
+struct {
+    uint16 suite;                       /* content encryption suite */
+    Hash sender_certificate;
+    uint32 generation;
+    opaque nonce<1..255>;
+    opaque ciphertext<16..2^32-1>;      /* includes the authentication tag */
+} AeadCiphertext;
+
+struct {
+    uint64 sequence;
+    Hash entry;
+} AuthorizationRef;
+```
+
+Sizes required by suite `0x0001` of each suite type:
+
+| Field | Size in bytes |
+| --- | --- |
+| `SignaturePublicKey.key` | 2,592 |
+| `Signature.value` | 4,627 |
+| `KemPublicKey.key` | 1,568 |
+| `HpkeCiphertext.enc` | 1,568 |
+| `AeadCiphertext.nonce` | 12 |
+
+A zero `Hash` (48 zero bytes) appears only where this document allows it. The
+`Id` consisting of 16 zero bytes is reserved for the owner role.
+
+## 3. Cryptographic Operations
+
+### 3.1 Labeled inputs
+
+```
+struct {
+    Label label;
+    opaque context<0..2^32-1>;          /* the encoding of a structure */
+} LabeledInput;
+```
+
+*LabeledInput(L, X)* denotes the encoding of `LabeledInput` with label *L* and
+the encoding of structure *X* as context.
+
+### 3.2 Operations
+
+| Operation | Definition |
+| --- | --- |
+| *Hash(L, X)* | SHA-384(*LabeledInput(L, X)*) |
+| *Derive(K, L, X, n)* | HKDF-SHA384 with a zero-length salt, input keying material *K*, `info` = *LabeledInput(L, X)*, output length *n* |
+| *Sign(sk, L, X)* | ML-DSA-87 signing of message *encode(X)* with context string *L* (FIPS 204, Algorithm 2) |
+| *Verify(pk, L, X, s)* | ML-DSA-87 verification of *s* on *encode(X)* with context string *L* (FIPS 204, Algorithm 3) |
+| *Seal(pk, L, X, p)* | HPKE single-shot base mode with suite `0x0001`, `info` = *LabeledInput(L, X)*, empty `aad`, plaintext *p* |
+| *Encrypt(K, L, X, p)* | AES-256-GCM under the sender key *SenderKey(K, L, c, g)*, a random 96-bit nonce, associated data *LabeledInput(L, X)*, plaintext *p*, where *c* and *g* are the sender's certificate hash and current generation |
+
+```
+struct {
+    Label purpose;
+    Hash certificate;
+    uint32 generation;
+} SenderKeyContext;
+```
+
+*SenderKey(K, L, c, g)* = *Derive(K, `refmd.v1.sender-key`, SenderKeyContext
+{L, c, g}, 32)*. Each sender keeps, for each base key *K* and label *L*, a
+count of encryptions under its current generation, and increments the
+generation before the count reaches 2<sup>31</sup>.
+
+**Signed structures.** *Signed T* denotes `struct { T tbs; Signature
+signature; }`, where `signature` is *Sign(sk, L, tbs)* with the signer and label
+specified for *T*.
+
+### 3.3 Key generation from seeds
+
+- An ML-DSA-87 key pair is generated from a 32-byte seed ξ by
+  ML-DSA.KeyGen_internal (FIPS 204, Algorithm 6).
+- An ML-KEM-1024 key pair is generated from a 64-byte seed *d* ‖ *z* by
+  ML-KEM.KeyGen_internal (FIPS 203, Algorithm 16).
+
+## 4. Derived Values
+
+| Value | Input | Label | Context | Length |
+| --- | --- | --- | --- | --- |
+| Workspace metadata key | workspace key of epoch *e* | `refmd.v1.workspace-metadata-key` | `WorkspaceEpoch` | 32 |
+| Content key | resource key of version *v* | `refmd.v1.content-key` | `ResourceVersion` | 32 |
+| Metadata key | resource key of version *v* | `refmd.v1.metadata-key` | `ResourceVersion` | 32 |
+| Attachment key | resource key of version *v* | `refmd.v1.attachment-key` | `ResourceVersion` | 32 |
+| Comment key | resource key of version *v* | `refmd.v1.comment-key` | `ResourceVersion` | 32 |
+| Presence key | resource key of version *v* | `refmd.v1.presence-key` | `ResourceVersion` | 32 |
+| Recovery key pair seed | recovery key | `refmd.v1.recovery-seed` | `AccountId` | 64 |
+| Link wrapping key | share link secret | `refmd.v1.link-wrapping-key` | `LinkId` | 32 |
+| Link grant key seed | share link secret | `refmd.v1.link-grant-key` | `LinkId` | 32 |
+| Link access token | share link secret | `refmd.v1.link-access-token` | `LinkId` | 32 |
+
+```
+struct { Id workspace; uint64 epoch; } WorkspaceEpoch;
+struct { Id workspace; Id resource; uint64 version; } ResourceVersion;
+struct { Id account; } AccountId;
+struct { Id workspace; Id link; } LinkId;
+```
+
+| Value | Definition |
+| --- | --- |
+| Account fingerprint | *Hash(`refmd.v1.account-fingerprint`, identity key as `SignaturePublicKey`)* |
+| Account record hash | *Hash(`refmd.v1.account-record-hash`, `AccountRecord`)* |
+| Device certificate hash | the account record hash of the record that contains the certificate |
+| Authorization entry hash | *Hash(`refmd.v1.authorization-entry-hash`, `AuthorizationEntry`)* |
+| Guest certificate hash | *Hash(`refmd.v1.guest-certificate-hash`, `GuestCertificate`)* |
+| Access token hash | *Hash(`refmd.v1.link-access-token-hash`, `AccessToken`)*, where `struct { opaque token[32]; } AccessToken` |
+| CRDT peer identifier | the first 8 bytes, as a big-endian integer, of *Hash(`refmd.v1.crdt-peer`, `PeerContext`)*, where `struct { Id resource; Hash certificate; } PeerContext` |
+
+## 5. Account Log
+
+```
+enum {
+    authority(1), device_certificate(2), device_revocation(3),
+    account_encryption_key(4), recovery_key(5)
+} AccountRecordType;
+
+struct {
+    uint16 version = 1;
+    Id account;
+    uint64 sequence;                    /* 0 for the first record */
+    Hash previous;                      /* zero for the first record */
+    Timestamp created;
+    AccountRecordType type;
+    select (type) {
+        case authority:              AuthorityRecord;
+        case device_certificate:     DeviceCertificate;
+        case device_revocation:      DeviceRevocation;
+        case account_encryption_key: KeyRecord;
+        case recovery_key:           KeyRecord;
+    } body;
+} AccountRecordContent;
+
+Signed AccountRecordContent AccountRecord;
+
+struct {
+    uint32 generation;
+    SignaturePublicKey identity_key;
+    SignaturePublicKey certification_key;
+} AuthorityRecord;
+
+enum { full(1), restricted(2) } DeviceKind;
+
+struct {
+    Id workspace;
+    optional<Id> resource;              /* absent: the whole workspace */
+    uint16 permissions;                 /* section 6.2 */
+} ScopeEntry;
+
+struct {
+    Id device;
+    SignaturePublicKey signing_key;
+    KemPublicKey encryption_key;
+    DeviceKind kind;
+    select (kind) {
+        case full:       struct {};
+        case restricted: ScopeEntry scope<0..2^16-1>;
+    };
+} DeviceCertificate;
+
+struct { Id device; Hash certificate; } DeviceRevocation;
+
+struct { uint32 generation; KemPublicKey key; } KeyRecord;
+```
+
+`previous` is the account record hash of the preceding record. The first record
+is an authority record with generation 0, and every authority record carries
+the same `identity_key`. Generations of each record type start at 0 and
+increase by one.
+
+| Record type | Signed by | Label |
+| --- | --- | --- |
+| `authority` | account identity key | `refmd.v1.authority-record` |
+| `device_certificate` | current device certification key | `refmd.v1.device-certificate` |
+| `device_revocation` | current device certification key | `refmd.v1.device-revocation` |
+| `account_encryption_key` | current device certification key | `refmd.v1.account-encryption-key` |
+| `recovery_key` | current device certification key | `refmd.v1.recovery-key` |
+
+The current device certification key is the one named by the latest preceding
+authority record.
+
+### 5.1 Device enrollment
+
+```
+struct {
+    Id account;
+    Id device;
+    SignaturePublicKey signing_key;
+    KemPublicKey encryption_key;
+    opaque nonce[32];
+} EnrollmentRequest;
+
+struct {
+    Id account;
+    Id device;
+    Hash request;     /* Hash(refmd.v1.enrollment-request, EnrollmentRequest) */
+} EnrollmentCode;    /* shown as a QR code, base64url without padding */
+
+struct {
+    opaque nonce[32];
+    Hash existing_certificate;
+} EnrollmentReveal;  /* commitment: Hash(refmd.v1.enrollment-commitment, EnrollmentReveal) */
+
+struct {
+    EnrollmentRequest request;
+    EnrollmentReveal reveal;
+} EnrollmentTranscript;
+```
+
+The twelve-digit code is the first 8 bytes of *Hash(`refmd.v1.enrollment-code`,
+`EnrollmentTranscript`)*, as a big-endian integer, modulo 10<sup>12</sup>,
+written with leading zeros in three groups of four digits.
+
+### 5.2 Account secrets
+
+```
+struct {
+    uint32 authority_generation;
+    opaque certification_seed[32];
+    uint32 encryption_generation;
+    opaque encryption_seed[64];
+} AccountSecrets;
+
+struct {
+    Id account;
+    Id device;
+    uint32 authority_generation;
+    uint32 encryption_generation;
+} AccountSecretsContext;
+```
+
+Account secrets are transferred as *Seal(device encryption key,
+`refmd.v1.account-secrets`, `AccountSecretsContext`, `AccountSecrets`)*.
+
+### 5.3 Recovery
+
+```
+struct {
+    opaque identity_seed[32];
+    AccountSecrets secrets;
+} RecoveryBackupContent;
+
+struct {
+    Id account;
+    uint32 recovery_generation;
+    uint64 backup_sequence;
+} RecoveryBackupContext;
+
+struct {
+    RecoveryBackupContext context;
+    HpkeCiphertext ciphertext;
+} RecoveryBackup;
+```
+
+`ciphertext` is *Seal(recovery encapsulation key, `refmd.v1.recovery-backup`,
+`context`, `RecoveryBackupContent`)*. `backup_sequence` increases with each
+replacement. A backup is not signed, because anyone can encrypt to the recovery
+encapsulation key. A client accepts a decrypted backup only if the public keys
+generated from its seeds equal the current identity, certification, and account
+encryption keys in the account log.
+
+**Recovery key text.** The 32-byte recovery key, followed by four zero bits, is
+encoded as 52 characters of Crockford Base32. Four more characters encode the
+first 20 bits of *Hash(`refmd.v1.recovery-key-check`, `RecoveryKey`)*, where
+`struct { opaque key[32]; } RecoveryKey`. The 56 characters are shown in
+fourteen groups of four separated by hyphens. A decoder ignores hyphens and
+spaces, accepts lower case, reads `I` and `L` as `1` and `O` as `0`, and
+rejects a text with a different length, nonzero padding bits, or a wrong check.
+
+### 5.4 Identity verification code
+
+For each of the two accounts, *F* = *Hash(`refmd.v1.safety-number`,
+`SafetyNumberInput`)*, where `struct { Id account; SignaturePublicKey
+identity_key; } SafetyNumberInput`. The first 30 bytes of *F* are split into six
+5-byte big-endian integers, and each is written as five decimal digits of its
+value modulo 100,000. The 30-digit strings of the two accounts are concatenated,
+the one with the smaller *F* first, giving sixty digits shown in twelve groups
+of five.
+
+## 6. Workspace Authorization Log
+
+### 6.1 Entries
+
+```
+enum {
+    create_workspace(1), add_member(2), change_member_role(3),
+    remove_member(4), define_role(5), change_role(6), delete_role(7),
+    create_share_link(8), change_share_link(9), revoke_share_link(10),
+    revoke_guest(11), replace_workspace_key(12), set_audit_key(13),
+    change_settings(14), delete_workspace(15)
+} OperationType;
+
+struct {
+    uint16 version = 1;
+    Id workspace;
+    uint64 sequence;                    /* 0 for create_workspace */
+    Hash previous;                      /* zero for create_workspace */
+    Timestamp created;
+    Id author_account;
+    Hash author_certificate;
+    OperationType type;
+    select (type) {
+        case create_workspace:      CreateWorkspace;
+        case add_member:            AddMember;
+        case change_member_role:    ChangeMemberRole;
+        case remove_member:         RemoveMember;
+        case define_role:           RoleDefinition;
+        case change_role:           RoleDefinition;
+        case delete_role:           DeleteRole;
+        case create_share_link:     CreateShareLink;
+        case change_share_link:     ChangeShareLink;
+        case revoke_share_link:     RevokeShareLink;
+        case revoke_guest:          RevokeGuest;
+        case replace_workspace_key: ReplaceWorkspaceKey;
+        case set_audit_key:         SetAuditKey;
+        case change_settings:       WorkspaceSettings;
+        case delete_workspace:      struct {};
+    } operation;
+} AuthorizationEntryContent;
+
+Signed AuthorizationEntryContent AuthorizationEntry;
+```
+
+An entry is signed by the author's device signing key with label
+`refmd.v1.authorization-entry`. `previous` is the authorization entry hash of
+the preceding entry.
+
+```
+struct {
+    uint64 epoch;
+    AeadCiphertext ciphertext;
+} EncryptedMetadata;      /* Encrypt(workspace metadata key of epoch,
+                             refmd.v1.workspace-metadata, WorkspaceEpoch, ...) */
+
+struct {
+    Id role;
+    uint16 permissions;
+    EncryptedMetadata name;             /* plaintext: UTF-8, 1 to 1,024 bytes */
+} RoleDefinition;
+
+struct {
+    uint32 trash_retention_days;
+    uint32 history_retention_days;
+    EncryptedMetadata private_settings; /* plaintext: PrivateSettings */
+} WorkspaceSettings;
+
+struct { opaque name<1..2^16-1>; } PrivateSettings;
+
+struct {
+    Hash owner_fingerprint;
+    RoleDefinition roles<0..2^16-1>;
+    WorkspaceSettings settings;
+} CreateWorkspace;
+
+struct { Id account; Hash identity_fingerprint; Id role; } AddMember;
+struct { Id account; Id role; } ChangeMemberRole;
+struct { Id account; } RemoveMember;
+struct { Id role; } DeleteRole;
+
+enum { view(1), comment(2), edit(3) } ShareLevel;
+
+struct {
+    Id link;
+    Id resource;
+    ShareLevel level;
+    optional<Timestamp> expires;
+    optional<uint32> guest_limit;
+    SignaturePublicKey grant_key;
+    Hash access_token;                  /* access token hash */
+    optional<EncryptedMetadata> invitee_name;  /* guest invitations only */
+} CreateShareLink;
+
+struct {
+    Id link;
+    optional<Timestamp> expires;
+    optional<uint32> guest_limit;
+} ChangeShareLink;
+
+struct { Id link; } RevokeShareLink;
+struct { Id link; Hash guest_certificate; } RevokeGuest;
+
+enum { member_removed(1), device_revoked(2), manual(3) } KeyReplacementReason;
+
+struct {
+    uint64 epoch;
+    KeyReplacementReason reason;
+    AeadCiphertext previous_key;        /* section 7.1 */
+} ReplaceWorkspaceKey;
+
+struct { uint32 generation; KemPublicKey key; } SetAuditKey;
+```
+
+A role identifier of 16 zero bytes designates the owner role.
+
+### 6.2 Permission sets
+
+A `uint16` permission set has one bit per permission. Bit 0 is the least
+significant bit.
+
+| Bit | Permission | Bit | Permission |
+| --- | --- | --- | --- |
+| 0 | `edit` | 6 | `manage_sharing` |
+| 1 | `delete` | 7 | `publish` |
+| 2 | `purge` | 8 | `view_audit` |
+| 3 | `comment` | 9 | `manage_members` |
+| 4 | `manage_comments` | 10 | `manage_roles` |
+| 5 | `share` | 11 | `manage_workspace` |
+
+Bits 12 to 15 are zero.
+
+## 7. Key Distribution
+
+### 7.1 Workspace keys
+
+```
+struct {
+    Id workspace;
+    uint64 epoch;
+    Id recipient_account;
+    uint32 encryption_generation;
+} WorkspaceKeyContext;
+
+struct {
+    WorkspaceKeyContext context;
+    Hash sender_certificate;
+    HpkeCiphertext sealed;              /* plaintext: the 32-byte key */
+} WorkspaceKeyDeliveryContent;
+
+Signed WorkspaceKeyDeliveryContent WorkspaceKeyDelivery;
+```
+
+`sealed` is *Seal(recipient's account encryption key,
+`refmd.v1.workspace-key`, `context`, key)*. The delivery is signed by the
+sender's device signing key with label `refmd.v1.workspace-key`, and the sender
+must be a member when it is sent.
+
+In `ReplaceWorkspaceKey`, `previous_key` is *Encrypt(new workspace key,
+`refmd.v1.key-chain`, `WorkspaceEpoch` of the new epoch, previous key)*.
+
+### 7.2 Resource keys
+
+```
+struct {
+    Id workspace;
+    Id resource;
+    uint64 version;
+    uint64 epoch;
+    Hash sender_certificate;
+    AuthorizationRef authorization;
+    AeadCiphertext wrapped;
+    optional<AeadCiphertext> previous;
+} ResourceKeyContent;
+
+Signed ResourceKeyContent ResourceKey;
+```
+
+- `wrapped` is *Encrypt(workspace key of `epoch`, `refmd.v1.resource-key`,
+  `ResourceVersion`, resource key)*.
+- `previous`, present for every version after the first, is *Encrypt(resource
+  key of `version`, `refmd.v1.key-chain`, `ResourceVersion`, previous resource
+  key)*.
+- The record is signed with label `refmd.v1.resource-key` by the device of a
+  member in the referenced authorization state.
+
+### 7.3 Share links and guests
+
+```
+struct {
+    Id workspace;
+    Id link;
+    Id resource;
+    uint64 version;
+    Hash sender_certificate;
+    AeadCiphertext wrapped;   /* Encrypt(link wrapping key, refmd.v1.link-key,
+                                 ResourceVersion, resource key) */
+} LinkKeyContent;
+
+Signed LinkKeyContent LinkKey;           /* label refmd.v1.link-key */
+
+struct {
+    Id workspace;
+    Id link;
+    Id guest;
+    SignaturePublicKey signing_key;
+    KemPublicKey encryption_key;
+    ShareLevel level;
+    optional<Timestamp> expires;
+} GuestCertificateContent;
+
+Signed GuestCertificateContent GuestCertificate;  /* label refmd.v1.guest-certificate,
+                                                     signed by the link grant key */
+
+struct {
+    Id workspace;
+    Id link;
+    Hash guest_certificate;
+    uint64 key_version;       /* of the shared resource */
+    AeadCiphertext display_name;  /* Encrypt(metadata key of the shared resource,
+                                     refmd.v1.guest-display-name,
+                                     ResourceVersion, UTF-8 name) */
+} GuestProfileContent;
+
+Signed GuestProfileContent GuestProfile;  /* label refmd.v1.guest-profile,
+                                             signed by the guest */
+
+struct {
+    Id workspace;
+    Id link;
+    Hash guest_certificate;
+    Id resource;
+    uint64 version;
+} GuestKeyContext;
+
+struct {
+    GuestKeyContext context;
+    Hash sender_certificate;
+    HpkeCiphertext sealed;    /* Seal(guest encryption key, refmd.v1.guest-key,
+                                 context, resource key) */
+} GuestKeyDeliveryContent;
+
+Signed GuestKeyDeliveryContent GuestKeyDelivery;  /* label refmd.v1.guest-key */
+```
+
+- `LinkKey` and `GuestKeyDelivery` are signed by the device of a member.
+- A guest may publish a display name in a `GuestProfile`. The name of the
+  guest of a guest invitation is set by the inviting member in
+  `invitee_name`.
+- `level` equals the link's level. `expires` is present if the link has an
+  expiry and is not later than it.
+
+A share link is the URL `https://{host}/s/{workspace}/{link}#{secret}`, where
+the identifiers and the 32-byte secret are encoded as base64url without
+padding.
+
+### 7.4 Restricted devices and audit keys
+
+```
+enum { workspace_key(1), resource_key(2) } KeyItemType;
+
+struct {
+    KeyItemType type;
+    Id id;                    /* workspace or resource */
+    uint64 version;           /* epoch or version */
+    opaque key[32];
+} KeyItem;
+
+struct { KeyItem items<0..2^32-1>; } ScopedKeys;
+
+struct { Id account; Id device; Hash device_certificate; } ScopedKeysContext;
+
+struct {
+    Id workspace;
+    uint32 audit_generation;
+    Id recipient_account;
+    uint32 encryption_generation;
+} AuditKeyContext;
+```
+
+struct {
+    ScopedKeysContext context;
+    Hash sender_certificate;
+    HpkeCiphertext sealed;    /* Seal(device encryption key, refmd.v1.scoped-keys,
+                                 context, ScopedKeys) */
+} ScopedKeysDeliveryContent;
+
+Signed ScopedKeysDeliveryContent ScopedKeysDelivery;  /* label refmd.v1.scoped-keys,
+                                                         signed by a full device
+                                                         of the same account */
+
+struct {
+    AuditKeyContext context;
+    Hash sender_certificate;
+    HpkeCiphertext sealed;    /* Seal(account encryption key, refmd.v1.audit-key,
+                                 context, 64-byte audit key pair seed) */
+} AuditKeyDeliveryContent;
+
+Signed AuditKeyDeliveryContent AuditKeyDelivery;  /* label refmd.v1.audit-key,
+                                                     signed by a member holding
+                                                     view_audit */
+
+## 8. Content
+
+### 8.1 Content header
+
+```
+struct {
+    Id workspace;
+    Id resource;
+    uint64 key_version;
+    Hash sender_certificate;
+    uint64 sequence;          /* per sender and resource, starting at 0, shared by
+                                 all structures with a content header */
+    AuthorizationRef authorization;
+} ContentHeader;
+```
+
+
+### 8.2 Update batches and snapshots
+
+```
+struct {
+    ContentHeader header;
+    AeadCiphertext ciphertext;   /* Encrypt(content key, refmd.v1.update-batch,
+                                    header, collaborative update) */
+} UpdateBatchContent;
+
+Signed UpdateBatchContent UpdateBatch;   /* label refmd.v1.update-batch */
+
+struct {
+    Hash sender_certificate;
+    uint64 last_sequence;
+} Coverage;
+
+struct {
+    ContentHeader header;
+    Coverage covers<0..2^32-1>;          /* sorted by sender_certificate */
+    AeadCiphertext ciphertext;   /* Encrypt(content key, refmd.v1.snapshot,
+                                    header, document state) */
+} SnapshotContent;
+
+Signed SnapshotContent Snapshot;         /* label refmd.v1.snapshot */
+```
+
+Encrypted resource metadata, such as title, parent, tags, and trash state, is
+part of the collaborative document state, under the metadata key, with label
+`refmd.v1.metadata`.
+
+### 8.3 Attachments
+
+```
+struct {
+    ContentHeader header;
+    Id attachment;
+    uint32 chunk_count;
+    Hash chunks;              /* Hash(refmd.v1.attachment-chunks, AttachmentChunks) */
+} AttachmentManifestContent;
+
+Signed AttachmentManifestContent AttachmentManifest;  /* label refmd.v1.attachment */
+
+struct {
+    Id workspace;
+    Id resource;
+    Id attachment;
+    uint64 key_version;
+    uint32 index;
+    uint8 final;              /* 1 for the last chunk, otherwise 0 */
+} ChunkContext;
+
+struct { AeadCiphertext chunks<0..2^32-1>; } AttachmentChunks;
+```
+
+An attachment is split into chunks of at most 1 MiB. Each chunk is
+*Encrypt(attachment key, `refmd.v1.attachment-chunk`, `ChunkContext`, chunk)*.
+
+### 8.4 Comment events
+
+```
+enum { post(1), edit(2), delete(3), resolve(4), reopen(5) } CommentEventType;
+
+struct {
+    ContentHeader header;
+    CommentEventType type;
+    Id comment;               /* the new comment, or the comment acted on */
+    AeadCiphertext body;      /* Encrypt(comment key, refmd.v1.comment-event,
+                                 header, CommentBody) */
+} CommentEventContent;
+
+Signed CommentEventContent CommentEvent;  /* label refmd.v1.comment-event */
+
+struct {
+    Id thread;                /* equal to comment when starting a thread */
+    opaque anchor<0..2^16-1>; /* position in the collaborative document */
+    opaque text<0..2^20-1>;
+} CommentBody;
+```
+
+`CommentBody` is used for `post` and `edit`. For the other types the plaintext
+is empty.
+
+### 8.5 Presence
+
+```
+struct {
+    Id workspace;
+    Id resource;
+    uint64 key_version;
+} PresenceContext;
+
+struct {
+    PresenceContext context;
+    AeadCiphertext ciphertext; /* Encrypt(presence key, refmd.v1.presence,
+                                  context, presence state) */
+} PresenceMessage;
+```
+
+Presence messages are not signed.
+
+### 8.6 Audit entries
+
+```
+enum {
+    create(1), trash(2), restore(3), purge(4), publish(5), withdraw(6),
+    restore_version(7)
+} AuditOperation;
+
+struct {
+    AuditOperation operation;
+    Id resource;
+    Timestamp time;
+} AuditRecord;
+
+struct {
+    Id workspace;
+    uint32 audit_generation;
+    Hash sender_certificate;
+} AuditContext;
+
+struct {
+    AuditContext context;
+    HpkeCiphertext sealed;    /* Seal(audit encapsulation key, refmd.v1.audit-entry,
+                                 context, AuditRecord) */
+} AuditEntryContent;
+
+Signed AuditEntryContent AuditEntry;      /* label refmd.v1.audit-entry */
+```
+
+### 8.7 Notifications
+
+```
+enum { mention(1), reply(2), share(3) } NotificationType;
+
+struct {
+    NotificationType type;
+    Id workspace;
+    Id resource;
+    optional<Id> comment;
+    opaque excerpt<0..1024>;
+} NotificationBody;
+
+struct {
+    Id recipient_account;
+    uint32 encryption_generation;
+    Hash sender_certificate;
+} NotificationContext;
+
+struct {
+    NotificationContext context;
+    HpkeCiphertext sealed;    /* Seal(account encryption key, refmd.v1.notification,
+                                 context, NotificationBody) */
+} NotificationContent;
+
+Signed NotificationContent Notification;  /* label refmd.v1.notification */
+```
+
+## 9. Signers
+
+Unless stated otherwise, a structure is signed by the signing key of the device
+or guest whose certificate hash appears in it as `sender_certificate` or
+`author_certificate`, and the `sender_certificate` of every `AeadCiphertext`
+inside a signed structure equals that certificate hash.
+
+## 10. Labels
+
+Every label is used in exactly one role: as a signature context, a derivation,
+an HPKE `info`, AEAD associated data, or a hash. A label may serve two roles
+only where this table says so.
+
+| Label | Use |
+| --- | --- |
+| `refmd.v1.authority-record` | Signature |
+| `refmd.v1.device-certificate` | Signature |
+| `refmd.v1.device-revocation` | Signature |
+| `refmd.v1.account-encryption-key` | Signature |
+| `refmd.v1.recovery-key` | Signature |
+| `refmd.v1.authorization-entry` | Signature |
+| `refmd.v1.guest-certificate` | Signature |
+| `refmd.v1.guest-profile` | Signature |
+| `refmd.v1.update-batch` | Signature and AEAD |
+| `refmd.v1.snapshot` | Signature and AEAD |
+| `refmd.v1.comment-event` | Signature and AEAD |
+| `refmd.v1.attachment` | Signature |
+| `refmd.v1.resource-key` | Signature and AEAD |
+| `refmd.v1.link-key` | Signature and AEAD |
+| `refmd.v1.workspace-key` | Signature and HPKE |
+| `refmd.v1.guest-key` | Signature and HPKE |
+| `refmd.v1.scoped-keys` | Signature and HPKE |
+| `refmd.v1.audit-key` | Signature and HPKE |
+| `refmd.v1.audit-entry` | Signature and HPKE |
+| `refmd.v1.notification` | Signature and HPKE |
+| `refmd.v1.account-secrets` | HPKE |
+| `refmd.v1.recovery-backup` | HPKE |
+| `refmd.v1.key-chain` | AEAD |
+| `refmd.v1.workspace-metadata` | AEAD |
+| `refmd.v1.metadata` | AEAD |
+| `refmd.v1.attachment-chunk` | AEAD |
+| `refmd.v1.presence` | AEAD |
+| `refmd.v1.guest-display-name` | AEAD |
+| `refmd.v1.sender-key` | Derivation |
+| `refmd.v1.workspace-metadata-key` | Derivation |
+| `refmd.v1.content-key` | Derivation |
+| `refmd.v1.metadata-key` | Derivation |
+| `refmd.v1.attachment-key` | Derivation |
+| `refmd.v1.comment-key` | Derivation |
+| `refmd.v1.presence-key` | Derivation |
+| `refmd.v1.recovery-seed` | Derivation |
+| `refmd.v1.link-wrapping-key` | Derivation |
+| `refmd.v1.link-grant-key` | Derivation |
+| `refmd.v1.link-access-token` | Derivation |
+| `refmd.v1.account-fingerprint` | Hash |
+| `refmd.v1.account-record-hash` | Hash |
+| `refmd.v1.authorization-entry-hash` | Hash |
+| `refmd.v1.guest-certificate-hash` | Hash |
+| `refmd.v1.link-access-token-hash` | Hash |
+| `refmd.v1.crdt-peer` | Hash |
+| `refmd.v1.enrollment-request` | Hash |
+| `refmd.v1.enrollment-commitment` | Hash |
+| `refmd.v1.enrollment-code` | Hash |
+| `refmd.v1.recovery-key-check` | Hash |
+| `refmd.v1.safety-number` | Hash |
+| `refmd.v1.attachment-chunks` | Hash |
+
+## 11. Rationale
+
+**Fixed binary encoding.** Each structure has a single encoding determined by
+its fields, so no canonicalization step is needed before signing or hashing,
+and decoders are small. MLS (RFC 9420) uses the same approach. COSE (RFC 9052)
+was not used: it defines no post-quantum HPKE suite for key delivery, its
+ML-DSA profile (RFC 9964) forbids FIPS 204 context strings, and its flexibility
+would require additional restrictions.
+
+**Labels in every input.** Every signature, derivation, encryption, and hash
+binds a label naming its purpose, so a value produced for one purpose is never
+accepted for another.
+
+**Signed key deliveries.** HPKE base mode does not authenticate the sender.
+Signing each delivery with the sender's device key prevents the server from
+delivering keys of its own choosing.
