@@ -227,9 +227,7 @@ completed before RefMD makes public security claims.
 
 ## 7. Pending Evaluations
 
-| Topic | Options |
-| --- | --- |
-| Plugin views that need HTML rendering, such as slides | GPUI Kit's WebView component, or conversion to SVG |
+None.
 
 ## 8. Rationale
 
@@ -267,3 +265,11 @@ RaTeX lays out formulas with KaTeX's rules and fonts and produces SVG; katex-rs
 produces HTML and MathML, which the clients do not render. Glyphs are outlined
 from the KaTeX fonts embedded in the plugin, so the images need no fonts on the
 device.
+
+**SVG for rich plugin output.** Plugins that produce rich pages, such as
+slides, return them as SVG images, which the client sanitizes and draws like
+renderer output. An embedded web view would run plugin-supplied HTML and
+scripts outside the plugin's WebAssembly confinement, would need a different
+mechanism in the web client, and would not follow the client's accessibility
+tree; SVG has none of these problems and is drawn on every platform.
+
