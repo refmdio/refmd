@@ -296,6 +296,10 @@ async fn location(url: &url::Url, cookie: &str) -> String {
     if next.host_str() == Some("127.0.0.1") && next.path() == "/oauth/callback" {
         return next.to_string();
     }
+    // The decision is in the session cookie the consent response sets.
+    let cookie = header(&headers, "set-cookie")
+        .map(|value| value.split(';').next().unwrap_or("").to_owned())
+        .unwrap_or(cookie);
     let (_, headers, _) = raw_get(&next, &cookie).await;
     header(&headers, "location").expect("a redirect to the loopback address")
 }
