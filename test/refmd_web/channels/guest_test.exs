@@ -32,6 +32,10 @@ defmodule RefmdWeb.GuestTest do
     }
   end
 
+  defp scenario_owner do
+    ("test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!())["owner"]
+  end
+
   defp types(<<length::32, body::binary-size(length), _caught_up::8>>), do: types(body, [])
   defp types(<<>>, acc), do: Enum.reverse(acc)
 
@@ -70,6 +74,11 @@ defmodule RefmdWeb.GuestTest do
     }
 
     received = types(batch)
+
+    # Guests read the account logs of the workspace's principals.
+    owner = Base.decode64!(scenario_owner())
+    ref = push(channel, "account_records", {:binary, owner <> <<0::64>>})
+    assert_reply ref, :ok, {:binary, _records}
 
     # Guests cannot store certificates or keys over the channel; only
     # registration stores certificates.

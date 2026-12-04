@@ -12,7 +12,7 @@ defmodule RefmdWeb.LinkChannel do
 
   alias Refmd.Protocol
   alias Refmd.Sync.{Guests, Scopes}
-  alias RefmdWeb.ScopeStream
+  alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
   @authorization_entry 16
   @resource_keys 19
@@ -46,6 +46,7 @@ defmodule RefmdWeb.LinkChannel do
             &expand(socket_coverage(&1, socket), &1)
           )
         end)
+        |> PrincipalLogs.follow(PrincipalLogs.principals(workspace))
 
       {:ok, socket}
     else
@@ -125,10 +126,18 @@ defmodule RefmdWeb.LinkChannel do
     ScopeStream.submit_allowed(socket, :workspace, workspace, submission, nil, @guest_types)
   end
 
+  def handle_in("account_records", {:binary, <<account::binary-size(16), from::64>>}, socket) do
+    {:workspace, workspace} = socket.assigns.scope
+    PrincipalLogs.reply(socket, workspace, account, from)
+  end
+
   def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
 
   @impl true
   def handle_info(:catch_up, socket), do: {:noreply, ScopeStream.catch_up(socket)}
+
+  def handle_info({:account_updated, account}, socket),
+    do: {:noreply, PrincipalLogs.updated(socket, account)}
 
   def handle_info({:stored, entries}, socket) do
     {:workspace, workspace} = socket.assigns.scope
@@ -140,7 +149,10 @@ defmodule RefmdWeb.LinkChannel do
       Process.put(:coverage, socket.assigns.coverage)
     end
 
-    socket = ScopeStream.stored(socket, entries)
+    socket =
+      socket
+      |> ScopeStream.stored(entries)
+      |> PrincipalLogs.follow(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
     if Enum.any?(entries, &(&1.type == @authorization_entry)) and
          active(workspace, socket.assigns.guest.link) != :ok do
