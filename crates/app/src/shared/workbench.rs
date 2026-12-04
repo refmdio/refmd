@@ -1,0 +1,949 @@
+//! The main window of a signed-in account, shared by both clients:
+//! workspaces and their documents in the sidebar, the open document beside
+//! them, search across documents, and the connection's state. Each client
+//! adds its own panels through [`Hooks`].
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogClose, DialogFooter};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use refmd_web_api::{KIND_FOLDER, KIND_MARKDOWN};
+
+use super::backend::{Backend, settle, settle_in};
+use super::editor::{DocumentEditor, EditorEvent};
+use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
+use super::text::display_title;
+use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
+
+pub enum WorkbenchEvent {
+    /// The user signed out; the window returns to the sign-in screen.
+    SignedOut,
+    /// The sign-in expired; the user must sign in again.
+    SignInAgain,
+}
+
+/// What the name dialog creates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Creating {
+    Workspace,
+    Folder,
+}
+
+/// What the main area shows when no document is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Nothing,
+    /// The folder selected in the tree.
+    Folder(ItemId),
+    Trash,
+}
+
+/// What a client adds to the shared workbench. Every hook has a default that
+/// adds nothing.
+pub trait Hooks: Backend + Sized {
+    /// The state of the client's own panels.
+    type Extra: 'static;
+
+    fn extra(window: &mut Window, cx: &mut Context<Workbench<Self>>) -> Self::Extra;
+
+    /// The commands above the open document.
+    fn document_bar(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Option<AnyElement> {
+        None
+    }
+
+    /// What shows in place of the open document's editor, such as its
+    /// preview, with anything beside it.
+    fn document_content(
+        _: &Workbench<Self>,
+        editor: AnyElement,
+        _: &mut Context<Workbench<Self>>,
+    ) -> AnyElement {
+        editor
+    }
+
+    /// The view of a folder or the trash, when the client has one.
+    fn place_view(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Option<AnyElement> {
+        None
+    }
+
+    /// More commands beside the Documents group's.
+    fn document_actions(_: &WeakEntity<Workbench<Self>>) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    /// More commands in the status bar.
+    fn status_actions(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    /// More actions the workbench handles.
+    fn actions(element: Stateful<Div>, _: &mut Context<Workbench<Self>>) -> Stateful<Div> {
+        element
+    }
+
+    /// A folder was selected in the tree.
+    fn folder_selected(
+        _: &mut Workbench<Self>,
+        _: ItemId,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+
+    /// A document was opened in the editor.
+    fn document_opened(_: &mut Workbench<Self>, _: &mut Window, _: &mut Context<Workbench<Self>>) {}
+
+    /// Something changed; the shared lists and editor are refreshed already.
+    fn changed(
+        _: &mut Workbench<Self>,
+        _: &BackendEvent,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+
+    /// An invited address created an account.
+    fn invitation_accepted(
+        _: &mut Workbench<Self>,
+        _: String,
+        _: ItemId,
+        _: ItemId,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+}
+
+pub struct Workbench<B: Hooks> {
+    pub backend: Rc<B>,
+    pub status: Status,
+    pub workspaces: Vec<WorkspaceItem>,
+    pub workspace: Option<ItemId>,
+    pub documents: Vec<DocumentItem>,
+    /// The folder new documents go to.
+    pub folder: Option<ItemId>,
+    pub editor: Option<Entity<DocumentEditor<B>>>,
+    /// What the main area shows when no document is open.
+    pub place: Place,
+    pub search: Entity<InputState>,
+    pub results: Vec<(SearchItem, SharedString)>,
+    name: Entity<InputState>,
+    creating: Option<Creating>,
+    pub focus: FocusHandle,
+    /// The state of the client's own panels.
+    pub extra: B::Extra,
+    _events: Option<Task<()>>,
+    pub subscriptions: Vec<Subscription>,
+}
+
+impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
+
+impl<B: Hooks> Workbench<B> {
+    pub fn new(backend: Rc<B>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search documents"));
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.update_results(cx),
+                InputEvent::PressEnter { .. } => {
+                    if let Some((hit, _)) = this.results.first().cloned() {
+                        this.open_hit(&hit, window, cx);
+                    }
+                }
+                _ => {}
+            }),
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.commit_name(window, cx);
+                }
+            }),
+        ];
+        let events = backend.take_events().map(|mut events| {
+            cx.spawn_in(window, async move |this, cx| {
+                use futures::StreamExt as _;
+                while let Some(event) = events.next().await {
+                    if this
+                        .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
+        let extra = B::extra(window, cx);
+        let mut workbench = Self {
+            backend,
+            status: Status::Connecting,
+            workspaces: Vec::new(),
+            workspace: None,
+            documents: Vec::new(),
+            folder: None,
+            editor: None,
+            place: Place::Nothing,
+            search,
+            results: Vec::new(),
+            name,
+            creating: None,
+            focus: cx.focus_handle(),
+            extra,
+            _events: events,
+            subscriptions,
+        };
+        workbench.refresh_lists(cx);
+        window.focus(&workbench.focus, cx);
+        workbench
+    }
+
+    pub fn backend(&self) -> &Rc<B> {
+        &self.backend
+    }
+
+    pub fn workspaces(&self) -> &[WorkspaceItem] {
+        &self.workspaces
+    }
+
+    pub fn selected_workspace(&self) -> Option<ItemId> {
+        self.workspace
+    }
+
+    pub fn documents(&self) -> &[DocumentItem] {
+        &self.documents
+    }
+
+    pub fn editor(&self) -> Option<&Entity<DocumentEditor<B>>> {
+        self.editor.as_ref()
+    }
+
+    /// The titles of the current search results.
+    pub fn result_titles(&self) -> Vec<String> {
+        self.results
+            .iter()
+            .map(|(hit, _)| hit.title.clone())
+            .collect()
+    }
+
+    pub fn search_input(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Handles what the backend reports.
+    pub fn on_event(&mut self, event: BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            BackendEvent::Status(status) => {
+                if status == Status::SignedOut {
+                    cx.emit(WorkbenchEvent::SignInAgain);
+                }
+                self.status = status;
+                cx.notify();
+            }
+            BackendEvent::Changed { ref documents, .. } => {
+                self.refresh_lists(cx);
+                if let Some(editor) = &self.editor {
+                    let open = {
+                        let editor = editor.read(cx);
+                        (editor.workspace(), editor.resource())
+                    };
+                    if documents.contains(&open) {
+                        editor.update(cx, |editor, cx| editor.refresh(window, cx));
+                    }
+                }
+                B::changed(self, &event, window, cx);
+                cx.notify();
+            }
+            BackendEvent::Warning(message) => window.push_notification(message, cx),
+            BackendEvent::Rejected(reason) => window.push_notification(
+                format!("The server didn't accept a change ({reason}). It was not saved."),
+                cx,
+            ),
+            BackendEvent::InvitationAccepted {
+                email,
+                account,
+                workspace,
+            } => B::invitation_accepted(self, email, account, workspace, window, cx),
+        }
+    }
+
+    /// Reads the workspace and document lists again.
+    pub fn refresh_lists(&mut self, cx: &mut Context<Self>) {
+        let reply = self.backend.workspaces();
+        settle(self, cx, reply, |this, result, cx| {
+            let Ok(workspaces) = result else {
+                return;
+            };
+            this.workspaces = workspaces;
+            if this
+                .workspace
+                .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected))
+            {
+                this.workspace = this.workspaces.first().map(|workspace| workspace.workspace);
+            }
+            match this.workspace {
+                Some(workspace) => {
+                    let reply = this.backend.documents(workspace);
+                    settle(this, cx, reply, move |this, result, cx| {
+                        if this.workspace == Some(workspace) {
+                            this.documents = result.unwrap_or_default();
+                            cx.notify();
+                        }
+                    });
+                }
+                None => this.documents.clear(),
+            }
+            this.update_results(cx);
+            cx.notify();
+        });
+    }
+
+    fn update_results(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().trim().to_owned();
+        if query.is_empty() {
+            self.results.clear();
+            cx.notify();
+            return;
+        }
+        let reply = self.backend.search(query);
+        settle(self, cx, reply, |this, result, cx| {
+            let names: BTreeMap<ItemId, SharedString> = this
+                .workspaces
+                .iter()
+                .map(|workspace| (workspace.workspace, workspace_name(workspace)))
+                .collect();
+            this.results = result
+                .unwrap_or_default()
+                .into_iter()
+                .map(|hit| {
+                    let name = names.get(&hit.workspace).cloned().unwrap_or_default();
+                    (hit, name)
+                })
+                .collect();
+            cx.notify();
+        });
+    }
+
+    pub fn select_workspace(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        if self.workspace != Some(workspace) {
+            self.save_editor(cx);
+            self.workspace = Some(workspace);
+            self.folder = None;
+            self.editor = None;
+            self.place = Place::Nothing;
+        }
+        self.refresh_lists(cx);
+    }
+
+    pub fn save_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.save_now(cx));
+        }
+    }
+
+    pub fn open_document(&mut self, resource: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let Some(document) = self
+            .documents
+            .iter()
+            .find(|d| d.resource == resource)
+            .cloned()
+        else {
+            return;
+        };
+        if document.is_folder() {
+            self.folder = Some(resource);
+            B::folder_selected(self, resource, window, cx);
+            cx.notify();
+            return;
+        }
+        self.save_editor(cx);
+        self.place = Place::Nothing;
+        self.folder = document.parent;
+        let backend = self.backend.clone();
+        let editor = cx.new(|cx| {
+            DocumentEditor::new(backend, workspace, resource, &document.title, window, cx)
+        });
+        let subscription =
+            cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
+                EditorEvent::Saved => this.refresh_lists(cx),
+                EditorEvent::Failed(message) => window.push_notification(message.clone(), cx),
+            });
+        self.subscriptions.push(subscription);
+        self.editor = Some(editor);
+        B::document_opened(self, window, cx);
+        cx.notify();
+    }
+
+    fn open_hit(&mut self, hit: &SearchItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_workspace(hit.workspace, cx);
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.results.clear();
+        let resource = hit.resource;
+        let reply = self.backend.documents(hit.workspace);
+        settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            if let Ok(documents) = result {
+                this.documents = documents;
+            }
+            this.open_document(resource, window, cx);
+            if let Some(editor) = &this.editor {
+                editor.update(cx, |editor, cx| {
+                    editor.body().update(cx, |body, cx| body.focus(window, cx))
+                });
+            }
+        });
+    }
+
+    pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace else {
+            window.push_notification("Create a workspace first.", cx);
+            return;
+        };
+        let reply = self.backend.create_document(
+            workspace,
+            String::new(),
+            KIND_MARKDOWN.to_owned(),
+            self.folder,
+        );
+        settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            move |this, result, window, cx| match result {
+                Ok(resource) => {
+                    let reply = this.backend.documents(workspace);
+                    settle_in(this, window, cx, reply, move |this, result, window, cx| {
+                        if let Ok(documents) = result {
+                            this.documents = documents;
+                        }
+                        this.open_document(resource, window, cx);
+                        if let Some(editor) = &this.editor {
+                            editor.update(cx, |editor, cx| editor.focus_title(window, cx));
+                        }
+                    });
+                }
+                Err(error) => window.push_notification(error, cx),
+            },
+        );
+    }
+
+    pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.is_none() {
+            window.push_notification("Create a workspace first.", cx);
+            return;
+        }
+        self.ask_name(Creating::Folder, window, cx);
+    }
+
+    pub fn new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_name(Creating::Workspace, window, cx);
+    }
+
+    fn ask_name(&mut self, creating: Creating, window: &mut Window, cx: &mut Context<Self>) {
+        self.creating = Some(creating);
+        self.name.update(cx, |name, cx| {
+            name.set_value("", window, cx);
+            name.focus(window, cx);
+        });
+        let (title, label, action) = match creating {
+            Creating::Workspace => ("New Workspace", "Workspace name", "Create Workspace"),
+            Creating::Folder => ("New Folder", "Folder name", "Create Folder"),
+        };
+        let name = self.name.clone();
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            dialog
+                .title(title)
+                .w(px(420.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(Label::new(label))
+                        .child(Input::new(&name).id("name-input").aria_label(label)),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(
+                            Button::new("create-named")
+                                .primary()
+                                .label(action)
+                                .on_click(move |_, window, cx| {
+                                    this.update(cx, |this, cx| this.commit_name(window, cx))
+                                        .ok();
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn commit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(creating) = self.creating else {
+            return;
+        };
+        let name = self.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            window.push_notification("Enter a name.", cx);
+            return;
+        }
+        let reply = match creating {
+            Creating::Workspace => self.backend.create_workspace(name),
+            Creating::Folder => {
+                let Some(workspace) = self.workspace else {
+                    return;
+                };
+                self.backend
+                    .create_document(workspace, name, KIND_FOLDER.to_owned(), self.folder)
+            }
+        };
+        settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            move |this, result, window, cx| match result {
+                Ok(created) => {
+                    match creating {
+                        Creating::Workspace => {
+                            this.workspace = Some(created);
+                            this.editor = None;
+                            this.folder = None;
+                            this.place = Place::Nothing;
+                        }
+                        Creating::Folder => this.folder = Some(created),
+                    }
+                    this.creating = None;
+                    window.close_dialog(cx);
+                    window.focus(&this.focus, cx);
+                    this.refresh_lists(cx);
+                }
+                Err(error) => window.push_notification(error, cx),
+            },
+        );
+    }
+
+    fn confirm_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.backend.label();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(format!("Sign out of {server}?"))
+                .description(
+                    "This device's copy of your notes and its keys are deleted. Changes not yet sent are lost.",
+                )
+                .confirm()
+                .ok_text("Sign Out")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |_, cx| cx.emit(WorkbenchEvent::SignedOut)).ok();
+                    true
+                })
+        });
+    }
+
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    /// The name to show for a workspace.
+    pub fn workspace_name(&self, workspace: ItemId) -> SharedString {
+        self.workspaces
+            .iter()
+            .find(|summary| summary.workspace == workspace)
+            .map(workspace_name)
+            .unwrap_or_default()
+    }
+
+    /// The document tree beneath `parent`: folders first, then documents.
+    fn tree(
+        &self,
+        parent: Option<ItemId>,
+        selected: Option<ItemId>,
+        this: &WeakEntity<Self>,
+        depth: usize,
+    ) -> Vec<SidebarMenuItem> {
+        if depth > 32 {
+            return Vec::new();
+        }
+        let mut entries: Vec<&DocumentItem> = self
+            .documents
+            .iter()
+            .filter(|document| document.parent == parent)
+            .collect();
+        entries.sort_by_key(|document| !document.is_folder());
+        entries
+            .into_iter()
+            .map(|document| {
+                let folder = document.is_folder();
+                let title: SharedString = display_title(&document.title).into();
+                let resource = document.resource;
+                let handle = this.clone();
+                let mut item = SidebarMenuItem::new(title.clone())
+                    .icon(if folder {
+                        IconName::Folder
+                    } else {
+                        IconName::FileText
+                    })
+                    .accessibility_label(title)
+                    .active(if folder {
+                        self.folder == Some(resource) && selected.is_none()
+                    } else {
+                        selected == Some(resource)
+                    })
+                    .on_click(move |_, window, cx| {
+                        handle
+                            .update(cx, |this, cx| this.open_document(resource, window, cx))
+                            .ok();
+                    });
+                if folder {
+                    let children = self.tree(Some(resource), selected, this, depth + 1);
+                    if !children.is_empty() {
+                        item = item.children(children).default_open(true);
+                    }
+                }
+                item
+            })
+            .collect()
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let selected_document = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).resource());
+        let workspace_items: Vec<SidebarMenuItem> = self
+            .workspaces
+            .iter()
+            .map(|workspace| {
+                let id = workspace.workspace;
+                let this = this.clone();
+                let name = workspace_name(workspace);
+                let mut item = SidebarMenuItem::new(name.clone())
+                    .icon(IconName::Inbox)
+                    .accessibility_label(name)
+                    .active(self.workspace == Some(id))
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.select_workspace(id, cx))
+                            .ok();
+                    });
+                if workspace.pending {
+                    item = item.suffix(|_, cx| {
+                        Label::new("Not synced")
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                    });
+                }
+                item
+            })
+            .collect();
+
+        let tree = self.tree(None, selected_document, &this, 0);
+
+        let new_workspace = {
+            let this = this.clone();
+            move |_: &mut Window, _: &mut App| {
+                let this = this.clone();
+                Button::new("new-workspace")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip("New Workspace")
+                    .accessibility_label("New Workspace")
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.new_workspace(window, cx))
+                            .ok();
+                    })
+            }
+        };
+        let document_actions = {
+            let this = this.clone();
+            move |_: &mut Window, _: &mut App| {
+                let (folder, document) = (this.clone(), this.clone());
+                h_flex()
+                    .gap_1()
+                    .children(B::document_actions(&this))
+                    .child(
+                        Button::new("new-folder")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Folder)
+                            .tooltip_with_action("New Folder", &NewFolder, None)
+                            .accessibility_label("New Folder")
+                            .on_click(move |_, window, cx| {
+                                folder
+                                    .update(cx, |this, cx| this.new_folder(window, cx))
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("new-document")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip_with_action("New Document", &NewDocument, None)
+                            .accessibility_label("New Document")
+                            .on_click(move |_, window, cx| {
+                                document
+                                    .update(cx, |this, cx| this.new_document(window, cx))
+                                    .ok();
+                            }),
+                    )
+            }
+        };
+
+        let mut sidebar = Sidebar::new("sidebar")
+            .header(
+                div().w_full().child(
+                    Input::new(&self.search)
+                        .id("search")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small())
+                        .aria_label("Search documents"),
+                ),
+            )
+            .child(
+                SidebarGroup::new("Workspaces")
+                    .suffix(new_workspace)
+                    .child(SidebarMenu::new().children(workspace_items)),
+            );
+        if self.workspace.is_some() {
+            sidebar = sidebar.child(
+                SidebarGroup::new("Documents")
+                    .suffix(document_actions)
+                    .child(SidebarMenu::new().children(tree)),
+            );
+        }
+        sidebar
+    }
+
+    fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.search.read(cx).value();
+        if !query.trim().is_empty() {
+            return self.render_results(cx);
+        }
+        if let Some(editor) = &self.editor {
+            let content = B::document_content(self, editor.clone().into_any_element(), cx);
+            return v_flex()
+                .size_full()
+                .when_some(B::document_bar(self, cx), |this, bar| this.child(bar))
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element();
+        }
+        if self.place != Place::Nothing
+            && let Some(view) = B::place_view(self, cx)
+        {
+            return view;
+        }
+        let this = cx.entity().downgrade();
+        let (title, description, button): (&str, &str, Option<(&str, bool)>) =
+            if self.workspaces.is_empty() {
+                (
+                    "No workspaces yet",
+                    "A workspace holds the documents you share with the same people.",
+                    Some(("New Workspace", true)),
+                )
+            } else if self.documents.is_empty() {
+                (
+                    "No documents yet",
+                    "Documents you and other members create appear here.",
+                    Some(("New Document", false)),
+                )
+            } else {
+                (
+                    "Select a document",
+                    "Choose a document in the sidebar to open it.",
+                    None,
+                )
+            };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(
+                Label::new(title)
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(Label::new(description).text_color(cx.theme().muted_foreground))
+            .when_some(button, |this_element, (label, workspace)| {
+                this_element.child(
+                    Button::new("empty-action")
+                        .label(label)
+                        .icon(IconName::Plus)
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                if workspace {
+                                    this.new_workspace(window, cx)
+                                } else {
+                                    this.new_document(window, cx)
+                                }
+                            })
+                            .ok();
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let count = self.results.len();
+        v_flex()
+            .id("search-results")
+            .size_full()
+            .p_4()
+            .gap_1()
+            .overflow_y_scroll()
+            .child(
+                Label::new(match count {
+                    0 => "No documents match.".to_owned(),
+                    1 => "1 document".to_owned(),
+                    n => format!("{n} documents"),
+                })
+                .text_sm()
+                .text_color(cx.theme().muted_foreground),
+            )
+            .children(
+                self.results
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (hit, workspace))| {
+                        let hit = hit.clone();
+                        let this = this.clone();
+                        let title = display_title(&hit.title);
+                        Button::new(("search-result", index))
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .icon(IconName::FileText)
+                            .label(title)
+                            .tooltip(workspace.clone())
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
+                                    .ok();
+                            })
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, text) = match &self.status {
+            Status::Connecting => (IconName::LoaderCircle, "Connecting".to_owned()),
+            Status::Online => (IconName::CircleCheck, "Synced".to_owned()),
+            Status::Offline(_) => (
+                IconName::TriangleAlert,
+                "Offline. Changes are saved on this device and sent when the connection returns."
+                    .to_owned(),
+            ),
+            Status::SignedOut => (
+                IconName::CircleAlert,
+                "Signed out. Sign in again to sync.".to_owned(),
+            ),
+        };
+        h_flex()
+            .id("status-bar")
+            .px_3()
+            .py_1()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(icon).xsmall())
+            .child(
+                div()
+                    .id("sync-status")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(text),
+            )
+            .child(div().truncate().child(self.backend.label()))
+            .children(B::status_actions(self, cx))
+            .child(
+                Button::new("sign-out")
+                    .ghost()
+                    .xsmall()
+                    .label("Sign Out")
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_sign_out(window, cx))),
+            )
+    }
+}
+
+/// The name to show for a workspace.
+pub fn workspace_name(workspace: &WorkspaceItem) -> SharedString {
+    workspace
+        .name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Unnamed workspace".to_owned())
+        .into()
+}
+
+impl<B: Hooks> Focusable for Workbench<B> {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl<B: Hooks> Render for Workbench<B> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let element = h_flex()
+            .id("workbench")
+            .track_focus(&self.focus)
+            .key_context("Workbench")
+            .on_action(
+                cx.listener(|this, _: &NewDocument, window, cx| this.new_document(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_folder(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewWorkspace, window, cx| this.new_workspace(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
+            );
+        B::actions(element, cx)
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.render_sidebar(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(div().flex_1().min_h_0().child(self.render_main(cx)))
+                    .child(self.render_status(cx)),
+            )
+    }
+}

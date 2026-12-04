@@ -171,7 +171,10 @@ fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
         engine
             .lock()
             .unwrap()
-            .document_text(workspace, document)
+            .document_text(
+                refmd_engine::Id::from(workspace),
+                refmd_engine::Id::from(document)
+            )
             .unwrap(),
         ""
     );
@@ -180,10 +183,18 @@ fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
     {
         let engine = engine.lock().unwrap();
         assert_eq!(
-            engine.document_text(workspace, document).unwrap(),
+            engine
+                .document_text(
+                    refmd_engine::Id::from(workspace),
+                    refmd_engine::Id::from(document)
+                )
+                .unwrap(),
             "Hello 日本語"
         );
-        assert_eq!(engine.documents(workspace).unwrap()[0].title, "Plan");
+        assert_eq!(
+            engine.documents(refmd_engine::Id::from(workspace)).unwrap()[0].title,
+            "Plan"
+        );
         assert!(
             engine.scopes_with_outbox().unwrap().is_empty(),
             "sent to the server"
@@ -213,13 +224,21 @@ fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
     let changed = engine
         .lock()
         .unwrap()
-        .set_document_text(workspace, document, "Intro\nHello 日本語", 9)
+        .set_document_text(
+            refmd_engine::Id::from(workspace),
+            refmd_engine::Id::from(document),
+            "Intro\nHello 日本語",
+            9,
+        )
         .unwrap();
     assert!(changed);
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
             let mut changes = Changes::default();
-            changes.documents.insert((workspace, document));
+            changes.documents.insert((
+                refmd_engine::Id::from(workspace),
+                refmd_engine::Id::from(document),
+            ));
             workbench.apply_changes(&changes, window, cx);
         });
     })
@@ -683,7 +702,7 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
                 .read(cx)
                 .documents()
                 .iter()
-                .find(|document| document.resource == plan)
+                .find(|document| document.resource == crate::shared::ItemId::from(plan))
                 .and_then(|document| document.parent)
         })
     };
@@ -691,7 +710,7 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
     // Move the open document into the folder.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(plan, window, cx)
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
         window.click("move-document", cx);
@@ -708,12 +727,12 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(parent(cx), Some(folder));
+    assert_eq!(parent(cx), Some(crate::shared::ItemId::from(folder)));
 
     // Rename the folder from its view.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(folder, window, cx)
+            workbench.open_document(crate::shared::ItemId::from(folder), window, cx)
         });
         window.render_frame(cx);
         window.click("folder-name", cx);
@@ -751,12 +770,12 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(parent(cx), Some(folder));
+    assert_eq!(parent(cx), Some(crate::shared::ItemId::from(folder)));
 
     // Trash the document and delete it permanently after confirmation.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(plan, window, cx)
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
         window.click("trash-document", cx);
@@ -823,7 +842,7 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(document, window, cx)
+            workbench.open_document(crate::shared::ItemId::from(document), window, cx)
         });
         window.render_frame(cx);
         window.click("toggle-preview", cx);
@@ -891,7 +910,7 @@ fn shares_a_document_by_link_and_revokes_it(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(plan, window, cx)
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
         window.click("share-document", cx);
@@ -1098,7 +1117,7 @@ fn comments_on_a_document_and_resolves_the_thread(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(plan, window, cx)
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
         window.click("toggle-comments", cx);
@@ -1182,7 +1201,7 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(plan, window, cx);
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx);
             workbench.attach_path(&path, window, cx);
         });
     })
@@ -1283,7 +1302,7 @@ fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.open_document(plan, window, cx)
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
         window.click("open-history", cx);

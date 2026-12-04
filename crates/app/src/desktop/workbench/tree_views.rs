@@ -10,23 +10,19 @@ use gpui_kit::*;
 use refmd_engine::document::KIND_FOLDER;
 use refmd_engine::{Id, Permission};
 
-use super::{Workbench, display_title};
+use super::Workbench;
+use crate::shared::ItemId;
+use crate::shared::workbench::Place;
+
+fn display_title(title: &str) -> SharedString {
+    crate::shared::text::display_title(title).into()
+}
 use crate::desktop::backend::{describe, now};
 use crate::desktop::share::SharePanel;
 
-/// What the main area shows when no document is open.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Place {
-    #[default]
-    Nothing,
-    /// The folder selected in the tree.
-    Folder(Id),
-    Trash,
-}
-
 impl Workbench {
     /// Shows a folder: its name, and moving or trashing it.
-    pub fn show_folder(&mut self, folder: Id, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_folder(&mut self, folder: ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.save_editor(cx);
         self.editor = None;
         self.folder = Some(folder);
@@ -37,7 +33,8 @@ impl Workbench {
             .find(|document| document.resource == folder)
             .map(|document| document.title.clone())
             .unwrap_or_default();
-        self.folder_name
+        self.extra
+            .folder_name
             .update(cx, |input, cx| input.set_value(title, window, cx));
         cx.notify();
     }
@@ -50,16 +47,12 @@ impl Workbench {
         self.refresh_lists(cx);
     }
 
-    pub fn place(&self) -> Place {
-        self.place
-    }
-
     /// Renames the shown folder to the name in its field.
     pub(super) fn rename_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(workspace), Place::Folder(folder)) = (self.workspace, self.place) else {
             return;
         };
-        let name = self.folder_name.read(cx).value().trim().to_owned();
+        let name = self.extra.folder_name.read(cx).value().trim().to_owned();
         let current = self
             .documents
             .iter()
@@ -68,16 +61,18 @@ impl Workbench {
         if name.is_empty() || current.as_deref() == Some(name.as_str()) {
             return;
         }
-        let result = self
-            .backend
-            .engine()
-            .rename_document(workspace, folder, &name, now());
+        let result = self.backend.engine().rename_document(
+            Id::from(workspace),
+            Id::from(folder),
+            &name,
+            now(),
+        );
         self.finish(result, window, cx);
     }
 
     /// The resource the move and trash commands act on: the open document,
     /// or the shown folder.
-    fn target(&self, cx: &App) -> Option<Id> {
+    fn target(&self, cx: &App) -> Option<ItemId> {
         match (&self.editor, self.place) {
             (Some(editor), _) => Some(editor.read(cx).resource()),
             (None, Place::Folder(folder)) => Some(folder),
@@ -90,10 +85,10 @@ impl Workbench {
             return;
         };
         self.save_editor(cx);
-        let result = self
-            .backend
-            .engine()
-            .trash_document(workspace, target, now());
+        let result =
+            self.backend
+                .engine()
+                .trash_document(Id::from(workspace), Id::from(target), now());
         if result.is_ok() {
             self.editor = None;
             self.place = Place::Nothing;
@@ -107,8 +102,9 @@ impl Workbench {
             return;
         };
         let backend = self.backend.clone();
-        let panel = cx.new(|cx| SharePanel::new(backend, workspace, target, cx));
-        self.share = Some(panel.clone());
+        let panel =
+            cx.new(|cx| SharePanel::new(backend, Id::from(workspace), Id::from(target), cx));
+        self.extra.share = Some(panel.clone());
         let name = self
             .documents
             .iter()
@@ -125,7 +121,7 @@ impl Workbench {
 
     /// The share panel, once opened.
     pub fn share_panel(&self) -> Option<&Entity<SharePanel>> {
-        self.share.as_ref()
+        self.extra.share.as_ref()
     }
 
     /// Opens the dialog that chooses where the open document or shown folder
@@ -135,7 +131,7 @@ impl Workbench {
             return;
         };
         // Folders, except the target and what is beneath it, by path.
-        let beneath = |id: Id| {
+        let beneath = |id: ItemId| {
             let mut current = Some(id);
             let mut steps = 0;
             while let Some(step) = current {
@@ -154,7 +150,7 @@ impl Workbench {
             }
             false
         };
-        let mut choices: Vec<(Option<Id>, String)> = vec![(None, "Top level".to_owned())];
+        let mut choices: Vec<(Option<ItemId>, String)> = vec![(None, "Top level".to_owned())];
         for folder in self
             .documents
             .iter()
@@ -198,8 +194,8 @@ impl Workbench {
 
     fn move_target(
         &mut self,
-        target: Id,
-        parent: Option<Id>,
+        target: ItemId,
+        parent: Option<ItemId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -207,28 +203,30 @@ impl Workbench {
             return;
         };
         self.save_editor(cx);
-        let result = self
-            .backend
-            .engine()
-            .move_document(workspace, target, parent, now());
+        let result = self.backend.engine().move_document(
+            Id::from(workspace),
+            Id::from(target),
+            parent.map(Id::from),
+            now(),
+        );
         window.close_dialog(cx);
         self.finish(result, window, cx);
     }
 
-    fn restore(&mut self, resource: Id, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore(&mut self, resource: ItemId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace else {
             return;
         };
-        let result = self
-            .backend
-            .engine()
-            .restore_document(workspace, resource, now());
+        let result =
+            self.backend
+                .engine()
+                .restore_document(Id::from(workspace), Id::from(resource), now());
         self.finish(result, window, cx);
     }
 
     fn confirm_purge(
         &mut self,
-        resource: Id,
+        resource: ItemId,
         name: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -249,7 +247,10 @@ impl Workbench {
                         let Some(workspace) = this.workspace else {
                             return;
                         };
-                        let result = this.backend.engine().purge_document(workspace, resource);
+                        let result = this
+                            .backend
+                            .engine()
+                            .purge_document(Id::from(workspace), Id::from(resource));
                         this.finish(result, window, cx);
                     })
                     .ok();
@@ -275,7 +276,7 @@ impl Workbench {
     }
 
     /// The path of a folder, such as `Projects / Archive`.
-    fn path_of(&self, folder: Id) -> String {
+    fn path_of(&self, folder: ItemId) -> String {
         let mut parts = Vec::new();
         let mut current = Some(folder);
         while let Some(id) = current {
@@ -298,10 +299,10 @@ impl Workbench {
 
     /// The commands above the open document.
     pub(super) fn render_document_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let previewing = self.preview.is_some();
+        let previewing = self.extra.preview.is_some();
         let can_share = self
             .workspace
-            .is_some_and(|workspace| self.backend.engine().can_share(workspace));
+            .is_some_and(|workspace| self.backend.engine().can_share(Id::from(workspace)));
         h_flex()
             .px_6()
             .pt_2()
@@ -334,7 +335,7 @@ impl Workbench {
                 Button::new("toggle-comments")
                     .ghost()
                     .small()
-                    .label(if self.comments.is_some() {
+                    .label(if self.extra.comments.is_some() {
                         "Hide Comments"
                     } else {
                         "Comments"
@@ -375,7 +376,7 @@ impl Workbench {
             )
     }
 
-    pub(super) fn render_folder(&self, folder: Id, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_folder(&self, folder: ItemId, cx: &mut Context<Self>) -> AnyElement {
         let count = self
             .documents
             .iter()
@@ -387,7 +388,7 @@ impl Workbench {
             .gap_4()
             .child(
                 v_flex().gap_2().child(Label::new("Folder name")).child(
-                    Input::new(&self.folder_name)
+                    Input::new(&self.extra.folder_name)
                         .id("folder-name")
                         .aria_label("Folder name"),
                 ),
@@ -436,9 +437,11 @@ impl Workbench {
         let (trashed, can_purge) = {
             let engine = self.backend.engine();
             (
-                engine.trashed_documents(workspace).unwrap_or_default(),
                 engine
-                    .permissions(workspace)
+                    .trashed_documents(Id::from(workspace))
+                    .unwrap_or_default(),
+                engine
+                    .permissions(Id::from(workspace))
                     .is_some_and(|permissions| permissions.contains(Permission::Purge)),
             )
         };
@@ -478,7 +481,7 @@ impl Workbench {
                             .small()
                             .label("Restore")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.restore(resource, window, cx)
+                                this.restore(ItemId::from(resource), window, cx)
                             })),
                     )
                     .when(can_purge, |this| {
@@ -488,7 +491,12 @@ impl Workbench {
                                 .ghost()
                                 .label("Delete Permanently")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_purge(resource, purge_name.clone(), window, cx)
+                                    this.confirm_purge(
+                                        ItemId::from(resource),
+                                        purge_name.clone(),
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         )
                     })

@@ -13,8 +13,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_engine::{Comment, CommentThread, Id};
 
+use super::backend::Backend as DesktopBackend;
 use super::backend::{Backend, describe, now};
-use super::editor::DocumentEditor;
+
+type DocumentEditor = crate::shared::editor::DocumentEditor<DesktopBackend>;
 
 pub struct CommentsPanel {
     backend: Rc<Backend>,
@@ -39,7 +41,7 @@ impl CommentsPanel {
     ) -> Self {
         let (workspace, resource) = {
             let editor = editor.read(cx);
-            (editor.workspace(), editor.resource())
+            (editor.workspace().into(), editor.resource().into())
         };
         let new_comment =
             cx.new(|cx| InputState::new(window, cx).placeholder("Comment at the cursor"));

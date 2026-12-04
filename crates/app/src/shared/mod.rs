@@ -6,6 +6,7 @@ pub mod backend;
 pub mod editor;
 pub mod model;
 pub mod text;
+pub mod workbench;
 
 pub use backend::{Backend, Features, Reply, settle, settle_in};
 pub use model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
