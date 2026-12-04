@@ -1,0 +1,147 @@
+(*****************************************************************)
+(* Resource key batches (key hierarchy, section 5.2; wire format,  *)
+(* section 7.2).                                                    *)
+(*                                                                 *)
+(* The attacker controls the network and the server, and holds the *)
+(* device signing key of a member M, who was a member in epoch 1   *)
+(* and therefore knows the workspace key of epoch 1 and the keys   *)
+(* of the versions created then. M is then removed. The honest     *)
+(* device S creates, in epoch 2, new versions of two resources in  *)
+(* one batch, each chained to the version M knew. Members accept   *)
+(* a batch whose signer is valid for the batch's epoch, as         *)
+(* evaluated from the authorization log, and unwrap its items with *)
+(* the workspace key of that epoch. A guest receives one item of   *)
+(* the batch as an excerpt with its inclusion proof.               *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false false true true true true true false *)
+
+free WORKSPACE, EPOCH_1, EPOCH_2, RESOURCE_A, RESOURCE_B, VERSION_0, VERSION_1: bitstring.
+free CERTIFICATE_S, CERTIFICATE_M, ACCOUNT_SEQUENCE, AUTHORIZATION, GENERATION: bitstring.
+
+free SK_S: bitstring [private].
+free SK_M: bitstring.
+
+(* Workspace keys: M knows the key of epoch 1, not the key of epoch 2. *)
+free WK_1: bitstring.
+free WK_2: bitstring [private].
+
+(* Version 0 keys, created in epoch 1 and known to M; version 1 keys,
+   created by S in epoch 2. *)
+free RK_A0, RK_B0: bitstring.
+free RK_A1, RK_B1: bitstring [private].
+
+(* The devices that may sign batches for an epoch, as the authorization log
+   evaluates them, and the workspace key each member holds per epoch. Only
+   honest processes write these tables. *)
+table batchSigner(bitstring, bitstring, bitstring).
+table workspaceKey(bitstring, bitstring).
+
+event Committed(bitstring, bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring, bitstring).
+event Chained(bitstring, bitstring, bitstring).
+event Included(bitstring, bitstring, bitstring, bitstring).
+event CommittedCheck(bitstring, bitstring, bitstring, bitstring).
+
+letfun signer(certificate: bitstring) =
+  refmd_protocol__wire__types__Signer__Signer(certificate, ACCOUNT_SEQUENCE, AUTHORIZATION).
+
+letfun newKey(resource: bitstring, version: bitstring, key: bitstring, previous: bitstring) =
+  refmd_protocol__keys__resource__NewResourceKey__NewResourceKey(resource, version, key, Some(previous)).
+
+letfun batchContent(keys: bitstring) =
+  refmd_protocol__wire__types__Signed__Signed__tbs(
+    refmd_protocol__keys__resource__ResourceKeys__ResourceKeys__batch(keys)).
+
+letfun keyCheck(resource: bitstring, version: bitstring, key: bitstring) =
+  refmd_protocol__keys__derived__resource_key_check(
+    refmd_protocol__keys__derived__ResourceVersion__ResourceVersion(WORKSPACE, resource, version), key).
+
+(* Reachability: members accept versions of epoch 2, recover the previous
+   version from the chain, and guests verify an excerpt. *)
+query e: bitstring, r: bitstring, v: bitstring, k: bitstring; event(Accepted(EPOCH_2, r, v, k)).
+query r: bitstring, k: bitstring, p: bitstring; event(Chained(r, k, p)).
+query e: bitstring, r: bitstring, v: bitstring, h: bitstring; event(Included(EPOCH_2, r, v, h)).
+
+(* Authentication: a key accepted for epoch 2 is a key that S committed for
+   that resource and version, and an item a guest verifies for epoch 2 carries
+   the key check of a key S committed. *)
+query r: bitstring, v: bitstring, k: bitstring;
+  event(Accepted(EPOCH_2, r, v, k)) ==> event(Committed(EPOCH_2, r, v, k)).
+query r: bitstring, v: bitstring, h: bitstring;
+  event(Included(EPOCH_2, r, v, h)) ==> event(CommittedCheck(EPOCH_2, r, v, h)).
+
+(* Secrecy: the removed member obtains neither version 1 key nor the key of
+   epoch 2. *)
+query attacker(RK_A1).
+query attacker(RK_B1).
+query attacker(WK_2).
+
+(* Sanity: in epoch 1, M was a valid signer and could introduce keys of its
+   choosing, so the authentication of epoch 1 versions does not hold. *)
+query r: bitstring, v: bitstring, k: bitstring;
+  event(Accepted(EPOCH_1, r, v, k)) ==> event(Committed(EPOCH_1, r, v, k)).
+
+let Creator() =
+  event Committed(EPOCH_2, RESOURCE_A, VERSION_1, RK_A1);
+  event Committed(EPOCH_2, RESOURCE_B, VERSION_1, RK_B1);
+  event CommittedCheck(EPOCH_2, RESOURCE_A, VERSION_1, keyCheck(RESOURCE_A, VERSION_1, RK_A1));
+  event CommittedCheck(EPOCH_2, RESOURCE_B, VERSION_1, keyCheck(RESOURCE_B, VERSION_1, RK_B1));
+  let request = refmd_protocol__keys__resource__NewResourceKeys__NewResourceKeys(
+    WORKSPACE, EPOCH_2, WK_2, signer(CERTIFICATE_S),
+    rust_primitives__hax__array_cons(newKey(RESOURCE_A, VERSION_1, RK_A1, RK_A0),
+      rust_primitives__hax__array_cons(newKey(RESOURCE_B, VERSION_1, RK_B1, RK_B0),
+        rust_primitives__hax__array_nil())),
+    GENERATION, GENERATION) in
+  out(c, refmd_protocol__keys__resource__Impl__sign(request, SK_S)).
+
+(* Accepts the item at the head of `items`, which the batch signed. *)
+let AcceptItem(epoch: bitstring, item: bitstring) =
+  get workspaceKey(=epoch, wk) in
+  let resource = refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__resource(item) in
+  let version = refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__version(item) in
+  let key = refmd_protocol__keys__resource__Impl_1__unwrap_key(item, WORKSPACE, wk) in
+  event Accepted(epoch, resource, version, key);
+  let Some(previous) = refmd_protocol__keys__resource__Impl_1__previous_key(item, WORKSPACE, key) in
+  event Chained(resource, key, previous).
+
+let Member() =
+  in(c, keys: bitstring);
+  let content = batchContent(keys) in
+  let epoch = refmd_protocol__keys__resource__ResourceKeyBatchContent__ResourceKeyBatchContent__epoch(content) in
+  let certificate = refmd_protocol__wire__types__Signer__Signer__certificate(
+    refmd_protocol__keys__resource__ResourceKeyBatchContent__ResourceKeyBatchContent__signer(content)) in
+  get batchSigner(=epoch, =certificate, vk) in
+  let u = refmd_protocol__keys__resource__Impl_2__verify(
+    keys, refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk)) in
+  let items = refmd_protocol__keys__resource__ResourceKeys__ResourceKeys__items(keys) in
+  let rust_primitives__hax__array_cons(first, rest) = items in
+  (
+    AcceptItem(epoch, first)
+  | let rust_primitives__hax__array_cons(second, rest2) = rest in AcceptItem(epoch, second)
+  ).
+
+let Guest() =
+  in(c, excerpt: bitstring);
+  let content = refmd_protocol__wire__types__Signed__Signed__tbs(
+    refmd_protocol__keys__resource__ResourceKeyExcerpt__ResourceKeyExcerpt__batch(excerpt)) in
+  let epoch = refmd_protocol__keys__resource__ResourceKeyBatchContent__ResourceKeyBatchContent__epoch(content) in
+  let certificate = refmd_protocol__wire__types__Signer__Signer__certificate(
+    refmd_protocol__keys__resource__ResourceKeyBatchContent__ResourceKeyBatchContent__signer(content)) in
+  get batchSigner(=epoch, =certificate, vk) in
+  let u = refmd_protocol__keys__resource__Impl_3__verify(
+    excerpt, refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk)) in
+  let item = refmd_protocol__keys__resource__ResourceKeyExcerpt__ResourceKeyExcerpt__item(excerpt) in
+  event Included(epoch,
+    refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__resource(item),
+    refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__version(item),
+    refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__key_check(item)).
+
+process
+  insert batchSigner(EPOCH_1, CERTIFICATE_S, crypto__vk_of(SK_S));
+  insert batchSigner(EPOCH_1, CERTIFICATE_M, crypto__vk_of(SK_M));
+  insert batchSigner(EPOCH_2, CERTIFICATE_S, crypto__vk_of(SK_S));
+  insert workspaceKey(EPOCH_1, WK_1);
+  insert workspaceKey(EPOCH_2, WK_2);
+  ( Creator() | !Member() | !Guest() )

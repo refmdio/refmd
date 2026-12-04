@@ -22,6 +22,14 @@ select-clauses = [
   "+refmd_protocol::account::enrollment::*::commitment",
   "+refmd_protocol::account::secrets::*::seal",
   "+refmd_protocol::account::secrets::*::open",
+  # Resource key batches.
+  "+refmd_protocol::keys::resource::*::sign",
+  "+refmd_protocol::keys::resource::*::item",
+  "+refmd_protocol::keys::resource::*::verify",
+  "+refmd_protocol::keys::resource::*::unwrap_key",
+  "+refmd_protocol::keys::resource::*::previous_key",
+  "+refmd_protocol::keys::resource::*::matches",
+  "+refmd_protocol::keys::derived::resource_key_check",
   # Update batches and snapshots.
   "+refmd_protocol::content::batch::seal_update_batch",
   "+refmd_protocol::content::batch::open_update_batch",

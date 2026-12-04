@@ -41,3 +41,27 @@ const refmd__sender_key_label: bitstring.
    viewing an array as a slice does not change its bytes. *)
 letfun zeroize__Impl_22__new_kw(x: bitstring) = x.
 letfun core__array__Impl_23__as_slice(x: bitstring) = x.
+
+(* The Merkle tree hash of resource key items (wire format, section 7.2),
+   modelled as a collision-resistant hash of the item list, and the ideal
+   inclusion proof: an item is included in a tree hash when it is one of the
+   listed items. The model covers batches of up to three items, the bound to
+   which the extraction unrolls loops. *)
+const refmd__resource_key_tree: bitstring.
+reduc forall a: bitstring, r: bitstring;
+    refmd__tree_includes(a, crypto__hash(refmd__labeled(refmd__resource_key_tree,
+      rust_primitives__hax__array_cons(a, r)))) = True();
+  forall a: bitstring, b: bitstring, r: bitstring;
+    refmd__tree_includes(a, crypto__hash(refmd__labeled(refmd__resource_key_tree,
+      rust_primitives__hax__array_cons(b, rust_primitives__hax__array_cons(a, r))))) = True();
+  forall a: bitstring, b: bitstring, d: bitstring, r: bitstring;
+    refmd__tree_includes(a, crypto__hash(refmd__labeled(refmd__resource_key_tree,
+      rust_primitives__hax__array_cons(b, rust_primitives__hax__array_cons(d,
+        rust_primitives__hax__array_cons(a, r)))))) = True().
+
+(* `BTreeSet::insert`, which detects a resource named twice in a batch. The
+   model treats every insertion as new, so the uniqueness check is not part of
+   the model, which admits more traces than the code. The `&mut` receiver is
+   returned with the result. *)
+letfun alloc__collections__btree__set_kw__Impl_14__insert_kw(elements: bitstring, value: bitstring) =
+  rust_primitives__hax__Tuple2__Tuple2(elements, True()).

@@ -83,46 +83,22 @@ pub struct NewResourceKeys<'a> {
 impl NewResourceKeys<'_> {
     /// Wraps every key under the workspace key, chains each previous version
     /// under its successor, and signs the batch.
+    // In the protocol models an error ends the trace, so the error recorded in
+    // the loop is never observed there.
+    #[cfg_attr(hax, hax_lib::pv_unchecked_results)]
     pub fn sign(&self, sender_key: &signature::SigningKey) -> Result<ResourceKeys, Error> {
-        let certificate = self.signer.certificate;
+        // The loops below have no early exit, which the protocol models
+        // require; the first error is returned after the loop.
         let mut items = Vec::with_capacity(self.keys.len());
+        let mut error = None;
         for key in &self.keys {
-            if (key.version == 0) != key.previous.is_none() {
-                return Err(Error::InvalidValue);
+            match self.item(key) {
+                Ok(item) => items.push(item),
+                Err(failure) => error = first_error(error, failure),
             }
-            let version = ResourceVersion {
-                workspace: self.workspace,
-                resource: key.resource,
-                version: key.version,
-            };
-            let wrapped = encrypt(
-                self.workspace_key,
-                aead::RESOURCE_KEY,
-                &version,
-                key.key,
-                &certificate,
-                self.wrap_generation,
-            )?;
-            let previous = key
-                .previous
-                .map(|previous| {
-                    encrypt(
-                        key.key,
-                        aead::KEY_CHAIN,
-                        &version,
-                        previous,
-                        &certificate,
-                        self.chain_generation,
-                    )
-                })
-                .transpose()?;
-            items.push(ResourceKeyItem {
-                resource: key.resource,
-                version: key.version,
-                key_check: resource_key_check(&version, key.key),
-                wrapped,
-                previous,
-            });
+        }
+        if let Some(error) = error {
+            return Err(error);
         }
         let content = ResourceKeyBatchContent {
             workspace: self.workspace,
@@ -138,9 +114,65 @@ impl NewResourceKeys<'_> {
         keys.check_structure()?;
         Ok(keys)
     }
+
+    /// Wraps one key of the batch.
+    fn item(&self, key: &NewResourceKey<'_>) -> Result<ResourceKeyItem, Error> {
+        if (key.version == 0) != key.previous.is_none() {
+            return Err(Error::InvalidValue);
+        }
+        let certificate = self.signer.certificate;
+        let version = ResourceVersion {
+            workspace: self.workspace,
+            resource: key.resource,
+            version: key.version,
+        };
+        let wrapped = encrypt(
+            self.workspace_key,
+            aead::RESOURCE_KEY,
+            &version,
+            key.key,
+            &certificate,
+            self.wrap_generation,
+        )?;
+        let previous = match key.previous {
+            None => None,
+            Some(previous) => Some(encrypt(
+                key.key,
+                aead::KEY_CHAIN,
+                &version,
+                previous,
+                &certificate,
+                self.chain_generation,
+            )?),
+        };
+        Ok(ResourceKeyItem {
+            resource: key.resource,
+            version: key.version,
+            key_check: resource_key_check(&version, key.key),
+            wrapped,
+            previous,
+        })
+    }
+}
+
+/// The first of two errors.
+fn first_error(first: Option<Error>, next: Error) -> Option<Error> {
+    match first {
+        None => Some(next),
+        Some(first) => Some(first),
+    }
 }
 
 /// The Merkle tree hash of a non-empty list of items.
+// The model of the tree hash is a collision-resistant hash of the item list,
+// which is what the RFC 9162 tree hash provides with labeled leaf and node
+// hashes.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "refmd_protocol__wire__types__Hash__Hash(crypto__hash(refmd__labeled(refmd__resource_key_tree, items)))"
+    )
+)]
 fn items_root(items: &[ResourceKeyItem]) -> Result<Hash, Error> {
     if items.is_empty() {
         return Err(Error::InvalidLength);
@@ -166,12 +198,11 @@ impl ResourceKeyItem {
     /// `previous` is present exactly for versions after the first, and the
     /// sender of every ciphertext is the signer.
     fn is_well_formed(&self, certificate: &Hash) -> bool {
-        (self.version == 0) == self.previous.is_none()
-            && self.wrapped.sender_certificate == *certificate
-            && self
-                .previous
-                .as_ref()
-                .is_none_or(|previous| previous.sender_certificate == *certificate)
+        let previous = match &self.previous {
+            None => self.version == 0,
+            Some(previous) => self.version != 0 && previous.sender_certificate == *certificate,
+        };
+        previous && self.wrapped.sender_certificate == *certificate
     }
 
     /// Whether `key` is the key of this version.
@@ -207,10 +238,15 @@ impl ResourceKeyItem {
         resource_key: &[u8; 32],
     ) -> Result<Option<SymmetricKey>, Error> {
         let version = self.resource_version(workspace);
-        self.previous
-            .as_ref()
-            .map(|previous| to_key(&decrypt(resource_key, aead::KEY_CHAIN, &version, previous)?))
-            .transpose()
+        match &self.previous {
+            None => Ok(None),
+            Some(previous) => Ok(Some(to_key(&decrypt(
+                resource_key,
+                aead::KEY_CHAIN,
+                &version,
+                previous,
+            )?)?)),
+        }
     }
 }
 
@@ -225,13 +261,16 @@ impl ResourceKeys {
             return Err(Error::InvalidValue);
         }
         let mut resources = BTreeSet::new();
+        let mut valid = true;
         for item in &self.items {
-            if !resources.insert(item.resource) || !item.is_well_formed(&content.signer.certificate)
-            {
-                return Err(Error::InvalidValue);
-            }
+            let unique = resources.insert(item.resource);
+            valid = valid && unique && item.is_well_formed(&content.signer.certificate);
         }
-        Ok(())
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::InvalidValue)
+        }
     }
 
     /// Checks the structure and the signature under the signer's device
@@ -261,6 +300,15 @@ impl ResourceKeys {
 
 impl ResourceKeyExcerpt {
     /// Checks the inclusion proof and the item's structure.
+    // The model of an inclusion proof is ideal: the item is one of the items
+    // whose tree hash the batch signs. The structure of the item is not part
+    // of the model.
+    #[cfg_attr(
+        hax,
+        hax_lib::proverif::replace_body(
+            "let refmd_protocol__wire__types__Hash__Hash(digest) = refmd_protocol__keys__resource__ResourceKeyBatchContent__ResourceKeyBatchContent__items(refmd_protocol__wire__types__Signed__Signed__tbs(refmd_protocol__keys__resource__ResourceKeyExcerpt__ResourceKeyExcerpt__batch(self))) in let (=True()) = refmd__tree_includes(refmd_protocol__keys__resource__ResourceKeyExcerpt__ResourceKeyExcerpt__item(self), digest) in rust_primitives__hax__Tuple0__Tuple0"
+        )
+    )]
     pub fn check_structure(&self) -> Result<(), Error> {
         let content = &self.batch.tbs;
         let leaf = RESOURCE_KEY_TREE.leaf(&self.item);
