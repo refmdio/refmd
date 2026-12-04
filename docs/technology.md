@@ -304,3 +304,81 @@ scripts outside the plugin's WebAssembly confinement, would need a different
 mechanism in the web client, and would not follow the client's accessibility
 tree; SVG has none of these problems and is drawn on every platform.
 
+
+## 9. Measurements
+
+This section records measurements of the scale and performance targets of the
+[requirements](requirements.md), sections 2.2 and 2.3, and what limits the
+targets that are not yet met.
+
+### 9.1 Method
+
+The client measurements are tests of the engine, built in release mode and run
+with `cargo test -p refmd-engine --features test-support --release --test perf
+-- --ignored --nocapture --test-threads 1` (`crates/engine/tests/perf.rs`).
+Documents are generated Markdown with headings, lists, code blocks, and some
+Japanese text, 1 to 6 KiB each (3.7 KiB on average), in folders two levels
+deep; larger documents are built by 10 to 2,000 successive edits, so that their
+collaborative state carries a history. Stores are SQLCipher databases on disk
+or in memory.
+
+Measurements through a server use a development server with its own database
+on the same machine (`test/perf/env.exs`), so the network round-trip time is
+close to zero; users are created with `test/perf/tokens.exs`, and
+`test/perf/stats.exs` samples the server's schedulers, memory, and processes
+during a burst. Measurements without a server use the engine's in-memory
+server, which evaluates submissions with the same core.
+
+The machine has an AMD Ryzen AI Max+ 395 (16 cores, 32 threads) and 128 GB of
+memory, running Linux. It ran unrelated workloads at the same time, with load
+averages between 16 and 80, so the results are upper bounds for an idle
+current laptop.
+
+### 9.2 Results
+
+| Target | Requirement | Measured | Met |
+| --- | --- | --- | --- |
+| Search across 10,000 documents | 200 ms | 72 ms at the 95th percentile for words in every document, 1% of documents, one document, and Japanese text; at most 11 ms of it in the trigram index, the rest in listing the visible documents | Yes |
+| Opening a cached document of 100 KiB | 500 ms | 0.8 ms (median), 0.9 ms (95th percentile) | Yes |
+| Opening a document of 100 KiB that is not cached | 2 s | 6.2 s through a server for a document of 400 update batches; without a server, 1.3 s for 40 batches, 13.8 s for 400, and 39 s for 2,000 | No |
+| An edit visible to another editor | 250 ms at the 95th percentile, round-trip time up to 100 ms | 34 ms at the 95th percentile (24 ms median) with a round-trip time near zero, so about 134 ms with 100 ms; of this, 6 ms to make and sign the change, 9 ms for the server to evaluate, store, and reply, and the rest for the other editor to take it in | Yes, for two editors |
+| Replacing all keys of a workspace with 10,000 resources | 2 s | 0.55 s to build and sign the replacement and 0.25 s for the server to evaluate, store, and reply; a member taking in a replacement of 2,000 resources needed 216 s | For the replacing device and the server; not for the other members |
+| 50 members, 10 editing one document at once | Section 2.2 | Server: 29% of one core and 154 MiB of memory at peak while 10 editors made 1,000 changes and 49 members received them, with no message queue building up; each scope process used at most 0.2 MiB and each channel process 0.3 MiB. Members: taking in one remote change takes 25 ms for a document of 10 KiB and 55 ms for one of 100 KiB, so a device receiving 50 changes a second falls behind | Server yes; devices no |
+| Initial download of the web client | 10 MiB compressed | 7.0 MiB with gzip as the deployment serves it, 4.8 MiB with Brotli, 20.0 MiB uncompressed (main module 15.1 MiB, storage worker 4.6 MiB) | Yes |
+
+Other measurements in the same runs: starting the engine on a store of 2,000
+resources takes 1.2 s, about 0.6 ms per resource; creating a document with its
+text takes 69 ms (median) in a workspace of 2,000 resources, and one keystroke
+in a document of 100 KiB takes 61 ms there, both growing with the size of the
+workspace; a new member's first catch-up of 2,000 resources takes 149 s.
+
+### 9.3 Causes of the missed targets
+
+Profiles of the client show that storing each change of a document dominates:
+
+- **Every change re-indexes the whole document.** Saving a document deletes
+  its search entry by columns that the full-text index does not index, which
+  scans every entry of the index, and indexes the whole text again. Indexing
+  takes a third of the time of taking in a remote change, and the scan makes
+  every change slower as the workspace grows.
+- **Every change stores the whole collaborative state.** Each change writes a
+  new compressed snapshot of the document, and the database encrypts and
+  authenticates every page it writes.
+- **Changes are stored one at a time.** Each received object is stored in its
+  own transaction, and a batch of changes to one document loads, imports, and
+  saves the document once per change.
+- **New devices replay the whole history.** Clients neither create nor use
+  snapshots, so opening a document that is not cached imports every update
+  batch since its creation, and the server cannot apply history retention.
+- **A new workspace key makes members read everything again.** When a member
+  receives a workspace key, it imports every update batch of the workspace
+  again, not only those it could not read before.
+- **Starting the engine verifies every stored object again,** although each
+  was verified before it was stored.
+
+The planned changes are to index documents lazily by row identifier, to store
+changes incrementally and compact them into a snapshot from time to time, to
+store each received batch in one transaction with one save per document, to
+create and use snapshots, to read again only the objects that lacked a key,
+and to load stored objects without verifying their signatures again. The
+measurements will be repeated after these changes.
