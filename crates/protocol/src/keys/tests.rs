@@ -484,6 +484,7 @@ fn guests_join_through_the_link_and_receive_checked_keys() {
 #[test]
 fn share_link_urls_round_trip() {
     let url = ShareLinkUrl {
+        loopback_http: false,
         host: "refmd.example".into(),
         workspace: Id([1; 16]),
         link: Id([2; 16]),
@@ -493,6 +494,23 @@ fn share_link_urls_round_trip() {
     assert!(text.starts_with("https://refmd.example/s/"));
     assert_eq!(ShareLinkUrl::parse(&text).unwrap(), url);
     assert!(ShareLinkUrl::parse("http://refmd.example/s/a/b#c").is_err());
+    // Development servers on the loopback interface use plain HTTP.
+    let local = ShareLinkUrl {
+        host: "localhost:4000".into(),
+        loopback_http: true,
+        ..url.clone()
+    };
+    let local_text = local.to_url();
+    assert!(local_text.starts_with("http://localhost:4000/s/"));
+    assert_eq!(ShareLinkUrl::parse(&local_text).unwrap(), local);
+    for host in ["127.0.0.1:4000", "[::1]:4000", "localhost"] {
+        let text = local_text.replace("localhost:4000", host);
+        assert!(ShareLinkUrl::parse(&text).unwrap().loopback_http, "{host}");
+    }
+    assert!(
+        ShareLinkUrl::parse(&local_text.replace("localhost:4000", "localhost.evil.example"))
+            .is_err()
+    );
     assert!(ShareLinkUrl::parse(&text.replace('#', "")).is_err());
     let short = format!("https://refmd.example/s/AQ/AQ#{}", "A".repeat(43));
     assert!(ShareLinkUrl::parse(&short).is_err());

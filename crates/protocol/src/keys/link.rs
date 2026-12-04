@@ -418,10 +418,13 @@ pub fn open_guest_keys(
     Ok(keys)
 }
 
-/// A share link: `https://{host}/s/{workspace}/{link}#{secret}`.
+/// A share link: `https://{host}/s/{workspace}/{link}#{secret}`, or
+/// `http://` for a development server on the loopback interface.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ShareLinkUrl {
     pub host: String,
+    /// Plain HTTP, allowed only for loopback hosts such as `localhost:4000`.
+    pub loopback_http: bool,
     pub workspace: Id,
     pub link: Id,
     pub secret: zeroize::Zeroizing<[u8; 32]>,
@@ -431,7 +434,8 @@ impl ShareLinkUrl {
     /// The URL text.
     pub fn to_url(&self) -> zeroize::Zeroizing<String> {
         zeroize::Zeroizing::new(format!(
-            "https://{}/s/{}/{}#{}",
+            "{}://{}/s/{}/{}#{}",
+            if self.loopback_http { "http" } else { "https" },
             self.host,
             Base64UrlUnpadded::encode_string(&self.workspace.0),
             Base64UrlUnpadded::encode_string(&self.link.0),
@@ -441,8 +445,17 @@ impl ShareLinkUrl {
 
     /// Parses a share link URL.
     pub fn parse(url: &str) -> Result<Self, Error> {
-        let rest = url.strip_prefix("https://").ok_or(Error::InvalidValue)?;
+        let (loopback_http, rest) = match url.strip_prefix("https://") {
+            Some(rest) => (false, rest),
+            None => (
+                true,
+                url.strip_prefix("http://").ok_or(Error::InvalidValue)?,
+            ),
+        };
         let (host, rest) = rest.split_once("/s/").ok_or(Error::InvalidValue)?;
+        if loopback_http && !is_loopback(host) {
+            return Err(Error::InvalidValue);
+        }
         let (path, fragment) = rest.split_once('#').ok_or(Error::InvalidValue)?;
         let (workspace, link) = path.split_once('/').ok_or(Error::InvalidValue)?;
         if host.is_empty() || host.contains('/') {
@@ -450,6 +463,7 @@ impl ShareLinkUrl {
         }
         Ok(Self {
             host: host.to_owned(),
+            loopback_http,
             workspace: Id(decode_fixed(workspace)?),
             link: Id(decode_fixed(link)?),
             secret: zeroize::Zeroizing::new(decode_fixed(fragment)?),
@@ -466,6 +480,22 @@ impl core::fmt::Debug for ShareLinkUrl {
             .field("link", &self.link)
             .finish_non_exhaustive()
     }
+}
+
+/// Whether `host`, with an optional port, names the loopback interface.
+pub fn is_loopback(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once(']').map_or("", |(address, _)| address)
+    } else {
+        host.rsplit_once(':').map_or(host, |(name, port)| {
+            if port.bytes().all(|b| b.is_ascii_digit()) {
+                name
+            } else {
+                host
+            }
+        })
+    };
+    matches!(name, "localhost" | "::1") || name.starts_with("127.") && name.split('.').count() == 4
 }
 
 fn decode_fixed<const N: usize>(text: &str) -> Result<[u8; N], Error> {

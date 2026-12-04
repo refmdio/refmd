@@ -126,18 +126,15 @@ impl Engine {
         };
         let host = host.split(['/', '?', '#']).next().unwrap_or_default();
         Ok(self.stored_link(link)?.map(|stored| {
-            let url = ShareLinkUrl {
+            ShareLinkUrl {
                 host: host.to_owned(),
+                loopback_http: scheme.eq_ignore_ascii_case("http")
+                    && refmd_protocol::keys::is_loopback(host),
                 workspace,
                 link,
                 secret: stored.secret,
             }
-            .to_url();
-            if scheme.eq_ignore_ascii_case("http") {
-                Zeroizing::new(format!("http://{}", &url["https://".len()..]))
-            } else {
-                url
-            }
+            .to_url()
         }))
     }
 

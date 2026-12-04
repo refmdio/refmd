@@ -656,7 +656,8 @@ Signed GuestKeyDeliveryContent GuestKeyDelivery;  /* label refmd.v1.guest-key */
 
 A share link is the URL `https://{host}/s/{workspace}/{link}#{secret}`, where
 the identifiers and the 32-byte secret are encoded as base64url without
-padding.
+padding. A development server on the loopback interface, such as
+`localhost:4000`, uses `http://`; clients accept plain HTTP for no other host.
 
 ### 7.4 Restricted devices and audit keys
 
