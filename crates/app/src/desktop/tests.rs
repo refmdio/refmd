@@ -900,6 +900,8 @@ fn shares_a_document_by_link_and_revokes_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        // Publishing needs the server, which this test has none of.
+        assert!(window.try_find("publish-document").is_none());
         window.click(("share-level-option", 2usize), cx);
         window.click("create-link", cx);
     })

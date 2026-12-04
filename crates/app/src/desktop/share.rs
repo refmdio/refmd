@@ -6,7 +6,10 @@ use std::rc::Rc;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_engine::{Id, LinkSummary, ShareLevel};
@@ -26,6 +29,12 @@ pub struct SharePanel {
     links: Vec<LinkSummary>,
     level: usize,
     message: Option<(SharedString, bool)>,
+    /// Whether this account may publish, and the item is a document.
+    can_publish: bool,
+    /// The address of the publication made from this dialog.
+    published: Option<String>,
+    publishing: bool,
+    _task: Option<Task<()>>,
 }
 
 impl SharePanel {
@@ -37,6 +46,10 @@ impl SharePanel {
             links: Vec::new(),
             level: 0,
             message: None,
+            can_publish: false,
+            published: None,
+            publishing: false,
+            _task: None,
         };
         panel.refresh(cx);
         panel
@@ -51,15 +64,76 @@ impl SharePanel {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.links = self
-            .backend
-            .engine()
+        let engine = self.backend.engine();
+        self.links = engine
             .share_links(self.workspace)
             .unwrap_or_default()
             .into_iter()
             .filter(|link| link.resource == self.resource)
             .collect();
+        let document = engine
+            .documents(self.workspace)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|item| {
+                item.resource == self.resource && item.kind != refmd_engine::document::KIND_FOLDER
+            });
+        self.can_publish = document
+            && self.backend.api().is_some()
+            && engine
+                .permissions(self.workspace)
+                .is_some_and(|permissions| permissions.contains(refmd_engine::Permission::Publish));
+        drop(engine);
         cx.notify();
+    }
+
+    pub fn published(&self) -> Option<&str> {
+        self.published.as_deref()
+    }
+
+    /// Publishes the document as a plaintext web page, or withdraws it.
+    fn publish(&mut self, withdraw: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.backend.api() else {
+            return;
+        };
+        let (workspace, resource) = (self.workspace, self.resource);
+        self.publishing = true;
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let result = if withdraw {
+                refmd_engine::session::run_blocking(api.withdraw(workspace, resource))
+                    .and_then(|result| result)
+                    .map(|()| None)
+            } else {
+                refmd_engine::session::run_blocking(api.publish(workspace, resource))
+                    .and_then(|result| result)
+                    .map(Some)
+            };
+            result.map_err(|error| error.to_string())
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.publishing = false;
+                match result {
+                    Ok(Some(url)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                        this.message = Some((
+                            "Published as a plaintext web page. The address is copied.".into(),
+                            false,
+                        ));
+                        this.published = Some(url);
+                    }
+                    Ok(None) => {
+                        this.message = Some(("Publication withdrawn.".into(), false));
+                        this.published = None;
+                    }
+                    Err(error) => this.message = Some((error.into(), true)),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// The server's host, as share link URLs name it.
@@ -104,6 +178,24 @@ impl SharePanel {
             self.message = Some(("Link copied.".into(), false));
         }
         cx.notify();
+    }
+
+    fn confirm_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title("Publish this document?")
+                .description(
+                    "Its current text is uploaded without encryption and served at a public address. Later edits aren't published until you publish again.",
+                )
+                .confirm()
+                .ok_text("Publish")
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.publish(false, cx)).ok();
+                    true
+                })
+        });
     }
 
     fn revoke(&mut self, link: Id, cx: &mut Context<Self>) {
@@ -203,6 +295,44 @@ impl Render for SharePanel {
                         ),
                     ),
             )
+            .when(self.can_publish, |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .child(Label::new("Publish to the web").font_weight(FontWeight::SEMIBOLD))
+                        .child(
+                            Label::new(
+                                "Publishing uploads this document's text without encryption, so anyone with the address can read it.",
+                            )
+                            .text_sm()
+                            .text_color(muted),
+                        )
+                        .when_some(self.published.clone(), |this, url| {
+                            this.child(Label::new(url).text_sm())
+                        })
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("withdraw-publication")
+                                        .ghost()
+                                        .label("Withdraw")
+                                        .disabled(self.publishing)
+                                        .on_click(cx.listener(|this, _, _, cx| this.publish(true, cx))),
+                                )
+                                .child(
+                                    Button::new("publish-document")
+                                        .label("Publish…")
+                                        .loading(self.publishing)
+                                        .disabled(self.publishing)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.confirm_publish(window, cx)
+                                        })),
+                                ),
+                        ),
+                )
+            })
             .when_some(self.message.clone(), |this, (message, error)| {
                 this.child(
                     div()
