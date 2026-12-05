@@ -175,7 +175,9 @@ fn a_document_is_taken_in_before_the_catch_up_reaches_it() {
         .create_document(workspace, "Wanted", KIND_MARKDOWN, None, 4)
         .unwrap();
     alice.set_document_text(workspace, first, "one", 4).unwrap();
-    alice.set_document_text(workspace, wanted, "two", 4).unwrap();
+    alice
+        .set_document_text(workspace, wanted, "two", 4)
+        .unwrap();
     server.sync(&mut alice).unwrap();
 
     // Bob takes in the objects of one document only; the catch-up still
@@ -184,7 +186,10 @@ fn a_document_is_taken_in_before_the_catch_up_reaches_it() {
     let changes = bob.take_in_resource(workspace, &page.objects).unwrap();
     assert!(changes.documents.contains(&(workspace, wanted)));
     assert_eq!(bob.document_text(workspace, wanted).unwrap(), "two");
-    assert_eq!(bob.cursor(crate::Scope::Workspace(workspace)).unwrap(), cursor);
+    assert_eq!(
+        bob.cursor(crate::Scope::Workspace(workspace)).unwrap(),
+        cursor
+    );
 
     // The catch-up skips what it already took in and brings the rest.
     server.sync(&mut bob).unwrap();
