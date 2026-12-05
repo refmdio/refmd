@@ -428,7 +428,14 @@ fn text_and_controls_have_enough_contrast_in_both_themes(cx: &mut TestAppContext
 fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
     init(cx);
     cx.update(crate::bind_keys);
-    for (width, zoomed) in [(1180., false), (640., false), (320., false), (1180., true)] {
+    for (width, zoomed) in [
+        (1180., false),
+        (800., false),
+        (640., false),
+        (320., false),
+        (1180., true),
+        (1280., true),
+    ] {
         let (backend, engine) = local_backend();
         let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
         backend.changed();
@@ -507,9 +514,10 @@ fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
                 window.try_find("toggle-sidebar").is_some()
             })
             .unwrap();
+        // Below 48 rem: 768 pixels, or 1536 with text at 200%.
         assert_eq!(
             narrow,
-            width < 640. || zoomed,
+            width < 768. || zoomed,
             "{width} wide, zoomed {zoomed}"
         );
         if narrow {
@@ -573,9 +581,11 @@ fn the_comments_take_the_document_s_place_in_a_narrow_window(cx: &mut TestAppCon
         .unwrap()
     };
     assert_eq!(shown(cx), (true, true), "beside each other");
+    // 560 pixels: below 48 rem the sidebar takes turns with the pane, which
+    // then has the window's width, less than the 40 rem both need.
     cx.simulate_window_resize(
         handle,
-        gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(700.)),
+        gpui_kit::size(gpui_kit::px(560.), gpui_kit::px(700.)),
     );
     cx.run_until_parked();
     assert_eq!(

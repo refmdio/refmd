@@ -82,11 +82,12 @@ pub struct Editing<B: Hooks> {
 }
 
 /// The width of the comments beside a document, of a plugin's panes, and the
-/// narrowest a document is shown beside them: at 320 pixels, as in a window
-/// that narrow, the panels take the document's place (WCAG 1.4.10).
-const SIDE_WIDTH: f32 = 320.;
-const PLUGIN_PANES_WIDTH: f32 = 280.;
-const NARROWEST_DOCUMENT: f32 = 320.;
+/// narrowest a document is shown beside them, in rem, so that they grow with
+/// the text: narrower than that, as in a window 320 pixels wide or with text
+/// at 200%, the panels take the document's place (WCAG 1.4.10, 1.4.4).
+const SIDE_WIDTH: f32 = 20.;
+const PLUGIN_PANES_WIDTH: f32 = 17.5;
+const NARROWEST_DOCUMENT: f32 = 20.;
 
 impl<B: Hooks> Default for Editing<B> {
     fn default() -> Self {
@@ -1653,11 +1654,12 @@ impl<B: Hooks> Workbench<B> {
                 } else {
                     None
                 };
+                let rem = cx.theme().font_size;
                 let needed = side.as_ref().map_or(0., |_| SIDE_WIDTH)
                     + plugin_panes.as_ref().map_or(0., |_| PLUGIN_PANES_WIDTH);
                 let width = self.editing.pane_widths.borrow().get(&id.0).copied();
                 let beside = needed == 0.
-                    || width.is_none_or(|width| width >= px(needed + NARROWEST_DOCUMENT));
+                    || width.is_none_or(|width| width >= rem * (needed + NARROWEST_DOCUMENT));
                 // The body's width, measured in each frame; a change draws
                 // the window again in the next one.
                 let widths = self.editing.pane_widths.clone();
@@ -1690,12 +1692,12 @@ impl<B: Hooks> Workbench<B> {
                         )
                         .children(
                             side.map(|side| {
-                                div().w(px(SIDE_WIDTH)).flex_none().h_full().child(side)
+                                div().w(rem * SIDE_WIDTH).flex_none().h_full().child(side)
                             }),
                         )
                         .children(plugin_panes.map(|panes| {
                             div()
-                                .w(px(PLUGIN_PANES_WIDTH))
+                                .w(rem * PLUGIN_PANES_WIDTH)
                                 .flex_none()
                                 .h_full()
                                 .child(panes)

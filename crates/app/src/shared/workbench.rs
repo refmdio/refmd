@@ -1083,6 +1083,9 @@ impl<B: Hooks> Workbench<B> {
         };
 
         let mut sidebar = Sidebar::new("sidebar")
+            // 16 rem, so that it grows with the text instead of cutting its
+            // headings short (WCAG 1.4.4).
+            .w(window.rem_size() * 16.)
             .themed(&chain(&["window", "sidebar"]), cx)
             .header(
                 div()
@@ -1428,10 +1431,10 @@ impl<B: Hooks> Render for Workbench<B> {
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
             );
-        // In a window narrower than 40 rem, as at 320 CSS pixels or with
-        // text at 200%, the sidebar and the document take turns (WCAG
-        // 1.4.10, 1.4.4).
-        let narrow = window.bounds().size.width < window.rem_size() * 40.;
+        // In a window narrower than 48 rem, the sidebar's 16 and 32 for the
+        // document, as at 320 CSS pixels or with text at 200%, the sidebar
+        // and the document take turns (WCAG 1.4.10, 1.4.4).
+        let narrow = window.bounds().size.width < window.rem_size() * 48.;
         let main = v_flex()
             .flex_1()
             .min_w_0()
