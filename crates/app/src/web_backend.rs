@@ -14,6 +14,10 @@ use futures::stream::{LocalBoxStream, StreamExt as _};
 use gpui_kit::SharedString;
 use refmd_web_api::{Call, Reply as Answer, WorkerMessage};
 
+use crate::shared::manage::{
+    AddingDevice, DeviceItem, InvitationItem, Invited, LinkItem, Links, Manage, MemberItem,
+    Members, RoleItem, ShareLevel,
+};
 use crate::shared::workbench::{Hooks, Workbench};
 use crate::shared::{
     Backend, BackendEvent, DocumentItem, Features, ItemId, PresenceUpdate, Reply, SearchItem,
@@ -169,6 +173,8 @@ impl<T: Transport> Backend for WebBackend<T> {
     fn features(&self) -> Features {
         Features {
             tree_operations: true,
+            members: true,
+            sharing: true,
             ..Features::default()
         }
     }
@@ -355,13 +361,318 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 }
 
-impl<T: Transport> Hooks for WebBackend<T> {
-    type Extra = ();
+fn item(text: &str) -> Option<ItemId> {
+    ItemId::decode(text)
+}
 
-    fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+fn document_items(documents: Vec<refmd_web_api::Document>) -> Vec<DocumentItem> {
+    documents
+        .into_iter()
+        .filter_map(|document| {
+            Some(DocumentItem {
+                resource: item(&document.id)?,
+                title: document.title,
+                kind: document.kind,
+                parent: document.parent.as_deref().and_then(item),
+                trashed: document.trashed,
+            })
+        })
+        .collect()
+}
+
+impl<T: Transport> Manage for WebBackend<T> {
+    fn members(&self, workspace: ItemId) -> Reply<Members> {
+        let call = Call::Members {
+            workspace: workspace.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Members {
+                members,
+                roles,
+                can_manage,
+            } => Some(Members {
+                members: members
+                    .into_iter()
+                    .filter_map(|member| {
+                        Some(MemberItem {
+                            account: item(&member.account)?,
+                            role: item(&member.role)?,
+                            role_name: member.role_name,
+                            owner: member.owner,
+                            you: member.you,
+                            email: member.email,
+                        })
+                    })
+                    .collect(),
+                roles: roles
+                    .into_iter()
+                    .filter_map(|role| {
+                        Some(RoleItem {
+                            role: item(&role.id)?,
+                            name: role.name,
+                        })
+                    })
+                    .collect(),
+                can_manage,
+            }),
+            _ => None,
+        })
+    }
+
+    fn invite(&self, workspace: ItemId, email: String, role: ItemId) -> Reply<Invited> {
+        let call = Call::Invite {
+            workspace: workspace.encode(),
+            email,
+            role: role.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Invited { invited } => Some(match invited {
+                refmd_web_api::Invited::Account {
+                    account,
+                    safety_number,
+                } => Invited::Account {
+                    account: item(&account)?,
+                    safety_number,
+                },
+                refmd_web_api::Invited::AlreadyMember => Invited::AlreadyMember,
+                refmd_web_api::Invited::Pending => Invited::Pending,
+            }),
+            _ => None,
+        })
+    }
+
+    fn add_member(
+        &self,
+        workspace: ItemId,
+        account: ItemId,
+        role: ItemId,
+        email: String,
+    ) -> Reply<()> {
+        self.done(Call::AddMember {
+            workspace: workspace.encode(),
+            account: account.encode(),
+            role: role.encode(),
+            email,
+        })
+    }
+
+    fn change_member_role(&self, workspace: ItemId, account: ItemId, role: ItemId) -> Reply<()> {
+        self.done(Call::ChangeMemberRole {
+            workspace: workspace.encode(),
+            account: account.encode(),
+            role: role.encode(),
+        })
+    }
+
+    fn remove_member(&self, workspace: ItemId, account: ItemId) -> Reply<()> {
+        self.done(Call::RemoveMember {
+            workspace: workspace.encode(),
+            account: account.encode(),
+        })
+    }
+
+    fn accepted_invitations(&self) -> Reply<Vec<InvitationItem>> {
+        self.ask(Call::AcceptedInvitations, |answer| match answer {
+            Answer::Invitations { invitations } => Some(
+                invitations
+                    .into_iter()
+                    .filter_map(|invitation| {
+                        Some(InvitationItem {
+                            email: invitation.email,
+                            account: item(&invitation.account)?,
+                            workspace: item(&invitation.workspace)?,
+                            safety_number: invitation.safety_number,
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
+    fn settle_invitation(&self, invitation: InvitationItem, add: bool) -> Reply<()> {
+        self.done(Call::SettleInvitation {
+            invitation: refmd_web_api::Invitation {
+                email: invitation.email,
+                account: invitation.account.encode(),
+                workspace: invitation.workspace.encode(),
+                safety_number: invitation.safety_number,
+            },
+            add,
+        })
+    }
+
+    fn share_links(&self, workspace: ItemId) -> Reply<Links> {
+        let call = Call::ShareLinks {
+            workspace: workspace.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Links { links, can_share } => Some(Links {
+                links: links
+                    .into_iter()
+                    .filter_map(|link| {
+                        Some(LinkItem {
+                            link: item(&link.id)?,
+                            resource: item(&link.resource)?,
+                            level: link.level,
+                            expires: link.expires,
+                            has_secret: link.has_secret,
+                        })
+                    })
+                    .collect(),
+                can_share,
+            }),
+            _ => None,
+        })
+    }
+
+    fn create_share_link(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        level: ShareLevel,
+        expires: Option<u64>,
+    ) -> Reply<(ItemId, Option<String>)> {
+        let call = Call::CreateShareLink {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+            level,
+            expires,
+        };
+        self.ask(call, |answer| match answer {
+            Answer::LinkCreated { id, url } => Some((item(&id)?, url)),
+            _ => None,
+        })
+    }
+
+    fn share_link_url(&self, workspace: ItemId, link: ItemId) -> Reply<Option<String>> {
+        let call = Call::ShareLinkUrl {
+            workspace: workspace.encode(),
+            link: link.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Url { url } => Some(url),
+            _ => None,
+        })
+    }
+
+    fn revoke_share_link(&self, workspace: ItemId, link: ItemId) -> Reply<()> {
+        self.done(Call::RevokeShareLink {
+            workspace: workspace.encode(),
+            link: link.encode(),
+        })
+    }
+
+    fn devices(&self) -> Reply<Vec<DeviceItem>> {
+        self.ask(Call::Devices, |answer| match answer {
+            Answer::Devices { devices } => Some(
+                devices
+                    .into_iter()
+                    .filter_map(|device| {
+                        Some(DeviceItem {
+                            device: item(&device.id)?,
+                            full: device.full,
+                            revoked: device.revoked,
+                            this_device: device.this_device,
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
+    fn start_adding_device(&self) -> Reply<()> {
+        self.done(Call::StartAddingDevice)
+    }
+
+    fn adding_device_progress(&self) -> Reply<AddingDevice> {
+        self.ask(Call::AddingDeviceProgress, |answer| match answer {
+            Answer::AddingDevice { progress } => Some(match progress {
+                refmd_web_api::AddingDevice::Idle => AddingDevice::Idle,
+                refmd_web_api::AddingDevice::Waiting => AddingDevice::Waiting,
+                refmd_web_api::AddingDevice::Confirm { code, .. } => AddingDevice::Confirm { code },
+            }),
+            _ => None,
+        })
+    }
+
+    fn approve_device(&self) -> Reply<()> {
+        self.done(Call::ApproveDevice)
+    }
+
+    fn cancel_adding_device(&self) -> Reply<()> {
+        self.done(Call::CancelAddingDevice)
+    }
+
+    fn trashed(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
+        let call = Call::TrashedDocuments {
+            workspace: workspace.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Documents { documents } => Some(document_items(documents)),
+            _ => None,
+        })
+    }
+
+    fn purge(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
+        self.done(Call::PurgeDocument {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+        })
+    }
+}
+
+impl<T: Transport> WebBackend<T> {
+    /// The server's origin, for titles.
+    pub fn label_text(&self) -> String {
+        self.label.to_string()
+    }
+}
+
+impl<T: Transport> Hooks for WebBackend<T> {
+    type Extra = panels::WebPanels<T>;
+
+    fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) -> Self::Extra {
+        panels::WebPanels::default()
+    }
+
+    fn document_bar(
+        workbench: &Workbench<Self>,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Option<gpui_kit::AnyElement> {
+        panels::document_bar(workbench, cx)
+    }
+
+    fn place_view(
+        workbench: &Workbench<Self>,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Option<gpui_kit::AnyElement> {
+        panels::place_view(workbench, cx)
+    }
+
+    fn document_actions(this: &gpui_kit::WeakEntity<Workbench<Self>>) -> Vec<gpui_kit::AnyElement> {
+        panels::document_actions(this)
+    }
+
+    fn status_actions(
+        workbench: &Workbench<Self>,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Vec<gpui_kit::AnyElement> {
+        panels::status_actions(workbench, cx)
+    }
+
+    fn changed(
+        workbench: &mut Workbench<Self>,
+        _: &BackendEvent,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) {
+        panels::changed(workbench, cx);
+    }
 
     fn invitation_accepted(
-        _: &mut Workbench<Self>,
+        workbench: &mut Workbench<Self>,
         email: String,
         _: ItemId,
         _: ItemId,
@@ -375,8 +686,11 @@ impl<T: Transport> Hooks for WebBackend<T> {
             ),
             cx,
         );
+        panels::changed(workbench, cx);
     }
 }
+
+mod panels;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

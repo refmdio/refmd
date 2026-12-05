@@ -10,6 +10,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use futures::future::LocalBoxFuture;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 use refmd_web_api::{
@@ -142,6 +143,47 @@ impl Worker {
             | Call::OpenPresence { .. }
             | Call::SendPresence { .. }
             | Call::ClosePresence { .. } => Answer::Done,
+            Call::Members { .. } => Answer::Members {
+                members: vec![refmd_web_api::Member {
+                    account: encode_id(&[9; 16]),
+                    role: encode_id(&[0; 16]),
+                    role_name: "Owner".into(),
+                    owner: true,
+                    you: true,
+                    email: None,
+                }],
+                roles: vec![
+                    refmd_web_api::Role {
+                        id: encode_id(&[7; 16]),
+                        name: "Viewer".into(),
+                    },
+                    refmd_web_api::Role {
+                        id: encode_id(&[8; 16]),
+                        name: "Editor".into(),
+                    },
+                ],
+                can_manage: true,
+            },
+            Call::Invite { .. } => Answer::Invited {
+                invited: refmd_web_api::Invited::Account {
+                    account: encode_id(&[5; 16]),
+                    safety_number: Some("12345 67890".into()),
+                },
+            },
+            Call::AddMember { .. } | Call::RestoreDocument { .. } => Answer::Done,
+            Call::AcceptedInvitations => Answer::Invitations {
+                invitations: Vec::new(),
+            },
+            Call::TrashedDocuments { workspace } => Answer::Documents {
+                documents: self
+                    .documents
+                    .get(&workspace)
+                    .into_iter()
+                    .flatten()
+                    .filter(|document| document.trashed.is_some())
+                    .cloned()
+                    .collect(),
+            },
             Call::Setting { name } => Answer::Setting {
                 value: self.settings.get(&name).cloned(),
             },
@@ -430,4 +472,119 @@ fn settings_and_presence_go_through_the_worker() {
         ("ada@example.com", 1, 4)
     );
     assert!(backend.take_presence().is_none(), "taken once");
+}
+
+#[gpui_kit::test]
+fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let workspace = encode_id(&[1; 16]);
+    {
+        let mut state = worker.0.borrow_mut();
+        state.workspaces.push(Workspace {
+            id: workspace.clone(),
+            name: Some("Team".into()),
+            pending: false,
+        });
+        state.documents.insert(
+            workspace.clone(),
+            vec![Document {
+                id: encode_id(&[2; 16]),
+                title: "Old plan".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: Some(5),
+            }],
+        );
+    }
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+
+    // The members sheet invites an address, shows the account's safety
+    // number, and adds it with the default Editor role once confirmed.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-members", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("invite-email", cx);
+        window.input("ada@example.com", cx);
+        window.click("invite-member", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("safety-number").label(), Some("12345 67890"));
+        window.click("confirm-invite", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let added = worker
+        .0
+        .borrow()
+        .requests
+        .iter()
+        .rev()
+        .find_map(|call| match call {
+            Call::AddMember { email, role, .. } => Some((email.clone(), role.clone())),
+            _ => None,
+        });
+    assert_eq!(
+        added,
+        Some(("ada@example.com".to_owned(), encode_id(&[8; 16])))
+    );
+
+    // The trash lists what is in it, and restores.
+    cx.update_window(handle, |_, window, cx| {
+        window.close_sheet(cx);
+        window.render_frame(cx);
+        window.click("open-trash", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let trashed = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .extra
+            .trash
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .items()
+            .len()
+    });
+    assert_eq!(trashed, 1);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("restore", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        worker
+            .0
+            .borrow()
+            .requests
+            .iter()
+            .any(|call| matches!(call, Call::RestoreDocument { .. }))
+    );
 }

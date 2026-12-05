@@ -1,0 +1,227 @@
+//! The web client's additions to the shared workbench: the members, sharing,
+//! and devices sheets, and the trash.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::*;
+
+use super::{Transport, WebBackend};
+use crate::i18n::{tr, tr_with};
+use crate::shared::panels::devices::DevicesPanel;
+use crate::shared::panels::members::{MembersEvent, MembersPanel};
+use crate::shared::panels::sharing::SharingPanel;
+use crate::shared::panels::trash::{TrashEvent, TrashView};
+use crate::shared::workbench::{Place, Workbench, workspace_name};
+
+/// The panels the web client keeps open.
+pub struct WebPanels<T: Transport> {
+    pub members: Option<Entity<MembersPanel<WebBackend<T>>>>,
+    pub sharing: Option<Entity<SharingPanel<WebBackend<T>>>>,
+    pub devices: Option<Entity<DevicesPanel<WebBackend<T>>>>,
+    pub trash: Option<Entity<TrashView<WebBackend<T>>>>,
+}
+
+impl<T: Transport> Default for WebPanels<T> {
+    fn default() -> Self {
+        Self {
+            members: None,
+            sharing: None,
+            devices: None,
+            trash: None,
+        }
+    }
+}
+
+type Bench<T> = Workbench<WebBackend<T>>;
+
+/// Opens the members sheet of the selected workspace.
+pub fn open_members<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let Some(workspace) = this.workspace else {
+        return;
+    };
+    let backend = this.backend.clone();
+    let panel = cx.new(|cx| MembersPanel::new(backend, workspace, window, cx));
+    let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+        let MembersEvent::Left = event;
+        window.close_sheet(cx);
+        this.extra.members = None;
+        this.refresh_lists(cx);
+    });
+    this.subscriptions.push(subscription);
+    this.extra.members = Some(panel.clone());
+    let name = this
+        .workspaces
+        .iter()
+        .find(|summary| summary.workspace == workspace)
+        .map(workspace_name)
+        .unwrap_or_default();
+    window.open_sheet(cx, move |sheet, _, _| {
+        sheet
+            .title(name.clone())
+            .size(px(440.))
+            .child(panel.clone())
+    });
+}
+
+/// Opens the sharing sheet of the open document.
+pub fn open_sharing<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let Some(editor) = this.editor.clone() else {
+        return;
+    };
+    let (workspace, resource) = {
+        let editor = editor.read(cx);
+        (editor.workspace(), editor.resource())
+    };
+    let title = this
+        .documents
+        .iter()
+        .find(|document| document.resource == resource)
+        .map(|document| crate::shared::text::display_title(&document.title))
+        .unwrap_or_default();
+    let backend = this.backend.clone();
+    let panel = cx.new(|cx| SharingPanel::new(backend, workspace, resource, cx));
+    this.extra.sharing = Some(panel.clone());
+    let title = tr_with("tree.share_title", &[("name", &title)]);
+    window.open_sheet(cx, move |sheet, _, _| {
+        sheet
+            .title(title.clone())
+            .size(px(420.))
+            .child(panel.clone())
+    });
+}
+
+/// Opens the devices sheet of the account.
+pub fn open_devices<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let backend = this.backend.clone();
+    let panel = cx.new(|cx| DevicesPanel::new(backend, cx));
+    this.extra.devices = Some(panel.clone());
+    let title = tr_with(
+        "account.sheet_title",
+        &[("server", &this.backend.label_text())],
+    );
+    window.open_sheet(cx, move |sheet, _, _| {
+        sheet
+            .title(title.clone())
+            .size(px(420.))
+            .child(panel.clone())
+    });
+}
+
+/// Shows the trash of the selected workspace.
+pub fn show_trash<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>) {
+    let Some(workspace) = this.workspace else {
+        return;
+    };
+    this.save_editor(cx);
+    this.editor = None;
+    this.place = Place::Trash;
+    let backend = this.backend.clone();
+    let view = cx.new(|cx| TrashView::new(backend, workspace, cx));
+    let subscription = cx.subscribe(&view, |this, _, event, cx| {
+        let TrashEvent::Changed = event;
+        this.refresh_lists(cx);
+    });
+    this.subscriptions.push(subscription);
+    this.extra.trash = Some(view);
+    this.refresh_lists(cx);
+    cx.notify();
+}
+
+/// The Trash and Members buttons beside the Documents group's.
+pub fn document_actions<T: Transport>(this: &WeakEntity<Bench<T>>) -> Vec<AnyElement> {
+    let (members, trash) = (this.clone(), this.clone());
+    vec![
+        Button::new("open-trash")
+            .ghost()
+            .xsmall()
+            .icon(IconName::Delete)
+            .tooltip(tr("tree.trash"))
+            .accessibility_label(tr("tree.trash"))
+            .on_click(move |_, _, cx| {
+                trash.update(cx, |this, cx| show_trash(this, cx)).ok();
+            })
+            .into_any_element(),
+        Button::new("open-members")
+            .ghost()
+            .xsmall()
+            .icon(IconName::User)
+            .tooltip(tr("members.members"))
+            .accessibility_label(tr("members.members"))
+            .on_click(move |_, window, cx| {
+                members
+                    .update(cx, |this, cx| open_members(this, window, cx))
+                    .ok();
+            })
+            .into_any_element(),
+    ]
+}
+
+/// The Share command above the open document.
+pub fn document_bar<T: Transport>(
+    this: &Bench<T>,
+    cx: &mut Context<Bench<T>>,
+) -> Option<AnyElement> {
+    this.editor.as_ref()?;
+    Some(
+        h_flex()
+            .justify_end()
+            .px_4()
+            .pt_2()
+            .child(
+                Button::new("share-document")
+                    .small()
+                    .ghost()
+                    .label(tr("tree.share"))
+                    .on_click(cx.listener(|this, _, window, cx| open_sharing(this, window, cx))),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The Account command in the status bar.
+pub fn status_actions<T: Transport>(_: &Bench<T>, cx: &mut Context<Bench<T>>) -> Vec<AnyElement> {
+    vec![
+        Button::new("open-account")
+            .ghost()
+            .xsmall()
+            .label(tr("account.title"))
+            .on_click(cx.listener(|this, _, window, cx| open_devices(this, window, cx)))
+            .into_any_element(),
+    ]
+}
+
+/// The trash, while it is shown.
+pub fn place_view<T: Transport>(this: &Bench<T>, _: &mut Context<Bench<T>>) -> Option<AnyElement> {
+    match this.place {
+        Place::Trash => this.extra.trash.clone().map(|view| view.into_any_element()),
+        _ => None,
+    }
+}
+
+/// Refreshes the open panels after a change.
+pub fn changed<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>) {
+    if let Some(panel) = &this.extra.members {
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+    }
+    if let Some(panel) = &this.extra.sharing {
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+    }
+    if let Some(panel) = &this.extra.devices {
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+    }
+    if let Some(view) = &this.extra.trash {
+        view.update(cx, |view, cx| view.refresh(cx));
+    }
+}
