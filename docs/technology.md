@@ -73,7 +73,7 @@ terminates the virtual machine.
 | Local full-text search | SQLite FTS5 with the trigram tokenizer |
 | Device key storage | Platform credential store on native targets; non-extractable WebCrypto keys in the browser |
 | Server connection | Phoenix Channels through Phoenix Channel Runtime |
-| Localization | rust-i18n |
+| Localization | rust-i18n, with plural rules and number formats from ICU4X |
 | Plugins | WebAssembly modules, run by Wasmtime on desktop and by the browser's WebAssembly engine in a worker on the web |
 | Mermaid rendering | Merman, in an official plugin |
 | Mathematics rendering | RaTeX, in an official plugin, with glyphs outlined from the embedded KaTeX fonts |
@@ -86,10 +86,11 @@ the server exchange data as specified in
 [Synchronization and Server API](sync.md).
 
 In the web client, the accessibility tree that GPUI builds for platform
-accessibility adapters is mirrored into hidden DOM elements that carry ARIA
-roles, names, and states, and actions that assistive technology performs on
-those elements are returned to GPUI. This requires changes to GPUI Fast, which
-RefMD contributes upstream and carries as a patch until they are released.
+accessibility adapters is to be mirrored into hidden DOM elements that carry
+ARIA roles, names, and states, with actions that assistive technology performs
+on those elements returned to GPUI. GPUI Fast's web platform does not pass the
+tree on yet, so the web client is not yet perceivable by screen readers
+([Accessibility](accessibility.md), section 5).
 
 On Linux, the desktop client includes GPUI's Wayland and X11 backends. It
 connects to Wayland when `WAYLAND_DISPLAY` names a socket that exists, and
@@ -98,7 +99,8 @@ does not keep it from starting. Input methods reach it through
 text-input-v3 on Wayland and XIM on X11. Under a headless Sway compositor,
 a window opens on Wayland, and fcitx5 with Mozc composes Japanese in a text
 field through text-input-v3 (preedit, then committed text); under Xvfb, a
-window opens on X11.
+window opens on X11, and fcitx5 with Mozc composes through XIM, with the
+preedit drawn in the field when fcitx5 uses its on-the-spot style.
 
 On iOS and Android, the web client runs as an installed web app. It requests
 persistent storage, because browsers may otherwise evict an origin's data,
@@ -189,7 +191,7 @@ limit in requirements section 2.3). They are loaded on demand:
   font covers, fetches the subsets that cover them from the client's own
   origin, checks each against its hash, adds it to GPUI's text system, and
   lays the text out again. Until a subset arrives, the text is drawn with
-  missing glyphs; the accessibility mirror carries the text throughout.
+  missing glyphs.
 - Fetched subsets stay in the browser's cache, keyed by hash, so that the
   next session loads them without the network.
 - Where one code point has different shapes by language, as Han characters
