@@ -2531,3 +2531,84 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
             .is_none()
     );
 }
+
+/// A device whose data was written by an incompatible version shows so,
+/// rather than an unclear error, and removes the data after a protected
+/// confirmation, returning to signing in.
+#[gpui_kit::test]
+fn an_incompatible_store_is_removed_after_confirming(cx: &mut TestAppContext) {
+    use refmd_engine::Id;
+    use refmd_engine::session::{Profile, Server};
+
+    init(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryKeyStorage::default());
+    let options = SessionOptions {
+        paths: Paths::at(directory.path()),
+        keys: keys.clone(),
+        client: auth::DESKTOP_CLIENT,
+    };
+    let server = Server::parse("https://refmd.test").unwrap();
+    let account = Id([3; 16]);
+    let path = options.paths.database(&server, &account);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let key =
+        refmd_engine::keystore::load_or_create(keys.as_ref(), &Paths::key_name(&server, &account))
+            .unwrap();
+    {
+        // A store of an older format.
+        let store = Store::open(&path, &key).unwrap();
+        store
+            .connection()
+            .execute("DELETE FROM settings WHERE name = 'store.format'", [])
+            .unwrap();
+    }
+    let profile = Profile {
+        server: server.origin(),
+        account,
+    };
+    options.paths.remember(&profile).unwrap();
+    let platform = Platform {
+        options: Some(options.clone()),
+        default_server: String::new(),
+    };
+    let (handle, _app) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| RefmdApp::new(platform, window, cx))
+        })
+        .expect("open test window")
+    });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        let shown = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("remove-local-data").is_some()
+            })
+            .unwrap();
+        if shown {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("remove-local-data", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(path.exists(), "nothing is removed before the confirmation");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!path.exists());
+    assert!(options.paths.profiles().is_empty());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("server-address").is_some(), "signing in");
+    })
+    .unwrap();
+}

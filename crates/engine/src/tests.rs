@@ -469,3 +469,122 @@ mod collaboration {
         assert_eq!(splice("", "日本"), Some((0, 0, "日本")));
     }
 }
+
+mod unknown_objects {
+    use refmd_protocol::sync::{AnyObject, ObjectBatch, StoredObject};
+    use refmd_protocol::wire::{Writer, encode};
+
+    use crate::store::{DatabaseKey, Store, StoreError};
+    use crate::testing::LocalServer;
+    use crate::{Engine, Error, Scope};
+
+    fn engine() -> Engine {
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
+    }
+
+    /// A batch the server pushed, as bytes, with an object of a type this
+    /// client does not know at `unknown_at`.
+    fn batch_with_unknown(objects: &[StoredObject], unknown_at: u64) -> Vec<u8> {
+        let mut entries = Writer::default();
+        for object in objects {
+            entries.u64(object.position);
+            entries.u64(object.stored);
+            entries.u16(object.object.object_type.value());
+            entries.opaque(1 << 23, &object.object.bytes);
+        }
+        entries.u64(unknown_at);
+        entries.u64(0);
+        entries.u16(0xfffe);
+        entries.opaque(1 << 23, b"from a newer server");
+        let body = entries.into_bytes();
+        let mut batch = Writer::default();
+        batch.opaque(0xffff_ffff, &body);
+        batch.u8(1);
+        batch.into_bytes()
+    }
+
+    /// An object of a type this client does not know, pushed by a newer
+    /// server, is skipped and counted: the rest of its batch is taken in,
+    /// and the cursor moves past it so it is not delivered again.
+    #[test]
+    fn unknown_object_types_in_a_batch_are_skipped_and_counted() {
+        let mut server = LocalServer::default();
+        let mut alice = engine();
+        let account = alice.create_account(1).unwrap().account;
+        server.sync(&mut alice).unwrap();
+        let mut other = engine();
+        let records = alice.account_records(account).unwrap();
+        let objects: Vec<StoredObject> = records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| StoredObject {
+                position: index as u64 + 1,
+                stored: 0,
+                object: AnyObject::AccountRecord(record.clone()).to_object(),
+            })
+            .collect();
+        let unknown_at = objects.len() as u64 + 1;
+        let bytes = batch_with_unknown(&objects, unknown_at);
+        // The strict decoding fails the whole batch.
+        assert!(refmd_protocol::wire::decode::<ObjectBatch>(&bytes).is_err());
+        let (batch, skipped) = crate::engine::decode_batch(&bytes).unwrap();
+        assert_eq!(batch.objects.len(), objects.len());
+        assert_eq!(skipped, vec![(unknown_at, 0xfffe)]);
+        let scope = Scope::Account(account);
+        let (_, count) = other.ingest_bytes(scope, &bytes).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(other.cursor(scope).unwrap(), unknown_at);
+        assert_eq!(other.skipped_objects().unwrap(), 1);
+        assert!(
+            other.account_log(&account).is_some(),
+            "the rest was taken in"
+        );
+        let _ = encode(&batch);
+    }
+
+    /// A stored object that does not decode is skipped where objects are
+    /// read during operation; one that decodes but not as what the store's
+    /// format says makes the store incompatible when it opens.
+    #[test]
+    fn undecodable_stored_data_is_skipped_or_refused_at_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("refmd.db");
+        let key = DatabaseKey::generate().unwrap();
+        let workspace = {
+            let mut server = LocalServer::default();
+            let mut alice = Engine::open(Store::open(&path, &key).unwrap()).unwrap();
+            alice.create_account(1).unwrap();
+            server.sync(&mut alice).unwrap();
+            let workspace = alice.create_workspace("Notes", 2).unwrap();
+            server.sync(&mut alice).unwrap();
+            // A waiting object of a type this client does not know.
+            alice
+                .store()
+                .connection()
+                .execute(
+                    "INSERT INTO objects (scope_kind, scope_id, position, object_type, stored_at, status, object)
+                     VALUES (1, ?1, 999, 65534, 0, 0, x'fffe00000001ff')",
+                    [workspace.0.to_vec()],
+                )
+                .unwrap();
+            assert!(alice.retry_pending(workspace).is_ok());
+            workspace
+        };
+        let _ = workspace;
+        // An account record whose encoding this client does not read.
+        {
+            let store = Store::open(&path, &key).unwrap();
+            store
+                .connection()
+                .execute(
+                    "UPDATE account_records SET record = x'0112' WHERE sequence = 0",
+                    [],
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            Engine::open(Store::open(&path, &key).unwrap()),
+            Err(Error::Store(StoreError::Incompatible))
+        ));
+    }
+}

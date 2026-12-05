@@ -137,6 +137,17 @@ impl core::fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
+impl SessionError {
+    /// Whether the device's data was written by an incompatible version of
+    /// RefMD, so that it must be removed and the device added again.
+    pub fn is_incompatible_store(&self) -> bool {
+        matches!(
+            self,
+            Self::Engine(Error::Store(crate::store::StoreError::Incompatible))
+        )
+    }
+}
+
 impl From<AuthError> for SessionError {
     fn from(error: AuthError) -> Self {
         Self::Auth(error)
@@ -431,6 +442,28 @@ fn open_store(
 
 /// Opens the session of a profile held on this device with its stored
 /// refresh token, without opening a browser.
+/// Deletes this device's data of `profile`: its database, its key, and the
+/// profile itself, as signing out does, without opening the database, which
+/// may be unreadable.
+pub fn remove_local_data(options: &SessionOptions, profile: &Profile) -> Result<(), SessionError> {
+    let server = Server::parse(&profile.server).map_err(SessionError::Connection)?;
+    let path = options.paths.database(&server, &profile.account);
+    for suffix in ["", "-wal", "-shm"] {
+        let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.into());
+            }
+            _ => {}
+        }
+    }
+    options
+        .keys
+        .delete(&Paths::key_name(&server, &profile.account))?;
+    options.paths.forget(profile)?;
+    Ok(())
+}
+
 pub fn resume(options: SessionOptions, profile: &Profile) -> Result<Session, SessionError> {
     let server = Server::parse(&profile.server).map_err(SessionError::Connection)?;
     let store = open_store(&options, &server, &profile.account)?;
@@ -659,23 +692,17 @@ impl Session {
                 &DatabaseKey::generate()?,
             )?)?)),
         ));
-        for suffix in ["", "-wal", "-shm"] {
-            let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
-        }
-        self.options
-            .keys
-            .delete(&Paths::key_name(&self.server, &self.account))?;
-        self.options.paths.forget(&Profile {
-            server: self.server.origin(),
-            account: self.account,
-        })?;
-        Ok(())
+        debug_assert_eq!(
+            path,
+            self.options.paths.database(&self.server, &self.account)
+        );
+        remove_local_data(
+            &self.options,
+            &Profile {
+                server: self.server.origin(),
+                account: self.account,
+            },
+        )
     }
 
     fn stop_thread(&mut self) {

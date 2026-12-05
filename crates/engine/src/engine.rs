@@ -171,8 +171,14 @@ impl Engine {
             unblocked: 1,
             retried: BTreeMap::new(),
         };
-        engine.load_verified()?;
-        engine.mark_unread_once()?;
+        // Stored data that does not decode was written in other encodings,
+        // whatever the store's format says.
+        let incompatible = |error: Error| match error {
+            Error::Protocol(_) => Error::Store(crate::store::StoreError::Incompatible),
+            other => other,
+        };
+        engine.load_verified().map_err(incompatible)?;
+        engine.mark_unread_once().map_err(incompatible)?;
         Ok(engine)
     }
 
@@ -554,6 +560,45 @@ impl Engine {
             changes.extend(self.forget_lost(scope, at)?);
         }
         Ok(changes)
+    }
+
+    /// Takes in a batch the server pushed as it arrived: the objects this
+    /// client knows are ingested, and those of a type it does not know, as
+    /// from a newer server, are skipped without failing the batch. Their
+    /// positions still move the scope's cursor, so that they are not
+    /// delivered again, and the device setting `skipped-objects` counts them.
+    /// Returns the changes and how many objects were skipped.
+    pub fn ingest_bytes(&mut self, scope: Scope, bytes: &[u8]) -> Result<(Changes, usize), Error> {
+        let (batch, skipped) = decode_batch(bytes)?;
+        let changes = self.ingest(scope, &batch)?;
+        if let Some(last) = skipped.iter().map(|(position, _)| *position).max() {
+            let (kind, id) = scope.key();
+            let connection = self.store.connection();
+            connection.execute(
+                "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (scope_kind, scope_id)
+                 DO UPDATE SET position = max(position, excluded.position)",
+                params![kind, id.to_vec(), last as i64],
+            )?;
+            let count = self
+                .device_setting(SKIPPED_OBJECTS)?
+                .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+                .map_or(0, u64::from_be_bytes);
+            self.set_device_setting(
+                SKIPPED_OBJECTS,
+                Some(&(count + skipped.len() as u64).to_be_bytes()),
+            )?;
+        }
+        Ok((changes, skipped.len()))
+    }
+
+    /// How many objects of types this client does not know were skipped on
+    /// this device.
+    pub fn skipped_objects(&self) -> Result<u64, Error> {
+        Ok(self
+            .device_setting(SKIPPED_OBJECTS)?
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+            .map_or(0, u64::from_be_bytes))
     }
 
     /// Drops what the engine keeps in memory of a workspace whose data was
@@ -1388,3 +1433,45 @@ mod tests;
 #[cfg(test)]
 #[path = "integrity_tests.rs"]
 mod integrity_tests;
+
+/// The device setting that counts objects skipped for their unknown type.
+const SKIPPED_OBJECTS: &str = "skipped-objects";
+
+/// Decodes an `ObjectBatch` as the server sends it, keeping the objects of
+/// types this client knows and listing the others, with their positions and
+/// types, instead of failing the whole batch.
+pub fn decode_batch(
+    bytes: &[u8],
+) -> Result<(ObjectBatch, Vec<(u64, u16)>), refmd_protocol::wire::Error> {
+    use refmd_protocol::sync::{MAX_OBJECT_SIZE, Object, ObjectType, StoredObject};
+    use refmd_protocol::wire::Reader;
+    let mut reader = Reader::new(bytes);
+    let body = reader.opaque(0, 0xffff_ffff)?;
+    let caught_up = match reader.u8()? {
+        0 => false,
+        1 => true,
+        other => return Err(refmd_protocol::wire::Error::InvalidPresence(other)),
+    };
+    reader.finish()?;
+    let mut entries = Reader::new(body);
+    let mut objects = Vec::new();
+    let mut skipped = Vec::new();
+    while !entries.is_empty() {
+        let position = entries.u64()?;
+        let stored = entries.u64()?;
+        let kind = entries.u16()?;
+        let bytes = entries.opaque(1, MAX_OBJECT_SIZE)?;
+        match ObjectType::from_value(kind) {
+            Ok(object_type) => objects.push(StoredObject {
+                position,
+                stored,
+                object: Object {
+                    object_type,
+                    bytes: bytes.to_vec(),
+                },
+            }),
+            Err(_) => skipped.push((position, kind)),
+        }
+    }
+    Ok((ObjectBatch { objects, caught_up }, skipped))
+}

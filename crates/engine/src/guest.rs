@@ -580,7 +580,10 @@ impl GuestEngine {
         let mut objects = Vec::new();
         for row in rows {
             let (position, bytes) = row?;
-            objects.push((position as u64, decode(&bytes)?));
+            // An object this client cannot read is skipped, not fatal.
+            if let Ok(object) = decode(&bytes) {
+                objects.push((position as u64, object));
+            }
         }
         Ok(objects)
     }
@@ -606,7 +609,10 @@ impl GuestEngine {
         let mut objects = Vec::new();
         for row in rows {
             let (position, bytes) = row?;
-            objects.push((position as u64, decode(&bytes)?));
+            // An object this client cannot read is skipped, not fatal.
+            if let Ok(object) = decode(&bytes) {
+                objects.push((position as u64, object));
+            }
         }
         Ok(objects)
     }

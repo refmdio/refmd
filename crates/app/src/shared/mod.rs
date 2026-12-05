@@ -16,6 +16,7 @@ pub mod editor;
 pub mod enrollment;
 pub mod forks;
 pub mod history;
+pub mod incompatible;
 pub mod layout;
 pub mod links;
 pub mod lists;

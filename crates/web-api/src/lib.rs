@@ -407,6 +407,11 @@ pub enum Call {
         device: String,
         recovery_key: Option<String>,
     },
+    /// Removes this browser's data and key of an account whose data cannot
+    /// be read ([`Start::Incompatible`]), answered with [`Reply::Done`].
+    RemoveLocalData {
+        account: String,
+    },
     /// Signs out every device of the account.
     SignOutEverywhere,
     /// The name this account publishes to its workspaces, answered with
@@ -815,6 +820,9 @@ pub enum Start {
     Open { account: String, enrolled: bool },
     /// Another tab of this browser has the store open.
     OpenElsewhere,
+    /// This browser's data of the account was written by an incompatible
+    /// version of RefMD; [`Call::RemoveLocalData`] removes it.
+    Incompatible { account: String },
 }
 
 /// A workspace for display.
@@ -1247,6 +1255,23 @@ pub enum PresenceSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A browser whose data cannot be read is told so at start, and removes
+    /// the data by naming its account.
+    #[test]
+    fn incompatible_data_is_reported_and_removed_by_account() {
+        let start = Start::Incompatible {
+            account: "AAAA".into(),
+        };
+        let text = serde_json::to_string(&start).unwrap();
+        assert_eq!(text, r#"{"state":"incompatible","account":"AAAA"}"#);
+        assert_eq!(serde_json::from_str::<Start>(&text).unwrap(), start);
+        let call = Call::RemoveLocalData {
+            account: "AAAA".into(),
+        };
+        let text = serde_json::to_string(&call).unwrap();
+        assert_eq!(serde_json::from_str::<Call>(&text).unwrap(), call);
+    }
 
     #[test]
     fn identifiers_round_trip() {

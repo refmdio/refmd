@@ -20,7 +20,7 @@ use super::messages::{
 };
 use super::session::{SessionEvent, WebSession};
 use super::{guest_worker, handlers, opfs, tabs};
-use crate::store::{DatabaseKey, Store};
+use crate::store::{DatabaseKey, Store, StoreError};
 use crate::{Engine, Error, Id};
 
 thread_local! {
@@ -195,6 +195,10 @@ async fn answer(call: Call) -> Result<Reply, String> {
                 .map(|start| Reply::Started { start })
         }
         Call::CreateAccount => create_account().await,
+        Call::RemoveLocalData { account } => {
+            let account = decode_id(&account).ok_or("invalid account")?;
+            remove_local_data(account).await.map(|()| Reply::Done)
+        }
         Call::Workspaces => with_engine(|engine| {
             Ok(Reply::Workspaces {
                 workspaces: engine
@@ -402,8 +406,21 @@ async fn start_session(wait: bool) -> Result<Start, String> {
     else {
         return Ok(Start::OtherDevice);
     };
-    let store = Store::open(&PathBuf::from(path), &key).map_err(|error| error.to_string())?;
-    let engine = Engine::open(store).map_err(engine_error)?;
+    // Data written by an incompatible version is not opened: the page
+    // offers to remove it (storage, section 1).
+    let incompatible = || Start::Incompatible {
+        account: encode_id(&account),
+    };
+    let store = match Store::open(&PathBuf::from(path), &key) {
+        Ok(store) => store,
+        Err(StoreError::Incompatible) => return Ok(incompatible()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let engine = match Engine::open(store) {
+        Ok(engine) => engine,
+        Err(Error::Store(StoreError::Incompatible)) => return Ok(incompatible()),
+        Err(error) => return Err(engine_error(error)),
+    };
     open(engine, account);
     Ok(Start::Open {
         account: encode_id(&account),
@@ -565,6 +582,20 @@ async fn create_account() -> Result<Reply, String> {
         account: encode_id(&account),
         recovery_key: created.recovery_key.to_string(),
     })
+}
+
+/// Deletes this browser's data and key of an account whose data cannot be
+/// read, without opening it.
+async fn remove_local_data(account: Id) -> Result<(), String> {
+    if SESSION.with(|session| session.borrow().as_ref().map(|session| session.account()))
+        == Some(account)
+    {
+        return Err("the account is open".to_owned());
+    }
+    opfs::remove(&database(&account))?;
+    keys::delete(&key_name(&account))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Stops synchronizing and deletes this browser's data and key of the

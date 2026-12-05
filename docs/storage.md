@@ -21,6 +21,18 @@ raw database key.
 The command-line client is a device of its own, with its own database. Two
 devices never share a database.
 
+A database records two versions. Its schema version changes with its tables,
+which a newer client migrates. Its format version changes whenever the
+encodings of what it holds, such as objects, records, and secrets, change in
+ways a client cannot read across; it is not migrated. A database of another
+format, or one whose stored data does not decode, is not opened: the client
+says that the device's data was written by an incompatible version of RefMD,
+and after a protected confirmation removes the database and its key from the
+device, which then signs in and is added to its account again (key
+hierarchy, section 2.5). During operation, an object of a type the client
+does not know, as from a newer server, is skipped and counted; the scope's
+cursor moves past it.
+
 ## 2. Database Key
 
 The database key is generated from the system random number generator when the

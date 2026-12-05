@@ -1,11 +1,23 @@
 //! The database schema and its migrations (docs/storage.md, section 4).
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use super::StoreError;
 
 /// The schema version that this client writes.
 pub const SCHEMA_VERSION: u32 = 8;
+
+/// The version of the encodings of what the store holds: objects, records,
+/// and secrets. Unlike the schema, it is not migrated: a store of another
+/// format was written by a client whose encodings this one does not read,
+/// and is removed (storage, section 1). It changes whenever stored encodings
+/// change incompatibly; version 1 follows the enrollment messages and the
+/// device certificates of 8e35b698 and 64b3a4e3, and the authorization
+/// entries that carry members' addresses of cd6b5c98.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// The setting that records the store's format.
+const FORMAT_SETTING: &str = "store.format";
 
 const VERSION_1: &str = "
 CREATE TABLE settings (
@@ -281,7 +293,23 @@ const STEPS: [&str; SCHEMA_VERSION as usize] = [
 
 /// Brings the schema to [`SCHEMA_VERSION`].
 pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
-    migrate_to(connection, SCHEMA_VERSION)
+    migrate_to(connection, SCHEMA_VERSION)?;
+    let format: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM settings WHERE name = ?1",
+            [FORMAT_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    // A store without a format was written before formats were recorded,
+    // in encodings older than version 1.
+    let format = format
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes.as_slice()).ok())
+        .map(u32::from_be_bytes);
+    if format != Some(FORMAT_VERSION) {
+        return Err(StoreError::Incompatible);
+    }
+    Ok(())
 }
 
 /// Brings the schema to `target`, one version per transaction.
@@ -294,6 +322,13 @@ pub(super) fn migrate_to(connection: &mut Connection, target: u32) -> Result<(),
         let transaction = connection.transaction()?;
         transaction.execute_batch(STEPS[next as usize - 1])?;
         transaction.pragma_update(None, "user_version", next)?;
+        // A new store holds this client's encodings.
+        if version == 0 && next == 1 {
+            transaction.execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)",
+                rusqlite::params![FORMAT_SETTING, FORMAT_VERSION.to_be_bytes().to_vec()],
+            )?;
+        }
         transaction.commit()?;
     }
     Ok(())

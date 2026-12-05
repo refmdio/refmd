@@ -67,6 +67,8 @@ enum Screen {
     Enrolling(Entity<EnrollView>),
     /// Another tab of this browser has the notes open.
     OpenElsewhere,
+    /// This browser's data was written by an incompatible version.
+    Incompatible(Entity<crate::shared::incompatible::IncompatibleView>),
     Failed(SharedString),
     Workbench(Entity<Workbench<Backend>>, Rc<Backend>),
     /// What a share link shares, opened as its guest.
@@ -310,6 +312,12 @@ impl WebShell {
                     Ok(Reply::Started {
                         start: Start::OpenElsewhere,
                     }) => Screen::OpenElsewhere,
+                    Ok(Reply::Started {
+                        start: Start::Incompatible { account },
+                    }) => {
+                        this.show_incompatible(account, window, cx);
+                        return;
+                    }
                     Ok(_) => Screen::Failed(tr("web.unexpected")),
                     Err(error) => Screen::Failed(tr_with("web.open_failed", &[("error", &error)])),
                 };
@@ -317,6 +325,37 @@ impl WebShell {
             })
             .ok();
         }));
+    }
+
+    /// Shows that this browser's data cannot be read, and removes it once
+    /// the user confirms, to start again with signing in.
+    fn show_incompatible(&mut self, account: String, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shared::incompatible::{IncompatibleEvent, IncompatibleView};
+        let view = cx.new(IncompatibleView::new);
+        let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+            let IncompatibleEvent::Remove = event;
+            let Some(bridge) = this.bridge() else {
+                return;
+            };
+            let request = bridge.call(Call::RemoveLocalData {
+                account: account.clone(),
+            });
+            this._tasks.push(cx.spawn_in(window, async move |this, cx| {
+                let result = request.await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(_) => this.request_start(Call::Start, window, cx),
+                    Err(error) => {
+                        this.screen =
+                            Screen::Failed(tr_with("web.open_failed", &[("error", &error)]));
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        });
+        self._subscriptions = vec![subscription];
+        self.screen = Screen::Incompatible(view);
+        cx.notify();
     }
 
     fn create_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -728,6 +767,7 @@ impl Render for WebShell {
                 )
                 .into_any_element(),
             Screen::Enrolling(view) => view.clone().into_any_element(),
+            Screen::Incompatible(view) => view.clone().into_any_element(),
             Screen::OpenElsewhere => {
                 panel(&tr("web.other_tab_title"), &tr("web.other_tab_hint"), cx)
                     .child(

@@ -100,6 +100,8 @@ enum Screen {
     SignIn(Entity<SignInView>),
     Enroll(Entity<EnrollView>),
     Workbench(Entity<Workbench>),
+    /// This device's data was written by an incompatible version.
+    Incompatible(Entity<crate::shared::incompatible::IncompatibleView>),
 }
 
 /// The root view of the application window.
@@ -141,11 +143,15 @@ impl RefmdApp {
         cx: &mut Context<Self>,
     ) {
         let opening = profile.clone();
+        let options_for_removal = options.clone();
         let task = cx.background_spawn(async move { resume(options, &opening) });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(session) => this.show_session(session, window, cx),
+                Err(error) if error.is_incompatible_store() => {
+                    this.show_incompatible(options_for_removal.clone(), profile.clone(), window, cx)
+                }
                 Err(SessionError::Auth(AuthError::SignedOut)) => this.show_sign_in(
                     Some(profile.server.clone()),
                     Some(tr("app.sign_in_expired").to_string()),
@@ -161,6 +167,32 @@ impl RefmdApp {
             })
             .ok();
         }));
+    }
+
+    /// Shows that this device's data cannot be read, and removes it once the
+    /// user confirms, to sign in and add the device again.
+    pub fn show_incompatible(
+        &mut self,
+        options: SessionOptions,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::shared::incompatible::{IncompatibleEvent, IncompatibleView};
+        let view = cx.new(IncompatibleView::new);
+        let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+            let IncompatibleEvent::Remove = event;
+            let notice = match refmd_engine::session::remove_local_data(&options, &profile) {
+                Ok(()) => None,
+                Err(error) => {
+                    Some(tr_with("app.open_failed", &[("error", &error.to_string())]).to_string())
+                }
+            };
+            this.show_sign_in(Some(profile.server.clone()), notice, window, cx);
+        });
+        self._subscriptions = vec![subscription];
+        self.screen = Screen::Incompatible(view);
+        cx.notify();
     }
 
     pub fn show_sign_in(
@@ -297,6 +329,7 @@ impl Render for RefmdApp {
             Screen::SignIn(view) => view.clone().into_any_element(),
             Screen::Enroll(view) => view.clone().into_any_element(),
             Screen::Workbench(view) => view.clone().into_any_element(),
+            Screen::Incompatible(view) => view.clone().into_any_element(),
         }
     }
 }

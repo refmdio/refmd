@@ -329,3 +329,41 @@ fn stores_open_at_once_as_the_first_in_a_process() {
         );
     }
 }
+
+/// A new store records its format; a store of another format, or written
+/// before formats were recorded, is refused as incompatible rather than
+/// read in the wrong encodings.
+#[test]
+fn a_store_of_another_format_is_incompatible() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("refmd.db");
+    let key = DatabaseKey::generate().unwrap();
+    drop(Store::open(&path, &key).unwrap());
+    assert!(Store::open(&path, &key).is_ok(), "a new store opens again");
+    let set = |value: Option<u32>| {
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(&key.pragma()).unwrap();
+        connection
+            .execute("DELETE FROM settings WHERE name = 'store.format'", [])
+            .unwrap();
+        if let Some(value) = value {
+            connection
+                .execute(
+                    "INSERT INTO settings (name, value) VALUES ('store.format', ?1)",
+                    [value.to_be_bytes().to_vec()],
+                )
+                .unwrap();
+        }
+    };
+    for format in [
+        None,
+        Some(super::FORMAT_VERSION - 1),
+        Some(super::FORMAT_VERSION + 1),
+    ] {
+        set(format);
+        assert!(
+            matches!(Store::open(&path, &key), Err(StoreError::Incompatible)),
+            "{format:?}"
+        );
+    }
+}

@@ -221,12 +221,18 @@ impl Client {
                     }
                     _ => continue,
                 };
-                let Some(batch) =
-                    binary(&payload).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
-                else {
+                // Objects of types this client does not know are skipped,
+                // counted, and do not fail the batch.
+                let Some(bytes) = binary(&payload) else {
                     continue;
                 };
-                let ingested = engine.borrow_mut().ingest(scope, &batch);
+                let Ok((batch, _)) = crate::engine::decode_batch(bytes) else {
+                    continue;
+                };
+                let ingested = engine
+                    .borrow_mut()
+                    .ingest_bytes(scope, bytes)
+                    .map(|(changes, _)| changes);
                 match ingested {
                     Ok(changes) => {
                         let _ = sender.unbounded_send((scope, ScopeEvent::Ingested(changes)));

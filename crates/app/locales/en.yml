@@ -865,3 +865,10 @@ account.your_name: "Your name"
 account.name_hint: "Members of your workspaces see this name. Your address is shown under it."
 account.save_name: "Save name"
 account.name_saved: "Your name is saved and sent to your workspaces."
+
+# This device's data was written by an incompatible version of RefMD.
+incompatible.title: "This device's data can't be read"
+incompatible.text: "This device's data was written by an incompatible version of RefMD. Remove it from this device and add the device to your account again."
+incompatible.remove: "Remove this device's data"
+incompatible.confirm_title: "Remove this device's data?"
+incompatible.confirm_text: "Everything RefMD keeps on this device for this account is deleted. Your account, your other devices, and what the server keeps stay. Then sign in and add this device to your account again."

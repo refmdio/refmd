@@ -863,3 +863,10 @@ account.your_name: "あなたの名前"
 account.name_hint: "ワークスペースのメンバーにこの名前が表示されます。アドレスはその下に表示されます。"
 account.save_name: "名前を保存"
 account.name_saved: "名前を保存し、ワークスペースに送りました。"
+
+# This device's data was written by an incompatible version of RefMD.
+incompatible.title: "このデバイスのデータを読み取れません"
+incompatible.text: "このデバイスのデータは互換性のないバージョンの RefMD で書かれています。このデバイスから削除し、デバイスをアカウントにもう一度追加してください。"
+incompatible.remove: "このデバイスのデータを削除"
+incompatible.confirm_title: "このデバイスのデータを削除しますか？"
+incompatible.confirm_text: "RefMD がこのデバイスに保存しているこのアカウントのデータをすべて削除します。アカウント、ほかのデバイス、サーバー上のデータは残ります。その後サインインし、このデバイスをアカウントにもう一度追加してください。"

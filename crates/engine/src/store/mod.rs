@@ -7,7 +7,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags};
 use zeroize::Zeroizing;
 
-pub use schema::SCHEMA_VERSION;
+pub use schema::{FORMAT_VERSION, SCHEMA_VERSION};
 
 /// The 256-bit raw key of a database.
 pub struct DatabaseKey(Zeroizing<[u8; 32]>);
@@ -56,6 +56,10 @@ pub enum StoreError {
     WrongKey,
     /// The database was written by a newer version of the client.
     NewerSchema(u32),
+    /// The database's data was written by a version of the client whose
+    /// encodings this one does not read: the data must be removed from this
+    /// device and the device added to its account again.
+    Incompatible,
     Sqlite(rusqlite::Error),
 }
 
@@ -67,6 +71,8 @@ impl core::fmt::Display for StoreError {
                 formatter,
                 "database schema {version} is newer than this client"
             ),
+            Self::Incompatible => formatter
+                .write_str("this device's data was written by an incompatible version of RefMD"),
             Self::Sqlite(error) => write!(formatter, "{error}"),
         }
     }
