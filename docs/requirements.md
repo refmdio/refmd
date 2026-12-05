@@ -229,14 +229,14 @@ specified in [Technology](technology.md).
 
 RefMD is under development. These requirements are not met yet:
 
-- **Plugins in the web client** (F-EXT-1 to F-EXT-3, F-EXT-6). The web
-  client runs the official renderers, but its plugins cannot yet use
-  documents, plugin data, credentials, or notifications, and it has no screen
-  for installing other plugins or granting capabilities.
+- **Plugin background tasks in the web client** (F-EXT-1). Background tasks
+  run only in the desktop client.
+- **Offline start of the web client** (section 2.4). The web client keeps
+  working while offline, but opening or reloading it without a connection
+  fails, because it asks the server which account is signed in before it
+  opens the account held in the browser.
 - **Accessibility** (section 2.5). The web client does not expose its
   interface to screen readers yet ([Accessibility](accessibility.md),
   section 5).
 - **Platforms** (section 2.1). The web client has not been tested on iOS
   devices.
-- **Appearance** (section 1.7). Themes are specified but not implemented
-  yet.
