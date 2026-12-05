@@ -8,6 +8,17 @@
     <%!-- The web client renders the whole page; this page has no inline
          scripts or styles, as its content security policy requires. --%>
     <link rel="stylesheet" href={~p"/css/client.css"} data-rust-ui="gpui" />
+    <%!-- Installed as a web app on phones and tablets (requirements, 2.1). --%>
+    <link rel="manifest" href={~p"/manifest.webmanifest"} />
+    <link rel="apple-touch-icon" href={~p"/images/apple-touch-icon.png"} />
+    <meta name="theme-color" content="#1f2937" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="RefMD" />
+    <%!-- The service worker is left out in development, where the client is
+         rebuilt on every change. --%>
+    <script :if={!RefmdWeb.Endpoint.config(:code_reloader)} defer src={~p"/js/client.js"}>
+    </script>
   </head>
   <body>
     <script type="module" src={Rekindle.Phoenix.web_entry_path(RefmdWeb.Endpoint)}>

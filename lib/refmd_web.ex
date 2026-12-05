@@ -17,7 +17,8 @@ defmodule RefmdWeb do
   those modules here.
   """
 
-  def static_paths, do: ~w(assets css fonts images favicon.ico robots.txt)
+  def static_paths,
+    do: ~w(assets css fonts images js favicon.ico robots.txt manifest.webmanifest sw.js)
 
   def router do
     quote do

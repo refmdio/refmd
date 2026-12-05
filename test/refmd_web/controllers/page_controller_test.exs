@@ -25,4 +25,21 @@ defmodule RefmdWeb.PageControllerTest do
     assert Regex.scan(~r/<script(?![^>]*\bsrc=)[^>]*>/, page) == []
     refute page =~ "<style"
   end
+
+  test "the web client can be installed and start offline", %{conn: conn} do
+    page = conn |> get(~p"/") |> html_response(200)
+    assert page =~ ~s(rel="manifest" href="/manifest.webmanifest")
+    assert page =~ ~s(src="/js/client.js")
+
+    manifest = build_conn() |> get("/manifest.webmanifest")
+    assert manifest.status == 200
+    assert %{"start_url" => "/", "display" => "standalone"} = Jason.decode!(manifest.resp_body)
+
+    worker = build_conn() |> get("/sw.js")
+    assert worker.status == 200
+    assert [type] = get_resp_header(worker, "content-type")
+    assert type =~ "javascript"
+    # The worker never answers API requests or sockets from its cache.
+    refute worker.resp_body =~ "/api"
+  end
 end

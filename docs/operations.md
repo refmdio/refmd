@@ -131,3 +131,13 @@ bin/admin login-code user@example.com
 
 The code restores access to the account's login only. Content stays encrypted
 under keys that the user's devices or recovery key hold (threat model, C9).
+
+## Web App and Offline Start
+
+The web client can be installed as an app from the browser, including on
+phones and tablets, through its web app manifest (`/manifest.webmanifest`).
+Its service worker (`/sw.js`) keeps the client's own files, so that the client
+starts without a network connection; it never stores API responses or sign-in
+pages, and documents stay in the client's encrypted storage. A reverse proxy
+must serve `/sw.js` from the same origin as the client, without rewriting its
+path.
