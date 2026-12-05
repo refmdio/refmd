@@ -170,7 +170,10 @@ impl Hooks for Backend {
             Id::from(workspace),
         );
         Some(
-            cx.new(|cx| Preview::new(text, cx).with_images(images))
+            cx.new(|cx| {
+                let renderers = std::sync::Arc::new(super::preview::Renderers::global(cx));
+                Preview::new(text, renderers, cx).with_images(std::sync::Arc::new(images))
+            })
                 .into(),
         )
     }

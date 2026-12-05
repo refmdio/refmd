@@ -1240,7 +1240,7 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     let preview = cx.read(|cx| workbench.read(cx).preview().unwrap().clone());
-    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment)));
+    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into())));
 }
 
 #[gpui_kit::test]

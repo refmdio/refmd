@@ -1,22 +1,17 @@
-//! The rendered preview of a document: Markdown drawn by GPUI Kit, with
-//! ```mermaid and ```math blocks rendered by the official plugins in
-//! Wasmtime (docs/plugins.md, section 5.2). Plugin output is sanitized SVG.
-//!
-//! Plugins run on a thread of their own. A block that has not been rendered
-//! yet shows a placeholder while its rendering is queued, and the preview
-//! draws again when it is ready. Renderings are cached by language, source,
-//! theme, and width.
+//! The desktop's renderings and images for the shared preview
+//! (`shared::preview`): ```mermaid and ```math blocks rendered by the official
+//! plugins in Wasmtime (docs/plugins.md, section 5.2), and images of
+//! attachments from the engine.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use crate::i18n::{tr, tr_with};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::text::{MarkdownNode, TextView, markdown_ast};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use crate::i18n::tr;
+use crate::shared::model::ItemId;
+use crate::shared::preview::{AttachedImages, BlockRenderer, TIME_LIMIT};
+pub use crate::shared::preview::{Preview, RENDER_WIDTH, Rendered, svg_size};
 use gpui_kit::*;
 use refmd_plugins::PluginError;
 use refmd_plugins::capability::Grants;
@@ -28,15 +23,6 @@ use serde_json::{Value, json};
 mod official {
     include!(concat!(env!("OUT_DIR"), "/official_plugins.rs"));
 }
-
-/// The width that diagrams are rendered for.
-const RENDER_WIDTH: u32 = 720;
-/// How long a plugin may take to render one block.
-const TIME_LIMIT: Duration = Duration::from_secs(5);
-/// The name of the custom Markdown node of a rendered block.
-const NODE: &str = "refmd-rendered-block";
-/// The name of the custom Markdown node of an attached image.
-const IMAGE_NODE: &str = "refmd-attached-image";
 
 /// The official renderers: the plugin module of each language.
 fn plugin_of(language: &str) -> Option<&'static str> {
@@ -74,13 +60,6 @@ struct Key {
     language: String,
     source: String,
     dark: bool,
-}
-
-#[derive(Clone)]
-enum Rendered {
-    Pending,
-    Image(Arc<Image>, f32, f32),
-    Failed(String),
 }
 
 /// The renderer plugins, shared by every preview.
@@ -260,22 +239,12 @@ fn render(
                 .as_str()
                 .map(str::to_owned)
                 .ok_or_else(|| PluginError::invalid("no svg"))
-        })
-        .and_then(|svg| sanitize_svg(&svg));
+        });
     match result {
-        Ok(svg) => {
-            let (width, height) = svg_size(&svg);
-            Rendered::Image(
-                Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())),
-                width,
-                height,
-            )
-        }
+        Ok(svg) => Rendered::from_svg(&svg),
         Err(error) => Rendered::Failed(error.to_string()),
     }
 }
-
-pub use crate::shared::plugins::view::svg_size;
 
 /// Plugins that render receive no host services.
 struct NoServices;
@@ -433,323 +402,48 @@ impl AttachmentImages {
     }
 }
 
-/// An image a document embeds from an attachment.
-#[derive(Clone, Debug)]
-struct EmbeddedImage {
-    attachment: refmd_engine::Id,
-    alt: String,
-}
-
-/// A fenced block that a renderer draws.
-#[derive(Clone, Debug)]
-struct Block {
-    language: String,
-    source: String,
-}
-
-/// The preview of a document's text.
-pub struct Preview {
-    text: SharedString,
-    renderers: Renderers,
-    images: Option<AttachmentImages>,
-    seen: u64,
-    _poll: Option<Task<()>>,
-}
-
-impl Preview {
-    pub fn new(text: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
-        let renderers = Renderers::global(cx);
-        let seen = renderers.generation();
-        Self {
-            text: text.into(),
-            renderers,
-            images: None,
-            seen,
-            _poll: None,
-        }
+impl BlockRenderer for Renderers {
+    fn renders(&self, language: &str) -> bool {
+        plugin_of(language).is_some()
     }
 
-    /// Draws the document's attached images from `images`.
-    pub fn with_images(mut self, images: AttachmentImages) -> Self {
-        self.images = Some(images);
-        self
-    }
-
-    /// Whether an attached image is ready to draw.
-    pub fn image_ready(&self, attachment: refmd_engine::Id) -> bool {
-        self.images.as_ref().is_some_and(|images| {
-            images
-                .cache
-                .lock()
-                .map(|cache| matches!(cache.get(&attachment), Some(Rendered::Image(..))))
-                .unwrap_or(false)
-        })
+    fn get(&self, language: &str, source: &str, dark: bool) -> Rendered {
+        Renderers::get(
+            self,
+            &Key {
+                language: language.to_owned(),
+                source: source.to_owned(),
+                dark,
+            },
+        )
     }
 
     fn generation(&self) -> u64 {
-        self.renderers.generation()
-            + self
-                .images
-                .as_ref()
-                .map_or(0, |images| images.generation.load(Ordering::Relaxed))
+        Renderers::generation(self)
     }
 
     fn busy(&self) -> bool {
-        self.renderers.busy() || self.images.as_ref().is_some_and(AttachmentImages::busy)
-    }
-
-    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.text = text.into();
-        cx.notify();
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Draws again whenever a queued rendering finishes, until none is
-    /// queued.
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        if self._poll.is_some() || !self.busy() {
-            return;
-        }
-        self._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                let Ok(done) = this.update(cx, |this, cx| {
-                    let generation = this.generation();
-                    if generation != this.seen {
-                        this.seen = generation;
-                        cx.notify();
-                    }
-                    !this.busy()
-                }) else {
-                    return;
-                };
-                if done {
-                    this.update(cx, |this, cx| {
-                        this._poll = None;
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-            }
-        }));
+        Renderers::busy(self)
     }
 }
 
-impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let renderers = self.renderers.clone();
-        let images = self.images.clone();
-        let dark = cx.theme().mode.is_dark();
-        let view =
-            crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone()))
-                .selectable(true)
-                .markdown_block_parser(|node, _| match node {
-                    markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice()
-                    {
-                        [markdown_ast::Node::Image(image)] => {
-                            let attachment = super::attach::attachment_of(&image.url)?;
-                            Some(
-                                MarkdownNode::new(
-                                    IMAGE_NODE,
-                                    EmbeddedImage {
-                                        attachment,
-                                        alt: image.alt.clone(),
-                                    },
-                                )
-                                .text(image.alt.clone())
-                                .accessibility_label(
-                                    if image.alt.is_empty() {
-                                        tr("preview.attached_image").to_string()
-                                    } else {
-                                        image.alt.clone()
-                                    },
-                                ),
-                            )
-                        }
-                        _ => None,
-                    },
-                    markdown_ast::Node::Code(code) => {
-                        let language = code.lang.as_deref()?.to_ascii_lowercase();
-                        plugin_of(&language)?;
-                        Some(
-                            MarkdownNode::new(
-                                NODE,
-                                Block {
-                                    language: language.clone(),
-                                    source: code.value.clone(),
-                                },
-                            )
-                            .text(code.value.clone())
-                            .accessibility_label(format!("{language} diagram")),
-                        )
-                    }
-                    _ => None,
-                })
-                .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
-                    let Some(embedded) = node.data::<EmbeddedImage>() else {
-                        return div().into_any_element();
-                    };
-                    let muted = cx.theme().muted_foreground;
-                    match images
-                        .as_ref()
-                        .map(|images| images.get(embedded.attachment))
-                    {
-                        Some(Rendered::Image(image, width, height)) if width > 0. => {
-                            img(image).w(px(width)).h(px(height)).into_any_element()
-                        }
-                        Some(Rendered::Image(image, _, _)) => {
-                            img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
-                        }
-                        Some(Rendered::Pending) => {
-                            Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
-                                .text_sm()
-                                .text_color(muted)
-                                .into_any_element()
-                        }
-                        Some(Rendered::Failed(error)) => Label::new(tr_with(
-                            "preview.show_failed",
-                            &[("name", &embedded.alt), ("error", &error.to_string())],
-                        ))
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .into_any_element(),
-                        None => div().into_any_element(),
-                    }
-                })
-                .markdown_block_renderer(NODE, move |node, _, cx| {
-                    let Some(block) = node.data::<Block>() else {
-                        return div().into_any_element();
-                    };
-                    let key = Key {
-                        language: block.language.clone(),
-                        source: block.source.clone(),
-                        dark,
-                    };
-                    match renderers.get(&key) {
-                        Rendered::Image(image, width, height) => {
-                            img(image).w(px(width)).h(px(height)).into_any_element()
-                        }
-                        Rendered::Pending => Label::new(tr("preview.rendering"))
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .into_any_element(),
-                        Rendered::Failed(error) => v_flex()
-                            .p_2()
-                            .rounded(cx.theme().radius)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .gap_1()
-                            .child(
-                                Label::new(tr_with(
-                                    "preview.render_failed",
-                                    &[("language", &key.language)],
-                                ))
-                                .text_sm()
-                                .text_color(cx.theme().danger),
-                            )
-                            .child(
-                                Label::new(error)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                            .into_any_element(),
-                    }
-                });
-        let element = div()
-            .id("preview")
-            .size_full()
-            .overflow_y_scroll()
-            .px_6()
-            .py_4()
-            .child(view);
-        self.poll(cx);
-        element
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Preview, RENDER_WIDTH, svg_size};
-
-    /// Links in a document's preview follow the client's link policy rather
-    /// than opening whatever the text names.
-    #[gpui_kit::test]
-    fn preview_links_do_not_open_scripts_or_unconfirmed_addresses(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        use gpui_kit::AppContext as _;
-        use gpui_kit::test::TestWindowExt as _;
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_reduce_motion(true);
-        });
-        struct Probe(gpui_kit::Entity<Preview>);
-        impl gpui_kit::Render for Probe {
-            fn render(
-                &mut self,
-                _: &mut gpui_kit::Window,
-                _: &mut gpui_kit::Context<Self>,
-            ) -> impl gpui_kit::IntoElement {
-                use gpui_kit::base::TestSupportExt as _;
-                use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
-                gpui_kit::div()
-                    .id("probe")
-                    .test_support()
-                    .size_full()
-                    .child(self.0.clone())
-            }
-        }
-        let click = |cx: &mut gpui_kit::TestAppContext, text: &'static str| {
-            let (handle, _) = cx
-                .update(|cx| {
-                    gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                        let preview = cx.new(|cx| Preview::new(text, cx));
-                        cx.new(|_| Probe(preview))
-                    })
-                })
-                .expect("open test window");
-            // The text starts inside the preview's padding.
-            cx.update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                window.click_at(
-                    "probe",
-                    gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(24.)),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
-            handle
-        };
-        click(cx, "[run](javascript:alert(1))");
-        assert_eq!(cx.opened_url(), None);
-        let handle = click(cx, "[site](https://example.com/page)");
-        assert_eq!(cx.opened_url(), None, "opened without asking");
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("ok", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/page"));
+impl AttachedImages for AttachmentImages {
+    fn get(&self, attachment: ItemId) -> Rendered {
+        AttachmentImages::get(self, attachment.into())
     }
 
-    #[test]
-    fn reads_svg_sizes() {
-        assert_eq!(
-            svg_size(r#"<svg width="100" height="50px" viewBox="0 0 10 5">"#),
-            (100., 50.)
-        );
-        assert_eq!(
-            svg_size(r#"<svg viewBox="0 0 1440 300">"#),
-            (RENDER_WIDTH as f32, 150.)
-        );
-        assert_eq!(svg_size("<svg>"), (RENDER_WIDTH as f32, 200.));
+    fn ready(&self, attachment: ItemId) -> bool {
+        self.cache
+            .lock()
+            .map(|cache| matches!(cache.get(&attachment.into()), Some(Rendered::Image(..))))
+            .unwrap_or(false)
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    fn busy(&self) -> bool {
+        AttachmentImages::busy(self)
     }
 }

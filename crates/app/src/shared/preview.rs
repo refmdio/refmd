@@ -1,0 +1,440 @@
+//! The preview of a document's text: Markdown with fenced blocks that
+//! renderer plugins draw, such as ```mermaid and ```math (docs/plugins.md,
+//! section 5.2), and images embedded from attachments. Each client provides
+//! the renderings and the images: the desktop from Wasmtime and its engine,
+//! the web client from its plugin workers. Plugin output is sanitized SVG.
+//! The Markdown view may draw on other threads, so both are shared there.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::component::label::Label;
+use gpui_kit::component::text::{MarkdownNode, TextView, markdown_ast};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::*;
+use refmd_plugins::sanitize::sanitize_svg;
+
+use super::model::ItemId;
+use crate::i18n::{tr, tr_with};
+
+/// The width that diagrams are rendered for.
+pub const RENDER_WIDTH: u32 = 720;
+/// How long a plugin may take to render one block.
+pub const TIME_LIMIT: Duration = Duration::from_secs(5);
+/// The name of the custom Markdown node of a rendered block.
+const NODE: &str = "refmd-rendered-block";
+/// The name of the custom Markdown node of an attached image.
+const IMAGE_NODE: &str = "refmd-attached-image";
+
+pub use crate::shared::plugins::view::svg_size;
+
+/// A block or an image as the preview draws it.
+#[derive(Clone)]
+pub enum Rendered {
+    Pending,
+    /// The image and its size; a size of zero draws a raster image at its
+    /// own size, up to the render width.
+    Image(Arc<Image>, f32, f32),
+    Failed(String),
+}
+
+impl Rendered {
+    /// A plugin's SVG, sanitized, or why it could not be drawn.
+    pub fn from_svg(svg: &str) -> Self {
+        match sanitize_svg(svg) {
+            Ok(svg) => {
+                let (width, height) = svg_size(&svg);
+                Self::Image(
+                    Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())),
+                    width,
+                    height,
+                )
+            }
+            Err(error) => Self::Failed(error.to_string()),
+        }
+    }
+}
+
+/// The renderings of fenced blocks, which arrive while the preview shows.
+pub trait BlockRenderer: Send + Sync + 'static {
+    /// Whether blocks of `language` are rendered.
+    fn renders(&self, language: &str) -> bool;
+    /// The rendering of a block, starting it if needed.
+    fn get(&self, language: &str, source: &str, dark: bool) -> Rendered;
+    /// Increases whenever a rendering finishes.
+    fn generation(&self) -> u64;
+    /// Whether any rendering is still under way.
+    fn busy(&self) -> bool;
+}
+
+/// The images a document embeds from its attachments.
+pub trait AttachedImages: Send + Sync + 'static {
+    /// The image of an attachment, starting to load it if needed.
+    fn get(&self, attachment: ItemId) -> Rendered;
+    /// Whether an image is ready to draw.
+    fn ready(&self, attachment: ItemId) -> bool;
+    /// Increases whenever an image finishes loading.
+    fn generation(&self) -> u64;
+    /// Whether any image is still loading.
+    fn busy(&self) -> bool;
+}
+
+/// A renderer that renders nothing.
+pub struct NoRenderer;
+
+impl BlockRenderer for NoRenderer {
+    fn renders(&self, _: &str) -> bool {
+        false
+    }
+    fn get(&self, _: &str, _: &str, _: bool) -> Rendered {
+        Rendered::Failed(tr("preview.no_renderer").to_string())
+    }
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn busy(&self) -> bool {
+        false
+    }
+}
+
+/// The language of a fenced block given as its Markdown, if it is one.
+pub fn fenced_language(source: &str) -> Option<String> {
+    let first = source.lines().next().unwrap_or("").trim_start();
+    (first.starts_with("```") || first.starts_with("~~~")).then(|| {
+        first
+            .trim_start_matches(['`', '~'])
+            .trim()
+            .to_ascii_lowercase()
+    })
+}
+
+/// The attachment an image's URL names: `attachment:{id}`.
+pub fn attachment_of(url: &str) -> Option<ItemId> {
+    ItemId::decode(url.strip_prefix("attachment:")?)
+}
+
+/// An image a document embeds from an attachment.
+#[derive(Clone, Debug)]
+struct EmbeddedImage {
+    attachment: ItemId,
+    alt: String,
+}
+
+/// A fenced block that a renderer draws.
+#[derive(Clone, Debug)]
+struct Block {
+    language: String,
+    source: String,
+}
+
+/// The preview of a document's text.
+pub struct Preview {
+    text: SharedString,
+    renderer: Arc<dyn BlockRenderer>,
+    images: Option<Arc<dyn AttachedImages>>,
+    seen: u64,
+    _poll: Option<Task<()>>,
+}
+
+impl Preview {
+    pub fn new(
+        text: impl Into<SharedString>,
+        renderer: Arc<dyn BlockRenderer>,
+        _: &mut Context<Self>,
+    ) -> Self {
+        let seen = renderer.generation();
+        Self {
+            text: text.into(),
+            renderer,
+            images: None,
+            seen,
+            _poll: None,
+        }
+    }
+
+    /// Draws the document's attached images from `images`.
+    pub fn with_images(mut self, images: Arc<dyn AttachedImages>) -> Self {
+        self.images = Some(images);
+        self
+    }
+
+    /// Whether an attached image is ready to draw.
+    pub fn image_ready(&self, attachment: ItemId) -> bool {
+        self.images
+            .as_ref()
+            .is_some_and(|images| images.ready(attachment))
+    }
+
+    fn generation(&self) -> u64 {
+        self.renderer.generation() + self.images.as_ref().map_or(0, |images| images.generation())
+    }
+
+    fn busy(&self) -> bool {
+        self.renderer.busy() || self.images.as_ref().is_some_and(|images| images.busy())
+    }
+
+    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.text = text.into();
+        cx.notify();
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Draws again whenever a rendering or an image finishes, until none is
+    /// under way.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if self._poll.is_some() || !self.busy() {
+            return;
+        }
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let Ok(done) = this.update(cx, |this, cx| {
+                    let generation = this.generation();
+                    if generation != this.seen {
+                        this.seen = generation;
+                        cx.notify();
+                    }
+                    !this.busy()
+                }) else {
+                    return;
+                };
+                if done {
+                    this.update(cx, |this, cx| {
+                        this._poll = None;
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            }
+        }));
+    }
+}
+
+impl Render for Preview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let renderer = self.renderer.clone();
+        let parser = self.renderer.clone();
+        let images = self.images.clone();
+        let dark = cx.theme().mode.is_dark();
+        let view =
+            crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone()))
+                .selectable(true)
+                .markdown_block_parser(move |node, _| match node {
+                    markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice()
+                    {
+                        [markdown_ast::Node::Image(image)] => {
+                            let attachment = attachment_of(&image.url)?;
+                            Some(
+                                MarkdownNode::new(
+                                    IMAGE_NODE,
+                                    EmbeddedImage {
+                                        attachment,
+                                        alt: image.alt.clone(),
+                                    },
+                                )
+                                .text(image.alt.clone())
+                                .accessibility_label(
+                                    if image.alt.is_empty() {
+                                        tr("preview.attached_image").to_string()
+                                    } else {
+                                        image.alt.clone()
+                                    },
+                                ),
+                            )
+                        }
+                        _ => None,
+                    },
+                    markdown_ast::Node::Code(code) => {
+                        let language = code.lang.as_deref()?.to_ascii_lowercase();
+                        if !parser.renders(&language) {
+                            return None;
+                        }
+                        Some(
+                            MarkdownNode::new(
+                                NODE,
+                                Block {
+                                    language: language.clone(),
+                                    source: code.value.clone(),
+                                },
+                            )
+                            .text(code.value.clone())
+                            .accessibility_label(format!("{language} diagram")),
+                        )
+                    }
+                    _ => None,
+                })
+                .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
+                    let Some(embedded) = node.data::<EmbeddedImage>() else {
+                        return div().into_any_element();
+                    };
+                    let muted = cx.theme().muted_foreground;
+                    match images
+                        .as_ref()
+                        .map(|images| images.get(embedded.attachment))
+                    {
+                        Some(Rendered::Image(image, width, height)) if width > 0. => {
+                            img(image).w(px(width)).h(px(height)).into_any_element()
+                        }
+                        Some(Rendered::Image(image, _, _)) => {
+                            img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
+                        }
+                        Some(Rendered::Pending) => {
+                            Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
+                                .text_sm()
+                                .text_color(muted)
+                                .into_any_element()
+                        }
+                        Some(Rendered::Failed(error)) => Label::new(tr_with(
+                            "preview.show_failed",
+                            &[("name", &embedded.alt), ("error", &error.to_string())],
+                        ))
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .into_any_element(),
+                        None => div().into_any_element(),
+                    }
+                })
+                .markdown_block_renderer(NODE, move |node, _, cx| {
+                    let Some(block) = node.data::<Block>() else {
+                        return div().into_any_element();
+                    };
+                    match renderer.get(&block.language, &block.source, dark) {
+                        Rendered::Image(image, width, height) => {
+                            img(image).w(px(width)).h(px(height)).into_any_element()
+                        }
+                        Rendered::Pending => Label::new(tr("preview.rendering"))
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .into_any_element(),
+                        Rendered::Failed(error) => v_flex()
+                            .p_2()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .gap_1()
+                            .child(
+                                Label::new(tr_with(
+                                    "preview.render_failed",
+                                    &[("language", &block.language)],
+                                ))
+                                .text_sm()
+                                .text_color(cx.theme().danger),
+                            )
+                            .child(
+                                Label::new(error)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .into_any_element(),
+                    }
+                });
+        let element = div()
+            .id("preview")
+            .size_full()
+            .overflow_y_scroll()
+            .px_6()
+            .py_4()
+            .child(view);
+        self.poll(cx);
+        element
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{NoRenderer, Preview, RENDER_WIDTH, fenced_language, svg_size};
+
+    /// Links in a document's preview follow the client's link policy rather
+    /// than opening whatever the text names.
+    #[gpui_kit::test]
+    fn preview_links_do_not_open_scripts_or_unconfirmed_addresses(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        struct Probe(gpui_kit::Entity<Preview>);
+        impl gpui_kit::Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                use gpui_kit::base::TestSupportExt as _;
+                use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+                gpui_kit::div()
+                    .id("probe")
+                    .test_support()
+                    .size_full()
+                    .child(self.0.clone())
+            }
+        }
+        let click = |cx: &mut gpui_kit::TestAppContext, text: &'static str| {
+            let (handle, _) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(Default::default(), cx, |_, cx| {
+                        let preview = cx.new(|cx| Preview::new(text, Arc::new(NoRenderer), cx));
+                        cx.new(|_| Probe(preview))
+                    })
+                })
+                .expect("open test window");
+            // The text starts inside the preview's padding.
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click_at(
+                    "probe",
+                    gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(24.)),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+            handle
+        };
+        click(cx, "[run](javascript:alert(1))");
+        assert_eq!(cx.opened_url(), None);
+        let handle = click(cx, "[site](https://example.com/page)");
+        assert_eq!(cx.opened_url(), None, "opened without asking");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("ok", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/page"));
+    }
+
+    #[test]
+    fn reads_svg_sizes() {
+        assert_eq!(
+            svg_size(r#"<svg width="100" height="50px" viewBox="0 0 10 5">"#),
+            (100., 50.)
+        );
+        assert_eq!(
+            svg_size(r#"<svg viewBox="0 0 1440 300">"#),
+            (RENDER_WIDTH as f32, 150.)
+        );
+        assert_eq!(svg_size("<svg>"), (RENDER_WIDTH as f32, 200.));
+    }
+
+    #[test]
+    fn finds_the_language_of_fenced_blocks() {
+        assert_eq!(
+            fenced_language("```Mermaid\ngraph TD"),
+            Some("mermaid".into())
+        );
+        assert_eq!(fenced_language("~~~ math\nx"), Some("math".into()));
+        assert_eq!(fenced_language("# Title"), None);
+    }
+}
