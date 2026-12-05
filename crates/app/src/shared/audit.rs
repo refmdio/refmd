@@ -239,10 +239,10 @@ pub fn describe(row: &AuditRow) -> String {
         .subject_name
         .clone()
         .unwrap_or_else(|| tr("audit.unknown_member").to_string());
-    let role = row
-        .role_name
-        .clone()
-        .unwrap_or_else(|| tr("audit.unknown_role").to_string());
+    let role = row.role_name.as_deref().map_or_else(
+        || tr("audit.unknown_role").to_string(),
+        |name| crate::shared::panels::members::role_label(name).to_string(),
+    );
     let key = match row.action {
         AuditKind::Created => "audit.created",
         AuditKind::Moved => "audit.moved",

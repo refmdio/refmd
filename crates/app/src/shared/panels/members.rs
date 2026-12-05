@@ -388,7 +388,10 @@ impl<B: Manage> MembersPanel<B> {
         };
         let detail = tr_with(
             "members.invitation_detail",
-            &[("role", &invitation.role_name), ("status", &status)],
+            &[
+                ("role", &role_label(&invitation.role_name)),
+                ("status", &status),
+            ],
         );
         let email = invitation.email.clone();
         h_flex()
@@ -746,7 +749,7 @@ impl<B: Manage> MembersPanel<B> {
                         let role = role.clone();
                         Button::new(("member-role-option", index))
                             .small()
-                            .label(role.name.clone())
+                            .label(role_label(&role.name))
                             .selected(current == Some(index))
                             .toggled(current == Some(index))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -757,7 +760,7 @@ impl<B: Manage> MembersPanel<B> {
             })
             .when(!editable, |this| {
                 this.child(
-                    Label::new(member.role_name.clone())
+                    Label::new(role_label(&member.role_name))
                         .text_sm()
                         .text_color(cx.theme().muted_foreground),
                 )
@@ -782,6 +785,18 @@ impl<B: Manage> MembersPanel<B> {
     }
 }
 
+/// A role's name as the interface shows it: the built-in roles in the
+/// interface's language, a role a workspace named itself as it is named.
+pub fn role_label(name: &str) -> SharedString {
+    match name {
+        "Owner" => tr("members.role_owner"),
+        "Admin" => tr("members.role_admin"),
+        "Editor" => tr("members.role_editor"),
+        "Viewer" => tr("members.role_viewer"),
+        _ => SharedString::from(name.to_owned()),
+    }
+}
+
 impl<B: Manage> Render for MembersPanel<B> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -796,9 +811,12 @@ impl<B: Manage> Render for MembersPanel<B> {
                 let account = member.account;
                 let name = self.display_name(member);
                 let detail = if member.verified {
-                    tr_with("members.role_verified", &[("role", &member.role_name)])
+                    tr_with(
+                        "members.role_verified",
+                        &[("role", &role_label(&member.role_name))],
+                    )
                 } else {
-                    member.role_name.clone().into()
+                    role_label(&member.role_name)
                 };
                 crate::shared::workbench::list_row(("member", index), None, name, Some(detail), cx)
                     .selected(self.selected == Some(account))
@@ -847,7 +865,7 @@ impl<B: Manage> Render for MembersPanel<B> {
                                         .selected_index(Some(self.invite_role))
                                         .children(roles.iter().enumerate().map(|(index, role)| {
                                             Radio::new(("invite-role-option", index))
-                                                .label(role.name.clone())
+                                                .label(role_label(&role.name))
                                         }))
                                         .on_change(cx.listener(|this, index: &usize, _, cx| {
                                             this.invite_role = *index;
@@ -930,5 +948,22 @@ impl<B: Manage> Render for MembersPanel<B> {
             .when(self.can_configure, |this| {
                 this.child(self.render_settings(cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    #[test]
+    fn built_in_roles_are_named_in_the_interface_s_language() {
+        assert_eq!(
+            super::role_label("Editor"),
+            crate::i18n::tr("members.role_editor")
+        );
+        assert_eq!(
+            super::role_label("Owner"),
+            crate::i18n::tr("members.role_owner")
+        );
+        // A workspace's own role keeps its name.
+        assert_eq!(super::role_label("Reviewers").as_ref(), "Reviewers");
     }
 }
