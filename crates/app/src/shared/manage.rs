@@ -260,6 +260,14 @@ pub trait Manage: Backend {
     fn remove_device(&self, _device: ItemId, _recovery_key: Option<String>) -> Reply<()> {
         unsupported()
     }
+    /// Whether this client can add a passkey to the account, with which the
+    /// user signs in to the server without a password.
+    fn can_add_passkey(&self) -> bool {
+        false
+    }
+    fn add_passkey(&self) -> Reply<()> {
+        unsupported()
+    }
     /// Whether every device can be signed out from here.
     fn can_sign_out_everywhere(&self) -> bool {
         false

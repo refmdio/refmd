@@ -772,6 +772,42 @@ guest.unavailable:
 web.invitation_accepted:
   en: "%{email} created an account. Compare the safety number with them before adding them to the workspace."
   ja: "%{email} がアカウントを作成しました。ワークスペースに追加する前に、相手と安全番号を照合してください。"
+passkey.title:
+  en: "Sign in with a passkey"
+  ja: "パスキーでサインイン"
+passkey.hint:
+  en: "Use a passkey you saved for your RefMD account, on this device or on your phone."
+  ja: "この端末やスマートフォンに保存した RefMD アカウントのパスキーを使います。"
+passkey.use:
+  en: "Use Passkey"
+  ja: "パスキーを使う"
+passkey.other_ways:
+  en: "Other Ways to Sign In"
+  ja: "ほかの方法でサインイン"
+passkey.failed:
+  en: "Couldn't sign in with the passkey: %{error}"
+  ja: "パスキーでサインインできませんでした: %{error}"
+passkey.refused:
+  en: "The server didn't accept the passkey."
+  ja: "サーバーがパスキーを受け付けませんでした。"
+passkey.cancelled:
+  en: "The passkey request was cancelled or timed out."
+  ja: "パスキーの操作が取り消されたか、時間切れになりました。"
+passkey.section:
+  en: "Passkeys"
+  ja: "パスキー"
+passkey.add_hint:
+  en: "A passkey signs you in to this server without a password."
+  ja: "パスキーがあれば、パスワードなしでこのサーバーにサインインできます。"
+passkey.add:
+  en: "Add a Passkey"
+  ja: "パスキーを追加"
+passkey.added:
+  en: "Passkey added."
+  ja: "パスキーを追加しました。"
+passkey.add_failed:
+  en: "Couldn't add the passkey: %{error}"
+  ja: "パスキーを追加できませんでした: %{error}"
 plugins.grant:
   en: "Grant"
   ja: "許可"

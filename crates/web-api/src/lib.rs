@@ -21,6 +21,16 @@ pub fn decode_id(text: &str) -> Option<[u8; 16]> {
     Base64UrlUnpadded::decode_vec(text).ok()?.try_into().ok()
 }
 
+/// Encodes bytes in unpadded base64url, as the server's JSON carries them.
+pub fn encode_bytes(bytes: &[u8]) -> String {
+    Base64UrlUnpadded::encode_string(bytes)
+}
+
+/// Decodes unpadded base64url.
+pub fn decode_bytes(text: &str) -> Option<Vec<u8>> {
+    Base64UrlUnpadded::decode_vec(text).ok()
+}
+
 /// The span that turns `old` into `new`: the byte offset where they start to
 /// differ, the number of bytes of `old` to remove there, and the text to
 /// insert. Offsets fall on character boundaries.

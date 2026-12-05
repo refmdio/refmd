@@ -678,3 +678,23 @@ fn membership_sharing_and_devices_wait_for_a_connection() {
             .is_ok()
     );
 }
+
+#[test]
+fn passkeys_are_added_where_the_client_can() {
+    use crate::shared::manage::Manage as _;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker, "https://refmd.example", Status::Online);
+    assert!(!backend.can_add_passkey());
+    assert!(futures::executor::block_on(backend.add_passkey()).is_err());
+    backend.set_passkeys(|| Box::pin(futures::future::ready(Ok(()))));
+    assert!(backend.can_add_passkey());
+    assert!(futures::executor::block_on(backend.add_passkey()).is_ok());
+    // Adding a passkey needs the server.
+    backend.report(WorkerMessage::Status {
+        status: refmd_web_api::Status::Offline {
+            reason: String::new(),
+        },
+    });
+    assert!(futures::executor::block_on(backend.add_passkey()).is_err());
+}

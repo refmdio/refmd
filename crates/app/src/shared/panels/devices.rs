@@ -48,6 +48,9 @@ pub struct AccountPanel<B: Manage> {
     limited_workspaces: BTreeSet<ItemId>,
     limited_edit: bool,
     signing_out: bool,
+    /// The outcome of adding a passkey, and whether it failed.
+    passkey: Option<(SharedString, bool)>,
+    adding_passkey: bool,
     _poll: Option<Task<()>>,
 }
 
@@ -70,6 +73,8 @@ impl<B: Manage> AccountPanel<B> {
             limited_workspaces: BTreeSet::new(),
             limited_edit: false,
             signing_out: false,
+            passkey: None,
+            adding_passkey: false,
             _poll: None,
         };
         panel.refresh(cx);
@@ -250,6 +255,55 @@ impl<B: Manage> AccountPanel<B> {
     fn cancel(&mut self, cx: &mut Context<Self>) {
         let reply = self.backend.cancel_adding_device();
         settle(self, cx, reply, |this, _, cx| this.refresh(cx));
+    }
+
+    fn add_passkey(&mut self, cx: &mut Context<Self>) {
+        self.adding_passkey = true;
+        self.passkey = None;
+        cx.notify();
+        let reply = self.backend.add_passkey();
+        settle(self, cx, reply, |this, result, cx| {
+            this.adding_passkey = false;
+            this.passkey = Some(match result {
+                Ok(()) => (tr("passkey.added"), false),
+                Err(error) => (tr_with("passkey.add_failed", &[("error", &error)]), true),
+            });
+            cx.notify();
+        });
+    }
+
+    fn render_passkeys(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_2()
+            .child(Label::new(tr("passkey.section")).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                Label::new(tr("passkey.add_hint"))
+                    .text_sm()
+                    .text_color(muted),
+            )
+            .child(
+                h_flex().child(
+                    Button::new("add-passkey")
+                        .label(tr("passkey.add"))
+                        .loading(self.adding_passkey)
+                        .disabled(self.adding_passkey)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_passkey(cx))),
+                ),
+            )
+            .when_some(self.passkey.clone(), |this, (message, error)| {
+                this.child(
+                    div()
+                        .id("passkey-message")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .test_support()
+                        .text_sm()
+                        .text_color(if error { cx.theme().danger } else { muted })
+                        .child(message),
+                )
+            })
+            .into_any_element()
     }
 
     fn render_removed(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -551,6 +605,9 @@ impl<B: Manage> Render for AccountPanel<B> {
                 |this, name| this.child(self.render_removed(&name, cx)),
             )
             .child(self.render_adding(cx))
+            .when(self.backend.can_add_passkey(), |this| {
+                this.child(self.render_passkeys(cx))
+            })
             .when_some(self.error.clone(), |this, error| {
                 this.child(Label::new(error).text_color(cx.theme().danger))
             })

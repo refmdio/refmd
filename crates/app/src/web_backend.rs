@@ -40,7 +40,12 @@ pub struct WebBackend<T: Transport> {
     language: std::cell::Cell<Option<LanguageStore>>,
     /// Whether the worker last reported that it is online.
     connected: std::cell::Cell<bool>,
+    /// How the client adds a passkey to the account, if it can.
+    passkeys: std::cell::Cell<Option<AddPasskey>>,
 }
+
+/// How a client adds a passkey to the account.
+pub type AddPasskey = fn() -> Reply<()>;
 
 /// How the client keeps the user's choice of the interface's language.
 #[derive(Clone, Copy)]
@@ -71,7 +76,13 @@ impl<T: Transport> WebBackend<T> {
             presence: RefCell::new(Some(presence)),
             language: std::cell::Cell::new(None),
             connected: std::cell::Cell::new(connected),
+            passkeys: std::cell::Cell::new(None),
         }
+    }
+
+    /// Lets the account sheet add passkeys with `add`.
+    pub fn set_passkeys(&self, add: AddPasskey) {
+        self.passkeys.set(Some(add));
     }
 
     /// Refuses a change that needs the server while it can't be reached:
@@ -665,6 +676,22 @@ impl<T: Transport> Manage for WebBackend<T> {
             edit,
             code,
         })
+    }
+
+    fn can_add_passkey(&self) -> bool {
+        self.passkeys.get().is_some()
+    }
+
+    fn add_passkey(&self) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        match self.passkeys.get() {
+            Some(add) => add(),
+            None => Box::pin(futures::future::ready(Err(
+                "This client can't add passkeys.".to_owned(),
+            ))),
+        }
     }
 
     fn can_sign_out_everywhere(&self) -> bool {

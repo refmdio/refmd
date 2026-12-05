@@ -10,6 +10,7 @@ mod enroll;
 mod fonts;
 mod guest;
 mod guest_comments;
+mod passkeys;
 
 use std::rc::Rc;
 
@@ -67,6 +68,12 @@ enum Screen {
     Workbench(Entity<Workbench<Backend>>, Rc<Backend>),
     /// What a share link shares, opened as its guest.
     Guest(Entity<GuestView>),
+    /// Signing in with a passkey, with the server's options once they are
+    /// fetched.
+    Passkey {
+        options: Option<serde_json::Value>,
+        busy: bool,
+    },
 }
 
 /// The root view of the web client.
@@ -148,8 +155,63 @@ impl WebShell {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match bridge::share_link() {
             Some(url) => self.open_link(url, window, cx),
+            None if passkeys::requested() => self.prepare_passkey(window, cx),
             None => self.request_start(Call::Start, window, cx),
         }
+    }
+
+    /// Shows the passkey sign-in, fetching the server's options so that the
+    /// browser asks the authenticator within the user's click.
+    fn prepare_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Passkey {
+            options: None,
+            busy: false,
+        };
+        cx.notify();
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let options = passkeys::sign_in_options().await;
+            this.update_in(cx, |this, window, cx| {
+                match options {
+                    Ok(options) => {
+                        if let Screen::Passkey { options: slot, .. } = &mut this.screen {
+                            *slot = Some(options);
+                        }
+                    }
+                    Err(error) => window
+                        .push_notification(tr_with("passkey.failed", &[("error", &error)]), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn sign_in_with_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Passkey { options, busy } = &mut self.screen else {
+            return;
+        };
+        let Some(prepared) = options.take() else {
+            return;
+        };
+        *busy = true;
+        cx.notify();
+        let ceremony = passkeys::sign_in(prepared);
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = ceremony.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(path) => {
+                    if let Some(browser) = web_sys::window() {
+                        let _ = browser.location().assign(&path);
+                    }
+                }
+                Err(error) => {
+                    window.push_notification(tr_with("passkey.failed", &[("error", &error)]), cx);
+                    // A challenge is used once; the next try fetches another.
+                    this.prepare_passkey(window, cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     fn open_link(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -268,6 +330,7 @@ impl WebShell {
             web_backend::status(self.status.clone()),
         ));
         backend.set_language_store(LANGUAGE_STORE);
+        backend.set_passkeys(|| Box::pin(passkeys::register()));
         let view = cx.new(|cx| Workbench::new(backend.clone(), window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
@@ -476,6 +539,7 @@ impl Render for WebShell {
         let choose = matches!(
             self.screen,
             Screen::SignedOut
+                | Screen::Passkey { .. }
                 | Screen::NeedsAccount { .. }
                 | Screen::OtherDevice
                 | Screen::OpenElsewhere
@@ -584,6 +648,30 @@ impl Render for WebShell {
                 .into_any_element(),
             Screen::Workbench(view, _) => view.clone().into_any_element(),
             Screen::Guest(view) => view.clone().into_any_element(),
+            Screen::Passkey { options, busy } => {
+                let ready = options.is_some() && !*busy;
+                panel(&tr("passkey.title"), &tr("passkey.hint"), cx)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("passkey-other-ways")
+                                    .label(tr("passkey.other_ways"))
+                                    .on_click(|_, _, _| bridge::sign_in()),
+                            )
+                            .child(
+                                Button::new("passkey-sign-in")
+                                    .primary()
+                                    .label(tr("passkey.use"))
+                                    .loading(!ready)
+                                    .disabled(!ready)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.sign_in_with_passkey(window, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
         };
         if !choose {
             return screen;
