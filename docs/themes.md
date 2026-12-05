@@ -234,3 +234,23 @@ Themes are installed like plugins ([Plugins](plugins.md), section 7):
 Installed themes and the choice of theme are device settings
 ([Local storage](storage.md), section 4). Themes are not synchronized
 between devices or shared through workspaces.
+
+## 10. Plugin Views
+
+Plugin views ([Plugins](plugins.md), section 5.8) are drawn with the client's
+components, so tokens apply to them as to the rest of the interface. Their
+parts are styled as follows:
+
+- Every view is a `plugin-view` part with the attribute `id`, the plugin's
+  identifier: `plugin-view[id="org.example.kanban"]`.
+- Parts named by the plugin match their `name` inside their view:
+  `plugin-view[id="org.example.kanban"] lane-title`. Names of plugins match
+  only inside their own plugin's views.
+- Components match their type as a name too (`card`, `board`, `button`,
+  `heading`, and so on), and their `variant` as `[variant="badge"]`.
+
+A plugin may include a stylesheet in its manifest, as the string `style`, in
+the language of section 4, whose selectors must begin with its own
+`plugin-view[id="…"]`; rules that name other parts are ignored. Rules apply
+in this order, later ones winning: the client's own styles, the plugin's
+stylesheet, the theme's rules, and the theme's settings. The checks of section 8 apply to plugin views as well.

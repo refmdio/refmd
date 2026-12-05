@@ -67,7 +67,7 @@ its manifest declares and `plugin.activate`, and replies `not_found` to others.
 | --- | --- | --- |
 | `plugin.activate` | `capabilities`, the granted capabilities; `settings`, the user's settings for the plugin; `language`, the interface language tag | `null` |
 | `command.run` | `command`; `workspace`, `document`, and `selection` (`{"start", "end"}` in UTF-8 bytes), when there are active ones | `null`, or a view to show in a dialog |
-| `render` | `language`, `source`, `theme` (`light` or `dark`), and `width` in pixels | `{"svg"}` |
+| `render` | `language`, `source`, `theme` (section 5.8), and `width` in pixels | `{"svg"}` |
 | `editor.decorate` | `document`, `text` | `{"decorations": [{"start", "end", "style"}]}`, where `style` is `emphasis`, `muted`, `highlight`, `info`, `warning`, or `error` |
 | `view.open` | `view`, the identifier of a pane or document type; `document`, for a document of a plugin-defined type | A view |
 | `view.event` | `view`, `control`, and `value`; `document`, for a view of a document or a pane beside one | The updated view |
@@ -179,8 +179,10 @@ second of the two (threat model, N13).
 `id` is a reverse domain name, `version` follows Semantic Versioning, and
 `capabilities` lists the capabilities the plugin may ask for, where
 `network:user` stands for origins the user chooses (section 3). `contributes`
-declares the contributions of section 5. Text shown to users may be given as an
-object keyed by language tag, such as `{"en": "Board", "ja": "ボード"}`.
+declares the contributions of section 5. `style`, optional, is a stylesheet
+for the plugin's views ([Themes](themes.md), section 10). Text shown to users
+may be given as an object keyed by language tag, such as
+`{"en": "Board", "ja": "ボード"}`.
 
 ## 5. Contributions
 
@@ -352,6 +354,18 @@ user interface components. Each component is a JSON object with a `type`:
 | `list` | `items`, an array of components |
 | `table` | `columns`, an array of header texts, and `rows`, arrays of components |
 | `divider` | None |
+| `menu` | `id`, `label`, and `items`, an array of `{"id", "label"}`, shown as a button that opens the items |
+| `card` | `id`, `children`; `draggable`, optional, a boolean |
+| `board` | `id`, and `lanes`, an array of `{"id", "title", "cards"}` where `cards` is an array of `card` components, shown side by side and scrolled horizontally |
+
+Any component may also carry:
+
+- `name`, a name of the plugin's own for the part, of lowercase letters,
+  digits, and hyphens, at most 64 bytes, which themes and the plugin's
+  stylesheet use to style it ([Themes](themes.md), section 10);
+- `variant`, the part's meaning, one of `card`, `badge`, `accent`, `muted`,
+  `subtle`, `success`, `warning`, and `danger`, which the client draws with the
+  theme's colors for that meaning.
 
 Text may be given as an object keyed by language tag. Unknown fields are
 ignored, and a component of an unknown type is shown as nothing.
@@ -364,12 +378,36 @@ User actions on controls are sent to the plugin as `view.event`:
 | `checkbox` | The new state, a boolean |
 | `input` | The current text, sent when the field loses focus or when a button of the same view is pressed, before that button's event |
 | `select` | The chosen option's `value` |
+| `menu` | The chosen item's `id` |
+| `card` | `null` when it is activated (clicked, or Enter on it) |
+| `board` | `{"move": card, "lane": lane, "index": n}` when a draggable card is moved, by dragging or with the keyboard |
+
+Draggable cards of a board can also be moved without a pointer: each offers a
+"Move to…" action that lists the lanes and positions, so boards stay operable
+with the keyboard alone (requirement 2.5).
 
 `view` is the identifier given in `view.open`, or, for a dialog returned by
 `command.run`, the command's identifier. The plugin returns the updated view,
 which replaces the shown one. Plugins
-do not draw, run scripts, or style the client, so views follow the client's
-theme, keyboard operation, and accessibility.
+do not draw outside images, run scripts in the client, or style the client:
+views follow the client's theme, keyboard operation, and accessibility. A
+plugin styles only its own views, with names, variants, and an optional
+stylesheet in the same language as themes, which themes override
+([Themes](themes.md), section 10).
+
+`view.open`, `view.event`, and `render` carry the theme in use as `theme`:
+
+```json
+{ "mode": "dark",
+  "colors": { "background": "#1e2128", "foreground": "#e6e8eb",
+              "muted": "#9aa1ab", "accent": "#5e81ac", "border": "#3b4048",
+              "success": "#7fb37a", "warning": "#e0b25c", "danger": "#e06c75" },
+  "fonts": { "text": "IBM Plex Sans", "mono": "IBM Plex Mono" } }
+```
+
+so that images, such as diagrams, use the theme's colors. When the theme
+changes, the client renders again and sends `view.theme` with the new `theme`
+to each open view; the plugin may return an updated view.
 
 ## 6. Limits
 
