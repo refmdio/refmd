@@ -214,9 +214,18 @@ impl Registry {
             let Some(bytes) = module(hash) else {
                 continue;
             };
+            // A record names its module by hash and its plugin by identifier;
+            // a module that is not the one recorded, or that is another
+            // plugin, would run with the grants of the record.
+            if hash_hex(&bytes) != *hash {
+                continue;
+            }
             let Ok(manifest) = Manifest::from_module(&bytes) else {
                 continue;
             };
+            if manifest.id != *id {
+                continue;
+            }
             plugins.push(Installed {
                 hash: hash.clone(),
                 manifest,
@@ -340,6 +349,29 @@ impl Registry {
                 installed.official
                     || installed.record.source.is_none()
                     || installed.record.source != candidate.source
+            })
+    }
+
+    /// Whether a module that continues an installed plugin is an older
+    /// version of it, which the user is told before updating: an address
+    /// may serve an older module with a known flaw.
+    pub fn is_downgrade(&self, candidate: &Candidate) -> bool {
+        fn version(text: &str) -> Option<Vec<u64>> {
+            let release = text.split(['-', '+']).next()?;
+            release.split('.').map(|part| part.parse().ok()).collect()
+        }
+        if self.collides(candidate) {
+            return false;
+        }
+        self.plugin(&candidate.manifest.id)
+            .is_some_and(|installed| {
+                match (
+                    version(&candidate.manifest.version),
+                    version(&installed.manifest.version),
+                ) {
+                    (Some(new), Some(old)) => new < old,
+                    _ => false,
+                }
             })
     }
 
@@ -589,5 +621,64 @@ mod tests {
         assert_eq!(stopped, vec!["org.example.board".to_owned()]);
         registry.uninstall("org.example.board", false);
         assert!(!memory.0.borrow().0.contains_key(&module_setting(&hash)));
+    }
+
+    /// Records whose module is not the one they name, or names another
+    /// plugin, are not loaded, so that no module runs with another plugin's
+    /// grants.
+    #[test]
+    fn records_load_only_the_module_they_name() {
+        let registry = Registry::load(
+            Box::new(Memory::default()),
+            Vec::new(),
+            HashMap::new(),
+            |_| None,
+        );
+        let board = module("org.example.board");
+        let other = module("org.example.other");
+        let granted = |hash: &str| Record {
+            enabled: true,
+            grants: super::Grants([Capability::ReadDocuments].into_iter().collect()),
+            module: Some(hash.to_owned()),
+            ..Record::default()
+        };
+        let records = HashMap::from([
+            // Its stored module was swapped for another plugin's.
+            ("org.example.board".to_owned(), granted(&hash_hex(&board))),
+            // It names another plugin's module.
+            ("org.example.renamed".to_owned(), granted(&hash_hex(&other))),
+        ]);
+        let (board_hash, other_hash) = (hash_hex(&board), hash_hex(&other));
+        // Both hashes find the other plugin's module.
+        registry.restore(records, |wanted| {
+            (wanted == board_hash || wanted == other_hash).then(|| other.clone())
+        });
+        assert!(registry.plugins().is_empty());
+    }
+
+    #[test]
+    fn older_versions_from_the_same_address_are_downgrades() {
+        let registry = Registry::load(
+            Box::new(Memory::default()),
+            Vec::new(),
+            HashMap::new(),
+            |_| None,
+        );
+        let versioned = |version: &str| {
+            let mut candidate = registry.inspect(module("org.example.board")).unwrap();
+            candidate.manifest.version = version.to_owned();
+            candidate.source = Some("https://plugins.example/board.wasm".into());
+            candidate
+        };
+        registry.install(versioned("1.4.0")).unwrap();
+        assert!(registry.is_downgrade(&versioned("1.3.9")));
+        assert!(registry.is_downgrade(&versioned("0.9.0")));
+        assert!(!registry.is_downgrade(&versioned("1.4.0")));
+        assert!(!registry.is_downgrade(&versioned("1.10.0")));
+        assert!(!registry.is_downgrade(&versioned("not a version")));
+        // From another address it is another plugin, not a downgrade.
+        let mut elsewhere = versioned("1.0.0");
+        elsewhere.source = Some("https://elsewhere.example/board.wasm".into());
+        assert!(!registry.is_downgrade(&elsewhere));
     }
 }

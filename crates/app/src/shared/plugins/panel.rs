@@ -486,6 +486,13 @@ impl PluginsPanel {
                         &[("capabilities", &new_capabilities.join("; "))],
                     ));
                 }
+                if self.admin.registry().is_downgrade(&candidate) {
+                    text.push(' ');
+                    text.push_str(&tr_with(
+                        "plugins.older_version",
+                        &[("version", &installed.manifest.version)],
+                    ));
+                }
                 text
             }
             None => description,

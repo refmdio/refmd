@@ -693,3 +693,6 @@ theme.invalid.font_name: "このテーマには、RefMD が使うフォントと
 presence.own_device: "あなた(別のデバイス)"
 presence.member: "メンバー %{id}"
 presence.guest: "ゲスト"
+
+# An update that is an older version of the installed plugin.
+plugins.older_version: "インストール済みの %{version} より古いバージョンです。"

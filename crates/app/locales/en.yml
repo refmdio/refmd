@@ -695,3 +695,6 @@ theme.invalid.font_name: "This theme contains a font named after one RefMD uses:
 presence.own_device: "You, on another device"
 presence.member: "Member %{id}"
 presence.guest: "Guest"
+
+# An update that is an older version of the installed plugin.
+plugins.older_version: "It is an older version than the installed %{version}."
