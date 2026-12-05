@@ -2,7 +2,10 @@
 //! local edits as update batches, and importing the batches of others.
 
 use loro::{ExportMode, LoroDoc, LoroText, LoroValue, VersionVector};
-use refmd_protocol::content::{ContentHeader, UpdateBatch, open_update_batch, seal_update_batch};
+use refmd_protocol::content::{
+    ContentHeader, Coverage, Snapshot, UpdateBatch, open_snapshot, open_update_batch,
+    seal_snapshot, seal_update_batch,
+};
 use refmd_protocol::keys::{
     NewResourceKey, NewResourceKeys, ResourceVersion, crdt_peer, random_key,
 };
@@ -404,6 +407,35 @@ impl Document {
     }
 }
 
+impl Document {
+    /// Imports the state of a snapshot (key hierarchy, section 6.2). Its
+    /// operations may be of any peer: the snapshot's signer, who holds
+    /// `edit`, vouches for them.
+    fn import_state(&mut self, state: &[u8]) -> Result<bool, Error> {
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(state, true) else {
+            return Ok(false);
+        };
+        if !matches!(meta.mode, loro::EncodedBlobMode::Snapshot) {
+            return Ok(false);
+        }
+        let before = self.doc.oplog_vv();
+        self.doc
+            .import(state)
+            .map_err(|_| Error::Internal("import"))?;
+        let own = self.sent.get(&self.peer).copied();
+        self.sent = self.doc.oplog_vv();
+        match own {
+            Some(counter) => {
+                self.sent.insert(self.peer, counter);
+            }
+            None => {
+                self.sent.remove(&self.peer);
+            }
+        }
+        Ok(self.doc.oplog_vv() != before)
+    }
+}
+
 /// A version of a resource with its key.
 pub(crate) struct KeyedResource {
     pub workspace: Id,
@@ -591,6 +623,57 @@ pub(crate) fn import_unsaved(
     Ok(document.doc.oplog_vv() != before)
 }
 
+/// Imports an accepted snapshot of another sender without storing the
+/// document. Returns whether it brought operations.
+pub(crate) fn import_snapshot_unsaved(
+    document: &mut Document,
+    snapshot: &Snapshot,
+    signing_key: &refmd_protocol::wire::SignaturePublicKey,
+    key: &[u8; 32],
+) -> Result<bool, Error> {
+    let state = open_snapshot(snapshot, signing_key, key)?;
+    document.import_state(&state)
+}
+
+/// Encrypts and signs the state of a document as a snapshot covering
+/// `covers`, with this device's next header sequence number.
+pub(crate) fn seal_state(
+    connection: &Connection,
+    target: &KeyedResource,
+    signer: &ContentSigner<'_>,
+    covers: Vec<Coverage>,
+    document: &Document,
+) -> Result<Snapshot, Error> {
+    let KeyedResource {
+        workspace,
+        resource,
+        version,
+        ref key,
+    } = *target;
+    let sequence = counters::next_header_sequence(connection, &workspace.0, &resource.0)?;
+    let generation = counters::reserve(
+        connection,
+        &content_base(workspace, resource, version),
+        aead::SNAPSHOT.as_str(),
+        1,
+    )?;
+    let header = ContentHeader {
+        workspace,
+        resource,
+        key_version: version,
+        signer: signer.signer,
+        sequence,
+    };
+    Ok(seal_snapshot(
+        header,
+        covers,
+        key,
+        &document.snapshot()?,
+        generation,
+        signer.signing,
+    )?)
+}
+
 /// Loads the document of a resource, or a new empty one.
 pub(crate) fn load(
     connection: &Connection,
@@ -603,6 +686,17 @@ pub(crate) fn load(
         Some(document) => Ok(document),
         None => Document::new(peer),
     }
+}
+
+/// Whether the store holds the collaborative state of a resource.
+pub(crate) fn is_stored(
+    connection: &Connection,
+    workspace: Id,
+    resource: Id,
+) -> rusqlite::Result<bool> {
+    connection
+        .prepare_cached("SELECT 1 FROM document_states WHERE workspace = ?1 AND resource = ?2")?
+        .exists(params![workspace.0.to_vec(), resource.0.to_vec()])
 }
 
 fn load_stored(

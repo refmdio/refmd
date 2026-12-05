@@ -548,6 +548,9 @@ fn uncached_document_of_100_kib() {
             100 * 1024,
             edits,
         );
+        // Alice's changes come back from the server, after which her client
+        // writes a snapshot and sends it with its next submission.
+        server.sync(&mut alice).unwrap();
         let editor = role(&alice, workspace, "Editor");
         let bob_log = alice.account_log(&b).unwrap().clone();
         alice
@@ -1190,6 +1193,10 @@ async fn edits_and_opening_through_a_server() {
         .create_document(workspace, "Large", kind(), None, now())
         .unwrap();
     grow(&alice, workspace, large, &corpus, &mut rng, 100 * 1024, 400);
+    let last = flush_positions(&alice, &alice_scope).await;
+    // Alice's client writes a snapshot once her changes come back, and sends
+    // it as her session does after taking them in.
+    receive_up_to(&alice, Scope::Workspace(workspace), last).await;
     flush_all(&alice, &alice_scope).await;
     let size = text_len(&alice, workspace, large);
     let started = std::time::Instant::now();

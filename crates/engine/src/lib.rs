@@ -36,6 +36,7 @@ pub mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 pub mod settings;
+mod snapshots;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

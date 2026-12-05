@@ -1,0 +1,415 @@
+//! Snapshots of documents (sync, section 8.2; key hierarchy, section 6.2):
+//! writing one when enough changes accumulated since the last, and taking
+//! one in as the base of a document instead of the changes it covers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use refmd_protocol::acceptance::covers;
+use refmd_protocol::authorization::Permission;
+use refmd_protocol::content::{Coverage, Snapshot, UpdateBatch};
+use refmd_protocol::keys::crdt_peer;
+use refmd_protocol::sync::{AnyObject, Object, Submission};
+use refmd_protocol::wire::{Hash, Id, Timestamp, decode};
+use rusqlite::{OptionalExtension, params};
+
+use crate::document::{self, ContentSigner, KeyedResource};
+use crate::engine::{Read, Unread};
+use crate::{Engine, Error, Scope, outbox};
+
+/// A snapshot is written once this many update batches, or this many bytes
+/// of them, accumulated since the last snapshot; each device waits for up to
+/// `SPREAD` more batches, chosen from its peer identifier, so that editors of
+/// one document rarely write snapshots of the same changes.
+const BATCHES: u64 = 100;
+const SPREAD: u64 = 50;
+const BYTES: u64 = 256 * 1024;
+
+/// A batch of objects defers reading the update batches of a resource that a
+/// later snapshot in the same batch covers, if the document is not stored
+/// yet or at least this many of them would be skipped.
+const DEFER_AT_LEAST: usize = 20;
+
+/// The update batches of one resource set aside while a batch of objects is
+/// taken in, for a snapshot later in it.
+#[derive(Default)]
+pub(crate) struct Deferred {
+    /// The position of the last snapshot of each resource in the batch.
+    pub snapshots: BTreeMap<(Id, Id), u64>,
+    /// The update batches set aside, with their positions.
+    pub batches: BTreeMap<(Id, Id), Vec<(u64, UpdateBatch)>>,
+}
+
+impl Engine {
+    /// Decides, before a batch of objects of `workspace` is evaluated, for
+    /// which resources the update batches that a later snapshot covers are
+    /// set aside.
+    pub(crate) fn plan_deferral(
+        &self,
+        workspace: Id,
+        objects: &[refmd_protocol::sync::StoredObject],
+    ) -> Result<BTreeMap<(Id, Id), u64>, Error> {
+        const SNAPSHOT: u16 = 26;
+        const UPDATE_BATCH: u16 = 25;
+        let mut last_snapshot: BTreeMap<Id, (u64, Snapshot)> = BTreeMap::new();
+        for stored in objects {
+            if stored.object.object_type.value() != SNAPSHOT {
+                continue;
+            }
+            if let Ok(AnyObject::Snapshot(snapshot)) = stored.object.parse() {
+                last_snapshot.insert(snapshot.tbs.header.resource, (stored.position, snapshot));
+            }
+        }
+        let mut plan = BTreeMap::new();
+        for (resource, (position, snapshot)) in last_snapshot {
+            let covered = objects
+                .iter()
+                .filter(|stored| {
+                    stored.position < position && stored.object.object_type.value() == UPDATE_BATCH
+                })
+                .filter(|stored| match stored.object.parse() {
+                    Ok(AnyObject::UpdateBatch(batch)) => {
+                        batch.tbs.header.resource == resource
+                            && covers(&snapshot, &batch.tbs.header)
+                    }
+                    _ => false,
+                })
+                .count();
+            if covered > 0
+                && (covered >= DEFER_AT_LEAST
+                    || !document::is_stored(self.store().connection(), workspace, resource)?)
+            {
+                plan.insert((workspace, resource), position);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Sets an accepted update batch aside if a later snapshot of the batch
+    /// being taken in may cover it. Returns whether it did.
+    pub(crate) fn defer_update(
+        &mut self,
+        workspace: Id,
+        position: u64,
+        batch: &UpdateBatch,
+    ) -> bool {
+        let key = (workspace, batch.tbs.header.resource);
+        match self.deferred.snapshots.get(&key) {
+            Some(snapshot) if position < *snapshot => {
+                self.deferred
+                    .batches
+                    .entry(key)
+                    .or_default()
+                    .push((position, batch.clone()));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes in an accepted snapshot of another sender: its state is merged
+    /// into the document, and the update batches set aside for it are read
+    /// unless it covers them.
+    pub(crate) fn receive_snapshot(
+        &mut self,
+        workspace: Id,
+        snapshot: &Snapshot,
+    ) -> Result<Read, Error> {
+        let header = &snapshot.tbs.header;
+        let target = (workspace, header.resource);
+        let result = self.import_snapshot(workspace, snapshot);
+        let set_aside = self.deferred.batches.remove(&target).unwrap_or_default();
+        let imported = matches!(result, Ok(Read::Imported) | Ok(Read::Unchanged));
+        for (position, batch) in set_aside {
+            if imported && covers(snapshot, &batch.tbs.header) {
+                continue;
+            }
+            self.read_set_aside(workspace, position, &batch)?;
+        }
+        result
+    }
+
+    fn import_snapshot(&mut self, workspace: Id, snapshot: &Snapshot) -> Result<Read, Error> {
+        let header = &snapshot.tbs.header;
+        let Some(own_certificate) = self.own_certificate()? else {
+            return Ok(Read::NeedsKey);
+        };
+        // This device wrote it from the state it holds.
+        if header.signer.certificate == own_certificate {
+            return Ok(Read::Unchanged);
+        }
+        let Some(key) = document::resource_key(
+            self.store().connection(),
+            workspace,
+            header.resource,
+            header.key_version,
+        )?
+        else {
+            return Ok(Read::NeedsKey);
+        };
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(Read::NeedsKey);
+        };
+        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let signing_key = context
+            .signer(&header.signer)
+            .map_err(|_| Error::Internal("signer"))?
+            .signing_key
+            .clone();
+        let mut document = self.take_document(workspace, header.resource, &own_certificate)?;
+        let imported =
+            document::import_snapshot_unsaved(&mut document, snapshot, &signing_key, &key);
+        self.put_document(
+            workspace,
+            header.resource,
+            document,
+            matches!(imported, Ok(true)),
+        )?;
+        Ok(if imported? {
+            Read::Imported
+        } else {
+            Read::Unchanged
+        })
+    }
+
+    /// Reads an update batch that was set aside, and records the result.
+    fn read_set_aside(
+        &mut self,
+        workspace: Id,
+        position: u64,
+        batch: &UpdateBatch,
+    ) -> Result<(), Error> {
+        let unread = match self.receive_update_batch(workspace, batch) {
+            Ok(Read::NeedsKey) => Unread::NeedsKey,
+            Ok(_) => Unread::No,
+            Err(Error::Store(error)) => return Err(Error::Store(error)),
+            Err(_) => Unread::Unreadable,
+        };
+        if unread != Unread::No {
+            self.store().connection().execute(
+                "UPDATE objects SET unread = ?1,
+                   reason = CASE WHEN ?1 = 2 THEN 'unreadable' ELSE reason END
+                 WHERE scope_kind = 1 AND scope_id = ?2 AND position = ?3",
+                params![unread as i64, workspace.0.to_vec(), position as i64],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Reads the update batches still set aside at the end of a batch of
+    /// objects, whose snapshot was not accepted.
+    pub(crate) fn read_all_set_aside(&mut self) -> Result<(), Error> {
+        let set_aside = std::mem::take(&mut self.deferred.batches);
+        for ((workspace, _), batches) in set_aside {
+            for (position, batch) in batches {
+                self.read_set_aside(workspace, position, &batch)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes snapshots of the documents in `candidates` for which enough
+    /// changes accumulated since the last snapshot (sync, section 8.2).
+    /// Returns how many it queued.
+    pub(crate) fn write_due_snapshots(
+        &mut self,
+        candidates: BTreeSet<(Id, Id)>,
+        created: Timestamp,
+    ) -> Result<usize, Error> {
+        let mut written = 0;
+        for (workspace, resource) in candidates {
+            if self.write_snapshot_if_due(workspace, resource, created)? {
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
+
+    fn write_snapshot_if_due(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        let Some(own_certificate) = self.own_certificate()? else {
+            return Ok(false);
+        };
+        if !self
+            .permissions(workspace)
+            .is_some_and(|permissions| permissions.contains(Permission::Edit))
+        {
+            return Ok(false);
+        }
+        // Changes of this device still to be sent would be in the state but
+        // not in the coverage.
+        if self.has_outbox(Scope::Workspace(workspace))? {
+            return Ok(false);
+        }
+        let connection = self.store().connection();
+        if !document::is_stored(connection, workspace, resource)? {
+            return Ok(false);
+        }
+        let key = params![workspace.0.to_vec(), resource.0.to_vec()];
+        let (batches, bytes): (u64, u64) = connection.query_row(
+            "SELECT count(*), coalesce(sum(length(object)), 0) FROM objects
+             WHERE scope_kind = 1 AND scope_id = ?1 AND resource = ?2
+               AND object_type = 25 AND status = 1
+               AND position > coalesce((SELECT max(position) FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1 AND resource = ?2
+                   AND object_type = 26 AND status = 1), 0)",
+            key,
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+        )?;
+        let spread = crdt_peer(resource, &own_certificate) % SPREAD;
+        if batches < BATCHES + spread && bytes < BYTES {
+            return Ok(false);
+        }
+        let Some(covers) = self.coverage(workspace, resource, &own_certificate)? else {
+            return Ok(false);
+        };
+        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let version = match self
+            .workspace(&workspace)
+            .and_then(|view| view.resource_keys(&resource))
+        {
+            Some(versions) => match versions.current_at(signer.authorization.sequence) {
+                Some(current) => current.version,
+                None => return Ok(false),
+            },
+            None => return Ok(false),
+        };
+        let connection = self.store().connection();
+        let Some(resource_key) = document::resource_key(connection, workspace, resource, version)?
+        else {
+            return Ok(false);
+        };
+        let document = document::load(connection, workspace, resource, &own_certificate)?;
+        let snapshot = document::seal_state(
+            connection,
+            &KeyedResource {
+                workspace,
+                resource,
+                version,
+                key: resource_key,
+            },
+            &ContentSigner {
+                signer,
+                signing: &keys.signing,
+            },
+            covers,
+            &document,
+        )?;
+        outbox::queue(
+            connection,
+            Scope::Workspace(workspace),
+            &Submission {
+                objects: vec![AnyObject::Snapshot(snapshot).to_object()],
+            },
+            created,
+        )?;
+        Ok(true)
+    }
+
+    /// The changes of each sender that the stored state of a document holds,
+    /// as the coverage of a snapshot of it: for each signer, the last header
+    /// sequence number up to which every accepted update batch was read or
+    /// is covered by a snapshot read before. `None` while changes of this
+    /// device have not come back from the server.
+    fn coverage(
+        &self,
+        workspace: Id,
+        resource: Id,
+        own_certificate: &Hash,
+    ) -> Result<Option<Vec<Coverage>>, Error> {
+        let connection = self.store().connection();
+        let mut statement = connection.prepare(
+            "SELECT object_type, status, unread, object FROM objects
+             WHERE scope_kind = 1 AND scope_id = ?1 AND resource = ?2
+               AND object_type IN (25, 26, 27, 28)",
+        )?;
+        let rows =
+            statement.query_map(params![workspace.0.to_vec(), resource.0.to_vec()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })?;
+        let mut base: BTreeMap<Hash, u64> = BTreeMap::new();
+        let mut batches: BTreeMap<Hash, Vec<(u64, bool)>> = BTreeMap::new();
+        let mut own_last = None;
+        for row in rows {
+            let (object_type, status, unread, bytes) = row?;
+            let Ok(object) = decode::<Object>(&bytes) else {
+                continue;
+            };
+            let header = match object.parse() {
+                Ok(AnyObject::UpdateBatch(batch)) => batch.tbs.header,
+                Ok(AnyObject::Snapshot(snapshot)) => {
+                    if status == 1 && unread == 0 {
+                        for coverage in &snapshot.tbs.covers {
+                            let last = base.entry(coverage.sender_certificate).or_insert(0);
+                            *last = (*last).max(coverage.last_sequence);
+                        }
+                    }
+                    snapshot.tbs.header
+                }
+                Ok(AnyObject::AttachmentManifest(manifest)) => manifest.tbs.header,
+                Ok(AnyObject::CommentEvent(event)) => event.tbs.header,
+                _ => continue,
+            };
+            if header.signer.certificate == *own_certificate {
+                own_last = own_last.max(Some(header.sequence));
+            }
+            if object_type == 25 {
+                batches
+                    .entry(header.signer.certificate)
+                    .or_default()
+                    .push((header.sequence, status == 1 && unread == 0));
+            }
+        }
+        // Every header sequence number this device allocated for the
+        // resource has come back.
+        let next: Option<i64> = connection
+            .query_row(
+                "SELECT next FROM header_sequences WHERE workspace = ?1 AND resource = ?2",
+                params![workspace.0.to_vec(), resource.0.to_vec()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if next.map(|next| next as u64) != own_last.map(|last| last + 1) {
+            return Ok(None);
+        }
+        let mut covers: BTreeMap<Hash, u64> = base.clone();
+        for (certificate, mut sequences) in batches {
+            sequences.sort_unstable();
+            let floor = base.get(&certificate).copied();
+            let mut last = floor;
+            for (sequence, read) in sequences {
+                if floor.is_some_and(|floor| sequence <= floor) {
+                    continue;
+                }
+                if !read {
+                    break;
+                }
+                last = Some(sequence);
+            }
+            if let Some(last) = last {
+                covers.insert(certificate, last);
+            }
+        }
+        Ok(Some(
+            covers
+                .into_iter()
+                .map(|(sender_certificate, last_sequence)| Coverage {
+                    sender_certificate,
+                    last_sequence,
+                })
+                .collect(),
+        ))
+    }
+}
+
+#[cfg(test)]
+#[path = "snapshots_tests.rs"]
+mod tests;

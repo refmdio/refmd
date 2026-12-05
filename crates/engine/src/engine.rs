@@ -137,6 +137,12 @@ pub struct Engine {
     /// While a batch of objects is taken in, the documents its update batches
     /// changed, stored once at its end.
     batch_documents: Option<BTreeMap<(Id, Id), crate::document::Document>>,
+    /// Update batches set aside for a snapshot later in the batch.
+    pub(crate) deferred: crate::snapshots::Deferred,
+    /// Documents that received update batches, which may be due for a
+    /// snapshot, and the time of the batch that brought them.
+    snapshot_candidates: BTreeSet<(Id, Id)>,
+    batch_clock: Timestamp,
     /// Counts what can let a pending object be accepted: account records and
     /// authorization entries, key batches, link keys, and guest certificates
     /// accepted. Pending objects are evaluated again only when it changed.
@@ -154,6 +160,9 @@ impl Engine {
             workspaces: BTreeMap::new(),
             restoring: BTreeMap::new(),
             batch_documents: None,
+            deferred: Default::default(),
+            snapshot_candidates: BTreeSet::new(),
+            batch_clock: 0,
             unblocked: 1,
             retried: BTreeMap::new(),
         };
@@ -268,13 +277,14 @@ impl Engine {
     pub(crate) fn evaluate_scope_object(
         &mut self,
         scope: Scope,
+        position: u64,
         object: &refmd_protocol::sync::Object,
         changes: &mut Changes,
     ) -> Result<Evaluation, Error> {
         match scope {
             Scope::Account(account) => self.evaluate_account_object(account, object, changes),
             Scope::Workspace(workspace) => {
-                self.evaluate_workspace_object(workspace, object, changes)
+                self.evaluate_workspace_object(workspace, position, object, changes)
             }
         }
     }
@@ -521,11 +531,37 @@ impl Engine {
     /// is taken in; only a failure of the local store fails the batch, which
     /// then leaves nothing stored and the cursor where it was.
     pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<Changes, Error> {
+        self.in_batch(|engine| engine.take_in(scope, &batch.objects, true))
+    }
+
+    /// Stores and evaluates objects of one resource of a workspace that the
+    /// server returned for a resource request (sync, section 4.3), without
+    /// moving the scope's cursor: the catch-up still delivers what lies
+    /// before them, and skips them when it reaches them.
+    pub fn take_in_resource(
+        &mut self,
+        workspace: Id,
+        objects: &[refmd_protocol::sync::StoredObject],
+    ) -> Result<Changes, Error> {
+        self.in_batch(|engine| engine.take_in(Scope::Workspace(workspace), objects, false))
+    }
+
+    fn take_in(
+        &mut self,
+        scope: Scope,
+        objects: &[refmd_protocol::sync::StoredObject],
+        advance: bool,
+    ) -> Result<Changes, Error> {
         let (kind, id) = scope.key();
-        self.in_batch(|engine| {
+        {
+            let engine = self;
             let mut changes = Changes::default();
             let mut last = None;
-            for stored in &batch.objects {
+            if let Scope::Workspace(workspace) = scope {
+                engine.deferred.snapshots = engine.plan_deferral(workspace, objects)?;
+            }
+            for stored in objects {
+                engine.batch_clock = engine.batch_clock.max(stored.stored);
                 last = last.max(Some(stored.position));
                 let known = engine
                     .store
@@ -543,9 +579,12 @@ impl Engine {
                     Scope::Account(account) => {
                         engine.evaluate_account_object(account, &stored.object, &mut changes)?
                     }
-                    Scope::Workspace(workspace) => {
-                        engine.evaluate_workspace_object(workspace, &stored.object, &mut changes)?
-                    }
+                    Scope::Workspace(workspace) => engine.evaluate_workspace_object(
+                        workspace,
+                        stored.position,
+                        &stored.object,
+                        &mut changes,
+                    )?,
                 };
                 engine
                     .store
@@ -569,7 +608,10 @@ impl Engine {
                         evaluation.unread as i64
                     ])?;
             }
-            if let Some(last) = last {
+            // Update batches set aside for a snapshot that was not accepted.
+            engine.read_all_set_aside()?;
+            engine.deferred.snapshots.clear();
+            if let Some(last) = last.filter(|_| advance) {
                 engine.store.connection().execute(
                     "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (?1, ?2, ?3)
                      ON CONFLICT (scope_kind, scope_id) DO UPDATE SET position = max(position, excluded.position)",
@@ -577,7 +619,7 @@ impl Engine {
                 )?;
             }
             Ok(changes)
-        })
+        }
     }
 
     /// Runs `body` in one transaction in which update batches that change the
@@ -599,10 +641,14 @@ impl Engine {
             {
                 crate::document::save(self.store.connection(), workspace, resource, &mut document)?;
             }
+            let candidates = std::mem::take(&mut self.snapshot_candidates);
+            self.write_due_snapshots(candidates, self.batch_clock)?;
             self.store.connection().execute_batch("COMMIT")?;
             Ok(value)
         });
         self.batch_documents = None;
+        self.snapshot_candidates.clear();
+        self.deferred = Default::default();
         if result.is_err() {
             let _ = self.store.connection().execute_batch("ROLLBACK");
             self.load_verified()?;
@@ -698,6 +744,7 @@ impl Engine {
     fn evaluate_workspace_object(
         &mut self,
         workspace: Id,
+        position: u64,
         object: &refmd_protocol::sync::Object,
         changes: &mut Changes,
     ) -> Result<Evaluation, Error> {
@@ -755,7 +802,7 @@ impl Engine {
         }
         // Reading the content fails only for this object, unless the local
         // store fails.
-        match self.read_content(workspace, object, changes) {
+        match self.read_content(workspace, position, object, changes) {
             Ok(unread) => Ok(Evaluation::read(unread)),
             Err(Error::Store(error)) => Err(Error::Store(error)),
             Err(_) => Ok(Evaluation::read(Unread::Unreadable)),
@@ -767,6 +814,7 @@ impl Engine {
     fn read_content(
         &mut self,
         workspace: Id,
+        position: u64,
         object: &refmd_protocol::sync::Object,
         changes: &mut Changes,
     ) -> Result<Unread, Error> {
@@ -800,11 +848,26 @@ impl Engine {
                 }
             }
             Ok(AnyObject::UpdateBatch(batch)) => {
+                let resource = batch.tbs.header.resource;
+                self.snapshot_candidates.insert((workspace, resource));
+                // A snapshot later in the batch may cover it.
+                if self.defer_update(workspace, position, &batch) {
+                    changes.documents.insert((workspace, resource));
+                    return Ok(Unread::No);
+                }
                 match self.receive_update_batch(workspace, &batch)? {
                     Read::Imported => {
-                        changes
-                            .documents
-                            .insert((workspace, batch.tbs.header.resource));
+                        changes.documents.insert((workspace, resource));
+                    }
+                    Read::Unchanged => {}
+                    Read::NeedsKey => return Ok(Unread::NeedsKey),
+                }
+            }
+            Ok(AnyObject::Snapshot(snapshot)) => {
+                let resource = snapshot.tbs.header.resource;
+                match self.receive_snapshot(workspace, &snapshot)? {
+                    Read::Imported => {
+                        changes.documents.insert((workspace, resource));
                     }
                     Read::Unchanged => {}
                     Read::NeedsKey => return Ok(Unread::NeedsKey),
@@ -1124,41 +1187,63 @@ impl Engine {
             .map_err(|_| Error::Internal("signer"))?
             .signing_key
             .clone();
-        let target = (workspace, header.resource);
-        let mut document = match self
-            .batch_documents
-            .as_mut()
-            .and_then(|documents| documents.remove(&target))
-        {
-            Some(document) => document,
-            None => crate::document::load(
-                self.store.connection(),
-                workspace,
-                header.resource,
-                &own_certificate,
-            )?,
-        };
+        let mut document = self.take_document(workspace, header.resource, &own_certificate)?;
         let imported = crate::document::import_unsaved(&mut document, batch, &signing_key, &key);
-        match &mut self.batch_documents {
-            Some(documents) => {
-                documents.insert(target, document);
-            }
-            None => {
-                if matches!(imported, Ok(true)) {
-                    crate::document::save(
-                        self.store.connection(),
-                        workspace,
-                        header.resource,
-                        &mut document,
-                    )?;
-                }
-            }
-        }
+        self.put_document(
+            workspace,
+            header.resource,
+            document,
+            matches!(imported, Ok(true)),
+        )?;
         Ok(if imported? {
             Read::Imported
         } else {
             Read::Unchanged
         })
+    }
+
+    /// The document of a resource, from the batch being taken in or the
+    /// store.
+    pub(crate) fn take_document(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        own_certificate: &Hash,
+    ) -> Result<crate::document::Document, Error> {
+        match self
+            .batch_documents
+            .as_mut()
+            .and_then(|documents| documents.remove(&(workspace, resource)))
+        {
+            Some(document) => Ok(document),
+            None => crate::document::load(
+                self.store.connection(),
+                workspace,
+                resource,
+                own_certificate,
+            ),
+        }
+    }
+
+    /// Keeps a document for the end of the batch being taken in, or stores
+    /// it at once if it `changed` outside a batch.
+    pub(crate) fn put_document(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        mut document: crate::document::Document,
+        changed: bool,
+    ) -> Result<(), Error> {
+        match &mut self.batch_documents {
+            Some(documents) => {
+                documents.insert((workspace, resource), document);
+            }
+            None if changed => {
+                crate::document::save(self.store.connection(), workspace, resource, &mut document)?;
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     /// The hash of this device's certificate, once it has one.

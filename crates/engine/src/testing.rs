@@ -162,6 +162,36 @@ impl LocalServer {
 }
 
 impl LocalServer {
+    /// The stored objects of one resource of a workspace after `after`, as
+    /// the server answers a resource request (sync, section 4.3).
+    pub fn resource_objects(&self, workspace: Id, resource: Id, after: u64) -> ObjectBatch {
+        let objects = self
+            .workspaces
+            .get(&workspace)
+            .map(|(_, stored)| stored.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|stored| stored.position > after)
+            .filter(|stored| match stored.object.parse() {
+                Ok(AnyObject::ResourceKeys(keys)) => {
+                    keys.items.iter().any(|item| item.resource == resource)
+                }
+                Ok(AnyObject::UpdateBatch(batch)) => batch.tbs.header.resource == resource,
+                Ok(AnyObject::Snapshot(snapshot)) => snapshot.tbs.header.resource == resource,
+                Ok(AnyObject::CommentEvent(event)) => event.tbs.header.resource == resource,
+                Ok(AnyObject::AttachmentManifest(manifest)) => {
+                    manifest.tbs.header.resource == resource
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect();
+        ObjectBatch {
+            objects,
+            caught_up: true,
+        }
+    }
+
     /// The records of an account's log, for a guest that verifies the
     /// workspace's principals.
     pub fn account_records(&self, account: Id) -> Vec<refmd_protocol::account::AccountRecord> {

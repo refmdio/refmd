@@ -406,6 +406,7 @@ impl Engine {
                 for (position, object) in pending {
                     let evaluation = engine.evaluate_scope_object(
                         Scope::Workspace(workspace),
+                        position,
                         &object,
                         &mut changes,
                     )?;

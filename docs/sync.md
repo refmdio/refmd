@@ -340,9 +340,23 @@ reused.
 ### 8.2 Snapshots
 
 A client whose principal holds `edit` writes a snapshot of a resource when the
-changes that its base snapshot does not cover exceed 1,000 batches or 4 MiB. It
-waits a random delay of up to one minute first, and writes no snapshot if one
-covering those changes arrives meanwhile.
+update batches stored since the last snapshot exceed 256 KiB, or a number of
+batches between 100 and 149 that each device derives from its peer identifier
+for the resource (key hierarchy, section 6.1), so that editors of one document
+rarely write snapshots of the same changes. It writes one only when the server
+has returned every change of its own for the resource and nothing of the
+workspace waits to be sent, so that the state it encrypts holds exactly the
+changes it covers. A snapshot covers, for each signer, the last header
+sequence number up to which every accepted update batch of that signer was
+imported or was covered by a snapshot imported before.
+
+A client takes in an accepted snapshot of another signer by merging its state
+into the document. When a batch of objects holds a snapshot together with
+update batches before it that it covers, and the client does not hold the
+document yet or would skip at least 20 batches, it imports the snapshot instead
+of those batches. A client opens a document that the catch-up has not reached
+yet by requesting the resource's objects page by page (section 4.3) and taking
+them in without moving the scope's cursor.
 
 ### 8.3 Retention
 

@@ -762,6 +762,20 @@ impl Engine {
                         }
                         crate::engine::Unread::No
                     }
+                    Ok(AnyObject::Snapshot(snapshot)) => {
+                        match engine.receive_snapshot(workspace, &snapshot) {
+                            Ok(crate::engine::Read::NeedsKey) => continue,
+                            Ok(crate::engine::Read::Imported) => {
+                                changes
+                                    .documents
+                                    .insert((workspace, snapshot.tbs.header.resource));
+                                crate::engine::Unread::No
+                            }
+                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                            Err(Error::Store(error)) => return Err(Error::Store(error)),
+                            Err(_) => crate::engine::Unread::Unreadable,
+                        }
+                    }
                     Ok(AnyObject::UpdateBatch(batch)) => {
                         match engine.receive_update_batch(workspace, &batch) {
                             Ok(crate::engine::Read::NeedsKey) => continue,
