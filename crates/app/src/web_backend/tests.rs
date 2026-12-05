@@ -608,6 +608,48 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
     assert_eq!(shown(cx).as_deref(), Some("# Plan\n\nShip it.\n"));
 }
 
+/// An editor opened with an older title than the document's, as a tab
+/// restored when the page opens, shows the document's title once the
+/// worker answers.
+#[gpui_kit::test]
+fn an_editor_shows_the_document_s_current_title(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let worker = Rc::new(Memory(RefCell::default()));
+    let (workspace, document) = (encode_id(&[1; 16]), encode_id(&[2; 16]));
+    worker.0.borrow_mut().documents.insert(
+        workspace.clone(),
+        vec![Document {
+            id: document.clone(),
+            title: "Release plan".into(),
+            kind: refmd_web_api::KIND_MARKDOWN.into(),
+            parent: None,
+            trashed: None,
+        }],
+    );
+    let backend = Rc::new(WebBackend::new(
+        worker,
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (workspace, document) = (
+        ItemId::decode(&workspace).unwrap(),
+        ItemId::decode(&document).unwrap(),
+    );
+    let (_, editor) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| {
+                crate::shared::editor::DocumentEditor::new(
+                    backend, workspace, document, "", window, cx,
+                )
+            })
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let title = cx.read(|cx| editor.read(cx).title_input().read(cx).value().to_string());
+    assert_eq!(title, "Release plan");
+}
+
 #[gpui_kit::test]
 fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     cx.update(|cx| {

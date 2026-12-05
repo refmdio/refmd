@@ -122,7 +122,7 @@ impl<B: Backend> DocumentEditor<B> {
                 _ => {}
             }),
         ];
-        Self {
+        let mut editor = Self {
             backend,
             workspace,
             resource,
@@ -137,7 +137,11 @@ impl<B: Backend> DocumentEditor<B> {
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
-        }
+        };
+        // The title the editor opened with may be older than the document's,
+        // as for a tab restored when the window opens.
+        editor.sync_title(window, cx);
+        editor
     }
 
     pub fn workspace(&self) -> ItemId {
@@ -312,6 +316,11 @@ impl<B: Backend> DocumentEditor<B> {
                 this.merge_text(text, window, cx);
             }
         });
+        self.sync_title(window, cx);
+    }
+
+    /// Shows the document's current title, unless the user is editing it.
+    fn sync_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.documents(self.workspace);
         settle_in(self, window, cx, reply, |this, result, window, cx| {
             let title = result.ok().and_then(|documents| {

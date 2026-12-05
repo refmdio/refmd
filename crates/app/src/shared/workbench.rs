@@ -1132,7 +1132,8 @@ impl<B: Hooks> Workbench<B> {
                     .test_support()
                     .flex_1()
                     .min_w(px(120.))
-                    .truncate()
+                    // A long state, such as offline, wraps rather than
+                    // hiding its end in a narrow window.
                     .child(text.clone()),
             )
             // Changes of the status are announced (WCAG 4.1.3).
