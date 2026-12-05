@@ -18,6 +18,10 @@
 //!   back, and shows it in a notification; `busy` never returns, which the
 //!   client's CPU time limit stops; `clock` asks for the current time 9,000
 //!   times and says how long that took.
+//! - The command `board` shows a board of three lanes whose cards move by
+//!   dragging or with "Move to…", a menu that sorts them, and cards that
+//!   are marked done when activated; its parts carry names and variants,
+//!   and the manifest's stylesheet styles them.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -25,13 +29,122 @@ use refmd_plugin_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]}}"#
+    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}},{"id":"board","title":{"en":"Show board","ja":"ボードを表示"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]},"style":"plugin-view[id=\"org.example.sample\"] card-title { font-weight: 600 }"}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Sample);
 
-#[derive(Default)]
-pub struct Sample;
+/// A card of the board: identifier, title, and whether it is done.
+type Card = (String, String, bool);
+/// A lane of the board: identifier, title, and cards.
+type Lane = (String, String, Vec<Card>);
+
+pub struct Sample {
+    board: Vec<Lane>,
+}
+
+impl Default for Sample {
+    fn default() -> Self {
+        let card = |id: &str, title: &str| (id.to_owned(), title.to_owned(), false);
+        Self {
+            board: vec![
+                (
+                    "todo".into(),
+                    "To do".into(),
+                    vec![
+                        card("plan", "Write the plan"),
+                        card("review", "Review the draft"),
+                    ],
+                ),
+                (
+                    "doing".into(),
+                    "Doing".into(),
+                    vec![card("ship", "Ship it")],
+                ),
+                ("done".into(), "Done".into(), Vec::new()),
+            ],
+        }
+    }
+}
+
+impl Sample {
+    /// The board as a view.
+    fn board_view(&self) -> Value {
+        let lanes: Vec<Value> = self
+            .board
+            .iter()
+            .map(|(id, title, cards)| {
+                let cards: Vec<Value> = cards
+                    .iter()
+                    .map(|(card, title, done)| {
+                        json!({
+                            "type": "card", "id": card, "draggable": true,
+                            "children": [
+                                { "type": "text", "name": "card-title", "text": title },
+                                { "type": "text", "variant": if *done { "success" } else { "badge" },
+                                  "text": if *done { "Done" } else { "Open" } },
+                            ],
+                        })
+                    })
+                    .collect();
+                json!({ "id": id, "title": title, "cards": cards })
+            })
+            .collect();
+        json!({
+            "type": "column",
+            "children": [
+                { "type": "row", "children": [
+                    { "type": "heading", "text": "Board" },
+                    { "type": "menu", "id": "sort", "label": "Sort",
+                      "items": [{ "id": "title", "label": "By title" }, { "id": "reverse", "label": "Reversed" }] },
+                ] },
+                { "type": "board", "id": "board", "lanes": lanes },
+            ],
+        })
+    }
+
+    /// Applies an event of the board's view.
+    fn board_event(&mut self, control: &str, value: &Value) -> Result<Value, Error> {
+        match control {
+            "board" => {
+                let card = text(&value["move"])?;
+                let lane = text(&value["lane"])?;
+                let index = value["index"].as_u64().unwrap_or(0) as usize;
+                let mut moved = None;
+                for (_, _, cards) in &mut self.board {
+                    if let Some(position) = cards.iter().position(|(id, _, _)| id == card) {
+                        moved = Some(cards.remove(position));
+                    }
+                }
+                let moved = moved.ok_or_else(|| Error::new("not_found", "no such card"))?;
+                let (_, _, cards) = self
+                    .board
+                    .iter_mut()
+                    .find(|(id, _, _)| id == lane)
+                    .ok_or_else(|| Error::new("not_found", "no such lane"))?;
+                cards.insert(index.min(cards.len()), moved);
+            }
+            "sort" => {
+                for (_, _, cards) in &mut self.board {
+                    match value.as_str() {
+                        Some("reverse") => cards.reverse(),
+                        _ => cards.sort_by(|a, b| a.1.cmp(&b.1)),
+                    }
+                }
+            }
+            card => {
+                for (_, _, cards) in &mut self.board {
+                    for (id, _, done) in cards.iter_mut() {
+                        if id == card {
+                            *done = !*done;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(self.board_view())
+    }
+}
 
 impl Plugin for Sample {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
@@ -74,6 +187,12 @@ impl Plugin for Sample {
                 )?;
                 Ok(Value::Null)
             }
+            "command.run" if params["command"] == "board" => Ok(self.board_view()),
+            "view.event" if params["view"] == "board" => self.board_event(
+                params["control"].as_str().unwrap_or_default(),
+                &params["value"],
+            ),
+            "view.theme" if params["view"] == "board" => Ok(self.board_view()),
             "view.open" | "view.event" => match params["view"].as_str() {
                 Some("counter") => counter(&params),
                 Some("outline") => outline(&params),
@@ -235,6 +354,30 @@ fn decorate(text: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_move_between_lanes_and_sort() {
+        let mut sample = Sample::default();
+        sample
+            .board_event(
+                "board",
+                &json!({ "move": "ship", "lane": "todo", "index": 0 }),
+            )
+            .unwrap();
+        let ids = |sample: &Sample, lane: usize| -> Vec<String> {
+            sample.board[lane]
+                .2
+                .iter()
+                .map(|(id, _, _)| id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&sample, 0), vec!["ship", "plan", "review"]);
+        assert!(ids(&sample, 1).is_empty());
+        sample.board_event("sort", &json!("title")).unwrap();
+        assert_eq!(ids(&sample, 0), vec!["review", "ship", "plan"]);
+        let view = sample.board_event("plan", &Value::Null).unwrap();
+        assert!(view.to_string().contains("\"success\""));
+    }
 
     #[test]
     fn decorates_todos_and_headings() {

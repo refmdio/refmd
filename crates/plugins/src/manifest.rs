@@ -26,6 +26,10 @@ pub struct Manifest {
     pub capabilities: Vec<Capability>,
     #[serde(default)]
     pub contributes: Contributions,
+    /// A stylesheet for the plugin's own views (docs/themes.md, section 10),
+    /// which themes override.
+    #[serde(default)]
+    pub style: Option<String>,
 }
 
 /// The contributions a plugin declares (docs/plugins.md, section 5).

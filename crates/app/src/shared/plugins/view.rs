@@ -4,8 +4,18 @@
 //! returns. A view shows in a dialog, in a pane beside the editor, or as a
 //! document of a plugin-defined type; the last two belong to a document,
 //! which their requests give the plugin.
+//!
+//! Boards show lanes of cards side by side. Draggable cards move by
+//! dragging, or with the keyboard through their "Move to…" menu, which lists
+//! the lanes and positions (requirement 2.5). Components may carry a
+//! `variant`, drawn with the theme's colors for its meaning, and a `name`;
+//! themes and the plugin's own stylesheet style them inside
+//! `plugin-view[id]` by type, name, and variant (docs/themes.md, section
+//! 10).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -13,6 +23,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -24,6 +35,62 @@ use serde_json::{Value, json};
 
 use super::Host;
 pub use super::localized;
+use crate::shared::theme_parts::{PartName, PluginPart, Themed as _, plugin_style_of, refine};
+use crate::shared::theme_style::{Stylesheet, Vocabulary};
+
+thread_local! {
+    /// The stylesheets of plugins, parsed once per plugin and text.
+    static SHEETS: RefCell<HashMap<(String, String), Rc<Stylesheet>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// A plugin's stylesheet from its manifest, which may style only its own
+/// views.
+fn plugin_sheet(host: &Host, plugin: &str) -> Option<Rc<Stylesheet>> {
+    let style = host
+        .installed()
+        .into_iter()
+        .find(|installed| installed.id == plugin)?
+        .manifest
+        .style?;
+    SHEETS.with(|sheets| {
+        Some(
+            sheets
+                .borrow_mut()
+                .entry((plugin.to_owned(), style.clone()))
+                .or_insert_with(|| {
+                    Rc::new(Stylesheet::parse_for_plugin(
+                        &style,
+                        &Vocabulary::version(1),
+                        plugin,
+                    ))
+                })
+                .clone(),
+        )
+    })
+}
+
+/// A component's `name`, if it is one: lowercase letters, digits, and
+/// hyphens, at most 64 bytes.
+fn part_name(component: &Value) -> Option<&str> {
+    component["name"].as_str().filter(|name| {
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+/// A component as a part of its plugin's view: named by `name`, its own or
+/// its type's, with its variant.
+fn part(component: &Value, name: &str) -> PluginPart {
+    let attributes = component["variant"]
+        .as_str()
+        .map(|variant| vec![("variant".into(), SharedString::from(variant.to_owned()))])
+        .unwrap_or_default();
+    (SharedString::from(name.to_owned()), attributes)
+}
 
 /// The width diagrams and images are drawn for.
 pub const RENDER_WIDTH: u32 = 720;
@@ -129,6 +196,90 @@ pub struct PluginView {
     /// The theme last sent to the plugin, as JSON text.
     theme: String,
     _theme: Option<Subscription>,
+    /// The focus of each card, so that cards are reached with the keyboard.
+    cards: RefCell<HashMap<String, FocusHandle>>,
+    /// The plugin's stylesheet, and the parts above the component being
+    /// drawn.
+    sheet: Option<Rc<Stylesheet>>,
+    parts: RefCell<Vec<PluginPart>>,
+}
+
+/// A card being dragged on a board: the view and board it belongs to, and
+/// how it is shown while it moves.
+#[derive(Clone)]
+struct DraggedCard {
+    view: EntityId,
+    board: String,
+    card: String,
+    title: SharedString,
+}
+
+impl Render for DraggedCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_md()
+            .text_sm()
+            .child(self.title.clone())
+    }
+}
+
+/// The lanes of a board: identifier, title, and the identifiers of its
+/// cards in order.
+type Lanes = Vec<(String, String, Vec<String>)>;
+
+/// Where a card lands when it moves before `before` in `lane`, or to the
+/// end: the lane and the card's index there once it has left its place.
+fn landing(lanes: &Lanes, card: &str, lane: &str, before: Option<&str>) -> Option<(String, usize)> {
+    let (_, _, cards) = lanes.iter().find(|(id, _, _)| id == lane)?;
+    let others: Vec<&String> = cards.iter().filter(|other| *other != card).collect();
+    let index = before
+        .and_then(|before| others.iter().position(|other| *other == before))
+        .unwrap_or(others.len());
+    Some((lane.to_owned(), index))
+}
+
+/// The places a card can move to with its "Move to…" menu: each position of
+/// each lane but the one it holds, with its label.
+fn destinations(lanes: &Lanes, card: &str) -> Vec<(String, usize, String)> {
+    let mut out = Vec::new();
+    for (lane, title, cards) in lanes {
+        let here = cards.iter().position(|other| other == card);
+        let count = cards.len() - usize::from(here.is_some());
+        for index in 0..=count {
+            if here == Some(index) {
+                continue;
+            }
+            let label = crate::i18n::tr_with(
+                "plugins.view_position",
+                &[("lane", title), ("position", &(index + 1).to_string())],
+            );
+            out.push((lane.clone(), index, label.to_string()));
+        }
+    }
+    out
+}
+
+/// The text a card is announced by: its first heading or text.
+fn card_label(card: &Value) -> String {
+    fn first_text(component: &Value) -> Option<String> {
+        if matches!(component["type"].as_str(), Some("heading" | "text")) {
+            let text = localized(&component["text"]);
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+        component["children"]
+            .as_array()?
+            .iter()
+            .find_map(first_text)
+    }
+    first_text(card).unwrap_or_else(|| crate::i18n::tr("plugins.view_card").to_string())
 }
 
 impl EventEmitter<PluginViewEvent> for PluginView {}
@@ -155,7 +306,11 @@ impl PluginView {
             error: None,
             theme: super::view_theme(cx).to_string(),
             _theme: None,
+            cards: RefCell::default(),
+            sheet: None,
+            parts: RefCell::default(),
         };
+        this.sheet = plugin_sheet(&this.host, &this.plugin);
         this.follow_theme(cx);
         this.sync_fields(window, cx);
         this
@@ -183,7 +338,11 @@ impl PluginView {
             error: None,
             theme: super::view_theme(cx).to_string(),
             _theme: None,
+            cards: RefCell::default(),
+            sheet: None,
+            parts: RefCell::default(),
         };
+        this.sheet = plugin_sheet(&this.host, &this.plugin);
         this.follow_theme(cx);
         this.reopen(cx);
         this
@@ -438,12 +597,310 @@ impl PluginView {
 
     /// A button was pressed: changed fields first, then the button.
     pub fn press(&mut self, control: &str, cx: &mut Context<Self>) {
+        self.press_with(control, Value::Null, cx);
+    }
+
+    /// A control acted with a value, as a menu item chosen or a card moved:
+    /// changed fields first, then the control.
+    pub fn press_with(&mut self, control: &str, value: Value, cx: &mut Context<Self>) {
         let mut events = self.changed_fields(None, cx);
-        events.push((control.to_owned(), Value::Null));
+        events.push((control.to_owned(), value));
         self.send(events, cx);
     }
 
+    /// Moves a card of a board, as dragging it or its "Move to…" menu does.
+    pub fn move_card(
+        &mut self,
+        board: &str,
+        card: &str,
+        lane: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.press_with(
+            board,
+            json!({ "move": card, "lane": lane, "index": index }),
+            cx,
+        );
+    }
+
+    fn card_focus(&self, card: &str, cx: &mut Context<Self>) -> FocusHandle {
+        self.cards
+            .borrow_mut()
+            .entry(card.to_owned())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    /// Draws a component's `variant` with the theme's colors for its
+    /// meaning (section 5.8).
+    fn decorate(&self, component: &Value, element: AnyElement, cx: &App) -> AnyElement {
+        let Some(variant) = component["variant"].as_str() else {
+            return element;
+        };
+        let theme = cx.theme();
+        let wrapper = div().child(element);
+        match variant {
+            "card" => wrapper
+                .p_3()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background),
+            "badge" => wrapper
+                .self_start()
+                .px_2()
+                .rounded_full()
+                .bg(theme.secondary)
+                .text_color(theme.secondary_foreground)
+                .text_xs(),
+            "accent" => wrapper.text_color(theme.primary),
+            "muted" => wrapper.text_color(theme.muted_foreground),
+            "subtle" => wrapper.p_2().rounded(theme.radius).bg(theme.muted),
+            "success" => wrapper.text_color(theme.success),
+            "warning" => wrapper.text_color(theme.warning),
+            "danger" => wrapper.text_color(theme.danger),
+            _ => wrapper,
+        }
+        .into_any_element()
+    }
+
+    /// A card: activated by a click or Enter; on a board, draggable cards
+    /// also move by dragging and with their "Move to…" menu.
+    fn render_card(
+        &self,
+        card: &Value,
+        board: Option<(&str, &Lanes)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = card["id"].as_str().unwrap_or_default().to_owned();
+        let focus = self.card_focus(&id, cx);
+        let label = card_label(card);
+        let theme = cx.theme().clone();
+        let children: Vec<AnyElement> = card["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|child| self.render_component(child, cx))
+            .collect();
+        let activate = id.clone();
+        let pressed = id.clone();
+        let mut element = v_flex()
+            .id(SharedString::from(format!("plugin-card-{id}")))
+            .test_support()
+            .track_focus(&focus)
+            .role(Role::Button)
+            .aria_label(SharedString::from(label.clone()))
+            .gap_1()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .cursor_pointer()
+            .focus(|style| style.border_color(theme.ring))
+            .on_click(cx.listener(move |this, _, _, cx| this.press(&activate, cx)))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.press(&pressed, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(children);
+        let draggable = card["draggable"].as_bool() == Some(true);
+        if let (true, Some((board, lanes))) = (draggable, board) {
+            let view = cx.entity_id();
+            let dragged = DraggedCard {
+                view,
+                board: board.to_owned(),
+                card: id.clone(),
+                title: label.clone().into(),
+            };
+            // Dropped on another card, the dragged one goes before it.
+            let lane = lanes
+                .iter()
+                .find(|(_, _, cards)| cards.contains(&id))
+                .map(|(lane, _, _)| lane.clone())
+                .unwrap_or_default();
+            let (target, drop_lanes, drop_board) = (id.clone(), lanes.clone(), board.to_owned());
+            let entity = cx.entity().downgrade();
+            let moves = destinations(lanes, &id);
+            let (moving, move_board) = (id.clone(), board.to_owned());
+            element = element
+                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedCard>(move |style, dragged, _, cx| {
+                    if dragged.view == view {
+                        style.border_color(cx.theme().primary)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
+                    if dragged.view != view || dragged.board != drop_board {
+                        return;
+                    }
+                    if let Some((lane, index)) =
+                        landing(&drop_lanes, &dragged.card, &lane, Some(&target))
+                    {
+                        this.move_card(&drop_board, &dragged.card, &lane, index, cx);
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(
+                    h_flex().justify_end().child(
+                        Button::new(SharedString::from(format!("plugin-move-{id}")))
+                            .ghost()
+                            .xsmall()
+                            .label(crate::i18n::tr("plugins.view_move"))
+                            .disabled(self.busy)
+                            .dropdown_menu(move |menu, _, _| {
+                                moves.iter().fold(menu, |menu, (lane, index, label)| {
+                                    let (entity, board, card, lane, index) = (
+                                        entity.clone(),
+                                        move_board.clone(),
+                                        moving.clone(),
+                                        lane.clone(),
+                                        *index,
+                                    );
+                                    menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                        move |_, _, cx| {
+                                            entity
+                                                .update(cx, |this, cx| {
+                                                    this.move_card(&board, &card, &lane, index, cx)
+                                                })
+                                                .ok();
+                                        },
+                                    ))
+                                })
+                            }),
+                    ),
+                );
+        }
+        element.into_any_element()
+    }
+
+    /// A board: its lanes side by side, scrolled horizontally, each a drop
+    /// target for its own draggable cards.
+    fn render_board(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let board = component["id"].as_str().unwrap_or_default().to_owned();
+        let lanes_json: Vec<Value> = component["lanes"].as_array().cloned().unwrap_or_default();
+        let lanes: Lanes = lanes_json
+            .iter()
+            .map(|lane| {
+                (
+                    lane["id"].as_str().unwrap_or_default().to_owned(),
+                    localized(&lane["title"]),
+                    lane["cards"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|card| card["id"].as_str().map(str::to_owned))
+                        .collect(),
+                )
+            })
+            .collect();
+        let view = cx.entity_id();
+        let theme = cx.theme().clone();
+        h_flex()
+            .id(SharedString::from(format!("plugin-board-{board}")))
+            .items_start()
+            .gap_3()
+            .overflow_x_scroll()
+            .children(
+                lanes_json
+                    .iter()
+                    .zip(&lanes)
+                    .map(|(lane_json, (lane, title, _))| {
+                        let cards: Vec<AnyElement> = lane_json["cards"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|card| self.render_card(card, Some((&board, &lanes)), cx))
+                            .collect();
+                        let (drop_board, drop_lane, drop_lanes) =
+                            (board.clone(), lane.clone(), lanes.clone());
+                        v_flex()
+                            .id(SharedString::from(format!("plugin-lane-{board}-{lane}")))
+                            .test_support()
+                            .role(Role::Group)
+                            .aria_label(SharedString::from(title.clone()))
+                            .w(px(240.))
+                            .flex_none()
+                            .gap_2()
+                            .p_2()
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .child(
+                                Label::new(title.clone())
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .children(cards)
+                            .drag_over::<DraggedCard>(move |style, dragged, _, cx| {
+                                if dragged.view == view {
+                                    style.bg(cx.theme().accent)
+                                } else {
+                                    style
+                                }
+                            })
+                            // Dropped on a lane, not on a card, a card goes to its end.
+                            .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
+                                if dragged.view != view || dragged.board != drop_board {
+                                    return;
+                                }
+                                if let Some((lane, index)) =
+                                    landing(&drop_lanes, &dragged.card, &drop_lane, None)
+                                {
+                                    this.move_card(&drop_board, &dragged.card, &lane, index, cx);
+                                }
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The client's parts down to this view: `plugin-view[id]`.
+    fn chain(&self) -> Vec<PartName> {
+        vec![
+            PartName::new("window"),
+            PartName::new("plugin-view").attribute("id", self.plugin.clone()),
+        ]
+    }
+
     fn render_component(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let kind = component["type"].as_str().unwrap_or_default();
+        // Its children are inside it: the part of its name, or of its type.
+        let own = part(component, part_name(component).unwrap_or(kind));
+        self.parts.borrow_mut().push(own);
+        let element = self.render_part(component, cx);
+        self.parts.borrow_mut().pop();
+        let element = self.decorate(component, element, cx);
+        self.style_part(component, element, cx)
+    }
+
+    /// Applies the plugin's and the theme's rules for the component: those
+    /// for its type, then those for its name, which win.
+    fn style_part(&self, component: &Value, element: AnyElement, cx: &App) -> AnyElement {
+        let kind = component["type"].as_str().unwrap_or_default();
+        let chain = self.chain();
+        let sheet = self.sheet.as_deref();
+        let mut parts = self.parts.borrow().clone();
+        parts.push(part(component, kind));
+        let mut style = (*plugin_style_of(&chain, &parts, sheet, cx)).clone();
+        if let Some(name) = part_name(component) {
+            parts.pop();
+            parts.push(part(component, name));
+            style.overlay(&plugin_style_of(&chain, &parts, sheet, cx));
+        }
+        if style.is_empty() {
+            return element;
+        }
+        let mut wrapper = div().child(element);
+        refine(wrapper.style(), &style, cx);
+        wrapper.into_any_element()
+    }
+
+    fn render_part(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let text = |name: &str| localized(&component[name]);
         let id = component["id"].as_str().unwrap_or_default().to_owned();
@@ -668,6 +1125,45 @@ impl PluginView {
                 .w_full()
                 .bg(cx.theme().border)
                 .into_any_element(),
+            "menu" => {
+                let items: Vec<(String, String)> = component["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|item| {
+                        (
+                            item["id"].as_str().unwrap_or_default().to_owned(),
+                            localized(&item["label"]),
+                        )
+                    })
+                    .collect();
+                let entity = cx.entity().downgrade();
+                Button::new(control_id(&id))
+                    .label(text("label"))
+                    .disabled(self.busy)
+                    .dropdown_menu(move |menu, _, _| {
+                        items.iter().fold(menu, |menu, (item, label)| {
+                            let (entity, control, item) =
+                                (entity.clone(), id.clone(), item.clone());
+                            menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                move |_, _, cx| {
+                                    entity
+                                        .update(cx, |this, cx| {
+                                            this.press_with(
+                                                &control,
+                                                Value::String(item.clone()),
+                                                cx,
+                                            )
+                                        })
+                                        .ok();
+                                },
+                            ))
+                        })
+                    })
+                    .into_any_element()
+            }
+            "card" => self.render_card(component, None, cx),
+            "board" => self.render_board(component, cx),
             // Unknown components are shown as nothing.
             _ => div().into_any_element(),
         }
@@ -693,6 +1189,11 @@ fn collect_inputs(component: &Value, out: &mut Vec<(String, String, String, bool
             collect_inputs(child, out);
         }
     }
+    for lane in component["lanes"].as_array().into_iter().flatten() {
+        for card in lane["cards"].as_array().into_iter().flatten() {
+            collect_inputs(card, out);
+        }
+    }
     for row in component["rows"].as_array().into_iter().flatten() {
         for cell in row.as_array().into_iter().flatten() {
             collect_inputs(cell, out);
@@ -708,6 +1209,7 @@ impl Render for PluginView {
             .test_support()
             .w_full()
             .gap_3()
+            .themed(&self.chain(), cx)
             .child(self.render_component(&self.tree.clone(), cx))
             .when_some(self.error.clone(), |this, error| {
                 this.child(
@@ -721,3 +1223,7 @@ impl Render for PluginView {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
