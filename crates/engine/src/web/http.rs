@@ -264,6 +264,25 @@ pub async fn upload_chunk(
     }
 }
 
+/// Downloads one encrypted attachment chunk.
+pub async fn download_chunk(
+    workspace: Id,
+    attachment: Id,
+    index: u32,
+) -> Result<Vec<u8>, TokenError> {
+    let path = format!(
+        "/api/workspaces/{}/attachments/{}/chunks/{index}",
+        encode_id(&workspace),
+        encode_id(&attachment)
+    );
+    let reply = request("GET", &path, None).await?;
+    if (200..300).contains(&reply.status) {
+        Ok(reply.body)
+    } else {
+        Err(TokenError::Server(reply.status))
+    }
+}
+
 impl From<JsValue> for TokenError {
     fn from(value: JsValue) -> Self {
         Self::Network(describe(&value))

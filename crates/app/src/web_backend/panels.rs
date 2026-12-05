@@ -1,14 +1,17 @@
 //! The web client's additions to the shared workbench: the members, sharing,
-//! and devices sheets, and the trash.
+//! and devices sheets, the trash, and the open document's comments, history,
+//! and attachments.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Transport, WebBackend};
 use crate::i18n::{tr, tr_with};
+use crate::shared::comments::CommentsPanel;
+use crate::shared::history::{HistoryEvent, HistoryPanel};
 use crate::shared::panels::devices::{AccountEvent, AccountPanel};
 use crate::shared::panels::members::{MembersEvent, MembersPanel};
 use crate::shared::panels::sharing::SharingPanel;
@@ -21,6 +24,9 @@ pub struct WebPanels<T: Transport> {
     pub sharing: Option<Entity<SharingPanel<WebBackend<T>>>>,
     pub devices: Option<Entity<AccountPanel<WebBackend<T>>>>,
     pub trash: Option<Entity<TrashView<WebBackend<T>>>>,
+    /// The comments beside the open document, while they are shown.
+    pub comments: Option<Entity<CommentsPanel<WebBackend<T>>>>,
+    pub history: Option<Entity<HistoryPanel<WebBackend<T>>>>,
 }
 
 impl<T: Transport> Default for WebPanels<T> {
@@ -30,6 +36,8 @@ impl<T: Transport> Default for WebPanels<T> {
             sharing: None,
             devices: None,
             trash: None,
+            comments: None,
+            history: None,
         }
     }
 }
@@ -169,7 +177,8 @@ pub fn workspace_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu
     )
 }
 
-/// The Share command for the open document, in its pane's header.
+/// The Share and Comments commands for the open document, in its pane's
+/// header.
 pub fn document_commands<T: Transport>(
     this: &Bench<T>,
     cx: &mut Context<Bench<T>>,
@@ -177,6 +186,7 @@ pub fn document_commands<T: Transport>(
     if this.editor.is_none() {
         return Vec::new();
     }
+    let comments = this.extra.comments.is_some();
     vec![
         Button::new("share-document")
             .small()
@@ -184,21 +194,133 @@ pub fn document_commands<T: Transport>(
             .label(tr("tree.share"))
             .on_click(cx.listener(|this, _, window, cx| open_sharing(this, window, cx)))
             .into_any_element(),
+        Button::new("toggle-comments")
+            .small()
+            .ghost()
+            .label(tr("comments.title"))
+            .selected(comments)
+            .toggled(comments)
+            .on_click(cx.listener(|this, _, window, cx| toggle_comments(this, window, cx)))
+            .into_any_element(),
     ]
 }
 
-/// The document menu's commands on the web: the document's tags and links.
+/// The document menu's commands on the web, as on the desktop: the
+/// document's tags and links, attaching a file, its history, moving it, and
+/// moving it to the trash.
 pub fn document_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu) -> PopupMenu {
-    let details = this.clone();
-    menu.item(
-        PopupMenuItem::new(tr("tags.menu")).on_click(move |_, window, cx| {
-            details
-                .update(cx, |this, cx| {
-                    crate::shared::tags::open_details(this, window, cx)
-                })
-                .ok();
-        }),
-    )
+    let item = |label: SharedString,
+                action: fn(&mut Bench<T>, &mut Window, &mut Context<Bench<T>>)| {
+        let this = this.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            this.update(cx, |this, cx| action(this, window, cx)).ok();
+        })
+    };
+    menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
+        .item(item(tr("tree.attach_menu"), attach_file))
+        .item(item(tr("history.menu"), open_history))
+        .item(item(
+            tr("tree.move_menu"),
+            crate::shared::moving::choose_move_target,
+        ))
+        .item(item(
+            tr("tree.move_to_trash"),
+            crate::shared::moving::trash_target,
+        ))
+}
+
+/// The comments of a document show beside the pane that has it open and has
+/// focus.
+pub fn pane_side<T: Transport>(
+    this: &Bench<T>,
+    (workspace, resource): (crate::shared::ItemId, crate::shared::ItemId),
+    focused: bool,
+    cx: &mut Context<Bench<T>>,
+) -> Option<AnyElement> {
+    let comments = this.extra.comments.clone()?;
+    let shown = {
+        let comments = comments.read(cx);
+        (workspace, resource) == (comments.workspace(), comments.resource())
+    };
+    (focused && shown).then(|| comments.into_any_element())
+}
+
+/// Shows or hides the comments beside the open document.
+pub fn toggle_comments<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let Some(editor) = this.editor.clone() else {
+        return;
+    };
+    if this.extra.comments.take().is_none() {
+        let backend = this.backend.clone();
+        this.extra.comments = Some(cx.new(|cx| CommentsPanel::new(backend, &editor, window, cx)));
+    }
+    cx.notify();
+}
+
+/// Lets the user pick a file and attaches it to the open document at the
+/// cursor.
+pub fn attach_file<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let Some(editor) = this.editor.clone() else {
+        return;
+    };
+    let (workspace, resource) = {
+        let editor = editor.read(cx);
+        (editor.workspace(), editor.resource())
+    };
+    let reply = this.backend.attach_file(workspace, resource);
+    cx.spawn_in(window, async move |_, cx| {
+        let result = reply.await;
+        cx.update(|window, cx| match result {
+            Ok(Some(link)) => {
+                editor.update(cx, |editor, cx| editor.insert_at_cursor(&link, window, cx));
+            }
+            Ok(None) => {}
+            Err(error) => crate::shared::workbench::notify(window, error, cx),
+        })
+        .ok();
+    })
+    .detach();
+}
+
+/// Opens the history of the open document in a sheet.
+pub fn open_history<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let Some(editor) = this.editor.clone() else {
+        return;
+    };
+    this.save_editor(cx);
+    let (workspace, resource) = {
+        let editor = editor.read(cx);
+        (editor.workspace(), editor.resource())
+    };
+    let backend = this.backend.clone();
+    let panel = cx.new(|cx| HistoryPanel::new(backend, workspace, resource, cx));
+    let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+        let HistoryEvent::Restored = event;
+        if let Some(editor) = &this.editor {
+            editor.update(cx, |editor, cx| editor.refresh(window, cx));
+        }
+        window.close_sheet(cx);
+    });
+    this.subscriptions.push(subscription);
+    this.extra.history = Some(panel.clone());
+    window.open_sheet(cx, move |sheet, _, _| {
+        sheet
+            .title(tr("history.title"))
+            .size(px(440.))
+            .child(panel.clone())
+    });
 }
 
 /// The choice of the interface's language: the browser's, or one of the
@@ -286,5 +408,8 @@ pub fn changed<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>) {
     }
     if let Some(view) = &this.extra.trash {
         view.update(cx, |view, cx| view.refresh(cx));
+    }
+    if let Some(panel) = &this.extra.comments {
+        panel.update(cx, |panel, cx| panel.refresh(cx));
     }
 }

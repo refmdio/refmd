@@ -109,7 +109,7 @@ fn export_name(title: &str) -> String {
 
 /// Choosing files and downloading, through the browser.
 #[cfg(target_arch = "wasm32")]
-mod picker {
+pub(super) mod picker {
     use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast as _, JsValue};
@@ -196,6 +196,43 @@ mod picker {
         Ok(Some(files))
     }
 
+    /// Lets the user pick one file and reads it: its name and contents, or
+    /// `None` when the user cancels.
+    pub async fn pick_file() -> Result<Option<(String, Vec<u8>)>, String> {
+        let document = get(&js_sys::global(), "document")?;
+        let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
+        set(&input, "type", &JsValue::from_str("file"))?;
+        let chosen = Promise::new(&mut |resolve, _| {
+            for event in ["change", "cancel"] {
+                let resolve = resolve.clone();
+                let listener = Closure::once_into_js(move || {
+                    resolve.call0(&JsValue::NULL).ok();
+                });
+                call(
+                    &input,
+                    "addEventListener",
+                    &[JsValue::from_str(event), listener],
+                )
+                .ok();
+            }
+        });
+        call(&input, "click", &[])?;
+        JsFuture::from(chosen).await.map_err(error)?;
+        let list = get(&input, "files")?;
+        if get(&list, "length")?.as_f64().unwrap_or(0.0) < 1.0 {
+            return Ok(None);
+        }
+        let file = call(&list, "item", &[JsValue::from(0)])?;
+        if get(&file, "size")?.as_f64().unwrap_or(0.0) > MAX_FILE {
+            return Err(crate::i18n::tr("attach.too_large").to_string());
+        }
+        let name = get(&file, "name")?.as_string().unwrap_or_default();
+        let buffer = JsFuture::from(Promise::from(call(&file, "arrayBuffer", &[])?))
+            .await
+            .map_err(error)?;
+        Ok(Some((name, Uint8Array::new(&buffer).to_vec())))
+    }
+
     /// Offers bytes as a file to download.
     pub fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
         let global = js_sys::global();
@@ -218,10 +255,14 @@ mod picker {
 
 /// Without a browser, as in tests, nothing is picked or downloaded.
 #[cfg(not(target_arch = "wasm32"))]
-mod picker {
+pub(super) mod picker {
     use super::TransferFile;
 
     pub async fn pick_folder() -> Result<Option<Vec<TransferFile>>, String> {
+        Ok(None)
+    }
+
+    pub async fn pick_file() -> Result<Option<(String, Vec<u8>)>, String> {
         Ok(None)
     }
 

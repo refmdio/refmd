@@ -758,3 +758,33 @@ fn plugins_render_the_blocks_of_their_languages() {
         "```rust\nfn main() {}"
     ));
 }
+
+#[test]
+fn comments_and_history_go_through_the_worker() {
+    use crate::shared::comments::Comments as _;
+    use crate::shared::history::History as _;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    let (workspace, resource) = (ItemId([1; 16]), ItemId([2; 16]));
+    futures::executor::block_on(backend.post_comment(
+        workspace,
+        resource,
+        None,
+        Some(3),
+        "Hi".into(),
+    ))
+    .ok();
+    futures::executor::block_on(backend.versions(workspace, resource)).ok();
+    let worker = worker.0.borrow();
+    let calls = &worker.requests;
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::PostComment { anchor: Some(3), text, .. } if text == "Hi"
+    )));
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, Call::Versions { .. }))
+    );
+}

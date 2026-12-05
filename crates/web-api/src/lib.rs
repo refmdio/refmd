@@ -358,6 +358,66 @@ pub enum Call {
     },
     /// Signs out every device of the account.
     SignOutEverywhere,
+    /// The comment threads of a document, answered with
+    /// [`Reply::MemberComments`].
+    DocumentComments {
+        workspace: String,
+        resource: String,
+    },
+    /// Posts a comment: a new thread anchored at a character offset, or a
+    /// reply to `thread`.
+    PostComment {
+        workspace: String,
+        resource: String,
+        thread: Option<String>,
+        anchor: Option<u64>,
+        text: String,
+    },
+    DeleteComment {
+        workspace: String,
+        resource: String,
+        comment: String,
+    },
+    /// Resolves a thread, or reopens it.
+    ResolveThread {
+        workspace: String,
+        resource: String,
+        thread: String,
+        resolved: bool,
+    },
+    /// The versions of a document, answered with [`Reply::Versions`].
+    Versions {
+        workspace: String,
+        resource: String,
+    },
+    /// The text of a document at a version, answered with
+    /// [`Reply::VersionText`].
+    VersionText {
+        workspace: String,
+        resource: String,
+        version: Version,
+    },
+    /// Restores a version of a document as a new change.
+    RestoreVersion {
+        workspace: String,
+        resource: String,
+        version: Version,
+    },
+    /// Attaches a file to a document, answered with [`Reply::Created`] and
+    /// the attachment's identifier. Its encrypted chunks are uploaded when
+    /// the browser is connected.
+    Attach {
+        workspace: String,
+        resource: String,
+        /// The file's contents, in base64.
+        data: String,
+    },
+    /// An attachment's contents, downloaded first if this browser lacks
+    /// them; answered with [`Reply::Attachment`].
+    Attachment {
+        workspace: String,
+        attachment: String,
+    },
     /// A plugin's host function that uses the engine (docs/plugins.md,
     /// section 2.4), after the plugin's grants were checked; answered with
     /// [`Reply::PluginHost`].
@@ -373,6 +433,46 @@ pub enum Call {
         /// The parameters, as JSON.
         params: String,
     },
+}
+
+/// A comment as a member sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberComment {
+    pub id: String,
+    /// The account that wrote it, or `None` for a guest.
+    pub author: Option<String>,
+    /// The address the author was added with, if this browser knows it.
+    pub author_email: Option<String>,
+    pub text: String,
+    pub edited: bool,
+    pub deleted: bool,
+    pub mine: bool,
+    pub pending: bool,
+}
+
+/// A thread of comments as a member sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberThread {
+    pub id: String,
+    pub comments: Vec<MemberComment>,
+    pub resolved: bool,
+    /// The character offset the thread is anchored to, if it still exists.
+    pub anchor: Option<u64>,
+}
+
+/// A version of a document: a change, named by its CRDT peer and last
+/// operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub peer: u64,
+    pub counter: i32,
+    /// When the change was made, in milliseconds, if its author recorded it.
+    pub at: Option<u64>,
+    /// The account that made it, when its device is known.
+    pub author: Option<String>,
+    /// The author's address, if this browser knows it.
+    pub author_email: Option<String>,
+    pub mine: bool,
 }
 
 /// A comment as a guest sees it.
@@ -798,6 +898,23 @@ pub enum Reply {
     },
     Allowed {
         allowed: bool,
+    },
+    MemberComments {
+        threads: Vec<MemberThread>,
+    },
+    Versions {
+        /// Newest first.
+        versions: Vec<Version>,
+        /// Whether this account may restore one.
+        can_edit: bool,
+    },
+    VersionText {
+        /// `None` if the version can't be rebuilt.
+        text: Option<String>,
+    },
+    Attachment {
+        /// The contents in base64, or `None` if they can't be had now.
+        data: Option<String>,
     },
     PluginHost {
         /// The plugin's response, as JSON: `{"result"}` or `{"error":

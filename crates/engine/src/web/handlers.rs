@@ -7,8 +7,8 @@ use refmd_protocol::authorization::Permission;
 
 use super::http;
 use super::messages::{
-    AddingDevice, Call, Device, Document, Enrolling, Invitation, Invited, Link, Member, Reply,
-    Role, ShareLevel, decode_id, encode_id,
+    AddingDevice, Call, Device, Document, Enrolling, Invitation, Invited, Link, Member,
+    MemberComment, MemberThread, Reply, Role, ShareLevel, Version, decode_id, encode_id,
 };
 use super::session::{now, verified_account};
 use super::worker::{changed, shared_engine, with_engine};
@@ -364,6 +364,152 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             change(|engine| engine.approve_restricted_device(scope, &code, now()))
         }
         Call::SignOutEverywhere => sign_out_everywhere().await,
+        Call::DocumentComments {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| {
+                let threads = engine.comments(workspace, resource)?;
+                Ok(Reply::MemberComments {
+                    threads: threads
+                        .into_iter()
+                        .map(|thread| MemberThread {
+                            id: encode_id(&thread.thread),
+                            resolved: thread.resolved,
+                            anchor: thread.anchor.map(|anchor| anchor as u64),
+                            comments: thread
+                                .comments
+                                .into_iter()
+                                .map(|comment| MemberComment {
+                                    id: encode_id(&comment.comment),
+                                    author: comment.author.as_ref().map(encode_id),
+                                    author_email: comment
+                                        .author
+                                        .and_then(|account| engine.member_email(account)),
+                                    text: comment.text,
+                                    edited: comment.edited,
+                                    deleted: comment.deleted,
+                                    mine: comment.mine,
+                                    pending: comment.pending,
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                })
+            })
+        }
+        Call::PostComment {
+            workspace,
+            resource,
+            thread,
+            anchor,
+            text,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            let thread = thread.as_deref().map(id).transpose()?;
+            change(|engine| {
+                engine
+                    .post_comment(
+                        workspace,
+                        resource,
+                        thread,
+                        anchor.map(|anchor| anchor as usize),
+                        &text,
+                        now(),
+                    )
+                    .map(|_| ())
+            })
+        }
+        Call::DeleteComment {
+            workspace,
+            resource,
+            comment,
+        } => {
+            let (workspace, resource, comment) = (id(&workspace)?, id(&resource)?, id(&comment)?);
+            change(|engine| engine.delete_comment(workspace, resource, comment, now()))
+        }
+        Call::ResolveThread {
+            workspace,
+            resource,
+            thread,
+            resolved,
+        } => {
+            let (workspace, resource, thread) = (id(&workspace)?, id(&resource)?, id(&thread)?);
+            change(|engine| engine.resolve_thread(workspace, resource, thread, resolved, now()))
+        }
+        Call::Versions {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| {
+                let versions = engine.document_versions(workspace, resource)?;
+                Ok(Reply::Versions {
+                    versions: versions
+                        .into_iter()
+                        .map(|version| Version {
+                            peer: version.peer,
+                            counter: version.counter,
+                            at: version.at,
+                            author: version.author.as_ref().map(encode_id),
+                            author_email: version
+                                .author
+                                .and_then(|account| engine.member_email(account)),
+                            mine: version.mine,
+                        })
+                        .collect(),
+                    can_edit: engine
+                        .permissions(workspace)
+                        .is_some_and(|permissions| permissions.contains(Permission::Edit)),
+                })
+            })
+        }
+        Call::VersionText {
+            workspace,
+            resource,
+            version,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            let version = engine_version(&version)?;
+            with_engine(|engine| {
+                Ok(Reply::VersionText {
+                    text: engine.document_text_at(workspace, resource, &version)?,
+                })
+            })
+        }
+        Call::RestoreVersion {
+            workspace,
+            resource,
+            version,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            let version = engine_version(&version)?;
+            change(|engine| {
+                engine
+                    .restore_version(workspace, resource, &version, now())
+                    .map(|_| ())
+            })
+        }
+        Call::Attach {
+            workspace,
+            resource,
+            data,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            let data = super::messages::decode_bytes(&data)
+                .ok_or_else(|| "the file is not base64".to_owned())?;
+            let attachment =
+                with_engine(|engine| engine.add_attachment(workspace, resource, &data, now()))?;
+            changed();
+            Ok(Reply::Created {
+                id: encode_id(&attachment),
+            })
+        }
+        Call::Attachment {
+            workspace,
+            attachment,
+        } => attachment_data(id(&workspace)?, id(&attachment)?).await,
         Call::PluginHost {
             plugin,
             types,
@@ -677,4 +823,34 @@ fn web_fork(fork: &crate::Fork, own: Option<Id>) -> refmd_web_api::Fork {
         evidence,
         sequence,
     }
+}
+
+/// The engine's version a message names.
+fn engine_version(version: &Version) -> Result<crate::DocumentVersion, String> {
+    Ok(crate::DocumentVersion {
+        peer: version.peer,
+        counter: version.counter,
+        at: version.at,
+        author: version.author.as_deref().map(id).transpose()?,
+        mine: version.mine,
+    })
+}
+
+/// An attachment's contents, with the chunks this browser lacks downloaded
+/// first.
+async fn attachment_data(workspace: Id, attachment: Id) -> Result<Reply, String> {
+    let missing = with_engine(|engine| engine.missing_chunks(workspace, attachment))?;
+    for index in missing {
+        let Ok(bytes) = http::download_chunk(workspace, attachment, index).await else {
+            // Offline, or not yet uploaded: shown once it can be had.
+            return Ok(Reply::Attachment { data: None });
+        };
+        with_engine(|engine| {
+            engine.store_downloaded_chunk(workspace, attachment, index, &bytes, now())
+        })?;
+    }
+    let data = with_engine(|engine| engine.attachment_data(workspace, attachment))?;
+    Ok(Reply::Attachment {
+        data: data.map(|data| super::messages::encode_bytes(&data)),
+    })
 }
