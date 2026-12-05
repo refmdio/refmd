@@ -516,7 +516,12 @@ pub struct Version {
     pub author: Option<String>,
     /// The author's address, if this browser knows it.
     pub author_email: Option<String>,
+    /// Whether this browser made it.
     pub mine: bool,
+    /// Whether this account made it, in this browser or on another of its
+    /// devices.
+    #[serde(default)]
+    pub own_account: bool,
 }
 
 /// A comment as a guest sees it.

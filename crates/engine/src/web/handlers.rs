@@ -437,6 +437,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                                 .author
                                 .and_then(|account| engine.member_email(account)),
                             mine: version.mine,
+                            own_account: version.own_account,
                         })
                         .collect(),
                     can_edit: engine
@@ -928,6 +929,7 @@ fn engine_version(version: &Version) -> Result<crate::DocumentVersion, String> {
         at: version.at,
         author: version.author.as_deref().map(id).transpose()?,
         mine: version.mine,
+        own_account: version.own_account,
     })
 }
 

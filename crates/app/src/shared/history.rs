@@ -26,7 +26,10 @@ pub struct DocumentVersion {
     pub at: Option<u64>,
     /// The account that made it, when its device is known.
     pub author: Option<ItemId>,
+    /// Whether this device made it.
     pub mine: bool,
+    /// Whether this account made it, on this device or another of its own.
+    pub own_account: bool,
 }
 
 /// The versions of a document and whether this account may restore one.
@@ -167,23 +170,27 @@ impl<B: History> HistoryPanel<B> {
             this.refresh(cx);
         });
     }
+}
 
-    fn label(&self, version: &DocumentVersion, email: Option<&String>) -> String {
-        let who = if version.mine {
-            tr("common.you").to_string()
-        } else {
-            match version.author {
-                Some(account) => email.cloned().unwrap_or_else(|| {
-                    let short = crate::shared::text::short_id(&account.0);
-                    tr_with("common.account_named", &[("short", &short)]).to_string()
-                }),
-                None => tr("common.someone").to_string(),
-            }
-        };
-        match version.at {
-            Some(at) => format!("{} · {who}", format_time(at)),
-            None => tr_with("history.earlier", &[("who", &who)]).to_string(),
+/// A version as the list names it: when, and who made it: this device, this
+/// account on another of its devices, or another account.
+fn label(version: &DocumentVersion, email: Option<&String>) -> String {
+    let who = if version.mine {
+        tr("common.you").to_string()
+    } else if version.own_account {
+        tr("presence.own_device").to_string()
+    } else {
+        match version.author {
+            Some(account) => email.cloned().unwrap_or_else(|| {
+                let short = crate::shared::text::short_id(&account.0);
+                tr_with("common.account_named", &[("short", &short)]).to_string()
+            }),
+            None => tr("common.someone").to_string(),
         }
+    };
+    match version.at {
+        Some(at) => format!("{} · {who}", format_time(at)),
+        None => tr_with("history.earlier", &[("who", &who)]).to_string(),
     }
 }
 
@@ -229,7 +236,7 @@ impl<B: History> Render for HistoryPanel<B> {
                                 crate::shared::workbench::list_row(
                                     ("version", index),
                                     None,
-                                    self.label(version, email.as_ref()),
+                                    label(version, email.as_ref()),
                                     None,
                                     cx,
                                 )
@@ -269,7 +276,30 @@ impl<B: History> Render for HistoryPanel<B> {
 
 #[cfg(test)]
 mod tests {
-    use super::format_time;
+    use super::{DocumentVersion, format_time, label};
+    use crate::shared::ItemId;
+
+    #[test]
+    fn versions_name_who_made_them() {
+        let version = |mine, own_account, author| DocumentVersion {
+            peer: 1,
+            counter: 1,
+            at: Some(0),
+            author,
+            mine,
+            own_account,
+        };
+        let account = Some(ItemId([
+            0xd8, 0x62, 0x4e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]));
+        assert!(label(&version(true, true, account), None).ends_with("· You"));
+        assert!(label(&version(false, true, account), None).ends_with("· You, on another device"));
+        assert!(label(&version(false, false, account), None).ends_with("· Account D8624E"));
+        let email = "bob@example.com".to_owned();
+        assert!(
+            label(&version(false, false, account), Some(&email)).ends_with("· bob@example.com")
+        );
+    }
 
     #[test]
     fn formats_times_in_utc() {

@@ -657,6 +657,7 @@ fn engine_version(version: DocumentVersion) -> refmd_engine::DocumentVersion {
         at: version.at,
         author: version.author.map(Into::into),
         mine: version.mine,
+        own_account: version.own_account,
     }
 }
 
@@ -679,6 +680,7 @@ impl History for Backend {
                                 at: version.at,
                                 author: version.author.map(Into::into),
                                 mine: version.mine,
+                                own_account: version.own_account,
                             },
                             email,
                         )

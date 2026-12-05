@@ -1347,6 +1347,7 @@ fn web_version(version: crate::shared::history::DocumentVersion) -> refmd_web_ap
         author: version.author.map(|author| author.encode()),
         author_email: None,
         mine: version.mine,
+        own_account: version.own_account,
     }
 }
 
@@ -1373,6 +1374,7 @@ impl<T: Transport> crate::shared::history::History for WebBackend<T> {
                                     at: version.at,
                                     author: version.author.as_deref().and_then(item),
                                     mine: version.mine,
+                                    own_account: version.own_account,
                                 },
                                 version.author_email,
                             )

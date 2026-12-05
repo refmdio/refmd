@@ -18,7 +18,10 @@ pub struct DocumentVersion {
     pub at: Option<Timestamp>,
     /// The account that made it, when its device is known.
     pub author: Option<Id>,
+    /// Whether this device made it.
     pub mine: bool,
+    /// Whether this account made it, on this device or another of its own.
+    pub own_account: bool,
 }
 
 impl Engine {
@@ -46,18 +49,20 @@ impl Engine {
             .into_iter()
             .map(|(peer, counter, timestamp, lamport)| {
                 let mine = peer == own_peer;
+                let author = if mine {
+                    Some(account)
+                } else {
+                    peers.get(&peer).copied()
+                };
                 (
                     lamport,
                     DocumentVersion {
                         peer,
                         counter,
                         at: (timestamp > 0).then(|| timestamp as u64 * 1000),
-                        author: if mine {
-                            Some(account)
-                        } else {
-                            peers.get(&peer).copied()
-                        },
+                        author,
                         mine,
+                        own_account: author == Some(account),
                     },
                 )
             })
@@ -135,9 +140,9 @@ mod tests {
         let versions = alice.document_versions(workspace, plan).unwrap();
         assert!(!versions.is_empty());
         assert!(
-            versions
-                .iter()
-                .all(|version| version.mine && version.author == Some(account))
+            versions.iter().all(|version| version.mine
+                && version.own_account
+                && version.author == Some(account))
         );
         let first = versions[0];
         assert_eq!(
@@ -156,5 +161,52 @@ mod tests {
         assert!(alice.restore_version(workspace, plan, &first, 5).unwrap());
         assert_eq!(alice.document_text(workspace, plan).unwrap(), "First draft");
         assert!(alice.document_versions(workspace, plan).unwrap().len() >= versions.len());
+    }
+
+    /// A version made on another device of this account is the account's own,
+    /// not this device's.
+    #[test]
+    fn versions_from_the_account_s_other_devices_are_its_own() {
+        let mut server = LocalServer::default();
+        let mut desktop =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let created = desktop.create_account(1).unwrap();
+        server.sync(&mut desktop).unwrap();
+        let workspace = desktop.create_workspace("Notes", 2).unwrap();
+        server.sync(&mut desktop).unwrap();
+        let plan = desktop
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        desktop
+            .set_document_text(workspace, plan, "Plan", 3)
+            .unwrap();
+        server.sync(&mut desktop).unwrap();
+
+        let mut laptop =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        laptop.prepare_device(created.account).unwrap();
+        server.sync(&mut laptop).unwrap();
+        laptop
+            .restore_with_recovery_key(&created.recovery_key, 4)
+            .unwrap();
+        server.sync(&mut laptop).unwrap();
+        server.sync(&mut laptop).unwrap();
+        laptop
+            .set_document_text(workspace, plan, "Plan from the laptop", 5)
+            .unwrap();
+        server.sync(&mut laptop).unwrap();
+        server.sync(&mut desktop).unwrap();
+
+        let versions = desktop.document_versions(workspace, plan).unwrap();
+        let laptop_version = versions.iter().find(|version| !version.mine).unwrap();
+        assert!(laptop_version.own_account);
+        assert_eq!(laptop_version.author, Some(created.account));
+        assert!(
+            versions
+                .iter()
+                .any(|version| version.mine && version.own_account)
+        );
     }
 }
