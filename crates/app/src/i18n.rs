@@ -154,7 +154,16 @@ pub fn tr_with(key: &str, values: &[(&str, &str)]) -> gpui_kit::SharedString {
 
 fn fill(mut text: String, values: &[(&str, &str)]) -> String {
     for (name, value) in values {
-        text = text.replace(&format!("%{{{name}}}"), value);
+        let mark = format!("%{{{name}}}");
+        // A value that is a sentence of its own, such as an error message,
+        // keeps one full stop where the message ends a sentence after it.
+        for stop in [".", "。"] {
+            let ended = value.trim_end_matches(['.', '。']);
+            if ended.len() < value.len() {
+                text = text.replace(&format!("{mark}{stop}"), &format!("{ended}{stop}"));
+            }
+        }
+        text = text.replace(&mark, value);
     }
     text
 }
@@ -265,6 +274,24 @@ mod tests {
         assert_eq!(Language::all()[0], Language::ENGLISH);
         assert_eq!(language("ja").name(), "日本語");
         assert_eq!(Language::ENGLISH.name(), "English");
+    }
+
+    #[test]
+    fn inserted_sentences_keep_one_full_stop() {
+        let text = |template: &str, value: &str| super::fill(template.into(), &[("error", value)]);
+        assert_eq!(
+            text(
+                "Couldn't invite: %{error}.",
+                "Try again when you're online."
+            ),
+            "Couldn't invite: Try again when you're online."
+        );
+        assert_eq!(text("Failed: %{error}.", "no route"), "Failed: no route.");
+        assert_eq!(
+            text("失敗しました: %{error}。", "接続が必要です。"),
+            "失敗しました: 接続が必要です。"
+        );
+        assert_eq!(text("%{error} (code 2)", "Bad."), "Bad. (code 2)");
     }
 
     #[test]
