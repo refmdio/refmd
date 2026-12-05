@@ -500,10 +500,9 @@ taking in one remote change takes 6–7 ms (median) for documents of 10 and
 keystroke in a document of 100 KiB 7 ms, neither growing with the workspace;
 listing the documents of the workspace takes 23–28 ms; starting the engine
 takes 1.0 s, about 0.1 ms per resource; and a new member's first catch-up of
-the workspace takes 18.5 s. A search right after documents were created in
-bulk first indexes them, which took 15 s for 10,000 documents; a running
-client indexes changed documents a few at a time whenever it has been idle
-for a second, so searches find the index up to date.
+the workspace takes 18.5 s. Indexing 10,000 documents created in bulk
+takes about 15 s of a client's idle time; meanwhile searches answer at once
+from what is indexed, and the search view says how many documents remain.
 
 ### 9.3 What these results rest on
 
@@ -512,8 +511,9 @@ for a second, so searches find the index up to date.
   as one snapshot only after 128 changes or 256 KiB. A document's metadata is
   stored apart from its state and written only when it changes.
 - **Search entries are updated lazily.** Saving a document only marks it; the
-  client indexes marked documents when idle and before a search, and finds a
-  document's entry by its row identifier.
+  client indexes marked documents in the background when idle, and a search
+  indexes a few itself before it answers. A document's entry is found by its
+  row identifier.
 - **Received objects are stored together.** The objects of one batch from the
   server are stored in one transaction, and a document that several of its
   changes touch is loaded and stored once. An object's encoding is the last

@@ -76,6 +76,7 @@ impl Worker {
                     .unwrap_or_default(),
             },
             Call::Search { query } => Answer::Hits {
+                unindexed: 0,
                 hits: self
                     .texts
                     .iter()

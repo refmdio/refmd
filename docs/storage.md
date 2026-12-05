@@ -94,8 +94,11 @@ memory.
 - **Storing documents.** Each change of a document appends the operations it
   added to the stored state; after 128 appended changes or 256 KiB, the state
   is written again as one snapshot. Changing a document marks it for the
-  search index, which the client brings up to date a few documents at a time
-  when it has been idle for a second, and completely before a search.
+  search index. Once the client has been idle for a second, it indexes marked
+  documents 16 at a time, or 64 while more than 256 wait, as after an import
+  or a first catch-up, yielding between batches. A search indexes at most 32
+  marked documents itself and answers from the index; while documents wait,
+  the search view says how many, since results may be incomplete.
 - **Starting.** The client rebuilds the logs and workspace states from the
   records and objects it accepted. It verified each signature before storing
   the structure, and the database authenticates every page, so signatures are

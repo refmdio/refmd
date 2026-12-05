@@ -53,6 +53,8 @@ struct State {
     texts: BTreeMap<(ItemId, ItemId), String>,
     /// Documents being fetched, as for a device that does not hold them yet.
     pending: std::collections::BTreeSet<(ItemId, ItemId)>,
+    /// Changed documents that wait to be indexed for search.
+    unindexed: u64,
     next: u8,
 }
 
@@ -104,6 +106,10 @@ impl Backend for Fake {
             .get(&(workspace, resource))
             .cloned();
         later(Ok(text.unwrap_or_default()))
+    }
+
+    fn unindexed_documents(&self) -> u64 {
+        self.state.borrow().unindexed
     }
 
     fn document_pending(&self, workspace: ItemId, resource: ItemId) -> bool {
@@ -384,4 +390,76 @@ fn a_document_being_fetched_shows_that_it_loads(cx: &mut TestAppContext) {
     .unwrap();
     let shown = cx.read(|cx| editor.read(cx).body().read(cx).value().to_string());
     assert_eq!(shown, "Fetched text");
+}
+
+#[gpui_kit::test]
+fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let (backend, _events) = Fake::new();
+    let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
+    {
+        let mut state = backend.state.borrow_mut();
+        state.workspaces.push(WorkspaceItem {
+            workspace,
+            name: Some("Team".into()),
+            pending: false,
+        });
+        state.documents.insert(
+            workspace,
+            vec![DocumentItem {
+                resource: document,
+                title: "Plan".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            }],
+        );
+        state
+            .texts
+            .insert((workspace, document), "Goals for the quarter".into());
+        state.unindexed = 5;
+    }
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("search", cx);
+        window.input("Goals", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("search-indexing").label(),
+            Some("Indexing documents — results may be incomplete (5 left)")
+        );
+    })
+    .unwrap();
+    assert_eq!(cx.read(|cx| workbench.read(cx).unindexed), 5);
+    assert_eq!(
+        cx.read(|cx| workbench.read(cx).result_titles()),
+        vec!["Plan".to_owned()]
+    );
+
+    // The search runs again while indexing goes on, and the line goes once
+    // nothing waits.
+    backend.state.borrow_mut().unindexed = 0;
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("search-indexing").is_none());
+    })
+    .unwrap();
 }

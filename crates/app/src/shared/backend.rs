@@ -34,6 +34,13 @@ pub trait Backend: 'static {
     fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>>;
     fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String>;
 
+    /// How many changed documents wait to be indexed for search, as of the
+    /// last answer of [`Backend::search`]; until none do, results may be
+    /// incomplete.
+    fn unindexed_documents(&self) -> u64 {
+        0
+    }
+
     /// Whether the document is being fetched because this device does not
     /// hold it yet, as of the last answer of [`Backend::document_text`]; it
     /// is reported as changed when it arrives.

@@ -229,6 +229,7 @@ async fn answer(call: Call) -> Result<Reply, String> {
                         title: hit.title,
                     })
                     .collect(),
+                unindexed: engine.index_pending_count()?,
             })
         }),
         Call::CreateWorkspace { name } => {

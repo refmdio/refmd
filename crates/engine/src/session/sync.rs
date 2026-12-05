@@ -104,10 +104,8 @@ impl Context {
 }
 
 /// Runs until the session stops.
-/// How long nothing happens before documents are indexed for search, and
-/// how many are indexed at a time, so that the engine is never held long.
+/// How long nothing happens before documents are indexed for search.
 const INDEX_IDLE: Duration = Duration::from_secs(1);
-const INDEX_STEP: usize = 16;
 
 pub(super) async fn run(context: Context) {
     let mut attempt = 0usize;
@@ -265,9 +263,10 @@ async fn joined_loop(
                 index_after = INDEX_IDLE;
             }
             _ = tokio::time::sleep(index_after) => {
-                let indexed = context.engine()?.index_some_documents(INDEX_STEP)?;
-                index_after = if indexed == INDEX_STEP {
-                    Duration::from_millis(10)
+                let more = context.engine()?.index_in_background()?;
+                index_after = if more {
+                    // Yields to the loop between batches.
+                    Duration::from_millis(1)
                 } else {
                     Duration::from_secs(3600)
                 };

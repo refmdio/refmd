@@ -223,6 +223,10 @@ pub struct Workbench<B: Hooks> {
     pub place: Place,
     pub search: Entity<InputState>,
     pub results: Vec<(SearchItem, SharedString)>,
+    /// How many changed documents wait to be indexed, as of the last search;
+    /// while any do, the search runs again every second.
+    pub unindexed: u64,
+    research: Option<Task<()>>,
     name: Entity<InputState>,
     creating: Option<Creating>,
     pub focus: FocusHandle,
@@ -293,6 +297,8 @@ impl<B: Hooks> Workbench<B> {
             place: Place::Nothing,
             search,
             results: Vec::new(),
+            unindexed: 0,
+            research: None,
             name,
             creating: None,
             focus: cx.focus_handle(),
@@ -428,11 +434,24 @@ impl<B: Hooks> Workbench<B> {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
             self.results.clear();
+            self.unindexed = 0;
+            self.research = None;
             cx.notify();
             return;
         }
         let reply = self.backend.search(query);
         settle(self, cx, reply, |this, result, cx| {
+            // While documents wait to be indexed, results may be incomplete;
+            // the search runs again as indexing goes on.
+            this.unindexed = this.backend.unindexed_documents();
+            this.research = (this.unindexed > 0).then(|| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    this.update(cx, |this, cx| this.update_results(cx)).ok();
+                })
+            });
             let names: BTreeMap<ItemId, SharedString> = this
                 .workspaces
                 .iter()
@@ -972,6 +991,19 @@ impl<B: Hooks> Workbench<B> {
                 .text_sm()
                 .text_color(cx.theme().muted_foreground),
             )
+            .when(self.unindexed > 0, |results| {
+                let text = crate::i18n::count("search.indexing", self.unindexed as usize);
+                results.child(
+                    div()
+                        .id("search-indexing")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(text.clone()))
+                        .test_support()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text),
+                )
+            })
             .children(
                 self.results
                     .iter()

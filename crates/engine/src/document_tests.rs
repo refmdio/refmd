@@ -98,3 +98,32 @@ fn changes_are_appended_and_compacted_and_reload_whole() {
     }
     assert_eq!(search_entries(&engine, document), 0);
 }
+
+#[test]
+fn searches_answer_from_the_index_while_documents_wait() {
+    let mut server = LocalServer::default();
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    engine.create_account(1).unwrap();
+    server.sync(&mut engine).unwrap();
+    let workspace = engine.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    for i in 0..40 {
+        let document = engine
+            .create_document(workspace, &format!("Note {i}"), KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, document, "zanzibar", 3)
+            .unwrap();
+    }
+    assert_eq!(engine.index_pending_count().unwrap(), 40);
+
+    // A search indexes a few documents itself and answers from the index.
+    assert_eq!(engine.search("zanzibar").unwrap().len(), 32);
+    assert_eq!(engine.index_pending_count().unwrap(), 8);
+
+    // Background indexing does the rest, a batch at a time.
+    assert!(!engine.index_in_background().unwrap());
+    assert_eq!(engine.index_pending_count().unwrap(), 0);
+    assert_eq!(engine.search("zanzibar").unwrap().len(), 40);
+}

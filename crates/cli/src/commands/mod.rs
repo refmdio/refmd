@@ -397,6 +397,8 @@ pub fn search(
         .transpose()?;
     let mut lines = Vec::new();
     let mut results = Vec::new();
+    // A command runs once, so it indexes every changed document first.
+    engine.index_documents()?;
     for hit in engine.search(query)? {
         if only.is_some_and(|only| only != hit.workspace) {
             continue;

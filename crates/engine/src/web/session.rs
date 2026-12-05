@@ -398,9 +398,10 @@ async fn joined_loop(
                 index_after = INDEX_IDLE;
             }
             () = gloo_timers::future::sleep(index_after).fuse() => {
-                let indexed = context.with(|engine| engine.index_some_documents(INDEX_STEP))?;
-                index_after = if indexed == INDEX_STEP {
-                    Duration::from_millis(10)
+                let more = context.with(|engine| engine.index_in_background())?;
+                index_after = if more {
+                    // Yields to the page between batches.
+                    Duration::from_millis(1)
                 } else {
                     Duration::from_secs(3600)
                 };
@@ -468,10 +469,8 @@ async fn fetch_opened(
     Ok(())
 }
 
-/// How long nothing happens before documents are indexed for search, and
-/// how many are indexed at a time, so that the engine is never held long.
+/// How long nothing happens before documents are indexed for search.
 const INDEX_IDLE: Duration = Duration::from_secs(1);
-const INDEX_STEP: usize = 16;
 
 /// Waits on the account channel until another device adds this browser, or
 /// the recovery key does, then reconnects to join the account's workspaces.

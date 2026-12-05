@@ -352,7 +352,7 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                         });
                     }
                 }
-                Ok(Reply::Hits { hits })
+                Ok(Reply::Hits { hits, unindexed: 0 })
             })
         }
         // A guest's interface keeps its settings for the page only.

@@ -40,6 +40,9 @@ pub struct SearchHit {
     pub title: String,
 }
 
+/// How many changed documents a search indexes before it answers, at most.
+const SEARCH_INDEX_STEP: usize = 32;
+
 impl Engine {
     /// The account of this device, once it exists.
     pub fn account(&self) -> Result<Option<Id>, Error> {
@@ -205,7 +208,10 @@ impl Engine {
 
     /// Searches the titles and bodies of every document on this device.
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
-        self.index_documents()?;
+        // A search indexes a few changed documents itself, so that it finds
+        // recent edits, and answers from what is indexed otherwise; the rest
+        // is indexed in the background (see `index_pending_count`).
+        self.index_some_documents(SEARCH_INDEX_STEP)?;
         if let Some(hits) = self.search_tags(query)? {
             return Ok(hits);
         }
@@ -257,6 +263,31 @@ impl Engine {
     /// search, and returns how many it indexed. Searching does this first.
     pub fn index_documents(&self) -> Result<usize, Error> {
         crate::document::index_pending(self.store().connection(), None)
+    }
+
+    /// Indexes the next changed documents, for clients that index while
+    /// idle: 16 at a time, or 64 while more than 256 wait, as after an
+    /// import or a first catch-up. Clients call it again at once while it
+    /// returns true, yielding in between, so that the engine is never held
+    /// long.
+    pub fn index_in_background(&self) -> Result<bool, Error> {
+        let pending = self.index_pending_count()?;
+        if pending == 0 {
+            return Ok(false);
+        }
+        let step = if pending > 256 { 64 } else { 16 };
+        let indexed = self.index_some_documents(step)?;
+        Ok(pending > indexed as u64)
+    }
+
+    /// How many changed documents wait to be indexed for search. Until none
+    /// do, searches may miss some of them.
+    pub fn index_pending_count(&self) -> Result<u64, Error> {
+        Ok(self.store().connection().query_row(
+            "SELECT count(*) FROM search_pending",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? as u64)
     }
 
     /// Indexes at most `limit` of the documents changed since they were last

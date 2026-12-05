@@ -300,6 +300,10 @@ mod shared_backend {
             )
         }
 
+        fn unindexed_documents(&self) -> u64 {
+            self.engine().index_pending_count().unwrap_or(0)
+        }
+
         fn document_pending(&self, workspace: ItemId, resource: ItemId) -> bool {
             self.session
                 .borrow()

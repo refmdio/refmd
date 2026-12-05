@@ -714,6 +714,10 @@ pub enum Reply {
     },
     Hits {
         hits: Vec<Hit>,
+        /// How many changed documents still wait to be indexed; until none
+        /// do, searches may miss some of them.
+        #[serde(default)]
+        unindexed: u64,
     },
     /// A workspace or document was created.
     Created {

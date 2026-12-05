@@ -47,6 +47,8 @@ pub struct WebBackend<T: Transport> {
     passkeys: std::cell::Cell<Option<AddPasskey>>,
     /// Documents the worker last said it was still fetching.
     pending: Rc<RefCell<std::collections::BTreeSet<(ItemId, ItemId)>>>,
+    /// How many documents the worker last said wait to be indexed.
+    unindexed: Rc<std::cell::Cell<u64>>,
 }
 
 /// How a client adds a passkey to the account.
@@ -90,6 +92,7 @@ impl<T: Transport> WebBackend<T> {
             renderer: RefCell::new(None),
             passkeys: std::cell::Cell::new(None),
             pending: Rc::default(),
+            unindexed: Rc::default(),
         }
     }
 
@@ -324,20 +327,33 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 
     fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
-        self.ask(Call::Search { query }, |answer| match answer {
-            Answer::Hits { hits } => Some(
-                hits.into_iter()
-                    .filter_map(|hit| {
-                        Some(SearchItem {
-                            workspace: ItemId::decode(&hit.workspace)?,
-                            resource: ItemId::decode(&hit.resource)?,
-                            title: hit.title,
+        let answer = self.transport.call(Call::Search { query });
+        let unindexed = self.unindexed.clone();
+        Box::pin(async move {
+            match answer.await? {
+                Answer::Hits {
+                    hits,
+                    unindexed: waiting,
+                } => {
+                    unindexed.set(waiting);
+                    Ok(hits
+                        .into_iter()
+                        .filter_map(|hit| {
+                            Some(SearchItem {
+                                workspace: ItemId::decode(&hit.workspace)?,
+                                resource: ItemId::decode(&hit.resource)?,
+                                title: hit.title,
+                            })
                         })
-                    })
-                    .collect(),
-            ),
-            _ => None,
+                        .collect())
+                }
+                _ => Err(crate::i18n::tr("web.unexpected").to_string()),
+            }
         })
+    }
+
+    fn unindexed_documents(&self) -> u64 {
+        self.unindexed.get()
     }
 
     fn create_workspace(&self, name: String) -> Reply<ItemId> {

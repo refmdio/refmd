@@ -447,6 +447,9 @@ impl Runner<'_> {
             .map(|workspace| items::workspace(&engine, self.access, &workspace, Action::Read))
             .transpose()?;
         let mut results = Vec::new();
+        // A tool's caller expects complete results, so every changed
+        // document is indexed first.
+        engine.index_documents()?;
         for hit in engine.search(query.trim())? {
             if !self.access.sees_item(hit.workspace, hit.resource)
                 || only.is_some_and(|only| only != hit.workspace)
