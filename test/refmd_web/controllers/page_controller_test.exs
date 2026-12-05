@@ -42,4 +42,17 @@ defmodule RefmdWeb.PageControllerTest do
     # The worker never answers API requests or sockets from its cache.
     refute worker.resp_body =~ "/api"
   end
+
+  test "the client's origin is cross-origin isolated, published pages are not", %{conn: conn} do
+    page = get(conn, ~p"/")
+    assert get_resp_header(page, "cross-origin-embedder-policy") == ["require-corp"]
+    assert get_resp_header(page, "cross-origin-opener-policy") == ["same-origin"]
+
+    worker = build_conn() |> get("/sw.js")
+    assert get_resp_header(worker, "cross-origin-embedder-policy") == ["require-corp"]
+    assert get_resp_header(worker, "cross-origin-resource-policy") == ["same-origin"]
+
+    published = build_conn() |> get("/p/none")
+    assert get_resp_header(published, "cross-origin-embedder-policy") == []
+  end
 end

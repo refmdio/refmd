@@ -1,5 +1,8 @@
 defmodule RefmdWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :refmd
+  # Before every static file, so the client's own files carry the headers too.
+  plug RefmdWeb.Plugs.Isolation
+
   # The web client's release bundle, served with the gzip files that
   # `mix phx.digest` writes, to meet the download size of the requirements.
   plug Plug.Static, at: "/rekindle", from: {Rekindle.Phoenix, :public_root, [:refmd]}, gzip: true
