@@ -1,8 +1,8 @@
 defmodule RefmdWeb.Plugs.PageSecurity do
   @moduledoc """
-  A content security policy for the server's own pages, such as login and
-  consent: scripts and styles from the server only, plus inline scripts that
-  carry the response's nonce, and no framing.
+  The content security policy of the server's own pages, such as sign-in and
+  consent: they run no scripts at all, take styles and images from the server
+  only, submit forms only to the server, and cannot be framed.
   """
 
   @behaviour Plug
@@ -15,27 +15,22 @@ defmodule RefmdWeb.Plugs.PageSecurity do
   @impl true
   def call(conn, _opts), do: apply_policy(conn)
 
-  @doc "Assigns a nonce to `conn` and sets the policy header."
+  @doc "Sets the policy header."
   def apply_policy(conn) do
-    nonce = :crypto.strong_rand_bytes(18) |> Base.encode64()
-
     policy =
       Enum.join(
         [
-          "default-src 'self'",
-          "script-src 'self' 'nonce-#{nonce}'",
-          "style-src 'self' 'unsafe-inline'",
+          "default-src 'none'",
+          "script-src 'none'",
+          "style-src 'self'",
           "img-src 'self' data:",
-          "connect-src 'self'",
-          "object-src 'none'",
+          "form-action 'self'",
           "base-uri 'none'",
           "frame-ancestors 'none'"
         ],
         "; "
       )
 
-    conn
-    |> assign(:csp_nonce, nonce)
-    |> put_resp_header("content-security-policy", policy)
+    put_resp_header(conn, "content-security-policy", policy)
   end
 end

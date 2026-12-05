@@ -17,12 +17,14 @@ defmodule RefmdWeb.LoginControllerTest do
     refute html =~ "Sign in with your organization"
   end
 
-  test "server pages allow only their own scripts and the response's inline script", %{conn: conn} do
+  test "server pages run no scripts and send passkey users to the web client", %{conn: conn} do
     conn = get(conn, ~p"/login")
     [policy] = get_resp_header(conn, "content-security-policy")
-    [_, nonce] = Regex.run(~r/'nonce-([^']+)'/, policy)
+    assert policy =~ "script-src 'none'"
     assert policy =~ "frame-ancestors 'none'"
-    assert html_response(conn, 200) =~ ~s(<script nonce="#{nonce}">)
+    page = html_response(conn, 200)
+    refute page =~ "<script"
+    assert page =~ ~s(href="/?passkey=1")
   end
 
   defp sent_code do
