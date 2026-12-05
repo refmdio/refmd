@@ -37,18 +37,21 @@ the window takes the place of a page.
   consent page was reached by creating an account and starting a client's
   sign-in. Error pages were read from their templates, since the development
   server shows its debugging page instead.
+- **The desktop client with a screen reader:** the release build on Linux,
+  with Orca, going through the screens from sign-in to editing a document
+  with the keyboard alone, while an AT-SPI client read the accessibility
+  tree and its events (section 4.1).
 - **Manual review** covered the remaining criteria from the code and the
   documents.
 
-Not done: testing with screen readers (VoiceOver, NVDA, Narrator, Orca), on
-macOS and Windows, and on touch devices. Results marked *not verified* need
-them.
+Not done: testing with VoiceOver on macOS, with NVDA and Narrator on
+Windows, and on touch devices. Results marked *not verified* need them.
 
 ## 2. Summary
 
 | Interface | Result |
 | --- | --- |
-| Desktop client | Passes the criteria evaluated. Several need verification with screen readers (section 4). |
+| Desktop client | Fails 2.4.3: focus falls back to the window when a screen changes or the New Workspace dialog closes. Passes the other criteria evaluated. Read with Orca on Linux; not verified with VoiceOver, NVDA, or Narrator (section 4). |
 | Web client | **Does not conform.** The browser receives no accessibility tree: assistive technology finds only a canvas and a text field (section 5). |
 | Server pages | Passes the criteria evaluated (section 6). |
 
@@ -76,7 +79,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 1.4.11 Non-text Contrast | Pass: input edges and focus ring 3:1 | Pass | Pass |
 | 1.4.12 Text Spacing | N/A: no user style sheets in native software | N/A: canvas text has no style properties | Pass |
 | 1.4.13 Content on Hover or Focus | NV: GPUI Kit tooltips dismiss on press | NV | N/A |
-| 2.1.1 Keyboard | Pass: every function, including tree, panes, and sizes | Pass for the same interface | Pass |
+| 2.1.1 Keyboard | Pass: every function, including panes and sizes; workspaces and documents are reached with Switch Workspace, Go to Document, and search, since the sidebar's trees take no keyboard focus (4.1) | Pass for the same interface | Pass |
 | 2.1.2 No Keyboard Trap | Pass: Escape leaves the text | Pass | Pass |
 | 2.1.4 Character Key Shortcuts | Pass: shortcuts need a modifier | Pass | N/A |
 | 2.2.1 Timing Adjustable | NV: notifications hide after a few seconds; they are also announced | NV | Pass |
@@ -84,7 +87,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 2.3.1 Three Flashes | Pass | Pass | Pass |
 | 2.4.1 Bypass Blocks | Pass: search, Go to Document, focus moves between panes | Fail (5) | Pass: `main` landmark |
 | 2.4.2 Page Titled | Pass: the window names the open document | Pass: the tab names the open document | Pass: each page names its purpose, such as "Sign in — RefMD" |
-| 2.4.3 Focus Order | Pass | Pass for the same interface | Pass |
+| 2.4.3 Focus Order | Fail: after signing in, after a step of signing in, and after the New Workspace dialog closes, focus is on the window rather than a control (4.1) | Fail for the same interface | Pass |
 | 2.4.4 Link Purpose | Pass | Fail (5) | Pass |
 | 2.4.5 Multiple Ways | Pass: tree, search, Go to Document | Pass | N/A |
 | 2.4.6 Headings and Labels | Pass | Fail (5) | Pass (6) |
@@ -109,8 +112,8 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 3.3.4 Error Prevention | Pass: removal and permanent deletion are confirmed | Pass | Pass |
 | 3.3.7 Redundant Entry | Pass | Pass | Pass |
 | 3.3.8 Accessible Authentication | Pass: sign-in in the browser; codes are compared, keys pasted | Pass | Pass: password managers, pasted codes, passkeys |
-| 4.1.2 Name, Role, Value | Pass | Fail (5) | Pass (6) |
-| 4.1.3 Status Messages | Pass: notifications and status in live regions | Fail (5) | NV |
+| 4.1.2 Name, Role, Value | Pass, read with Orca (4.1) | Fail (5) | Pass (6) |
+| 4.1.3 Status Messages | Pass: notifications and status in live regions; Orca announced the connection status and each step of signing in (4.1) | Fail (5) | NV |
 
 ## 4. Desktop Client
 
@@ -129,9 +132,72 @@ evaluation found and fixed these failures:
   text, which kept the keyboard (2.1.1, 2.1.2), fixed before this evaluation;
 - colors below the contrast minimums (1.4.3, 1.4.11), also fixed before.
 
-Not verified: the reading of each screen by a screen reader on each
-platform, the language of the interface reported to assistive technology
-(3.1.1), and how long notifications stay (2.2.1).
+Not verified: the reading of each screen with VoiceOver on macOS and with
+NVDA and Narrator on Windows, the language of the interface reported to
+assistive technology (3.1.1), and how long notifications stay (2.2.1).
+
+### 4.1 Orca on Linux
+
+The release build ran under Xvfb with the Openbox window manager,
+at-spi2-core 2.62, and Orca 51.2, whose speech was taken from its debug
+log. An AT-SPI client read the tree that AccessKit exposes, with roles,
+names, states, text, caret, and selection, and logged focus, text, caret,
+selection, name, and announcement events. Keys were sent to the window,
+and each step was compared with what Orca said.
+
+What Orca read:
+
+- Sign-in: the heading, the server field by its label with its address
+  ("Server entry http://127.0.0.1:4124"), "Continue in browser button", the
+  language and appearance choices as toggle buttons with their pressed
+  state ("System toggle button pressed"), each step of signing in as it
+  appeared ("Set up your account. This device will hold your account's
+  keys. …"), the recovery key when Tab reaches it, and the check box with
+  its state ("checked").
+- Dialogs and sheets: "New workspace dialog", then the focused field,
+  "Workspace name entry"; Escape closes a sheet and returns focus to the
+  button that opened it.
+- The workbench: the window title with the open document ("Untitled —
+  RefMD" for a new one),
+  the search field, the buttons of the sidebar, the tabs as page tabs with
+  their selected state, the view modes as toggle buttons, and the
+  document's title and text fields.
+- Text: each typed character, the line on Up and Down, the character on
+  Left, Right, and Home, "blank" at the end of a line, "entire document
+  selected" for Select All, the selected text and "selected" for Shift with
+  arrows, and "Text unselected." when the selection ends. Escape leaves
+  the text for the title field.
+- Live regions: "Synced" when the connection was ready, and "Offline.
+  Changes are saved on this device and sent when the connection returns."
+  when it was lost.
+
+Fixed after the check: the recovery key was missing from the tree; the
+sign-in titles were not headings; the server field was named by its
+placeholder; the steps of signing in were not announced; the view modes
+and other buttons that mark a choice did not report their state; and the
+window title kept a document's old name after it was renamed.
+
+Found and not fixed:
+
+- The sidebar's trees of workspaces and documents have no name, and their
+  items take no keyboard focus, so Orca cannot move through them. This is
+  GPUI Kit's sidebar menu.
+- Sheets, such as Notifications and Account, have no role or name, and
+  focus stays on the window when one opens until Tab moves into it. This is
+  GPUI Kit's sheet.
+- A form field's label is not passed to its input; the client names its
+  inputs itself. This is GPUI Kit's form field.
+- Focus falls back to the window after signing in, after each step of
+  signing in, and after the New Workspace dialog closes (2.4.3).
+- The connection status is read twice by a reader moving through the
+  window, once as the status and once as its live region, and an empty
+  status precedes the first notification.
+- Ctrl+Right read a space rather than the word reached: word boundaries
+  come from AccessKit's text support.
+
+Not checked with Orca: notifications as they arrive, the members, share,
+history, comments, and plugin panels, the command palette, the Japanese
+interface, braille output, and Orca on Wayland.
 
 ## 5. Web Client
 
@@ -196,5 +262,6 @@ The publication pages were not evaluated.
 ## 7. Remaining Work
 
 - The web client's DOM mirror of the accessibility tree (section 5).
-- Screen reader testing on each desktop platform, and of the web client once
-  its mirror exists.
+- The findings of section 4.1 that are not fixed.
+- Screen reader testing with VoiceOver on macOS and with NVDA and Narrator
+  on Windows, and of the web client once its mirror exists.
