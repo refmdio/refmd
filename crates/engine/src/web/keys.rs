@@ -232,6 +232,28 @@ pub async fn load_or_create(name: &str) -> Result<DatabaseKey, WebKeyError> {
         .ok_or_else(|| WebKeyError("the database key is missing".into()))
 }
 
+/// The entry that names the account this browser opened last.
+const LAST_ACCOUNT: &str = "last-account";
+
+/// Records the account opened last, which opens without the server when it
+/// cannot be reached.
+pub async fn remember_last(account: &str) -> Result<(), WebKeyError> {
+    let database = open().await?;
+    let store = store(&database, IdbTransactionMode::Readwrite)?;
+    request(&store.put_with_key(
+        &JsValue::from_str(account),
+        &JsValue::from_str(LAST_ACCOUNT),
+    )?)
+    .await?;
+    Ok(())
+}
+
+/// The account opened last, if one is recorded.
+pub async fn last() -> Result<Option<String>, WebKeyError> {
+    let database = open().await?;
+    Ok(get(&database, LAST_ACCOUNT).await?.as_string())
+}
+
 /// Deletes the key stored under `name`.
 pub async fn delete(name: &str) -> Result<(), WebKeyError> {
     let database = open().await?;

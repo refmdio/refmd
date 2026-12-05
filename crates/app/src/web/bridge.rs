@@ -31,6 +31,7 @@ pub struct Bridge {
     next_id: Cell<u32>,
     events: RefCell<Option<mpsc::UnboundedReceiver<WorkerMessage>>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _network: Vec<Closure<dyn FnMut()>>,
 }
 
 /// The URL of a worker built with the application.
@@ -89,13 +90,39 @@ impl Bridge {
             }
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        Ok(Rc::new(Self {
-            worker,
-            shared,
-            next_id: Cell::new(1),
-            events: RefCell::new(Some(receiver)),
-            _on_message: on_message,
-        }))
+        let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
+            // The worker hears of the network from the page too, which every
+            // browser tells: it then drops or renews its connection at once.
+            let network = [true, false]
+                .map(|online| {
+                    let this = this.clone();
+                    Closure::<dyn FnMut()>::new(move || {
+                        if let Some(bridge) = this.upgrade() {
+                            drop(bridge.call(Call::Network { online }));
+                        }
+                    })
+                })
+                .into_iter()
+                .collect::<Vec<_>>();
+            if let Some(window) = web_sys::window() {
+                window.set_ononline(Some(network[0].as_ref().unchecked_ref()));
+                window.set_onoffline(Some(network[1].as_ref().unchecked_ref()));
+            }
+            Self {
+                worker,
+                shared,
+                next_id: Cell::new(1),
+                events: RefCell::new(Some(receiver)),
+                _on_message: on_message,
+                _network: network,
+            }
+        });
+        if let Some(window) = web_sys::window() {
+            drop(bridge.call(Call::Network {
+                online: window.navigator().on_line(),
+            }));
+        }
+        Ok(bridge)
     }
 
     /// Sends a request and returns its answer.
@@ -131,6 +158,10 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            window.set_ononline(None);
+            window.set_onoffline(None);
+        }
         self.worker.terminate();
     }
 }

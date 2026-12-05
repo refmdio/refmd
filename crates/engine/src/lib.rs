@@ -42,7 +42,7 @@ pub mod store;
 pub mod testing;
 pub mod transfer;
 pub mod tree;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub mod web;
 
 pub use comments::{Comment, CommentThread};

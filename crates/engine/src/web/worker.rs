@@ -74,6 +74,24 @@ pub fn start() -> Result<(), JsValue> {
     });
     global.set_onmessage(Some(handler.as_ref().unchecked_ref()));
     handler.forget();
+    // The session follows the browser's network at once, rather than when
+    // its socket times out or its next attempt comes.
+    for online in [true, false] {
+        let changed = Closure::<dyn FnMut()>::new(move || {
+            super::session::set_page_online(online);
+            SESSION.with(|session| {
+                if let Some(session) = session.borrow().as_ref() {
+                    session.network_changed(online);
+                }
+            });
+        });
+        if online {
+            global.set_ononline(Some(changed.as_ref().unchecked_ref()));
+        } else {
+            global.set_onoffline(Some(changed.as_ref().unchecked_ref()));
+        }
+        changed.forget();
+    }
     // Another tab asks for the store: stop and close this worker, which
     // releases the file handles and the lock.
     let _ = tabs::listen(|| {
@@ -152,6 +170,16 @@ pub(super) fn changed() {
 }
 
 async fn answer(call: Call) -> Result<Reply, String> {
+    if let Call::Network { online } = call {
+        if super::session::set_page_online(online) {
+            SESSION.with(|session| {
+                if let Some(session) = session.borrow().as_ref() {
+                    session.network_changed(online);
+                }
+            });
+        }
+        return Ok(Reply::Done);
+    }
     // A guest of a share link answers the document requests itself.
     if guest_worker::handles(&call) {
         return guest_worker::answer(call).await;
@@ -336,19 +364,32 @@ async fn start_session(wait: bool) -> Result<Start, String> {
         return Ok(Start::OpenElsewhere);
     }
     opfs::install().await?;
-    let token = match http::socket_token().await {
-        Ok(token) => token,
-        Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
-        Err(error) => return Err(error.to_string()),
-    };
-    let account = match token.account {
-        Some(account) => account,
-        // An account created here whose first submission has not been stored
-        // yet is not bound to the user; its session binds it.
-        None => match local_accounts().await?.as_slice() {
-            [account] => *account,
-            _ => return Ok(Start::NeedsAccount),
+    let account = match http::socket_token().await {
+        Ok(token) => match token.account {
+            Some(account) => account,
+            // An account created here whose first submission has not been
+            // stored yet is not bound to the user; its session binds it.
+            None => match local_accounts().await?.as_slice() {
+                [account] => *account,
+                _ => return Ok(Start::NeedsAccount),
+            },
         },
+        Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
+        // The server cannot be reached: the account this browser holds opens
+        // from its own data and key, and its session reports itself offline
+        // and asks the server again once it is reached, ending if the user
+        // is signed out (requirement 2.4).
+        Err(error) => {
+            let last = keys::last()
+                .await
+                .ok()
+                .flatten()
+                .and_then(|last| decode_id(&last));
+            match super::offline::offline_account(&local_accounts().await?, last) {
+                Some(account) => account,
+                None => return Err(error.to_string()),
+            }
+        }
     };
     let path = database(&account);
     if !opfs::exists(&path) {
@@ -436,6 +477,11 @@ fn opfs_names() -> Result<Vec<String>, String> {
 }
 
 fn open(engine: Engine, account: Id) {
+    // Remembered for opening without the server; failing to is harmless.
+    let name = encode_id(&account);
+    spawn_local(async move {
+        let _ = keys::remember_last(&name).await;
+    });
     let engine = Rc::new(RefCell::new(engine));
     let reporting = Rc::downgrade(&engine);
     let session = WebSession::start(

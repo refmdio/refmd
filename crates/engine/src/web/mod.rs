@@ -3,15 +3,30 @@
 //! connection to the server, and the dedicated worker that runs them for the
 //! user interface.
 
+// Everything but the offline decisions runs only in the browser; those are
+// tested on every target.
+#[cfg(target_arch = "wasm32")]
 pub mod channel;
+#[cfg(target_arch = "wasm32")]
 pub mod guest;
+#[cfg(target_arch = "wasm32")]
 mod guest_worker;
+#[cfg(target_arch = "wasm32")]
 mod handlers;
+#[cfg(target_arch = "wasm32")]
 pub mod http;
+#[cfg(target_arch = "wasm32")]
 pub mod keys;
+#[cfg(target_arch = "wasm32")]
 pub mod messages;
+pub mod offline;
+#[cfg(target_arch = "wasm32")]
 pub mod opfs;
+#[cfg(target_arch = "wasm32")]
 pub mod presence;
+#[cfg(target_arch = "wasm32")]
 pub mod session;
+#[cfg(target_arch = "wasm32")]
 pub mod tabs;
+#[cfg(target_arch = "wasm32")]
 pub mod worker;

@@ -424,6 +424,12 @@ pub enum Call {
         workspace: String,
         attachment: String,
     },
+    /// The page's view of the browser's network, sent when the page starts
+    /// and as it goes online or offline, since a worker may not hear of it
+    /// itself; answered with [`Reply::Done`].
+    Network {
+        online: bool,
+    },
     /// The installed plugins this browser records, answered with
     /// [`Reply::PluginState`].
     PluginState,
