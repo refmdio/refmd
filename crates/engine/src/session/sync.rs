@@ -8,10 +8,9 @@ use futures::FutureExt;
 use phoenix_channel_client::SocketStatus;
 use refmd_protocol::wire::Id;
 use tokio::sync::{Notify, mpsc};
-use zeroize::Zeroizing;
 
 use super::auth::{AuthError, Credentials, Server};
-use super::{REFRESH_TOKEN, SessionError, SessionEvent, SyncStatus};
+use super::{SessionError, SessionEvent, SyncStatus};
 use crate::client::{Client, JoinedScope, ScopeEvent, Sent, TokenLoader};
 use crate::{Changes, Engine, Error, Scope, outbox};
 
@@ -46,7 +45,7 @@ pub(super) struct Context {
     pub server: Server,
     pub account: Id,
     pub credentials: Arc<Credentials>,
-    pub refresh: Arc<Mutex<Option<Zeroizing<String>>>>,
+    pub refresh: Arc<super::RefreshToken>,
     pub wake: Arc<Notify>,
     pub stop: Arc<Notify>,
     pub events: mpsc::UnboundedSender<SessionEvent>,
@@ -89,17 +88,10 @@ impl Context {
             .map_err(|_| SessionError::Engine(Error::Internal("engine lock")))
     }
 
-    /// Stores the latest refresh token, which the server rotates on every
-    /// use, in the encrypted database.
+    /// Stores the latest refresh token again, in case storing it when it
+    /// arrived failed.
     pub(super) fn persist_refresh_token(&self) {
-        let token = self
-            .refresh
-            .lock()
-            .ok()
-            .and_then(|token| token.as_ref().map(|token| token.as_bytes().to_vec()));
-        if let (Some(token), Ok(engine)) = (token, self.engine.lock()) {
-            let _ = crate::secrets::put(engine.store().connection(), REFRESH_TOKEN, &token);
-        }
+        self.refresh.persist();
     }
 }
 

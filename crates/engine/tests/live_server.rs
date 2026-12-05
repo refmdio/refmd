@@ -156,7 +156,7 @@ async fn creates_an_account_workspace_and_document_on_a_server() {
 fn signs_in_creates_an_account_and_synchronizes() {
     use refmd_engine::keystore::MemoryKeyStorage;
     use refmd_engine::session::{
-        Paths, SessionEvent, SessionOptions, SignIn, SyncStatus, auth, http, run_blocking,
+        Paths, SessionEvent, SessionOptions, SignIn, SyncStatus, auth, http, resume, run_blocking,
     };
 
     let Ok(server) = std::env::var("REFMD_LIVE_SERVER") else {
@@ -314,6 +314,31 @@ fn signs_in_creates_an_account_and_synchronizes() {
             SessionEvent::Rejected(_)
         )),
         "nothing refused"
+    );
+
+    // Each start refreshes the access token, which rotates the refresh
+    // token. A client killed while connected must start again with the
+    // rotated one: presenting the spent one revokes the authorization.
+    drop(session);
+    let profile = options.paths.profiles().remove(0);
+    let mut first = resume(options.clone(), &profile).unwrap();
+    let mut events = first.take_events().unwrap();
+    assert!(wait_for(&mut events, &|event| {
+        *event == SessionEvent::Status(SyncStatus::Online)
+    }));
+    // Killed: the session never closes. The server accepts a spent token
+    // again for a minute after its rotation, the default of
+    // :refresh_token_rotation_grace_seconds, in case the client lost the
+    // answer; the client starts again after that.
+    std::mem::forget(first);
+    std::thread::sleep(Duration::from_secs(65));
+    let mut again = resume(options.clone(), &profile).unwrap();
+    let mut events = again.take_events().unwrap();
+    assert!(
+        wait_for(&mut events, &|event| {
+            *event == SessionEvent::Status(SyncStatus::Online)
+        }),
+        "online again after a restart while connected"
     );
 }
 

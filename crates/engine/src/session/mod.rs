@@ -33,6 +33,78 @@ use crate::{Changes, Engine, Error};
 /// The name of the stored refresh token.
 const REFRESH_TOKEN: &str = "oauth.refresh-token";
 
+/// The latest refresh token of a session. The server rotates it on every
+/// use and treats a second use of a spent token as theft, revoking every
+/// token of the authorization; so once the session's store is open, each new
+/// token is written to it as soon as the server returns it, before it or the
+/// access token that came with it is used. A client that quits or is killed
+/// while connected then resumes with the token the server expects.
+pub(crate) struct RefreshToken {
+    latest: Mutex<Option<Zeroizing<String>>>,
+    /// The engine whose store keeps the token, once the session opens.
+    store: Mutex<Option<Arc<Mutex<Engine>>>>,
+}
+
+impl RefreshToken {
+    fn new(token: Option<&str>) -> Arc<Self> {
+        Arc::new(Self {
+            latest: Mutex::new(token.map(|token| Zeroizing::new(token.to_owned()))),
+            store: Mutex::new(None),
+        })
+    }
+
+    /// Keeps the token in `engine`'s store from now on, starting with the
+    /// latest.
+    fn attach(&self, engine: Arc<Mutex<Engine>>) {
+        if let Ok(mut store) = self.store.lock() {
+            *store = Some(engine);
+        }
+        self.persist();
+    }
+
+    /// Records the token the server just returned, and stores it before the
+    /// caller uses it.
+    fn rotated(&self, token: &str) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(Zeroizing::new(token.to_owned()));
+        }
+        self.persist();
+    }
+
+    /// Writes the latest token to the store, durably, in one statement.
+    /// Returns whether it is stored; when it is not, it stays in memory and
+    /// the next call stores it.
+    pub(crate) fn persist(&self) -> bool {
+        let token = self.latest.lock().ok().and_then(|token| {
+            token
+                .as_ref()
+                .map(|token| Zeroizing::new(token.as_bytes().to_vec()))
+        });
+        let engine = self.store.lock().ok().and_then(|store| store.clone());
+        let (Some(token), Some(engine)) = (token, engine) else {
+            return false;
+        };
+        let Ok(engine) = engine.lock() else {
+            return false;
+        };
+        store_durably(engine.store().connection(), &token).is_ok()
+    }
+}
+
+/// Stores the refresh token with the write synced to disk before it
+/// returns, whatever the store's synchronous setting for other writes.
+fn store_durably(connection: &rusqlite::Connection, token: &[u8]) -> rusqlite::Result<()> {
+    let previous: i64 = connection.query_row("PRAGMA synchronous", [], |row| row.get(0))?;
+    if previous < 2 {
+        connection.execute_batch("PRAGMA synchronous = FULL")?;
+    }
+    let result = crate::secrets::put(connection, REFRESH_TOKEN, token);
+    if previous < 2 {
+        connection.execute_batch(&format!("PRAGMA synchronous = {previous}"))?;
+    }
+    result
+}
+
 /// A failure of a session.
 #[derive(Debug)]
 pub enum SessionError {
@@ -196,7 +268,7 @@ impl SignIn {
 pub struct SignedIn {
     options: SessionOptions,
     server: Server,
-    refresh: Arc<Mutex<Option<Zeroizing<String>>>>,
+    refresh: Arc<RefreshToken>,
     credentials: Arc<Credentials>,
     account: Option<Id>,
 }
@@ -207,21 +279,13 @@ impl SignedIn {
         server: Server,
         tokens: Tokens,
     ) -> Result<Self, SessionError> {
-        let refresh = Arc::new(Mutex::new(
-            tokens
-                .refresh_token()
-                .map(|token| Zeroizing::new(token.to_owned())),
-        ));
+        let refresh = RefreshToken::new(tokens.refresh_token());
         let latest = refresh.clone();
         let credentials = Arc::new(Credentials::new(
             server.clone(),
             options.client,
             tokens,
-            move |token| {
-                if let Ok(mut latest) = latest.lock() {
-                    *latest = Some(Zeroizing::new(token.to_owned()));
-                }
-            },
+            move |token| latest.rotated(token),
         ));
         let token = credentials.socket_token().await?;
         Ok(Self {
@@ -356,17 +420,13 @@ pub fn resume(options: SessionOptions, profile: &Profile) -> Result<Session, Ses
     let refresh_token = crate::secrets::get(store.connection(), REFRESH_TOKEN)?
         .and_then(|token| String::from_utf8(token.to_vec()).ok())
         .ok_or(AuthError::SignedOut)?;
-    let refresh = Arc::new(Mutex::new(Some(Zeroizing::new(refresh_token.clone()))));
+    let refresh = RefreshToken::new(Some(&refresh_token));
     let latest = refresh.clone();
     let credentials = Arc::new(Credentials::new(
         server.clone(),
         options.client,
         Tokens::from_refresh_token(&refresh_token),
-        move |token| {
-            if let Ok(mut latest) = latest.lock() {
-                *latest = Some(Zeroizing::new(token.to_owned()));
-            }
-        },
+        move |token| latest.rotated(token),
     ));
     Session::start(
         options,
@@ -401,7 +461,7 @@ impl Session {
         account: Id,
         store: Store,
         credentials: Arc<Credentials>,
-        refresh: Arc<Mutex<Option<Zeroizing<String>>>>,
+        refresh: Arc<RefreshToken>,
     ) -> Result<Self, SessionError> {
         let engine = Arc::new(Mutex::new(Engine::open(store)?));
         options.paths.remember(&Profile {
@@ -413,6 +473,8 @@ impl Session {
         let (sender, events) = mpsc::unbounded_channel();
         let presence = Arc::new(crate::presence::PresenceHub::default());
         let fetch = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+        // From now on each rotated refresh token is stored as it arrives.
+        refresh.attach(engine.clone());
         let context = sync::Context {
             fetch: fetch.clone(),
             presence: presence.clone(),
@@ -425,7 +487,6 @@ impl Session {
             stop: stop.clone(),
             events: sender,
         };
-        context.persist_refresh_token();
         let thread = std::thread::Builder::new()
             .name("refmd-sync".into())
             .spawn(move || {
