@@ -354,6 +354,7 @@ impl Engine {
                 }
                 None => {
                     if let Ok(AnyObject::AuthorizationEntry(entry)) = submission.objects[0].parse()
+                        && entry.tbs.workspace == workspace
                         && let Ok(view) = WorkspaceView::create(&entry, self.accounts.clone())
                     {
                         self.workspaces.insert(workspace, view);
@@ -690,8 +691,16 @@ impl Engine {
                 .apply(&submission)
                 .map(|_| ())
                 .map_err(|(_, rejection)| rejection),
-            // Nothing of a workspace is accepted before its creation.
+            // Nothing of a workspace is accepted before its creation, and
+            // only the creation of this workspace creates it: the creation
+            // of another would give this scope another workspace's state.
             None => match object.parse() {
+                Ok(AnyObject::AuthorizationEntry(entry))
+                    if matches!(entry.tbs.operation, Operation::CreateWorkspace(_))
+                        && entry.tbs.workspace != workspace =>
+                {
+                    Err(Rejection::Invalid)
+                }
                 Ok(AnyObject::AuthorizationEntry(entry))
                     if matches!(entry.tbs.operation, Operation::CreateWorkspace(_)) =>
                 {
@@ -1229,3 +1238,7 @@ fn store_record(connection: &Connection, record: &AccountRecord) -> rusqlite::Re
 #[cfg(test)]
 #[path = "ingest_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "integrity_tests.rs"]
+mod integrity_tests;
