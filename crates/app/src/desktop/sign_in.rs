@@ -52,6 +52,8 @@ pub struct SignInView {
     error: Option<SharedString>,
     notice: Option<SharedString>,
     busy: bool,
+    /// The recovery key's place in the Tab order.
+    recovery_focus: FocusHandle,
     /// The interface's language, which can be chosen before signing in.
     preferences: Entity<super::preferences::PreferencesPanel>,
     _task: Option<Task<()>>,
@@ -87,6 +89,7 @@ impl SignInView {
             error: None,
             notice: notice.map(Into::into),
             busy: false,
+            recovery_focus: cx.focus_handle().tab_stop(true),
             preferences: cx.new(super::preferences::PreferencesPanel::for_sign_in),
             _task: None,
             _subscriptions: vec![subscription],
@@ -326,7 +329,7 @@ impl SignInView {
             .gap_4()
             .child(heading(tr("sign_in.recovery_title")))
             .child(safe_text(tr("sign_in.recovery_hint"), SafeTone::Muted, cx))
-            .child(recovery_key(key, cx))
+            .child(recovery_key(key, &self.recovery_focus, cx))
             .child(
                 h_flex().child(
                     Button::new("copy-recovery-key")
@@ -373,7 +376,7 @@ impl SignInView {
 
 /// The recovery key as it is shown once: a protected part (themes section
 /// 8), whose text assistive technology reads out, not only shows.
-pub(crate) fn recovery_key(key: &str, cx: &App) -> impl IntoElement {
+pub(crate) fn recovery_key(key: &str, focus: &FocusHandle, cx: &App) -> impl IntoElement {
     protected_surface(false, cx)
         .id("recovery-key")
         .role(Role::Label)
@@ -381,10 +384,14 @@ pub(crate) fn recovery_key(key: &str, cx: &App) -> impl IntoElement {
         .aria_label(SharedString::from(key.to_owned()))
         .aria_value(SharedString::from(key.to_owned()))
         .aria_description(tr("common.recovery_key"))
+        // Reached with Tab, so that a screen reader reads it out where the
+        // user meets it, before copying it or confirming it is stored.
         .test_support()
+        .track_focus(focus)
         .p_3()
         .rounded(cx.theme().radius)
         .border_1()
+        .focus_visible(|style| style.border_color(cx.theme().ring))
         .font_family(PINNED_MONO)
         .child(key.to_owned())
 }

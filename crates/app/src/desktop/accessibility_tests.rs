@@ -566,19 +566,21 @@ fn the_sign_in_screens_are_announced_and_read(cx: &mut TestAppContext) {
     .unwrap();
 
     // The recovery key, as shown once after the account is created.
-    struct Key;
+    struct Key(gpui_kit::FocusHandle);
     impl gpui_kit::Render for Key {
         fn render(
             &mut self,
             _: &mut Window,
             cx: &mut gpui_kit::Context<Self>,
         ) -> impl gpui_kit::IntoElement {
-            super::sign_in::recovery_key("ABCD-EFGH-JKMN", cx)
+            super::sign_in::recovery_key("ABCD-EFGH-JKMN", &self.0, cx)
         }
     }
     let (handle, _) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |_, cx| cx.new(|_| Key))
-            .expect("open test window")
+        gpui_kit::open_window(window_options(), cx, |_, cx| {
+            cx.new(|cx| Key(cx.focus_handle().tab_stop(true)))
+        })
+        .expect("open test window")
     });
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -587,6 +589,9 @@ fn the_sign_in_screens_are_announced_and_read(cx: &mut TestAppContext) {
         assert_eq!(key.label(), Some("ABCD-EFGH-JKMN"));
         assert_eq!(key.value(), Some("ABCD-EFGH-JKMN"));
         assert_eq!(key.role(), Some(Role::Label));
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("recovery-key").focused(), Some(true));
     })
     .unwrap();
 }
