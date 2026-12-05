@@ -70,7 +70,8 @@ cosign verify ghcr.io/refmdio/refmd:vX.Y.Z \
 ## 5. Release Checklist
 
 1. Every check of continuous integration passes on the commit, including the
-   protocol analyses and the container deployment.
+   protocol analyses, the container deployment, and the clients' sign-in and
+   synchronization against a running server.
 2. The changelog describes user-visible changes and any change to the
    protocol or to server configuration.
 3. The tag is pushed; the release workflow builds, signs, and uploads every

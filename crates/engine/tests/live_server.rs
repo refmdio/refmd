@@ -1,13 +1,16 @@
-//! A test against a running RefMD server, skipped unless it is given one:
+//! Tests against a running RefMD server, skipped unless they are given one:
 //!
 //! ```text
-//! REFMD_LIVE_SERVER=http://127.0.0.1:4000 REFMD_LIVE_TOKEN=<socket token> \
+//! REFMD_LIVE_SERVER=http://127.0.0.1:4000 \
 //!   cargo test -p refmd-engine --test live_server -- --ignored
 //! ```
 //!
-//! The socket token must name a user without an account; the test creates
-//! the account, a workspace, and a document, and checks that the server
-//! stores and returns them.
+//! Each test registers a new user through the server's sign-in pages,
+//! reading the confirmation code from the development server's mailbox
+//! (`/dev/mailbox/json`), and so needs a development server with open
+//! registration, as CI runs. Against another server, give a user without an
+//! account instead: its socket token as `REFMD_LIVE_TOKEN`, or the session
+//! cookie of a browser signed in as it as `REFMD_LIVE_COOKIE`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -30,11 +33,12 @@ fn now() -> u64 {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs a running server"]
 async fn creates_an_account_workspace_and_document_on_a_server() {
-    let (Ok(server), Ok(token)) = (
-        std::env::var("REFMD_LIVE_SERVER"),
-        std::env::var("REFMD_LIVE_TOKEN"),
-    ) else {
+    let Ok(server) = std::env::var("REFMD_LIVE_SERVER") else {
         return;
+    };
+    let token = match std::env::var("REFMD_LIVE_TOKEN") {
+        Ok(token) => token,
+        Err(_) => socket_token(&server, &new_user(&server).await).await,
     };
     let socket = Server::parse(&server).unwrap().socket_url();
     let engine = Arc::new(Mutex::new(
@@ -143,10 +147,10 @@ async fn creates_an_account_workspace_and_document_on_a_server() {
     client.shutdown().await.unwrap();
 }
 
-/// Signs in through the authorization code flow with the session cookie of a
-/// signed-in browser (`REFMD_LIVE_COOKIE`, such as `_refmd_key=...`) for a
-/// user without an account, creates the account, and checks that the
-/// session's loop sends a workspace and a document and reports being online.
+/// Signs in through the authorization code flow as a browser signed in as a
+/// new user would, creates the account, and checks that the session's loop
+/// reports being online and sends a workspace and a document, that trash,
+/// restore, and publication requests are accepted.
 #[test]
 #[ignore = "needs a running server and a signed-in browser session"]
 fn signs_in_creates_an_account_and_synchronizes() {
@@ -155,11 +159,12 @@ fn signs_in_creates_an_account_and_synchronizes() {
         Paths, SessionEvent, SessionOptions, SignIn, SyncStatus, auth, http, run_blocking,
     };
 
-    let (Ok(server), Ok(cookie)) = (
-        std::env::var("REFMD_LIVE_SERVER"),
-        std::env::var("REFMD_LIVE_COOKIE"),
-    ) else {
+    let Ok(server) = std::env::var("REFMD_LIVE_SERVER") else {
         return;
+    };
+    let cookie = match std::env::var("REFMD_LIVE_COOKIE") {
+        Ok(cookie) => cookie,
+        Err(_) => run_blocking(new_user(&server)).unwrap(),
     };
     let directory = tempfile::tempdir().unwrap();
     let options = SessionOptions {
@@ -366,6 +371,113 @@ async fn location(url: &url::Url, cookie: &str) -> String {
         .unwrap_or(cookie);
     let (_, headers, _) = raw_get(&next, &cookie).await;
     header(&headers, "location").expect("a redirect to the loopback address")
+}
+
+/// Registers a new user with a password through the sign-in pages, confirms
+/// its address with the code the development server's mailbox shows, and
+/// returns the session cookie of the browser it signed in.
+async fn new_user(server: &str) -> String {
+    let base = url::Url::parse(server).unwrap();
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).unwrap();
+    let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let email = format!("live-{suffix}@example.com");
+    let password = "correct horse battery staple";
+
+    let login = base.join("/login").unwrap();
+    let (status, headers, body) = raw_get(&login, "").await;
+    assert_eq!(status, 200, "the sign-in page");
+    let mut cookie = session_cookie(&headers, "");
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("_csrf_token", &field(&body, "/register", "_csrf_token"))
+        .append_pair("email", &email)
+        .append_pair("password", password)
+        .append_pair("password_confirmation", password)
+        .finish();
+    let register = base.join("/register").unwrap();
+    let (status, headers, _) = raw_request(&register, &cookie, "POST", Some(&form)).await;
+    assert_eq!(status, 302, "registration");
+    cookie = session_cookie(&headers, &cookie);
+
+    // The confirmation email, in the development server's mailbox.
+    let mailbox = base.join("/dev/mailbox/json").unwrap();
+    let mut code = None;
+    for _ in 0..50 {
+        let (status, _, body) = raw_get(&mailbox, "").await;
+        assert_eq!(status, 200, "the development mailbox at {mailbox}");
+        let mails: serde_json::Value = serde_json::from_str(&body).unwrap();
+        code = mails["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|mail| mail["to"].to_string().contains(&email))
+            .and_then(|mail| mail["text_body"].as_str())
+            .and_then(|text| {
+                text.split(|c: char| !c.is_ascii_digit())
+                    .find(|digits| digits.len() >= 6)
+                    .map(str::to_owned)
+            });
+        if code.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let code = code.expect("a confirmation code");
+
+    let page = base
+        .join(&format!("/login/code?email={}", url_encode(&email)))
+        .unwrap();
+    let (status, headers, body) = raw_get(&page, &cookie).await;
+    assert_eq!(status, 200, "the login code page");
+    cookie = session_cookie(&headers, &cookie);
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("_csrf_token", &field(&body, "/login/code", "_csrf_token"))
+        .append_pair("email", &email)
+        .append_pair("code", &code)
+        .finish();
+    let confirm = base.join("/login/code").unwrap();
+    let (status, headers, _) = raw_request(&confirm, &cookie, "POST", Some(&form)).await;
+    assert_eq!(status, 302, "confirmation");
+    session_cookie(&headers, &cookie)
+}
+
+/// A socket token for the user signed in with `cookie`.
+async fn socket_token(server: &str, cookie: &str) -> String {
+    let url = url::Url::parse(server)
+        .unwrap()
+        .join("/api/socket-token")
+        .unwrap();
+    let (status, _, body) = raw_request(&url, cookie, "POST", Some("")).await;
+    assert_eq!(status, 200, "a socket token: {body}");
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+    answer["token"].as_str().unwrap().to_owned()
+}
+
+/// The session cookie a response sets, or `previous`.
+fn session_cookie(headers: &str, previous: &str) -> String {
+    header(headers, "set-cookie")
+        .map(|value| value.split(';').next().unwrap_or("").to_owned())
+        .unwrap_or_else(|| previous.to_owned())
+}
+
+/// The value of the input named `name` in the form posting to `action`.
+fn field(body: &str, action: &str, name: &str) -> String {
+    let form = body
+        .find(&format!("action=\"{action}\""))
+        .unwrap_or_else(|| panic!("a form posting to {action}"));
+    let body = &body[form..];
+    let marker = format!("name=\"{name}\"");
+    let at = body.find(&marker).expect("the field");
+    let tag_start = body[..at].rfind('<').unwrap();
+    let tag_end = body[at..].find('>').unwrap() + at;
+    let tag = &body[tag_start..tag_end];
+    let start = tag.find("value=\"").expect("a value") + 7;
+    let end = tag[start..].find('"').unwrap() + start;
+    tag[start..end].replace("&amp;", "&")
+}
+
+fn url_encode(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
 
 fn header(headers: &str, name: &str) -> Option<String> {

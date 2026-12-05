@@ -72,7 +72,11 @@ defmodule RefmdWeb.Endpoint do
     socket "/phoenix/live_reload/socket", Phoenix.LiveReloader.Socket
     plug Phoenix.LiveReloader
     plug Phoenix.CodeReloader
-    plug Rekindle.DevServer, otp_app: :refmd
+
+    plug Rekindle.DevServer,
+      otp_app: :refmd,
+      watch: Application.compile_env(:refmd, :rebuild_web_client, true)
+
     plug AshPhoenix.Plug.CheckCodegenStatus
     plug Phoenix.Ecto.CheckRepoStatus, otp_app: :refmd
   end

@@ -56,6 +56,11 @@ config :refmd, RefmdWeb.Endpoint,
 # Enable dev routes for dashboard and mailbox
 config :refmd, dev_routes: true
 
+# The server builds the web client on its first request and again as its
+# sources change, except with REFMD_WEB_CLIENT=off, for a server whose web
+# client is not used, as for CI's live tests.
+config :refmd, :rebuild_web_client, System.get_env("REFMD_WEB_CLIENT") != "off"
+
 # Signs login tokens and keys login code hashes. Not for production use.
 config :refmd, :token_signing_secret, "dev-only-token-signing-secret-0123456789abcdef"
 

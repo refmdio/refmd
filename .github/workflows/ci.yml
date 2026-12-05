@@ -155,6 +155,81 @@ jobs:
       - name: Lint the client
         run: mix rekindle.check
 
+  # The clients' sign-in, account creation, and synchronization against a
+  # running server (crates/engine/tests/live_server.rs): the development
+  # server on a new database, whose mailbox the tests read their users'
+  # confirmation codes from.
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      MIX_ENV: dev
+      REFMD_WEB_CLIENT: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: mix-dev-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock') }}
+          restore-keys: mix-dev-${{ runner.os }}-otp-29-elixir-1.20-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Build the server and the tests
+        run: |
+          mix deps.get
+          mix compile
+          mix ecto.create
+          mix ecto.migrate
+          cargo test -p refmd-engine --test live_server --locked --no-run
+
+      - name: Run the tests against the server
+        env:
+          REFMD_LIVE_SERVER: http://127.0.0.1:4000
+        run: |
+          mix phx.server > "$RUNNER_TEMP/server.log" 2>&1 &
+          for attempt in $(seq 60); do
+            curl -fsS -o /dev/null "$REFMD_LIVE_SERVER/login" && break
+            sleep 2
+          done
+          cargo test -p refmd-engine --test live_server --locked -- --ignored
+
+      - name: Show the server's log
+        if: failure()
+        run: cat "$RUNNER_TEMP/server.log"
+
   protocol-verification:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
