@@ -1,5 +1,5 @@
 //! This device's preferences: the interface's language, and whether a font
-//! for Japanese text is installed (requirement 2.6).
+//! for its script is installed (requirement 2.6).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Platform, choose_language, chosen_language};
-use crate::i18n::{Language, tr};
+use crate::i18n::{Language, tr, tr_with};
 
 /// The platform, for preferences recorded in the data directory.
 #[derive(Clone)]
@@ -17,46 +17,121 @@ pub struct PlatformGlobal(pub Platform);
 
 impl Global for PlatformGlobal {}
 
-/// Families that cover Japanese on the platforms the desktop client runs
-/// on: those macOS and Windows install, and common ones on Linux.
-const JAPANESE_FAMILIES: [&str; 14] = [
-    "Hiragino",
-    "Yu Gothic",
-    "YuGothic",
-    "Meiryo",
-    "MS Gothic",
-    "Noto Sans CJK",
-    "Noto Sans JP",
-    "Noto Serif CJK",
-    "Source Han",
-    "IPAexGothic",
-    "IPAGothic",
-    "Takao",
-    "VL Gothic",
-    "Sarasa",
+/// A script that the systems the desktop client runs on may lack a font
+/// for: the languages written in it, the families that cover it (those
+/// macOS and Windows install, and common ones on Linux), and one to suggest.
+struct ScriptFonts {
+    /// Catalog tags or their language subtags, such as `ja` or `zh-TW`.
+    languages: &'static [&'static str],
+    families: &'static [&'static str],
+    suggestion: &'static str,
+}
+
+/// The scripts whose fonts may be missing. A language not listed is written
+/// in a script every system has a font for.
+const SCRIPTS: &[ScriptFonts] = &[
+    ScriptFonts {
+        languages: &["ja"],
+        families: &[
+            "Hiragino",
+            "Yu Gothic",
+            "YuGothic",
+            "Meiryo",
+            "MS Gothic",
+            "Noto Sans CJK",
+            "Noto Sans JP",
+            "Noto Serif CJK",
+            "Source Han",
+            "IPAexGothic",
+            "IPAGothic",
+            "Takao",
+            "VL Gothic",
+            "Sarasa",
+        ],
+        suggestion: "Noto Sans CJK JP",
+    },
+    ScriptFonts {
+        languages: &["zh-TW", "zh-HK", "zh-MO"],
+        families: &[
+            "PingFang",
+            "Microsoft JhengHei",
+            "Noto Sans CJK",
+            "Noto Sans TC",
+            "Source Han",
+            "Sarasa",
+        ],
+        suggestion: "Noto Sans CJK TC",
+    },
+    ScriptFonts {
+        languages: &["zh"],
+        families: &[
+            "PingFang",
+            "Microsoft YaHei",
+            "Noto Sans CJK",
+            "Noto Sans SC",
+            "Source Han",
+            "WenQuanYi",
+            "Sarasa",
+        ],
+        suggestion: "Noto Sans CJK SC",
+    },
+    ScriptFonts {
+        languages: &["ko"],
+        families: &[
+            "Apple SD Gothic",
+            "Malgun Gothic",
+            "Noto Sans CJK",
+            "Noto Sans KR",
+            "Nanum",
+            "Source Han",
+        ],
+        suggestion: "Noto Sans CJK KR",
+    },
 ];
 
-/// Whether an installed font covers Japanese text.
-pub fn japanese_font_available(cx: &App) -> bool {
-    has_japanese_family(&cx.text_system().all_font_names())
-}
-
-fn has_japanese_family(names: &[String]) -> bool {
-    names
+/// The script of a language, if a font for it may be missing: the entry
+/// that names its tag, or else its language subtag.
+fn script_of(tag: &str) -> Option<&'static ScriptFonts> {
+    let language = tag.split('-').next().unwrap_or(tag);
+    SCRIPTS
         .iter()
-        .any(|name| JAPANESE_FAMILIES.iter().any(|family| name.contains(family)))
+        .find(|script| script.languages.contains(&tag))
+        .or_else(|| {
+            SCRIPTS
+                .iter()
+                .find(|script| script.languages.contains(&language))
+        })
 }
 
-/// Shows once, when the interface is in Japanese, that no font covers it.
-pub fn warn_missing_japanese_font(window: &mut Window, cx: &mut App) {
-    if crate::i18n::current() == Language::Japanese && !japanese_font_available(cx) {
-        crate::shared::workbench::notify(window, tr("fonts.missing_japanese"), cx);
+/// The font to suggest when no installed font covers a language's script,
+/// or `None` when one does or none is needed.
+fn missing_font(tag: &str, installed: &[String]) -> Option<&'static str> {
+    let script = script_of(tag)?;
+    let covered = installed
+        .iter()
+        .any(|name| script.families.iter().any(|family| name.contains(family)));
+    (!covered).then_some(script.suggestion)
+}
+
+/// The font to suggest for the interface's language, if it lacks one.
+pub fn missing_font_for_language(cx: &App) -> Option<&'static str> {
+    missing_font(
+        crate::i18n::current().tag(),
+        &cx.text_system().all_font_names(),
+    )
+}
+
+/// Shows once that no installed font covers the interface's language.
+pub fn warn_missing_font(window: &mut Window, cx: &mut App) {
+    if let Some(font) = missing_font_for_language(cx) {
+        crate::shared::workbench::notify(window, tr_with("fonts.missing", &[("font", font)]), cx);
     }
 }
 
 pub struct PreferencesPanel {
     choice: Option<Language>,
-    japanese_font: bool,
+    /// The font to suggest, when none covers the language's script.
+    missing_font: Option<&'static str>,
 }
 
 impl PreferencesPanel {
@@ -66,7 +141,7 @@ impl PreferencesPanel {
             .and_then(|platform| chosen_language(&platform.0));
         Self {
             choice,
-            japanese_font: japanese_font_available(cx),
+            missing_font: missing_font_for_language(cx),
         }
     }
 
@@ -84,6 +159,7 @@ impl PreferencesPanel {
                 crate::i18n::apply(choice, crate::i18n::system_language().as_deref());
             }
         }
+        self.missing_font = missing_font_for_language(cx);
         cx.refresh_windows();
         cx.notify();
     }
@@ -95,7 +171,7 @@ impl Render for PreferencesPanel {
         let options: Vec<(Option<Language>, SharedString)> =
             std::iter::once((None, tr("language.system")))
                 .chain(
-                    Language::ALL
+                    Language::all()
                         .into_iter()
                         .map(|language| (Some(language), SharedString::from(language.name()))),
                 )
@@ -131,9 +207,9 @@ impl Render for PreferencesPanel {
                             }),
                     ),
             )
-            .when(!self.japanese_font, |this| {
+            .when_some(self.missing_font, |this, font| {
                 this.child(
-                    Label::new(tr("fonts.missing_japanese"))
+                    Label::new(tr_with("fonts.missing", &[("font", font)]))
                         .text_sm()
                         .text_color(muted),
                 )
@@ -144,24 +220,25 @@ impl Render for PreferencesPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::has_japanese_family;
+    use super::missing_font;
 
     #[test]
-    fn recognizes_fonts_for_japanese() {
+    fn suggests_a_font_for_scripts_without_one() {
         let names = |names: &[&str]| {
             names
                 .iter()
                 .map(|name| name.to_string())
                 .collect::<Vec<_>>()
         };
-        assert!(has_japanese_family(&names(&[
-            "DejaVu Sans",
-            "Noto Sans CJK JP"
-        ])));
-        assert!(has_japanese_family(&names(&["Hiragino Sans"])));
-        assert!(!has_japanese_family(&names(&[
-            "DejaVu Sans",
-            "Liberation Serif"
-        ])));
+        let latin = names(&["DejaVu Sans", "Liberation Serif"]);
+        assert_eq!(missing_font("ja", &latin), Some("Noto Sans CJK JP"));
+        assert_eq!(missing_font("zh-TW", &latin), Some("Noto Sans CJK TC"));
+        assert_eq!(missing_font("zh-CN", &latin), Some("Noto Sans CJK SC"));
+        assert_eq!(missing_font("ko", &latin), Some("Noto Sans CJK KR"));
+        // Scripts every system covers need nothing.
+        assert_eq!(missing_font("en", &latin), None);
+        assert_eq!(missing_font("de", &latin), None);
+        assert_eq!(missing_font("ja", &names(&["Hiragino Sans"])), None);
+        assert_eq!(missing_font("ja", &names(&["Noto Sans CJK JP"])), None);
     }
 }

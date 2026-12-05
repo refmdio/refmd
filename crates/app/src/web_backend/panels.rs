@@ -205,7 +205,7 @@ pub fn language_choice(store: super::LanguageStore) -> AnyElement {
     use gpui_kit::component::Selectable as _;
     let current = (store.chosen)();
     let options = std::iter::once((None, tr("language.system"))).chain(
-        Language::ALL
+        Language::all()
             .into_iter()
             .map(|language| (Some(language), SharedString::from(language.name()))),
     );

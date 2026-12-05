@@ -137,16 +137,34 @@ plugins are cached on desktop, so that a plugin is compiled once per version.
 
 ### 3.2 Languages and Fonts
 
-The interface is in English and Japanese (requirement 2.6). Its messages are
-kept in `crates/app/locales/app.yml` under stable identifiers, each with an
-English and a Japanese text and `%{name}` marks for values; a test checks that
-every message has both. GPUI Kit's own components follow the same language.
-The language is the operating system's on desktop and the browser's
-preferred language on the web, unless the user chooses one in Preferences;
-the choice is a setting of the device, kept in the data directory on desktop
-and in local storage on the web. Counts use each language's plural forms
-(English distinguishes one, Japanese does not), times are written as each
-language writes dates, and numbers are grouped by thousands.
+The interface is in English and Japanese (requirement 2.6). Each language
+is one catalog of messages, `crates/app/locales/<tag>.yml`, named by its BCP 47
+tag; every catalog has the same stable keys, `%{name}` marks values, and the
+key `language.name` is the language's name in itself. A test checks that every
+catalog has every key with the same values. GPUI Kit's own components follow
+the same language, falling back from a region to its language and then to
+English. The language is the operating system's on desktop and the browser's
+preferred language on the web, matched to the catalogs by language, script,
+and region (`zh-Hant-HK` takes `zh-TW` when there is no `zh-HK`), unless the
+user chooses one in Preferences; the choice is a setting of the device, kept
+in the data directory on desktop and in local storage on the web. Counts take
+the language's CLDR plural forms and numbers its digits and grouping, through
+ICU4X; times use the catalog's pattern, `format.datetime`.
+
+Adding a language takes no code:
+
+1. Copy `crates/app/locales/en.yml` to `<tag>.yml` and translate every text,
+   keeping the `%{name}` marks; for a count, give the forms of the language's
+   CLDR plural categories (`.one`, `.few`, `.many`, …), of which `.other` is
+   required.
+2. Add the language to the server's pages with a gettext locale,
+   `priv/gettext/<locale>/LC_MESSAGES`.
+3. If the language's script may lack a font, add a font of it to the web
+   client's on-demand fonts (`@fonts` in `mix refmd.web_fonts`) and the
+   script's families to the desktop's font check (`SCRIPTS` in
+   `crates/app/src/desktop/preferences.rs`).
+
+Right-to-left scripts are not supported yet.
 
 On desktop, GPUI lays out text with the platform's text system, which falls
 back glyph by glyph to installed fonts: Core Text on macOS, which has Hiragino

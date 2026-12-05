@@ -613,7 +613,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(
         CHOSEN.with(std::cell::Cell::get),
-        Some(crate::i18n::Language::Japanese)
+        crate::i18n::Language::from_tag("ja")
     );
 
     // The trash lists what is in it, and restores.

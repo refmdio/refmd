@@ -1,52 +1,134 @@
-//! The interface's languages (requirement 2.6): English and Japanese.
-//! Messages live in `locales/app.yml`, keyed by stable identifiers, each with
-//! an English and a Japanese text; `%{name}` marks a value filled in. The
-//! language follows the system's, or the user's choice on this device. GPUI
-//! Kit's own components follow the same choice.
+//! The interface's languages (requirement 2.6). Each language is one
+//! catalog, `locales/<tag>.yml`, whose file name is its BCP 47 tag and whose
+//! keys every catalog shares; `%{name}` marks a value filled in, and the key
+//! `language.name` is the language's name in itself. Adding a language adds
+//! a catalog and nothing else here. Counts take the language's plural forms
+//! and numbers its digits and grouping, from CLDR through ICU4X; times use
+//! the catalog's own pattern. The language follows the system's, or the
+//! user's choice on this device. GPUI Kit's own components follow the same
+//! choice, falling back from a region to its language and then to English.
 
-use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
+use icu_decimal::DecimalFormatter;
+use icu_decimal::input::Decimal;
+use icu_locale_core::Locale;
+use icu_plurals::{PluralCategory, PluralRules};
 pub use rust_i18n::t;
 
-/// A language of the interface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Language {
-    English,
-    Japanese,
+/// A language of the interface: one of the catalogs, by its tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Language(&'static str);
+
+/// The catalog every other falls back to.
+const FALLBACK: &str = "en";
+
+/// The tags of the catalogs.
+fn catalogs() -> &'static [&'static str] {
+    static TAGS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    TAGS.get_or_init(|| {
+        let mut tags: Vec<&'static str> = rust_i18n::available_locales!()
+            .into_iter()
+            .map(|tag| &*Box::leak(tag.into_owned().into_boxed_str()))
+            .collect();
+        // The fallback first, then by tag.
+        tags.sort_by_key(|tag| (*tag != FALLBACK, *tag));
+        tags
+    })
+}
+
+/// The parts of a language tag that choose a catalog: its language, script,
+/// and region, in lower case. `ja_JP.UTF-8@euro` reads as `ja`, `jp`.
+fn subtags(tag: &str) -> (String, Option<String>, Option<String>) {
+    let tag = tag.split(['.', '@']).next().unwrap_or_default();
+    let mut parts = tag.split(['-', '_']).map(str::to_ascii_lowercase);
+    let language = parts.next().unwrap_or_default();
+    let (mut script, mut region) = (None, None);
+    for part in parts {
+        match part.len() {
+            4 if script.is_none() && region.is_none() => script = Some(part),
+            2 | 3 if region.is_none() && part.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                region = Some(part)
+            }
+            _ => {}
+        }
+    }
+    (language, script, region)
+}
+
+/// The region a script implies for languages written in more than one, as
+/// Chinese is: Traditional with Taiwan, Simplified with mainland China.
+fn script_region(language: &str, script: &str) -> Option<&'static str> {
+    match (language, script) {
+        ("zh", "hant") => Some("tw"),
+        ("zh", "hans") => Some("cn"),
+        _ => None,
+    }
 }
 
 impl Language {
-    pub const ALL: [Self; 2] = [Self::English, Self::Japanese];
+    /// The catalog every other falls back to, English.
+    pub const ENGLISH: Self = Self(FALLBACK);
 
-    /// The language tag of the catalog.
+    /// Every language the interface has, English first.
+    pub fn all() -> Vec<Self> {
+        catalogs().iter().map(|tag| Self(tag)).collect()
+    }
+
+    /// The tag of the language's catalog, such as `ja` or `zh-CN`.
     pub fn tag(self) -> &'static str {
-        match self {
-            Self::English => "en",
-            Self::Japanese => "ja",
-        }
+        self.0
     }
 
-    /// The language of a tag such as `ja-JP` or `en_US.UTF-8`, if it is one
-    /// of the interface's.
+    /// The catalog that best serves a BCP 47 tag, such as `ja-JP`,
+    /// `en_US.UTF-8`, or `zh-Hant-HK`: the same language and region; the
+    /// region the script implies; the language alone; or another region of
+    /// the language. `None` when no catalog is in that language.
     pub fn from_tag(tag: &str) -> Option<Self> {
-        let primary = tag
-            .split(['-', '_', '.', '@'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match primary.as_str() {
-            "ja" => Some(Self::Japanese),
-            "en" => Some(Self::English),
-            _ => None,
+        let (language, script, region) = subtags(tag);
+        if language.is_empty() {
+            return None;
         }
+        let same_language: Vec<(&'static str, Option<String>)> = catalogs()
+            .iter()
+            .filter_map(|catalog| {
+                let (catalog_language, _, catalog_region) = subtags(catalog);
+                (catalog_language == language).then_some((*catalog, catalog_region))
+            })
+            .collect();
+        let with_region = |wanted: &str| {
+            same_language
+                .iter()
+                .find(|(_, catalog_region)| catalog_region.as_deref() == Some(wanted))
+                .map(|(catalog, _)| Self(catalog))
+        };
+        region
+            .as_deref()
+            .and_then(with_region)
+            .or_else(|| {
+                script
+                    .as_deref()
+                    .and_then(|script| script_region(&language, script))
+                    .and_then(with_region)
+            })
+            .or_else(|| {
+                same_language
+                    .iter()
+                    .find(|(_, catalog_region)| catalog_region.is_none())
+                    .map(|(catalog, _)| Self(catalog))
+            })
+            .or_else(|| same_language.first().map(|(catalog, _)| Self(catalog)))
     }
 
-    /// The language's own name, as the language menu shows it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::English => "English",
-            Self::Japanese => "日本語",
-        }
+    /// The language's name in itself, as the language menu shows it.
+    pub fn name(self) -> String {
+        rust_i18n::t!("language.name", locale = self.0).into_owned()
+    }
+
+    fn locale(self) -> Locale {
+        self.0.parse().unwrap_or(Locale::UNKNOWN)
     }
 }
 
@@ -55,7 +137,7 @@ impl Language {
 pub fn apply(choice: Option<Language>, system: Option<&str>) -> Language {
     let language = choice
         .or_else(|| system.and_then(Language::from_tag))
-        .unwrap_or(Language::English);
+        .unwrap_or(Language::ENGLISH);
     rust_i18n::set_locale(language.tag());
     language
 }
@@ -67,16 +149,19 @@ pub fn tr(key: &str) -> gpui_kit::SharedString {
 
 /// A message with values filled in for its `%{name}` marks.
 pub fn tr_with(key: &str, values: &[(&str, &str)]) -> gpui_kit::SharedString {
-    let mut text = rust_i18n::t!(key).into_owned();
+    fill(rust_i18n::t!(key).into_owned(), values).into()
+}
+
+fn fill(mut text: String, values: &[(&str, &str)]) -> String {
     for (name, value) in values {
         text = text.replace(&format!("%{{{name}}}"), value);
     }
-    text.into()
+    text
 }
 
 /// The interface's language now.
 pub fn current() -> Language {
-    Language::from_tag(&rust_i18n::locale()).unwrap_or(Language::English)
+    Language::from_tag(&rust_i18n::locale()).unwrap_or(Language::ENGLISH)
 }
 
 /// The system's language, as a tag.
@@ -85,111 +170,173 @@ pub fn system_language() -> Option<String> {
     sys_locale::get_locale()
 }
 
-/// A message about a number of things: the key's `one` text for one in
-/// languages that distinguish it, its `other` text otherwise, with
-/// `%{count}` filled in.
+/// A message about a number of things: the form of `key` for the count's
+/// CLDR plural category (`key.one`, `key.few`, …), or `key.other` when the
+/// catalog has no such form, with `%{count}` filled in.
 pub fn count(key: &str, count: usize) -> String {
     count_in(current(), key, count)
 }
 
 /// [`count`] in a given language.
 pub fn count_in(language: Language, key: &str, count: usize) -> String {
-    // Japanese does not inflect for number.
-    let form = if count == 1 && language == Language::English {
-        "one"
-    } else {
-        "other"
-    };
-    let text: Cow<'_, str> = rust_i18n::t!(format!("{key}.{form}"), locale = language.tag());
-    text.replace("%{count}", &format_number_in(language, count as u64))
+    let category = plural_category(language, count);
+    let text = crate::_rust_i18n_try_translate(language.tag(), format!("{key}.{category}"))
+        .unwrap_or_else(|| rust_i18n::t!(format!("{key}.other"), locale = language.tag()));
+    fill(
+        text.into_owned(),
+        &[("count", &format_number_in(language, count as u64))],
+    )
 }
 
-/// A whole number with the language's digit grouping.
-pub fn format_number_in(_language: Language, number: u64) -> String {
-    // English and Japanese both group digits by three with commas.
-    let digits = number.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
+thread_local! {
+    /// The plural rules and number formats of the languages in use.
+    static RULES: RefCell<HashMap<&'static str, Option<PluralRules>>> = RefCell::default();
+    static NUMBERS: RefCell<HashMap<&'static str, Option<DecimalFormatter>>> = RefCell::default();
+}
+
+/// The CLDR plural category of a count in a language.
+fn plural_category(language: Language, count: usize) -> &'static str {
+    RULES.with_borrow_mut(|rules| {
+        let rules = rules
+            .entry(language.tag())
+            .or_insert_with(|| PluralRules::try_new_cardinal(language.locale().into()).ok());
+        match rules.as_ref().map(|rules| rules.category_for(count)) {
+            Some(PluralCategory::Zero) => "zero",
+            Some(PluralCategory::One) => "one",
+            Some(PluralCategory::Two) => "two",
+            Some(PluralCategory::Few) => "few",
+            Some(PluralCategory::Many) => "many",
+            Some(PluralCategory::Other) | None => "other",
         }
-        out.push(digit);
-    }
-    out
+    })
+}
+
+/// A whole number with the language's digits and grouping.
+pub fn format_number_in(language: Language, number: u64) -> String {
+    NUMBERS.with_borrow_mut(|numbers| {
+        let formatter = numbers.entry(language.tag()).or_insert_with(|| {
+            DecimalFormatter::try_new(language.locale().into(), Default::default()).ok()
+        });
+        match formatter {
+            Some(formatter) => formatter.format(&Decimal::from(number)).to_string(),
+            None => number.to_string(),
+        }
+    })
+}
+
+/// The values a catalog's `format.datetime` pattern may use.
+pub const DATETIME_VALUES: [&str; 7] = ["year", "month", "day", "month2", "day2", "hour", "minute"];
+
+/// A time in UTC, written with the language's pattern, `format.datetime`.
+pub fn format_datetime(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> String {
+    tr_with(
+        "format.datetime",
+        &[
+            ("year", &year.to_string()),
+            ("month", &month.to_string()),
+            ("day", &day.to_string()),
+            ("month2", &format!("{month:02}")),
+            ("day2", &format!("{day:02}")),
+            ("hour", &format!("{hour:02}")),
+            ("minute", &format!("{minute:02}")),
+        ],
+    )
+    .to_string()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Language, count_in, format_number_in};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::{Language, catalogs, count_in, format_number_in, plural_category};
+
+    fn language(tag: &str) -> Language {
+        Language::from_tag(tag).unwrap_or_else(|| panic!("no catalog for {tag}"))
+    }
 
     #[test]
     fn reads_language_tags() {
-        assert_eq!(Language::from_tag("ja-JP"), Some(Language::Japanese));
-        assert_eq!(Language::from_tag("ja_JP.UTF-8"), Some(Language::Japanese));
-        assert_eq!(Language::from_tag("en-GB"), Some(Language::English));
+        assert_eq!(language("ja-JP").tag(), "ja");
+        assert_eq!(language("ja_JP.UTF-8").tag(), "ja");
+        assert_eq!(language("en-GB").tag(), "en");
+        assert_eq!(language("EN").tag(), "en");
         assert_eq!(Language::from_tag("fr-FR"), None);
+        assert_eq!(Language::from_tag(""), None);
+        assert_eq!(Language::all()[0], Language::ENGLISH);
+        assert_eq!(language("ja").name(), "日本語");
+        assert_eq!(Language::ENGLISH.name(), "English");
     }
 
     #[test]
-    fn counts_and_numbers() {
+    fn counts_and_numbers_follow_cldr() {
+        let (english, japanese) = (language("en"), language("ja"));
+        assert_eq!(count_in(english, "count.documents", 1), "1 document");
         assert_eq!(
-            count_in(Language::English, "count.documents", 1),
-            "1 document"
-        );
-        assert_eq!(
-            count_in(Language::English, "count.documents", 1200),
+            count_in(english, "count.documents", 1200),
             "1,200 documents"
         );
-        assert_eq!(
-            count_in(Language::Japanese, "count.documents", 3),
-            "3 件の文書"
-        );
-        assert_eq!(format_number_in(Language::Japanese, 1_234_567), "1,234,567");
+        assert_eq!(count_in(japanese, "count.documents", 1), "1 件の文書");
+        assert_eq!(format_number_in(japanese, 1_234_567), "1,234,567");
+        // Categories come from CLDR, beyond English and Japanese.
+        let polish = Language("pl");
+        assert_eq!(plural_category(polish, 1), "one");
+        assert_eq!(plural_category(polish, 3), "few");
+        assert_eq!(plural_category(polish, 5), "many");
+        assert_eq!(format_number_in(Language("de"), 1_234_567), "1.234.567");
     }
 
-    /// Every message has an English and a Japanese text, and both name the
-    /// same values.
-    #[test]
-    fn every_message_is_in_both_languages() {
-        let catalog = include_str!("../locales/app.yml");
-        let mut key: Option<&str> = None;
-        let mut texts: Vec<(&str, &str)> = Vec::new();
-        let mut checked = 0;
-        let mut check = |key: Option<&str>, texts: &mut Vec<(&str, &str)>| {
-            let Some(key) = key else {
-                return;
-            };
-            let english = texts.iter().find(|(tag, _)| *tag == "en");
-            let japanese = texts.iter().find(|(tag, _)| *tag == "ja");
-            let (Some((_, english)), Some((_, japanese))) = (english, japanese) else {
-                panic!("{key} needs both an en and a ja text");
-            };
-            let values = |text: &str| {
-                let mut names: Vec<String> = text
+    /// The keys of a catalog, and the values each names.
+    fn read(tag: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let path = format!("{}/locales/{tag}.yml", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        text.lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            .map(|line| {
+                let (key, value) = line
+                    .split_once(": ")
+                    .unwrap_or_else(|| panic!("{path}: {line:?} is not `key: \"text\"`"));
+                let names = value
                     .split("%{")
                     .skip(1)
                     .filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_owned()))
                     .collect();
-                names.sort();
-                names
-            };
-            assert_eq!(values(english), values(japanese), "{key}");
-            texts.clear();
-            checked += 1;
-        };
-        for line in catalog.lines() {
-            if line.starts_with('_') || line.trim().is_empty() || line.trim_start().starts_with('#')
-            {
-                continue;
+                (key.to_owned(), names)
+            })
+            .collect()
+    }
+
+    /// Every catalog has every key of the English one, with the same values
+    /// named, and no others; counts have at least their `other` form.
+    #[test]
+    fn every_catalog_has_every_message() {
+        let english = read("en");
+        assert!(english.len() > 100);
+        for tag in catalogs() {
+            let catalog = read(tag);
+            for (key, names) in &english {
+                let plural = key.rsplit_once('.').is_some_and(|(_, form)| {
+                    matches!(form, "zero" | "one" | "two" | "few" | "many")
+                });
+                match catalog.get(key) {
+                    // A date's pattern orders and pads its values as the
+                    // language writes dates.
+                    Some(found) if key == "format.datetime" => assert!(
+                        found
+                            .iter()
+                            .all(|name| super::DATETIME_VALUES.contains(&name.as_str())),
+                        "{tag}: {key} uses {found:?}"
+                    ),
+                    Some(found) => assert_eq!(found, names, "{tag}: {key}"),
+                    None => assert!(plural, "{tag} lacks {key}"),
+                }
             }
-            if !line.starts_with(' ') {
-                check(key.take(), &mut texts);
-                key = Some(line.trim_end_matches(':'));
-            } else if let Some((tag, text)) = line.trim().split_once(": ") {
-                texts.push((tag, text));
+            for key in catalog.keys() {
+                let base = key.rsplit_once('.').map(|(base, _)| base).unwrap_or(key);
+                assert!(
+                    english.contains_key(key) || english.contains_key(&format!("{base}.other")),
+                    "{tag} has {key}, which en.yml lacks"
+                );
             }
         }
-        check(key.take(), &mut texts);
-        assert!(checked > 10);
     }
 }

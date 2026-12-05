@@ -59,14 +59,7 @@ pub fn format_time(milliseconds: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    match crate::i18n::current() {
-        crate::i18n::Language::English => {
-            format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
-        }
-        crate::i18n::Language::Japanese => {
-            format!("{year}年{month}月{day}日 {hour:02}:{minute:02} UTC")
-        }
-    }
+    crate::i18n::format_datetime(year, month as u32, day as u32, hour as u32, minute as u32)
 }
 
 #[cfg(test)]

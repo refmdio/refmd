@@ -13,8 +13,12 @@ gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fas
 # The interface shared by both clients (src/shared).
 futures = "0.3.34"
 refmd-web-api = { path = "../web-api" }
-# The interface's languages (src/i18n.rs, locales/).
+# The interface's languages (src/i18n.rs, locales/), with plural rules and
+# number formats from CLDR.
 rust-i18n = "4.2.4"
+icu_decimal = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "2.4.0", default-features = false }
+icu_plurals = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # Sanitizing of images in content (src/shared/links.rs), and on the desktop
 # the official renderer plugins in Wasmtime.
 refmd-plugins = { path = "../plugins" }

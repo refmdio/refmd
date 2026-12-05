@@ -6,7 +6,8 @@ pub mod desktop;
 pub mod i18n;
 pub mod shared;
 
-// The interface's messages (locales/app.yml), with English for any missing.
+// The interface's messages, one catalog per language (locales/<tag>.yml),
+// with English for any missing.
 rust_i18n::i18n!("locales", fallback = "en");
 #[cfg(target_arch = "wasm32")]
 mod web;

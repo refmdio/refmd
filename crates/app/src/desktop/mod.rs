@@ -114,7 +114,7 @@ pub struct RefmdApp {
 impl RefmdApp {
     pub fn new(platform: Platform, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(preferences::PlatformGlobal(platform.clone()));
-        preferences::warn_missing_japanese_font(window, cx);
+        preferences::warn_missing_font(window, cx);
         let mut app = Self {
             platform,
             screen: Screen::Starting,
