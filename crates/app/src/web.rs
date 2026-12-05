@@ -8,6 +8,7 @@
 mod bridge;
 mod enroll;
 mod guest;
+mod guest_comments;
 
 use std::rc::Rc;
 

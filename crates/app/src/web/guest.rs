@@ -16,6 +16,7 @@ use gpui_kit::*;
 use refmd_web_api::{Call, Document, Guest, KIND_FOLDER, Reply, ShareLevel, Status, WorkerMessage};
 
 use super::bridge::Bridge;
+use super::guest_comments::GuestComments;
 use crate::shared::ItemId;
 use crate::shared::editor::{DocumentEditor, EditorEvent};
 use crate::shared::text::display_title;
@@ -47,6 +48,8 @@ pub struct GuestView {
     open: Open,
     status: Status,
     name: Entity<InputState>,
+    /// The comments of the open document.
+    comments: Option<Entity<GuestComments>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,6 +87,7 @@ impl GuestView {
             open: Open::Nothing,
             status,
             name,
+            comments: None,
             _subscriptions: subscriptions,
         };
         view.refresh(window, cx);
@@ -107,6 +111,9 @@ impl GuestView {
                 let reread = open
                     .as_ref()
                     .is_some_and(|open| documents.iter().any(|(_, resource)| resource == open));
+                if reread && let Some(comments) = &self.comments {
+                    comments.update(cx, |comments, cx| comments.refresh(window, cx));
+                }
                 if reread {
                     match &self.open {
                         Open::Editor { editor, .. } => {
@@ -150,6 +157,11 @@ impl GuestView {
             let documents = documents.await;
             this.update_in(cx, |this, window, cx| {
                 if let Ok(Reply::Guest { guest }) = info {
+                    if let Some(comments) = &this.comments {
+                        let can_comment = guest.can_comment;
+                        comments
+                            .update(cx, |comments, cx| comments.set_can_comment(can_comment, cx));
+                    }
                     this.guest = guest;
                 }
                 if let Ok(Reply::Documents { documents }) = documents {
@@ -181,6 +193,10 @@ impl GuestView {
     }
 
     fn open_document(&mut self, document: &Document, window: &mut Window, cx: &mut Context<Self>) {
+        let bridge = self.bridge.clone();
+        let (resource, can_comment) = (document.id.clone(), self.guest.can_comment);
+        self.comments =
+            Some(cx.new(|cx| GuestComments::new(bridge, resource, can_comment, window, cx)));
         if self.editable() {
             let (Some(workspace), Some(resource)) = (
                 ItemId::decode(&self.guest.workspace),
@@ -429,6 +445,29 @@ impl GuestView {
 
 impl Render for GuestView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A new comment thread starts at the reader's caret.
+        let caret = match &self.open {
+            Open::Editor { editor, .. } => {
+                let body = editor.read(cx).body().read(cx);
+                Some(
+                    body.value()[..body.cursor().min(body.value().len())]
+                        .chars()
+                        .count() as u64,
+                )
+            }
+            Open::Reader { text, .. } => {
+                let text = text.read(cx);
+                Some(
+                    text.value()[..text.cursor().min(text.value().len())]
+                        .chars()
+                        .count() as u64,
+                )
+            }
+            Open::Nothing => None,
+        };
+        if let Some(comments) = &self.comments {
+            comments.update(cx, |comments, _| comments.set_anchor(caret));
+        }
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -445,7 +484,8 @@ impl Render for GuestView {
                             .min_w_0()
                             .h_full()
                             .child(self.render_main(cx)),
-                    ),
+                    )
+                    .when_some(self.comments.clone(), |this, comments| this.child(comments)),
             )
             .child(self.render_status(cx))
     }
