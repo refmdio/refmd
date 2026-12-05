@@ -16,6 +16,7 @@ use refmd_web_api::{Call, Enrolling, Status};
 
 use super::bridge::Bridge;
 use crate::i18n::{tr, tr_with};
+use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
 
 pub enum EnrollEvent {
     /// The user gave up; the browser signs out.
@@ -103,9 +104,10 @@ impl EnrollView {
         match &self.progress {
             Enrolling::Compare { code } => v_flex()
                 .gap_3()
-                .child(Label::new(tr("web.compare_hint")))
+                .child(safe_text(tr("web.compare_hint"), SafeTone::Normal, cx))
                 .child(
-                    div()
+                    // A code to compare: a protected part (themes section 8).
+                    protected_surface(false, cx)
                         .id("enrollment-code")
                         .role(Role::Status)
                         .aria_label(SharedString::from(code.clone()))
@@ -113,9 +115,8 @@ impl EnrollView {
                         .p_3()
                         .rounded(cx.theme().radius)
                         .border_1()
-                        .border_color(cx.theme().border)
                         .text_2xl()
-                        .font_family(cx.theme().mono_font_family.clone())
+                        .font_family(PINNED_MONO)
                         .child(code.clone()),
                 )
                 .into_any_element(),

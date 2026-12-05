@@ -29,6 +29,7 @@ use enroll::{EnrollEvent, EnrollView};
 use guest::GuestView;
 
 use crate::i18n::{Language, tr, tr_with};
+use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
 use crate::shared::workbench::{Workbench, WorkbenchEvent};
 use crate::web_backend::{self, WebBackend};
 
@@ -556,28 +557,29 @@ pub fn language_choice() -> AnyElement {
     web_backend::language_choice(LANGUAGE_STORE)
 }
 
-/// A centered screen with a title, a description, and actions.
+/// A centered screen with a title, a description, and actions. The screens
+/// before the notes open, signing in, creating the account, and its recovery
+/// key, are a protected part (themes section 8): their colors and face are
+/// the client's own, legible whatever the theme.
 fn panel(title: &str, description: &str, cx: &App) -> Div {
-    v_flex()
+    protected_surface(false, cx)
+        .flex()
+        .flex_col()
         .size_full()
         .items_center()
         .justify_center()
         .gap_3()
         .px_6()
-        .bg(cx.theme().background)
-        .text_color(cx.theme().foreground)
         .child(
-            Label::new(title.to_owned())
+            safe_text(title.to_owned(), SafeTone::Normal, cx)
                 .text_xl()
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .child(
-            div()
-                .max_w(px(520.))
-                .text_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(description.to_owned()),
-        )
+        .child(div().max_w(px(520.)).text_center().child(safe_text(
+            description.to_owned(),
+            SafeTone::Muted,
+            cx,
+        )))
 }
 
 impl Render for WebShell {
@@ -629,13 +631,15 @@ impl Render for WebShell {
             Screen::RecoveryKey(key) => {
                 panel(&tr("sign_in.recovery_title"), &tr("web.recovery_hint"), cx)
                     .child(
-                        h_flex()
+                        // The recovery key: a protected part (themes section 8).
+                        protected_surface(false, cx)
+                            .flex()
+                            .items_center()
                             .gap_2()
                             .p_3()
                             .rounded(cx.theme().radius)
                             .border_1()
-                            .border_color(cx.theme().border)
-                            .font_family(cx.theme().mono_font_family.clone())
+                            .font_family(PINNED_MONO)
                             .child(
                                 div()
                                     .id("recovery-key")
@@ -723,9 +727,10 @@ impl Render for WebShell {
         if !choose {
             return screen;
         }
-        v_flex()
+        protected_surface(false, cx)
+            .flex()
+            .flex_col()
             .size_full()
-            .bg(cx.theme().background)
             .child(div().flex_1().min_h_0().child(screen))
             .child(div().p_3().child(language_choice()))
             .into_any_element()
