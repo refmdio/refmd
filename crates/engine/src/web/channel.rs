@@ -166,7 +166,28 @@ impl Client {
         let mut removed = channel.subscribe("removed")?;
         let mut invitations = channel.subscribe("invitation_accepted")?;
         let mut trash = channel.subscribe("trash_state")?;
-        let reply = channel.join().await.map_err(|_| ClientError::Forbidden)?;
+        let reply = match channel.join().await {
+            Ok(reply) => reply,
+            Err(error) => {
+                // A former member's browser is told of its removal, and
+                // deletes the workspace once it verified it (sync, 4.1).
+                if let (
+                    Scope::Workspace(workspace),
+                    phoenix_channel_client::ClientError::JoinRejected { response, .. },
+                ) = (scope, &error)
+                    && let Some(refusal) = json_payload(response)
+                    && let Ok(changes) = self.engine.borrow_mut().take_in_refusal(
+                        workspace,
+                        &refusal,
+                        js_sys::Date::now() as u64,
+                    )
+                    && !changes.is_empty()
+                {
+                    let _ = events.unbounded_send((scope, ScopeEvent::Ingested(changes)));
+                }
+                return Err(ClientError::Forbidden);
+            }
+        };
 
         let engine = self.engine.clone();
         let sender = events.clone();

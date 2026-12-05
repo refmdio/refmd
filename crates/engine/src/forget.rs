@@ -220,6 +220,62 @@ impl Engine {
         Ok(())
     }
 
+    /// Takes in what the server sends when it refuses this device a
+    /// workspace its account was removed from (sync, section 4.1): the
+    /// records of the accounts the entries name, then the authorization
+    /// entries up to the removal. They are verified like any others, without
+    /// moving the scope's cursor, and the workspace's data is deleted only
+    /// if the verified log shows the account removed; a server that sends
+    /// anything else changes nothing.
+    pub fn take_in_removal(
+        &mut self,
+        workspace: Id,
+        entries: &refmd_protocol::sync::ObjectBatch,
+        accounts: &[(Id, Vec<refmd_protocol::account::AccountRecord>)],
+        at: u64,
+    ) -> Result<Changes, Error> {
+        if self.workspace(&workspace).is_none() {
+            return Ok(Changes::default());
+        }
+        for (account, records) in accounts {
+            let have = self.account_log(account).map(|log| log.sequence());
+            for record in records {
+                if have.is_none_or(|have| record.tbs.sequence > have) {
+                    self.add_account_record(*account, record)?;
+                }
+            }
+        }
+        // Only authorization entries are taken.
+        let only_entries: Vec<_> = entries
+            .objects
+            .iter()
+            .filter(|stored| {
+                matches!(
+                    stored.object.parse(),
+                    Ok(refmd_protocol::sync::AnyObject::AuthorizationEntry(_))
+                )
+            })
+            .cloned()
+            .collect();
+        let mut changes = self.take_in_resource(workspace, &only_entries)?;
+        changes.extend(self.forget_lost(Scope::Workspace(workspace), at)?);
+        Ok(changes)
+    }
+
+    /// Takes in a join refusal of `workspace` as the server sends it, a JSON
+    /// object; a refusal that is not a removal changes nothing.
+    pub fn take_in_refusal(
+        &mut self,
+        workspace: Id,
+        refusal: &serde_json::Value,
+        at: u64,
+    ) -> Result<Changes, Error> {
+        match parse_refusal(refusal) {
+            Some((entries, accounts)) => self.take_in_removal(workspace, &entries, &accounts, at),
+            None => Ok(Changes::default()),
+        }
+    }
+
     /// The workspaces this device lost, which the user has not dismissed.
     pub fn removed_workspaces(&self) -> Result<Vec<RemovedWorkspace>, Error> {
         Ok(self
@@ -227,6 +283,47 @@ impl Engine {
             .map(|bytes| decode_removed(&bytes))
             .unwrap_or_default())
     }
+}
+
+/// What a removal refusal carries: the entries up to the removal, and the
+/// records of the accounts they name.
+pub type Removal = (
+    refmd_protocol::sync::ObjectBatch,
+    Vec<(Id, Vec<refmd_protocol::account::AccountRecord>)>,
+);
+
+/// The entries and account records of a removal refusal (sync, section
+/// 4.1): `{"reason": "removed", "entries": base64, "accounts": [{"account":
+/// base64url, "records": base64}]}`, the batches as `ObjectBatch`.
+pub fn parse_refusal(refusal: &serde_json::Value) -> Option<Removal> {
+    use base64ct::{Base64, Base64UrlUnpadded, Encoding as _};
+    use refmd_protocol::sync::{AnyObject, ObjectBatch};
+
+    if refusal["reason"] != "removed" {
+        return None;
+    }
+    let batch = |text: &serde_json::Value| -> Option<ObjectBatch> {
+        let bytes = Base64::decode_vec(text.as_str()?).ok()?;
+        refmd_protocol::wire::decode(&bytes).ok()
+    };
+    let entries = batch(&refusal["entries"])?;
+    let mut accounts = Vec::new();
+    for account in refusal["accounts"].as_array()? {
+        let id: [u8; 16] = Base64UrlUnpadded::decode_vec(account["account"].as_str()?)
+            .ok()?
+            .try_into()
+            .ok()?;
+        let records = batch(&account["records"])?
+            .objects
+            .into_iter()
+            .filter_map(|stored| match stored.object.parse() {
+                Ok(AnyObject::AccountRecord(record)) => Some(record),
+                _ => None,
+            })
+            .collect();
+        accounts.push((Id(id), records));
+    }
+    Some((entries, accounts))
 }
 
 #[cfg(test)]

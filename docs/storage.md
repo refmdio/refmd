@@ -147,7 +147,10 @@ evicted. Everything else is kept until it is deleted on purpose.
   its objects, keys, link secrets, audit keys, attachments, notifications,
   and queued changes. It decides from the authorization log it verified,
   once the workspace's scope has caught up, never from what the server
-  lists. It keeps its sender counters and header sequence numbers, which
+  lists. A device that was offline when its account was removed learns it
+  when it next joins the workspace: the server refuses the join with the
+  entries up to the removal, which the device verifies (sync, section 4.1).
+  It keeps its sender counters and header sequence numbers, which
   must not repeat if the account is added again, and the workspace's name,
   to tell the user once. A device added again catches up from the start.
   Content obtained before the removal is not protected by this deletion

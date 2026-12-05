@@ -134,6 +134,26 @@ impl LocalServer {
             if !known {
                 continue;
             }
+            // A former member's device is refused the channel and told of
+            // its removal (sync, section 4.1).
+            let account = engine.account()?;
+            let member = account.is_some_and(|account| {
+                self.workspaces[&workspace]
+                    .0
+                    .log()
+                    .current()
+                    .members()
+                    .contains_key(&account)
+            });
+            if !member {
+                let cursor = engine.cursor(Scope::Workspace(workspace))?;
+                if let Some(account) = account
+                    && let Some((entries, accounts)) = self.removal(workspace, account, cursor)
+                {
+                    changes.extend(engine.take_in_removal(workspace, &entries, &accounts, 0)?);
+                }
+                continue;
+            }
             let principals: Vec<Id> = self.workspaces[&workspace]
                 .0
                 .directory()
@@ -283,6 +303,98 @@ impl LocalServer {
             objects,
             caught_up: true,
         }
+    }
+}
+
+use crate::forget::Removal;
+
+impl LocalServer {
+    /// What the server tells a device of `account`, at `cursor`, that joins
+    /// `workspace` after the account was removed: the entries after the
+    /// cursor up to the one that removed it, if it was a member at the
+    /// cursor, and the records of the accounts they name.
+    pub fn removal(&self, workspace: Id, account: Id, cursor: u64) -> Option<Removal> {
+        if cursor == 0 {
+            return None;
+        }
+        let logs: BTreeMap<Id, refmd_protocol::account::AccountLog> = self
+            .accounts
+            .iter()
+            .filter_map(|(id, (view, _))| Some((*id, view.log()?.clone())))
+            .collect();
+        let (_, stored) = self.workspaces.get(&workspace)?;
+        let mut view: Option<WorkspaceView> = None;
+        let mut member_at_cursor = false;
+        let mut tail = Vec::new();
+        for object in stored {
+            let entry = match object.object.parse() {
+                Ok(AnyObject::AuthorizationEntry(entry)) => Some(entry),
+                _ => None,
+            };
+            match (&mut view, &entry) {
+                (None, Some(entry)) => {
+                    view = Some(WorkspaceView::create(entry, logs.clone()).ok()?)
+                }
+                (None, None) => return None,
+                (Some(view), _) => {
+                    view.apply(&Submission {
+                        objects: vec![object.object.clone()],
+                    })
+                    .ok()?;
+                }
+            }
+            if entry.is_none() {
+                continue;
+            }
+            let member = view
+                .as_ref()?
+                .log()
+                .current()
+                .members()
+                .contains_key(&account);
+            if object.position <= cursor {
+                member_at_cursor = member;
+                continue;
+            }
+            if !member_at_cursor {
+                return None;
+            }
+            tail.push(object.clone());
+            if !member {
+                let mut named: Vec<Id> = Vec::new();
+                for stored in &tail {
+                    if let Ok(AnyObject::AuthorizationEntry(entry)) = stored.object.parse() {
+                        named.push(entry.tbs.author_account);
+                        named.extend(entry_accounts(&entry));
+                    }
+                }
+                named.sort();
+                named.dedup();
+                let accounts = named
+                    .into_iter()
+                    .filter_map(|id| Some((id, log_records(&self.accounts.get(&id)?.1))))
+                    .collect();
+                return Some((
+                    ObjectBatch {
+                        objects: tail,
+                        caught_up: true,
+                    },
+                    accounts,
+                ));
+            }
+        }
+        None
+    }
+}
+
+/// The accounts an authorization entry adds, changes, or removes.
+fn entry_accounts(entry: &refmd_protocol::authorization::AuthorizationEntry) -> Vec<Id> {
+    use refmd_protocol::authorization::Operation;
+    match &entry.tbs.operation {
+        Operation::AddMember(operation) => vec![operation.account],
+        Operation::ChangeMemberRole(operation) => vec![operation.account],
+        Operation::RemoveMember(operation) => vec![operation.account],
+        _ => Vec::new(),
     }
 }
 

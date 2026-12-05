@@ -189,7 +189,27 @@ impl Client {
         let mut removed = channel.subscribe("removed");
         let mut invitations = channel.subscribe("invitation_accepted");
         let mut trash = channel.subscribe("trash_state");
-        let reply = channel.join().await.map_err(|_| ClientError::Forbidden)?;
+        let reply = match channel.join().await {
+            Ok(reply) => reply,
+            Err(error) => {
+                // A former member's device is told of its removal, and
+                // deletes the workspace once it verified it (sync, 4.1).
+                if let (
+                    Scope::Workspace(workspace),
+                    phoenix_channel_runtime_native::NativeRuntimeError::Client(
+                        phoenix_channel_client::ClientError::JoinRejected { response, .. },
+                    ),
+                ) = (scope, &error)
+                    && let Some(refusal) = json_payload(response)
+                    && let Ok(mut engine) = self.engine.lock()
+                    && let Ok(changes) = engine.take_in_refusal(workspace, &refusal, now_ms())
+                    && !changes.is_empty()
+                {
+                    let _ = events.send((scope, ScopeEvent::Ingested(changes)));
+                }
+                return Err(ClientError::Forbidden);
+            }
+        };
 
         let (caught_up_sender, caught_up) = watch::channel(false);
         let engine = self.engine.clone();
@@ -595,6 +615,13 @@ fn reply_binary(payload: &Payload) -> Option<&[u8]> {
         Payload::Reply { response, .. } => reply_binary(response),
         Payload::Json(_) => None,
     }
+}
+
+/// The time now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 fn json_payload(payload: &Payload) -> Option<serde_json::Value> {

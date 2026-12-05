@@ -247,6 +247,27 @@ retention (section 8.3) are skipped: they are no longer needed by a client
 that did not receive them, because the snapshots that replace them are
 delivered instead.
 
+A join that is not allowed is refused with `{"reason": "forbidden"}`. A
+device whose account was a member of the workspace at the position it joins
+from, and has since been removed, is refused with what it needs to learn of
+the removal instead:
+
+```
+{ "reason": "removed",
+  "entries": ObjectBatch,     /* base64 */
+  "accounts": [{ "account": Id /* base64url */, "records": ObjectBatch /* base64 */ }] }
+```
+
+`entries` holds the authorization log entries after the joining position up
+to and including the one that removed the account, and nothing else: no
+keys, content, or deliveries. `accounts` holds the account log records of the
+accounts those entries name, which the device needs to verify them. The
+device verifies the entries from the state it holds, without moving its
+cursor, and deletes the workspace's data only if the verified log shows the
+account removed ([Local Storage](storage.md), section 7). A device that joins
+from position 0, or from a position where its account was not a member, and
+an account that never was one, learn nothing beyond the refusal.
+
 ### 4.2 Memberships
 
 A device learns which workspaces to join from its account channel. The reply

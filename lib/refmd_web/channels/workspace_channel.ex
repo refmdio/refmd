@@ -38,7 +38,31 @@ defmodule RefmdWeb.WorkspaceChannel do
       send(self(), :trash_state)
       {:ok, socket}
     else
-      _ -> {:error, %{reason: "forbidden"}}
+      {:error, :not_member, workspace} ->
+        {:error, refusal(workspace, account, ScopeStream.after_position(params))}
+
+      _ ->
+        {:error, %{reason: "forbidden"}}
+    end
+  end
+
+  # A device of a former member learns the entries up to the one that
+  # removed its account, from its cursor, if its account was a member there
+  # (`docs/sync.md`, section 4.1); anyone else is refused without more.
+  defp refusal(workspace, account, cursor) do
+    case Refmd.Sync.Removal.after_cursor(workspace, account, cursor) do
+      {entries, accounts} ->
+        %{
+          reason: "removed",
+          entries: Base.encode64(entries),
+          accounts:
+            Enum.map(accounts, fn {id, records} ->
+              %{account: Base.url_encode64(id, padding: false), records: Base.encode64(records)}
+            end)
+        }
+
+      nil ->
+        %{reason: "forbidden"}
     end
   end
 
@@ -50,7 +74,7 @@ defmodule RefmdWeb.WorkspaceChannel do
     if exists?(workspace) do
       case Scopes.view(:workspace, workspace) do
         {:ok, view} when view != nil ->
-          if member?(view, account), do: {:ok, :joined}, else: :error
+          if member?(view, account), do: {:ok, :joined}, else: {:error, :not_member, workspace}
 
         _ ->
           :error

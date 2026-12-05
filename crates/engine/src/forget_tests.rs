@@ -253,3 +253,265 @@ fn a_member_who_leaves_deletes_the_workspace() {
     assert!(!held(&bob, other).is_empty());
     assert_eq!(bob.search("quay").unwrap().len(), 0);
 }
+
+/// A device that was offline while its account was removed is refused the
+/// channel when it connects and told of the removal: it verifies the
+/// entries from its cursor and deletes the workspace.
+#[test]
+fn a_device_offline_when_removed_deletes_the_workspace_when_it_connects() {
+    let Setup {
+        mut server,
+        mut alice,
+        mut bob,
+        b,
+        team,
+        other,
+        ..
+    } = setup();
+    let cursor = bob.cursor(crate::Scope::Workspace(team)).unwrap();
+    // While Bob's device is offline: a new member, whose account Bob's
+    // device does not know, and Bob's removal.
+    let mut carol = engine();
+    let c = carol.create_account(1).unwrap().account;
+    server.sync(&mut carol).unwrap();
+    for record in carol.account_records(c).unwrap() {
+        alice.add_account_record(c, &record).unwrap();
+    }
+    let editor = alice
+        .roles(team)
+        .unwrap()
+        .into_iter()
+        .find(|(_, role, _)| role == "Editor")
+        .unwrap()
+        .0;
+    let log = alice.account_log(&c).unwrap().clone();
+    alice.add_member(team, &log, editor, 7).unwrap();
+    server.sync(&mut alice).unwrap();
+    alice
+        .change_members(team, Intent::RemoveMember { account: b }, 8)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // What the server tells Bob's device: entries only, ending with the
+    // removal, and the records of Carol's account, which it lacks.
+    let (entries, accounts) = server.removal(team, b, cursor).unwrap();
+    assert!(entries.objects.len() >= 2);
+    assert!(entries.objects.iter().all(|stored| stored.position > cursor
+        && matches!(
+            stored.object.parse(),
+            Ok(refmd_protocol::sync::AnyObject::AuthorizationEntry(_))
+        )));
+    assert!(accounts.iter().any(|(account, _)| *account == c));
+    // Nothing for a device that was not a member at its cursor, or for
+    // another account.
+    assert!(server.removal(team, b, 0).is_none());
+    assert!(server.removal(team, b, 1).is_none());
+    assert!(server.removal(team, c, cursor).is_none());
+
+    let changes = server.sync(&mut bob).unwrap();
+    assert!(changes.removed.contains(&team), "{changes:?}");
+    assert_eq!(held(&bob, team), Vec::<(String, i64)>::new());
+    assert!(!held(&bob, other).is_empty());
+}
+
+/// Entries that do not remove the account, or that do not verify, change
+/// nothing, whatever the server claims.
+#[test]
+fn a_removal_the_log_does_not_show_changes_nothing() {
+    let Setup {
+        mut server,
+        mut alice,
+        mut bob,
+        b,
+        team,
+        ..
+    } = setup();
+    let cursor = bob.cursor(crate::Scope::Workspace(team)).unwrap();
+    alice
+        .change_members(team, Intent::RemoveMember { account: b }, 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let (mut entries, accounts) = server.removal(team, b, cursor).unwrap();
+
+    // The removing entry, tampered with.
+    let mut forged = entries.clone();
+    let last = forged.objects.last_mut().unwrap();
+    let mut bytes = refmd_protocol::wire::encode(&last.object);
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    if let Ok(object) = refmd_protocol::wire::decode(&bytes) {
+        last.object = object;
+    }
+    let changes = bob.take_in_removal(team, &forged, &accounts, 9).unwrap();
+    assert!(changes.removed.is_empty());
+    assert!(bob.workspace(&team).is_some());
+
+    // Entries before the removal only.
+    entries.objects.pop();
+    let changes = bob.take_in_removal(team, &entries, &accounts, 9).unwrap();
+    assert!(changes.removed.is_empty());
+    assert!(bob.workspace(&team).is_some());
+    assert_eq!(bob.search("quay").unwrap().len(), 1);
+}
+
+/// The refusal as the server sends it, JSON with base64 batches, is parsed
+/// and taken in; another refusal changes nothing.
+#[test]
+fn the_server_s_removal_refusal_is_taken_in() {
+    use base64ct::{Base64, Base64UrlUnpadded, Encoding as _};
+    use refmd_protocol::sync::{AnyObject, ObjectBatch, StoredObject};
+
+    let Setup {
+        mut server,
+        mut alice,
+        mut bob,
+        b,
+        team,
+        ..
+    } = setup();
+    let cursor = bob.cursor(crate::Scope::Workspace(team)).unwrap();
+    alice
+        .change_members(team, Intent::RemoveMember { account: b }, 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let (entries, accounts) = server.removal(team, b, cursor).unwrap();
+    let refusal = serde_json::json!({
+        "reason": "removed",
+        "entries": Base64::encode_string(&refmd_protocol::wire::encode(&entries)),
+        "accounts": accounts.iter().map(|(account, records)| serde_json::json!({
+            "account": Base64UrlUnpadded::encode_string(&account.0),
+            "records": Base64::encode_string(&refmd_protocol::wire::encode(&ObjectBatch {
+                objects: records.iter().enumerate().map(|(index, record)| StoredObject {
+                    position: index as u64 + 1,
+                    stored: 0,
+                    object: AnyObject::AccountRecord(record.clone()).to_object(),
+                }).collect(),
+                caught_up: true,
+            })),
+        })).collect::<Vec<_>>(),
+    });
+    let forbidden = serde_json::json!({ "reason": "forbidden" });
+    assert!(bob.take_in_refusal(team, &forbidden, 7).unwrap().is_empty());
+    assert!(bob.workspace(&team).is_some());
+    let changes = bob.take_in_refusal(team, &refusal, 7).unwrap();
+    assert!(changes.removed.contains(&team));
+    assert_eq!(held(&bob, team), Vec::<(String, i64)>::new());
+}
+
+/// Writes the submissions that the server's test of removal refusals
+/// replays, when `REFMD_REMOVAL_SCENARIO` names the output file:
+///
+/// ```text
+/// REFMD_REMOVAL_SCENARIO=$PWD/test/fixtures/removal_scenario.json \
+///   cargo test -p refmd-engine --lib -- --ignored write_removal_scenario
+/// ```
+///
+/// Alice creates a workspace and adds Bob, whose device is caught up then;
+/// she writes a document, adds Dave, and removes Bob. Carol never joins.
+#[test]
+#[ignore = "writes a fixture"]
+fn write_removal_scenario() {
+    use base64ct::{Base64, Encoding as _};
+
+    let Ok(path) = std::env::var("REFMD_REMOVAL_SCENARIO") else {
+        return;
+    };
+    let mut steps: Vec<serde_json::Value> = Vec::new();
+    // Syncs an engine with the server, recording each submission the server
+    // admitted, in order, with its label.
+    let mut sync = |server: &mut LocalServer, engine: &mut Engine, label: &str| {
+        let mut queued = Vec::new();
+        for scope in engine.scopes_with_outbox().unwrap() {
+            for item in crate::outbox::pending(engine.store().connection(), scope).unwrap() {
+                queued.push((scope, item));
+            }
+        }
+        server.sync(engine).unwrap();
+        let left: Vec<i64> = engine
+            .scopes_with_outbox()
+            .unwrap()
+            .into_iter()
+            .flat_map(|scope| crate::outbox::pending(engine.store().connection(), scope).unwrap())
+            .map(|item| item.id)
+            .collect();
+        for (scope, item) in queued {
+            if left.contains(&item.id) {
+                continue;
+            }
+            let (kind, id) = match scope {
+                crate::Scope::Account(id) => ("account", id),
+                crate::Scope::Workspace(id) => ("workspace", id),
+            };
+            let types: Vec<u16> = item
+                .submission
+                .objects
+                .iter()
+                .map(|object| object.object_type.value())
+                .collect();
+            steps.push(serde_json::json!({
+                "scope": kind,
+                "id": Base64::encode_string(&id.0),
+                "label": label,
+                "types": types,
+                "submission": Base64::encode_string(&refmd_protocol::wire::encode(&item.submission)),
+            }));
+        }
+    };
+    let mut server = LocalServer::default();
+    let mut person = |server: &mut LocalServer, label: &str| {
+        let mut engine = engine();
+        let account = engine.create_account(1).unwrap().account;
+        sync(server, &mut engine, label);
+        (engine, account)
+    };
+    let (mut alice, a) = person(&mut server, "owner");
+    let (mut bob, b) = person(&mut server, "member");
+    let (_carol, c) = person(&mut server, "stranger");
+    let (dave, d) = person(&mut server, "later");
+    let _ = &mut bob;
+    for (other, account) in [(&bob, b), (&dave, d)] {
+        for record in other.account_records(account).unwrap() {
+            alice.add_account_record(account, &record).unwrap();
+        }
+    }
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    sync(&mut server, &mut alice, "created");
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, role, _)| role == "Editor")
+        .unwrap()
+        .0;
+    let log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &log, editor, 3).unwrap();
+    sync(&mut server, &mut alice, "member_added");
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    alice.set_document_text(workspace, plan, "Plan", 4).unwrap();
+    sync(&mut server, &mut alice, "content");
+    let log = alice.account_log(&d).unwrap().clone();
+    alice.add_member(workspace, &log, editor, 5).unwrap();
+    sync(&mut server, &mut alice, "later_added");
+    alice
+        .change_members(workspace, Intent::RemoveMember { account: b }, 6)
+        .unwrap();
+    sync(&mut server, &mut alice, "removed");
+    sync(&mut server, &mut alice, "after_removal");
+
+    let scenario = serde_json::json!({
+        "owner": Base64::encode_string(&a.0),
+        "member": Base64::encode_string(&b.0),
+        "stranger": Base64::encode_string(&c.0),
+        "later": Base64::encode_string(&d.0),
+        "workspace": Base64::encode_string(&workspace.0),
+        "steps": steps,
+    });
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&scenario).unwrap() + "\n",
+    )
+    .unwrap();
+}
