@@ -24,6 +24,9 @@ defmodule Refmd.Cluster do
             raise "RELEASE_COOKIE must be set when DNS_CLUSTER_QUERY is set"
 
         address = System.get_env("REFMD_NODE_ADDRESS") || own_address()
+        # The release starts the VM with RELEASE_COOKIE as its cookie, so
+        # distribution uses it and never reads or writes ~/.erlang.cookie;
+        # setting it again only guards against a VM started otherwise.
         {:ok, _} = Node.start(:"refmd@#{address}", name_domain: :longnames)
         Node.set_cookie(String.to_atom(cookie))
         Logger.info("Distribution started as #{Node.self()}")

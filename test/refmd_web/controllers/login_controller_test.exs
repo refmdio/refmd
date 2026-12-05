@@ -95,6 +95,25 @@ defmodule RefmdWeb.LoginControllerTest do
       })
 
     assert redirected_to(conn) == "/oauth/authorize?client_id=x"
+
+    # Paths that a browser would turn into another origin are not kept, so
+    # no sign-in ends there. (Checked on the session, without further sign-in
+    # attempts, which the rate limit counts.)
+    for unsafe <- [
+          "/\t/evil.example",
+          "/\n/evil.example",
+          "/%09/evil.example",
+          "//evil.example",
+          "/\\evil.example"
+        ] do
+      conn = build_conn() |> get("/login?" <> URI.encode_query(%{return_to: unsafe}))
+      assert Plug.Conn.get_session(conn, :return_to) == nil, inspect(unsafe)
+    end
+
+    kept =
+      build_conn() |> get("/login?" <> URI.encode_query(%{return_to: "/oauth/authorize?x=1"}))
+
+    assert Plug.Conn.get_session(kept, :return_to) == "/oauth/authorize?x=1"
   end
 
   test "a password set by someone who never confirmed the address is discarded" do

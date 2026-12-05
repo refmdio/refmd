@@ -57,3 +57,6 @@ config :refmd, Refmd.Storage,
   root: Path.join(System.tmp_dir!(), "refmd-test-storage")
 
 config :refmd, Oban, testing: :manual
+
+# Tests may fix the server's clock (Refmd.Clock).
+config :refmd, :clock_overridable, true

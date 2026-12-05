@@ -46,7 +46,13 @@ defmodule RefmdWeb.Session do
     {if(local_path?(path), do: path, else: "/"), delete_session(conn, :return_to)}
   end
 
-  defp local_path?("/" <> rest), do: not String.starts_with?(rest, ["/", "\\"])
+  # A path on this server that stays on it once a browser parses it: not
+  # scheme-relative, and without backslashes, tabs, or line breaks, which
+  # browsers strip or treat as slashes ("/\t/evil.example" becomes
+  # "//evil.example").
+  defp local_path?(path) when is_binary(path),
+    do: Phoenix.URL.classify_local_path(path) == :ok
+
   defp local_path?(_), do: false
 
   @doc "Signs the user out, revoking the session's token."
