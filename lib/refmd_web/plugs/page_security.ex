@@ -15,8 +15,13 @@ defmodule RefmdWeb.Plugs.PageSecurity do
   @impl true
   def call(conn, _opts), do: apply_policy(conn)
 
-  @doc "Sets the policy header."
-  def apply_policy(conn) do
+  @doc """
+  Sets the policy header. `form_targets` are further origins that a form's
+  submission may lead to: browsers apply `form-action` to every redirect
+  that follows the submission, as from the consent page through the
+  authorization endpoint to a native client's loopback address.
+  """
+  def apply_policy(conn, form_targets \\ []) do
     policy =
       Enum.join(
         [
@@ -24,7 +29,7 @@ defmodule RefmdWeb.Plugs.PageSecurity do
           "script-src 'none'",
           "style-src 'self'",
           "img-src 'self' data:",
-          "form-action 'self'",
+          Enum.join(["form-action 'self'" | form_targets], " "),
           "base-uri 'none'",
           "frame-ancestors 'none'"
         ],

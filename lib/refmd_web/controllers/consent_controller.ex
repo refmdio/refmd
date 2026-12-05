@@ -28,7 +28,7 @@ defmodule RefmdWeb.ConsentController do
     |> put_root_layout(html: {RefmdWeb.Layouts, :page_root})
     |> put_view(html: RefmdWeb.ConsentHTML)
     |> put_secure_browser_headers()
-    |> RefmdWeb.Plugs.PageSecurity.apply_policy()
+    |> RefmdWeb.Plugs.PageSecurity.apply_policy(loopback_origin(redirect))
     |> assign(:locale, Gettext.get_locale(RefmdWeb.Gettext))
     |> render(:ask,
       page_title: gettext("Allow access"),
@@ -39,6 +39,17 @@ defmodule RefmdWeb.ConsentController do
     )
     |> halt()
   end
+
+  # The origin of a native client's loopback redirect, which the decision's
+  # redirects end at; the authorization server accepts only loopback
+  # addresses for these clients.
+  defp loopback_origin(%URI{scheme: "http", host: host, port: port})
+       when host in ["127.0.0.1", "::1", "localhost"] and is_integer(port) do
+    host = if String.contains?(host, ":"), do: "[#{host}]", else: host
+    ["http://#{host}:#{port}"]
+  end
+
+  defp loopback_origin(_), do: []
 
   @doc "Records the user's decision and returns to the authorization request."
   def decide(conn, %{"digest" => digest, "decision" => decision, "return_to" => return_to})

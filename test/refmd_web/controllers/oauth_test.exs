@@ -46,9 +46,14 @@ defmodule RefmdWeb.OAuthTest do
       |> enforce.()
       |> get(path)
 
-    # The signed-in user approves the request on a consent page.
+    # The signed-in user approves the request on a consent page. The
+    # decision's redirects end at the client's loopback address, which the
+    # page's form-action allows, since browsers check every redirect that
+    # follows a form's submission.
     page = html_response(conn, 200)
     assert page =~ "Allow RefMD for desktop to use your account?"
+    [policy] = get_resp_header(conn, "content-security-policy")
+    assert policy =~ "form-action 'self' http://127.0.0.1:53111;"
     [digest] = Regex.run(~r/name="digest" value="([^"]+)"/, page, capture: :all_but_first)
     [csrf] = Regex.run(~r/name="_csrf_token"[^>]* value="([^"]+)"/, page, capture: :all_but_first)
     form = %{"digest" => digest, "decision" => "approve", "return_to" => path}
