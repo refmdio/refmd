@@ -54,6 +54,12 @@ pub struct SignInView {
     busy: bool,
     /// The recovery key's place in the Tab order.
     recovery_focus: FocusHandle,
+    /// The main control of the browser and account steps, which takes
+    /// focus when the step appears.
+    step_focus: FocusHandle,
+    /// Whether the step changed and focus should move to its main control
+    /// (WCAG 2.4.3), rather than stay on the window.
+    refocus: bool,
     /// The interface's language, which can be chosen before signing in.
     preferences: Entity<super::preferences::PreferencesPanel>,
     _task: Option<Task<()>>,
@@ -90,6 +96,8 @@ impl SignInView {
             notice: notice.map(Into::into),
             busy: false,
             recovery_focus: cx.focus_handle().tab_stop(true),
+            step_focus: cx.focus_handle().tab_stop(true),
+            refocus: false,
             preferences: cx.new(super::preferences::PreferencesPanel::for_sign_in),
             _task: None,
             _subscriptions: vec![subscription],
@@ -149,6 +157,7 @@ impl SignInView {
         self.notice = None;
         let url = sign_in.url().to_owned();
         cx.open_url(&url);
+        self.refocus = true;
         self.step = Step::Browser { url };
         self._task = Some(cx.spawn(async move |this, cx| {
             let result = sign_in.finish().await;
@@ -162,6 +171,7 @@ impl SignInView {
         let signed_in = match result {
             Ok(signed_in) => signed_in,
             Err(error) => {
+                self.refocus = true;
                 self.step = Step::Server;
                 self.error = Some(tr_with(
                     "sign_in.incomplete",
@@ -172,6 +182,7 @@ impl SignInView {
             }
         };
         if signed_in.account().is_none() {
+            self.refocus = true;
             self.step = Step::CreateAccount(Rc::new(RefCell::new(Some(signed_in))));
         } else if signed_in.has_account_here() {
             match signed_in.open() {
@@ -180,6 +191,7 @@ impl SignInView {
                     return;
                 }
                 Err(error) => {
+                    self.refocus = true;
                     self.step = Step::Server;
                     self.error = Some(tr_with(
                         "sign_in.open_failed",
@@ -195,6 +207,7 @@ impl SignInView {
                     return;
                 }
                 Err(error) => {
+                    self.refocus = true;
                     self.step = Step::Server;
                     self.error = Some(tr_with(
                         "sign_in.prepare_failed",
@@ -217,6 +230,7 @@ impl SignInView {
         cx.notify();
         match signed_in.create_account(now()) {
             Ok((session, key)) => {
+                self.refocus = true;
                 self.step = Step::RecoveryKey {
                     key,
                     session: Rc::new(RefCell::new(Some(session))),
@@ -225,6 +239,7 @@ impl SignInView {
                 self.error = None;
             }
             Err(error) => {
+                self.refocus = true;
                 self.step = Step::Server;
                 self.error = Some(tr_with(
                     "sign_in.create_failed",
@@ -238,6 +253,7 @@ impl SignInView {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self._task = None;
+        self.refocus = true;
         self.step = Step::Server;
         cx.notify();
     }
@@ -295,6 +311,7 @@ impl SignInView {
                     )
                     .child(
                         Button::new("open-browser")
+                            .track_focus(&self.step_focus)
                             .label(tr("sign_in.open_again"))
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     ),
@@ -313,6 +330,7 @@ impl SignInView {
             .child(
                 h_flex().justify_end().child(
                     Button::new("create-account")
+                        .track_focus(&self.step_focus)
                         .primary()
                         .label(tr("sign_in.create_account"))
                         .loading(self.busy)
@@ -446,7 +464,16 @@ fn message(text: SharedString, icon: IconName, cx: &App) -> impl IntoElement {
 }
 
 impl Render for SignInView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            match &self.step {
+                Step::Server => self
+                    .server
+                    .update(cx, |server, cx| server.focus(window, cx)),
+                Step::RecoveryKey { .. } => window.focus(&self.recovery_focus, cx),
+                Step::Browser { .. } | Step::CreateAccount(_) => window.focus(&self.step_focus, cx),
+            }
+        }
         let content = match &self.step {
             Step::Server => self.render_server(cx),
             Step::Browser { url } => self.render_browser(&url.clone(), cx),

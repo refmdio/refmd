@@ -942,3 +942,43 @@ fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Each step of signing in puts focus on its main control, rather than
+/// leaving it on the window (WCAG 2.4.3): Orca said only "RefMD frame".
+#[gpui_kit::test]
+fn each_step_of_signing_in_takes_focus(cx: &mut TestAppContext) {
+    use super::Platform;
+    use super::sign_in::SignInView;
+    use refmd_engine::keystore::MemoryKeyStorage;
+    use refmd_engine::session::{Paths, SessionOptions, auth};
+
+    init(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let platform = Platform {
+        options: Some(SessionOptions {
+            paths: Paths::at(directory.path()),
+            keys: std::sync::Arc::new(MemoryKeyStorage::default()),
+            client: auth::DESKTOP_CLIENT,
+        }),
+        default_server: "http://127.0.0.1:9".into(),
+    };
+    let (handle, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| SignInView::new(platform, None, None, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("sign-in", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("open-browser").focused(), Some(true));
+    })
+    .unwrap();
+}
