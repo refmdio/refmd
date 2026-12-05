@@ -561,3 +561,72 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.read(|cx| assert!(workbench.read(cx).carets((WORKSPACE, BETA)).is_empty()));
 }
+
+#[gpui_kit::test]
+fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    let link = format!("[Beta]({})", super::links::document_link(WORKSPACE, BETA));
+
+    // Typing `[[` in the source offers the documents; the chosen one's link
+    // replaces the brackets.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
+        body.update(cx, |body, cx| {
+            body.focus(window, cx);
+            let end = body.value().len();
+            body.set_selected_range(end..end, cx);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| window.input(" see [[", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Bet", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.text(ALPHA),
+        format!("# Alpha\n\nFirst paragraph\n\n- one\n- two see {link}")
+    );
+
+    // The command does the same in the block being edited in rendered
+    // editing.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(Mode::Rendered, window, cx);
+        let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
+        rendered.update(cx, |rendered, cx| rendered.edit_block(1, true, window, cx));
+    });
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(Command::LinkToDocument, window, cx)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.text(ALPHA),
+        format!("# Alpha\n\nFirst paragraph{link}\n\n- one\n- two see {link}")
+    );
+}
+
+#[test]
+fn only_a_typed_pair_of_brackets_opens_the_picker() {
+    use super::doclinks::typed_wiki_open;
+    assert!(typed_wiki_open("see [[", 6..6));
+    assert!(!typed_wiki_open("see [[[", 7..7));
+    assert!(!typed_wiki_open("see [[x", 7..7));
+    assert!(!typed_wiki_open("see [[", 4..6), "a selection");
+}

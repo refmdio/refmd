@@ -235,6 +235,7 @@ impl<B: Hooks> Workbench<B> {
                     }),
                     // The caret moves without an event.
                     cx.observe(&body, |this, _, cx| this.selection_moved(cx)),
+                    super::doclinks::watch(&body, window, cx),
                 ];
             self.editing.open.insert(
                 key,
@@ -269,9 +270,11 @@ impl<B: Hooks> Workbench<B> {
                 let rendered = cx.new(|cx| RenderedEditor::new(backend, editor, window, cx));
                 let input = rendered.read(cx).input().clone();
                 let subscription = cx.observe(&input, |this, _, cx| this.selection_moved(cx));
+                let links = super::doclinks::watch(&input, window, cx);
                 if let Some(open) = self.editing.open.get_mut(&key) {
                     open.rendered = Some(rendered);
                     open._subscriptions.push(subscription);
+                    open._subscriptions.push(links);
                 }
                 self.show_carets((key.1, key.2), cx);
             }
@@ -543,6 +546,7 @@ impl<B: Hooks> Workbench<B> {
             Command::NewDocument => self.new_document(window, cx),
             Command::NewFolder => self.new_folder(window, cx),
             Command::NewWorkspace => self.new_workspace(window, cx),
+            Command::LinkToDocument => self.link_to_document(0, window, cx),
             Command::SearchDocuments => {
                 self.search
                     .update(cx, |search, cx| search.focus(window, cx));
@@ -739,7 +743,7 @@ impl<B: Hooks> Workbench<B> {
     /// Opens a list to choose from by typing: the workspaces, or the
     /// documents and folders of the selected workspace. The sidebar's tree
     /// takes only the pointer, so this is how the keyboard reaches it.
-    fn show_picker(
+    pub(crate) fn show_picker(
         &mut self,
         title: SharedString,
         placeholder: SharedString,
@@ -1387,7 +1391,7 @@ impl<B: Hooks> Editing<B> {
 }
 
 /// What a picker does with the item chosen.
-type Chooser<T> = Rc<dyn Fn(&mut T, ItemId, &mut Window, &mut Context<T>)>;
+pub(crate) type Chooser<T> = Rc<dyn Fn(&mut T, ItemId, &mut Window, &mut Context<T>)>;
 
 /// How much a pane grows or shrinks by a command.
 const PANE_STEP: f32 = 80.;

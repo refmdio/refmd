@@ -234,7 +234,7 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
-    fn input_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn input_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(range) = self.active.clone() else {
             return;
         };

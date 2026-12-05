@@ -24,6 +24,7 @@ pub enum Command {
     NewFolder,
     NewWorkspace,
     SearchDocuments,
+    LinkToDocument,
     EditSource,
     EditRendered,
     ShowPreview,
@@ -42,7 +43,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 23] = [
+    pub const ALL: [Command; 24] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -51,6 +52,7 @@ impl Command {
         Command::NewFolder,
         Command::NewWorkspace,
         Command::SearchDocuments,
+        Command::LinkToDocument,
         Command::EditSource,
         Command::EditRendered,
         Command::ShowPreview,
@@ -79,6 +81,7 @@ impl Command {
             Command::NewFolder => "new_folder",
             Command::NewWorkspace => "new_workspace",
             Command::SearchDocuments => "search_documents",
+            Command::LinkToDocument => "link_to_document",
             Command::EditSource => "edit_source",
             Command::EditRendered => "edit_rendered",
             Command::ShowPreview => "show_preview",
@@ -112,6 +115,7 @@ impl Command {
         matches!(
             self,
             Command::EditSource
+                | Command::LinkToDocument
                 | Command::EditRendered
                 | Command::ShowPreview
                 | Command::TogglePreview
@@ -135,7 +139,9 @@ impl Command {
                 Command::SwitchWorkspace => Some("cmd-shift-o"),
                 Command::NewDocument => Some("cmd-n"),
                 Command::NewFolder => Some("cmd-shift-n"),
-                Command::SearchDocuments => Some("cmd-k"),
+                // Cmd-K links, as in most editors; search has Cmd-Shift-F.
+                Command::SearchDocuments => Some("cmd-shift-f"),
+                Command::LinkToDocument => Some("cmd-k"),
                 Command::EditRendered => Some("cmd-e"),
                 Command::TogglePreview => Some("cmd-/"),
                 Command::SplitRight => Some("cmd-\\"),
@@ -152,7 +158,8 @@ impl Command {
             Command::SwitchWorkspace => Some("ctrl-shift-o"),
             Command::NewDocument => Some("ctrl-n"),
             Command::NewFolder => Some("ctrl-shift-n"),
-            Command::SearchDocuments => Some("ctrl-k"),
+            Command::SearchDocuments => Some("ctrl-shift-f"),
+            Command::LinkToDocument => Some("ctrl-k"),
             Command::EditRendered => Some("ctrl-e"),
             Command::TogglePreview => Some("ctrl-/"),
             Command::SplitRight => Some("ctrl-\\"),

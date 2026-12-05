@@ -6,6 +6,7 @@ pub mod audit;
 pub mod backend;
 pub mod blocks;
 pub mod commands;
+pub mod doclinks;
 pub mod editor;
 pub mod layout;
 pub mod links;

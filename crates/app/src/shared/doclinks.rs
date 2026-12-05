@@ -1,0 +1,147 @@
+//! Linking to another document while writing (requirement F-ORG-3): the
+//! Link to Document command, and typing `[[`, open a picker of the
+//! workspace's documents, and a Markdown link to the chosen one,
+//! `[Title](refmd://items/{workspace}/{item})`, goes in at the caret, in
+//! source and in rendered editing.
+
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::*;
+
+use super::layout::Mode;
+use super::model::ItemId;
+use super::tags::markdown_link;
+use super::text::display_title;
+use super::workbench::{Hooks, Workbench};
+use crate::i18n::tr;
+
+/// What typing opens the picker with.
+const WIKI_OPEN: &str = "[[";
+
+/// Whether `[[` was just typed at the caret: it ends the text before the
+/// caret, not as part of a longer run of brackets, with nothing selected.
+pub fn typed_wiki_open(text: &str, selection: std::ops::Range<usize>) -> bool {
+    if !selection.is_empty() || selection.end > text.len() {
+        return false;
+    }
+    let before = &text[..selection.end];
+    before.ends_with(WIKI_OPEN) && !before.ends_with("[[[")
+}
+
+/// Watches an input of a document's text and offers a document to link to
+/// when `[[` is typed in it.
+pub fn watch<B: Hooks>(
+    input: &Entity<TextareaState>,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) -> Subscription {
+    cx.subscribe_in(input, window, |this, input, event, window, cx| {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        let typed = {
+            let state = input.read(cx);
+            // Changes from others also arrive as changes; only typing in
+            // the focused input counts.
+            state.focus_handle(cx).is_focused(window)
+                && !state.is_composing()
+                && typed_wiki_open(&state.value(), state.selected_range())
+        };
+        if typed {
+            this.link_to_document(WIKI_OPEN.len(), window, cx);
+        }
+    })
+}
+
+impl<B: Hooks> Workbench<B> {
+    /// Asks for a document of the workspace and puts a link to it at the
+    /// caret of the open document, in place of the `replace_back` bytes
+    /// before the caret, such as a typed `[[`.
+    pub fn link_to_document(
+        &mut self,
+        replace_back: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.active_tab().map(|tab| tab.editor.read(cx).resource()) else {
+            return;
+        };
+        let entries = self
+            .documents
+            .iter()
+            .filter(|item| item.resource != current && !item.is_folder())
+            .map(|item| {
+                (
+                    SharedString::from(display_title(&item.title)),
+                    SharedString::default(),
+                    item.resource,
+                )
+            })
+            .collect();
+        self.show_picker(
+            tr("doclinks.title"),
+            tr("doclinks.placeholder"),
+            entries,
+            Rc::new(move |this, resource, window, cx| {
+                this.insert_document_link(resource, replace_back, window, cx)
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Puts the link to a document at the caret of the open document.
+    pub fn insert_document_link(
+        &mut self,
+        resource: ItemId,
+        replace_back: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let title = self
+            .documents
+            .iter()
+            .find(|item| item.resource == resource)
+            .map(|item| item.title.clone())
+            .unwrap_or_default();
+        let link = markdown_link(&title, workspace, resource);
+        let rendering = self.mode() == Some(Mode::Rendered);
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        // In rendered editing, into the block being edited.
+        let (editor, rendered) = (
+            tab.editor.clone(),
+            tab.rendered
+                .clone()
+                .filter(|rendered| rendering && rendered.read(cx).active_range().is_some()),
+        );
+        let input = match &rendered {
+            Some(rendered) => rendered.read(cx).input().clone(),
+            None => editor.read(cx).body().clone(),
+        };
+        input.update(cx, |input, cx| {
+            let cursor = input.cursor();
+            let value = input.value();
+            let mut start = cursor.saturating_sub(replace_back);
+            while !value.is_char_boundary(start) {
+                start -= 1;
+            }
+            input.set_selected_range(start..cursor, cx);
+            input.replace(link.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        // The text changed without typing: it is saved, through the rendered
+        // block when one is edited.
+        match rendered {
+            Some(rendered) => {
+                rendered.update(cx, |rendered, cx| rendered.input_changed(window, cx))
+            }
+            None => editor.update(cx, |editor, cx| editor.save_now(cx)),
+        }
+    }
+}
