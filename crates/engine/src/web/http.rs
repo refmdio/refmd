@@ -286,6 +286,9 @@ fn link_error(reply: &Reply) -> String {
         "revoked" => "This link was turned off by the people who shared it.".to_owned(),
         "expired" => "This link has expired.".to_owned(),
         "full" => "This link has been opened by as many people as it allows.".to_owned(),
+        "registered" => {
+            "This browser's access to the link can't be renewed. Open the link in a new private window to join again.".to_owned()
+        }
         "not_found" => "This link doesn't exist, or it was copied incompletely.".to_owned(),
         _ => format!("The server answered with status {}.", reply.status),
     }
@@ -332,16 +335,20 @@ pub async fn link_info(
 
 /// Registers a guest certificate with a share link and returns the guest
 /// token (sync, section 9.1). A registered certificate registers again for a
-/// new token.
+/// new token with `previous`, a token the guest was given before.
 pub async fn register_guest(
     workspace: Id,
     link: Id,
     access_token: &[u8; 32],
     certificate: &[u8],
+    previous: Option<&str>,
 ) -> Result<Zeroizing<String>, String> {
     use base64ct::Base64UrlUnpadded;
     let mut body = guest_body(workspace, link, access_token);
     body["certificate"] = Base64UrlUnpadded::encode_string(certificate).into();
+    if let Some(previous) = previous {
+        body["previous_token"] = previous.into();
+    }
     let body = body.to_string();
     let reply = send(
         "POST",

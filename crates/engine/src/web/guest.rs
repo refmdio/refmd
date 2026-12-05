@@ -142,18 +142,27 @@ impl Context {
     }
 }
 
-/// Registers the guest's certificate again for a new guest token.
+/// Registers the guest's certificate, or registers it again for a new guest
+/// token with the last token it was given.
 pub async fn register(engine: &SharedGuest) -> Result<(), String> {
-    let (workspace, link, token, certificate) = {
+    let (workspace, link, token, certificate, previous) = {
         let engine = engine.borrow();
         (
             engine.workspace(),
             engine.link(),
             *engine.access_token(),
             engine.certificate_bytes(),
+            engine.token().map_err(|error| error.to_string())?,
         )
     };
-    let token = http::register_guest(workspace, link, &token, &certificate).await?;
+    let token = http::register_guest(
+        workspace,
+        link,
+        &token,
+        &certificate,
+        previous.as_deref().map(String::as_str),
+    )
+    .await?;
     engine
         .borrow()
         .set_token(&token)
