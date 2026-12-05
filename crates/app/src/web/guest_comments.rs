@@ -124,7 +124,9 @@ impl GuestComments {
 }
 
 impl Render for GuestComments {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Beside the document in a wide window, in its place in a narrow one.
+        let narrow = window.bounds().size.width < window.rem_size() * 40.;
         let muted = cx.theme().muted_foreground;
         let threads: Vec<AnyElement> = self
             .threads
@@ -209,11 +211,16 @@ impl Render for GuestComments {
         v_flex()
             .id("guest-comments")
             .test_support()
-            .w(px(300.))
+            .map(|this| {
+                if narrow {
+                    this.w_full()
+                } else {
+                    this.w(px(300.)).border_l_1()
+                }
+            })
             .h_full()
             .p_3()
             .gap_2()
-            .border_l_1()
             .border_color(cx.theme().border)
             .overflow_y_scroll()
             .child(Label::new(tr("comments.title")).font_weight(FontWeight::SEMIBOLD))

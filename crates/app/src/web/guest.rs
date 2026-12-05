@@ -22,6 +22,7 @@ use crate::i18n::{tr, tr_with};
 use crate::shared::ItemId;
 use crate::shared::editor::{DocumentEditor, EditorEvent};
 use crate::shared::text::display_title;
+use crate::shared::workbench::{Hooks as _, segment, segmented};
 use crate::web_backend::{self, WebBackend};
 
 type Backend = WebBackend<Bridge>;
@@ -34,12 +35,23 @@ enum Open {
         resource: String,
         editor: Entity<DocumentEditor<Backend>>,
     },
-    /// A document's text, read-only.
+    /// A document, read-only: drawn as its preview, or its Markdown text,
+    /// where the caret places a new comment.
     Reader {
         resource: String,
         title: SharedString,
         text: Entity<TextareaState>,
+        preview: Option<AnyView>,
+        source: bool,
     },
+}
+
+/// What a narrow window shows, in turns (WCAG 1.4.10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Documents,
+    Document,
+    Comments,
 }
 
 pub struct GuestView {
@@ -52,6 +64,8 @@ pub struct GuestView {
     name: Entity<InputState>,
     /// The comments of the open document.
     comments: Option<Entity<GuestComments>>,
+    /// What a narrow window shows.
+    pane: Pane,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -90,6 +104,7 @@ impl GuestView {
             status,
             name,
             comments: None,
+            pane: Pane::Document,
             _subscriptions: subscriptions,
         };
         view.refresh(window, cx);
@@ -221,13 +236,25 @@ impl GuestView {
             };
         } else {
             let text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
+            let preview = ItemId::decode(&self.guest.workspace).and_then(|workspace| {
+                Backend::markdown_view(
+                    &self.backend,
+                    SharedString::default(),
+                    workspace,
+                    window,
+                    cx,
+                )
+            });
             self.open = Open::Reader {
                 resource: document.id.clone(),
                 title: display_title(&document.title).into(),
                 text,
+                preview,
+                source: false,
             };
             self.read(document.id.clone(), window, cx);
         }
+        self.pane = Pane::Document;
         cx.notify();
     }
 
@@ -245,16 +272,29 @@ impl GuestView {
                 if let Open::Reader {
                     resource: open,
                     text: state,
+                    preview,
                     ..
                 } = &this.open
                     && *open == resource
                 {
+                    if let Some(preview) = preview {
+                        Backend::update_markdown_view(preview, text.clone().into(), cx);
+                    }
                     state.update(cx, |state, cx| state.set_value(text, window, cx));
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Shows the reader's Markdown text, where the caret places a new
+    /// comment, or its preview.
+    fn show_source(&mut self, show: bool, cx: &mut Context<Self>) {
+        if let Open::Reader { source, .. } = &mut self.open {
+            *source = show;
+            cx.notify();
+        }
     }
 
     fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -298,6 +338,7 @@ impl GuestView {
             v_flex()
                 .id("guest-documents")
                 .w(px(240.))
+                .max_w_full()
                 .h_full()
                 .p_2()
                 .gap_1()
@@ -328,31 +369,83 @@ impl GuestView {
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.open {
             Open::Editor { editor, .. } => editor.clone().into_any_element(),
-            Open::Reader { title, text, .. } => v_flex()
-                .size_full()
-                .min_h_0()
-                .gap_2()
-                .px_6()
-                .pt_4()
-                .pb_2()
-                .child(Label::new(title.clone()).text_xl().font_semibold())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .pt_2()
-                        .child(
-                            Textarea::new(text)
-                                .accessibility_id("document-body")
-                                .readonly(true)
-                                .h_full()
-                                .appearance(false)
-                                .aria_label(tr("guest.document_text")),
-                        ),
-                )
-                .into_any_element(),
+            Open::Reader {
+                title,
+                text,
+                preview,
+                source,
+                ..
+            } => {
+                let showing_source = *source || preview.is_none();
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .gap_2()
+                    .px_6()
+                    .pt_4()
+                    .pb_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .flex_wrap()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(title.clone()).text_xl().font_semibold()),
+                            )
+                            .when(preview.is_some(), |this| {
+                                this.child(
+                                    segmented("guest-view-mode", tr("tabs.modes"), cx)
+                                        .child(
+                                            segment(
+                                                "guest-preview",
+                                                tr("tabs.mode_preview"),
+                                                !showing_source,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.show_source(false, cx)
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segment(
+                                                "guest-source",
+                                                tr("tabs.mode_source"),
+                                                showing_source,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.show_source(true, cx)
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .pt_2()
+                            .map(|this| match preview {
+                                Some(preview) if !showing_source => this.child(preview.clone()),
+                                _ => this.child(
+                                    Textarea::new(text)
+                                        .accessibility_id("document-body")
+                                        .readonly(true)
+                                        .h_full()
+                                        .appearance(false)
+                                        .aria_label(tr("guest.document_text")),
+                                ),
+                            }),
+                    )
+                    .into_any_element()
+            }
             Open::Nothing => v_flex()
                 .size_full()
                 .items_center()
@@ -371,6 +464,8 @@ impl GuestView {
             .px_4()
             .py_2()
             .gap_3()
+            .flex_wrap()
+            .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
@@ -397,19 +492,26 @@ impl GuestView {
                         .text_color(cx.theme().muted_foreground),
                 )
             })
+            // The name and its button wrap together.
             .child(
-                div().w(px(200.)).child(
-                    Input::new(&self.name)
-                        .id("guest-name")
-                        .small()
-                        .aria_label(tr("guest.your_name")),
-                ),
-            )
-            .child(
-                Button::new("save-guest-name")
-                    .small()
-                    .label(tr("guest.save_name"))
-                    .on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx))),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().w(px(200.)).child(
+                            Input::new(&self.name)
+                                .id("guest-name")
+                                .small()
+                                .aria_label(tr("guest.your_name")),
+                        ),
+                    )
+                    .child(
+                        Button::new("save-guest-name")
+                            .small()
+                            .label(tr("guest.save_name"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_name(window, cx)),
+                            ),
+                    ),
             )
     }
 
@@ -423,9 +525,10 @@ impl GuestView {
         h_flex()
             .px_3()
             .py_1()
+            .items_center()
             .border_t_1()
             .border_color(cx.theme().border)
-            .text_xs()
+            .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(
                 div()
@@ -441,7 +544,7 @@ impl GuestView {
 }
 
 impl Render for GuestView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A new comment thread starts at the reader's caret.
         let caret = match &self.open {
             Open::Editor { editor, .. } => {
@@ -453,6 +556,8 @@ impl Render for GuestView {
                 )
             }
             Open::Reader { text, .. } => {
+                // The caret of the text, also while the preview shows, as in
+                // the workbench.
                 let text = text.read(cx);
                 Some(
                     text.value()[..text.cursor().min(text.value().len())]
@@ -465,25 +570,77 @@ impl Render for GuestView {
         if let Some(comments) = &self.comments {
             comments.update(cx, |comments, _| comments.set_anchor(caret));
         }
+        // In a window narrower than 40 rem, as at 320 CSS pixels or with
+        // text at 200%, the documents, the document, and its comments take
+        // turns (WCAG 1.4.10, 1.4.4).
+        let narrow = window.bounds().size.width < window.rem_size() * 40.;
+        let body = if narrow {
+            let several = self.documents.len() > 1;
+            let pane = match self.pane {
+                Pane::Documents if !several => Pane::Document,
+                Pane::Comments if self.comments.is_none() => Pane::Document,
+                pane => pane,
+            };
+            let choice = |id: &'static str, label: SharedString, target: Pane| {
+                segment(id, label, pane == target).on_click(cx.listener(move |this, _, _, cx| {
+                    this.pane = target;
+                    cx.notify();
+                }))
+            };
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    h_flex().px_2().py_1().child(
+                        segmented("guest-panes", tr("guest.shared_with_you"), cx)
+                            .when(several, |this| {
+                                this.child(choice(
+                                    "guest-pane-documents",
+                                    tr("workbench.documents"),
+                                    Pane::Documents,
+                                ))
+                            })
+                            .child(choice(
+                                "guest-pane-document",
+                                tr("guest.document"),
+                                Pane::Document,
+                            ))
+                            .when(self.comments.is_some(), |this| {
+                                this.child(choice(
+                                    "guest-pane-comments",
+                                    tr("comments.title"),
+                                    Pane::Comments,
+                                ))
+                            }),
+                    ),
+                )
+                .child(div().flex_1().min_h_0().map(|this| match pane {
+                    Pane::Documents => this.children(self.render_sidebar(cx)),
+                    Pane::Comments => this.children(self.comments.clone()),
+                    Pane::Document => this.size_full().child(self.render_main(cx)),
+                }))
+                .into_any_element()
+        } else {
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .children(self.render_sidebar(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.render_main(cx)),
+                )
+                .when_some(self.comments.clone(), |this, comments| this.child(comments))
+                .into_any_element()
+        };
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_bar(cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .children(self.render_sidebar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(self.render_main(cx)),
-                    )
-                    .when_some(self.comments.clone(), |this, comments| this.child(comments)),
-            )
+            .child(body)
             .child(self.render_status(cx))
     }
 }
