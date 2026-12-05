@@ -244,6 +244,20 @@ impl GuestEngine {
         self.certificate_hash
     }
 
+    /// An encoded renewal of this guest's registration created at `created`,
+    /// signed with the guest's key, with which a registered guest obtains a
+    /// new guest token (sync, section 9.1).
+    pub fn renewal(&self, created: refmd_protocol::wire::Timestamp) -> Result<Vec<u8>, Error> {
+        let renewal = refmd_protocol::keys::GuestRenewalContent {
+            workspace: self.workspace,
+            link: self.link,
+            guest_certificate: self.certificate_hash,
+            created,
+        }
+        .sign(&self.signing)?;
+        Ok(encode(&renewal))
+    }
+
     pub fn access_token(&self) -> &[u8; 32] {
         &self.access_token
     }

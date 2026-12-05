@@ -17,21 +17,22 @@ defmodule Refmd.Sync.Guests do
   Registers the guest whose encoded `GuestCertificate` is `certificate` with
   the link's 32-byte access token. Returns the guest certificate hash.
 
-  A guest registered before renews its registration with `previous`, the
-  guest it proved to be with an earlier guest token. Certificates are visible
-  to members and to other guests, so a certificate alone does not identify
-  its guest.
+  A guest registered before renews its registration with `renewal`, an
+  encoded `GuestRenewal` signed with the key of its certificate (wire format,
+  section 7.3), each accepted once. Certificates are visible to members and to
+  other guests, so a certificate alone does not identify its guest, and a
+  token it was given before does not either.
   """
-  @spec register(binary(), binary(), binary(), binary(), {binary(), binary(), binary()} | nil) ::
+  @spec register(binary(), binary(), binary(), binary(), binary() | nil) ::
           {:ok, binary()}
           | {:error, :not_found | :revoked | :expired | :full | :invalid | :registered}
-  def register(workspace, link, access_token, certificate, previous \\ nil) do
+  def register(workspace, link, access_token, certificate, renewal \\ nil) do
     with {:ok, entry} <- find_link(workspace, link),
          :ok <- check_token(entry, access_token),
          :ok <- check_open(entry),
          hash when is_binary(hash) <-
            Protocol.guest_certificate_hash(certificate) || {:error, :invalid},
-         :new <- registered(workspace, link, hash, previous),
+         :new <- registered(workspace, link, hash, certificate, renewal),
          {:ok, guest} <- claim(entry, workspace, link, hash) do
       # The certificate is evaluated and stored after the guest holds a place
       # within the link's limit, and the place is released if it is refused.
@@ -62,8 +63,8 @@ defmodule Refmd.Sync.Guests do
   end
 
   # A guest registered before renews its registration, without taking
-  # another place, if it shows an earlier token of the same guest.
-  defp registered(workspace, link, hash, previous) do
+  # another place, if it signs a renewal with its certificate's key.
+  defp registered(workspace, link, hash, certificate, renewal) do
     exists? =
       from(g in "guests",
         where: g.workspace == ^workspace and g.link == ^link and g.certificate == ^hash
@@ -72,8 +73,38 @@ defmodule Refmd.Sync.Guests do
 
     cond do
       not exists? -> :new
-      previous == {workspace, link, hash} -> {:ok, hash}
+      is_binary(renewal) -> renew(hash, certificate, renewal)
       true -> {:error, :registered}
+    end
+  end
+
+  # The renewal names this certificate, its link, and its workspace, was
+  # signed with its key within five minutes of the server's clock, and has
+  # not been used before.
+  defp renew(hash, certificate, renewal) do
+    with {:ok, renewal_hash} <-
+           Protocol.guest_renewal_check(renewal, certificate, Refmd.Clock.now_ms()),
+         :ok <- once(renewal_hash) do
+      {:ok, hash}
+    else
+      _ -> {:error, :registered}
+    end
+  end
+
+  @replay_ms 10 * 60 * 1000
+
+  # Records an accepted renewal for ten minutes, twice the window of its
+  # creation time, with the server's other signed requests.
+  defp once(hash) do
+    now = DateTime.utc_now()
+    cutoff = DateTime.add(now, -@replay_ms, :millisecond)
+    from(r in "server_requests", where: r.accepted_at < ^cutoff) |> Repo.delete_all()
+
+    case Repo.insert_all("server_requests", [%{hash: hash, accepted_at: now}],
+           on_conflict: :nothing
+         ) do
+      {1, _} -> :ok
+      {0, _} -> {:error, :replayed}
     end
   end
 

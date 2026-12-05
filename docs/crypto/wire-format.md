@@ -637,6 +637,16 @@ struct {
     Id workspace;
     Id link;
     Hash guest_certificate;
+    Timestamp created;
+} GuestRenewalContent;
+
+Signed GuestRenewalContent GuestRenewal;  /* label refmd.v1.guest-renewal,
+                                             signed by the guest */
+
+struct {
+    Id workspace;
+    Id link;
+    Hash guest_certificate;
 } GuestKeyContext;
 
 struct { Id resource; uint64 version; opaque key[32]; } GuestKeyItem;
@@ -981,6 +991,7 @@ only where this table says so.
 | `refmd.v1.authorization-entry` | Signature |
 | `refmd.v1.guest-certificate` | Signature |
 | `refmd.v1.guest-profile` | Signature |
+| `refmd.v1.guest-renewal` | Signature |
 | `refmd.v1.update-batch` | Signature and AEAD |
 | `refmd.v1.snapshot` | Signature and AEAD |
 | `refmd.v1.comment-event` | Signature and AEAD |

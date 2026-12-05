@@ -99,6 +99,7 @@ labels!(signature: SignatureLabel {
     AUTHORIZATION_ENTRY = "refmd.v1.authorization-entry",
     GUEST_CERTIFICATE = "refmd.v1.guest-certificate",
     GUEST_PROFILE = "refmd.v1.guest-profile",
+    GUEST_RENEWAL = "refmd.v1.guest-renewal",
     UPDATE_BATCH = "refmd.v1.update-batch",
     SNAPSHOT = "refmd.v1.snapshot",
     COMMENT_EVENT = "refmd.v1.comment-event",

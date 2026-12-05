@@ -506,11 +506,14 @@ is not reached. It then stores the guest certificate as a workspace object
 and returns a guest token, with which the browser joins
 `link:{workspace}:{link}` on the guest socket. Guest tokens expire after seven
 days; a registered guest registers the same certificate again for a new token,
-which takes no further place within the limit, by adding `"previous_token"`
-with a token it was given before, which may have expired up to a year ago.
-Without it, registering a certificate that is already registered fails with
-403 `registered`: certificates are visible to members and other guests, so a
-certificate alone does not identify its guest.
+which takes no further place within the limit, by adding `"renewal"`: a
+`GuestRenewal` (wire format, section 7.3) naming its certificate, link, and
+workspace, created within five minutes of the server's clock, and signed with
+the signing key of its certificate. The server accepts each renewal once.
+Without a valid renewal, registering a certificate that is already registered
+fails with 403 `registered`: certificates are visible to members and other
+guests, so a certificate alone does not identify its guest, and only the
+holder of the guest's key, not of an old token, renews its registration.
 
 ### 9.2 Keys for guests
 

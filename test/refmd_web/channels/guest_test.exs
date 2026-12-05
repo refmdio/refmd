@@ -23,6 +23,11 @@ defmodule RefmdWeb.GuestTest do
 
     url = fn key -> scenario[key] |> Base.decode64!() |> Base.url_encode64(padding: false) end
 
+    # Renewals and requests in the scenario are signed at the time of its
+    # requests, which serves as the server's clock.
+    Application.put_env(:refmd, :clock, scenario["requests"]["created"])
+    on_exit(fn -> Application.delete_env(:refmd, :clock) end)
+
     %{
       params: %{
         "workspace" => url.("workspace"),
@@ -30,6 +35,7 @@ defmodule RefmdWeb.GuestTest do
         "access_token" => url.("access_token"),
         "certificate" => url.("guest_certificate")
       },
+      renewal: url.("guest_renewal"),
       resource64: url.("resource")
     }
   end
@@ -49,6 +55,7 @@ defmodule RefmdWeb.GuestTest do
 
   test "guests register within the link's limit and receive what the link covers", %{
     params: params,
+    renewal: renewal,
     resource64: resource64
   } do
     wrong = %{
@@ -77,15 +84,36 @@ defmodule RefmdWeb.GuestTest do
     assert %{"token" => token, "certificate" => certificate} = body
 
     # The same guest registers again for a new token without taking another
-    # place, showing a token it was given before; the certificate alone, which
-    # others can see, is not enough.
+    # place, with a renewal signed by its key; the certificate alone, which
+    # others can see, or a token it was given before, is not enough.
     assert %{"error" => "registered"} =
              build_conn() |> post("/api/guests", params) |> json_response(403)
 
-    assert %{"token" => _, "certificate" => ^certificate} =
+    assert %{"error" => "registered"} =
              build_conn()
              |> post("/api/guests", Map.put(params, "previous_token", token))
+             |> json_response(403)
+
+    assert %{"token" => _, "certificate" => ^certificate} =
+             build_conn()
+             |> post("/api/guests", Map.put(params, "renewal", renewal))
              |> json_response(200)
+
+    # Each renewal is accepted once, and only near the time it was signed.
+    assert %{"error" => "registered"} =
+             build_conn()
+             |> post("/api/guests", Map.put(params, "renewal", renewal))
+             |> json_response(403)
+
+    created = Application.get_env(:refmd, :clock)
+    Application.put_env(:refmd, :clock, created + 6 * 60 * 1000)
+
+    assert %{"error" => "registered"} =
+             build_conn()
+             |> post("/api/guests", Map.put(params, "renewal", renewal))
+             |> json_response(403)
+
+    Application.put_env(:refmd, :clock, created)
 
     assert [_] = Refmd.Repo.all(from(g in "guests", select: g.certificate))
 

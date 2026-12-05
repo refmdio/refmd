@@ -1919,4 +1919,52 @@ mod principals {
         assert!(std::str::from_utf8(&cut).is_ok());
         assert_eq!(notification_excerpt(b"short"), b"short");
     }
+
+    #[test]
+    fn guest_renewals_need_the_guest_key_and_a_current_time() {
+        let p = Principals::new();
+        let now = 1_000_000_000;
+        let renewal = |created: u64, key: &TestDevice| {
+            GuestRenewalContent {
+                workspace: p.fixture.workspace.workspace,
+                link: p.link,
+                guest_certificate: p.guest.certificate,
+                created,
+            }
+            .sign(&key.key)
+            .unwrap()
+        };
+        let signed = renewal(now, &p.guest);
+        let hash = check_guest_renewal(&signed, &p.certificate, now).unwrap();
+        // Signed again, the same renewal is recognized by the same hash.
+        assert_eq!(
+            check_guest_renewal(&renewal(now, &p.guest), &p.certificate, now),
+            Ok(hash)
+        );
+        // Another key, an old or future time, or another certificate fails.
+        assert_eq!(
+            check_guest_renewal(&renewal(now, &p.outside), &p.certificate, now),
+            Err(AcceptError::InvalidSignature)
+        );
+        assert_eq!(
+            check_guest_renewal(&renewal(now - 6 * 60 * 1000, &p.guest), &p.certificate, now),
+            Err(AcceptError::Expired)
+        );
+        assert!(
+            check_guest_renewal(&renewal(now + 4 * 60 * 1000, &p.guest), &p.certificate, now)
+                .is_ok()
+        );
+        let mut other = signed.tbs;
+        other.guest_certificate = Hash([1; 48]);
+        assert_eq!(
+            check_guest_renewal(&other.sign(&p.guest.key).unwrap(), &p.certificate, now),
+            Err(AcceptError::Invalid)
+        );
+        let mut tampered = signed.clone();
+        tampered.tbs.created += 1;
+        assert_eq!(
+            check_guest_renewal(&tampered, &p.certificate, now),
+            Err(AcceptError::InvalidSignature)
+        );
+    }
 }

@@ -463,6 +463,32 @@ fn workspace_view_accept_server_request<'a>(
     }
 }
 
+/// Verifies an encoded `GuestRenewal` against the encoded certificate of a
+/// registered guest at the server's time `now` in milliseconds:
+/// `{:ok, renewal_hash}`, or `{:error, reason}` with `invalid`, `expired`, or
+/// `invalid_signature`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn guest_renewal_check<'a>(
+    env: Env<'a>,
+    renewal: Binary,
+    certificate: Binary,
+    now: u64,
+) -> NifResult<Term<'a>> {
+    let (Ok(renewal), Ok(certificate)) = (
+        wire::decode::<refmd_protocol::keys::GuestRenewal>(renewal.as_slice()),
+        wire::decode::<refmd_protocol::keys::GuestCertificate>(certificate.as_slice()),
+    ) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    match refmd_protocol::acceptance::check_guest_renewal(&renewal, &certificate, now) {
+        Ok(hash) => Ok((atoms::ok(), binary(env, &hash.0)).encode(env)),
+        Err(error) => {
+            let reason = rustler::Atom::from_str(env, accept_error_reason(error))?;
+            Ok((atoms::error(), reason).encode(env))
+        }
+    }
+}
+
 fn accept_error_reason(error: refmd_protocol::acceptance::AcceptError) -> &'static str {
     use refmd_protocol::acceptance::AcceptError;
     match error {

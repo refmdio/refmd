@@ -1139,6 +1139,16 @@ mod scenario {
         // Server requests signed by the member's and the owner's devices, at a
         // fixed time that the server's tests use as their clock.
         let requested = 1_800_000_000_000;
+        // The guest's renewal of its registration, signed with its key at the
+        // same time.
+        let guest_renewal = crate::keys::GuestRenewalContent {
+            workspace: workspace.workspace,
+            link,
+            guest_certificate: crate::keys::guest_certificate_hash(&guest_certificate),
+            created: requested,
+        }
+        .sign(&guest_key)
+        .unwrap();
         // The server recognizes a request by its content, so a repeated
         // operation is a new request with a later creation time.
         let request_at =
@@ -1192,6 +1202,7 @@ mod scenario {
             "snapshot": snapshot,
             "access_token": b64(secrets.access_token.as_slice()),
             "guest_certificate": b64(&encode(&guest_certificate)),
+            "guest_renewal": b64(&encode(&guest_renewal)),
             "requests": requests,
             "steps": steps,
         });

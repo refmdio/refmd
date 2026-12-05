@@ -4,6 +4,7 @@
 use super::AcceptError;
 use super::signer::{Context, Directory, Principal};
 use crate::authorization::Permission;
+use crate::keys::{GuestCertificate, GuestRenewal, guest_certificate_hash, guest_renewal_hash};
 use crate::sync::{ServerOperation, ServerRequest};
 use crate::wire::label::signature as label;
 use crate::wire::ops::verify_signed;
@@ -12,6 +13,32 @@ use crate::wire::{Id, Timestamp};
 /// How far, in milliseconds, a request's creation time may be from the
 /// server's clock.
 pub const SERVER_REQUEST_WINDOW: u64 = 5 * 60 * 1000;
+
+/// Verifies a registered guest's renewal at the server's time `now` against
+/// its certificate, and returns the hash the server records to accept the
+/// renewal once (sync, section 9.1). The renewal names the certificate, its
+/// workspace and link, was created within [`SERVER_REQUEST_WINDOW`] of `now`,
+/// and is signed with the certificate's signing key, so that only the holder
+/// of the guest's key renews its registration.
+pub fn check_guest_renewal(
+    renewal: &GuestRenewal,
+    certificate: &GuestCertificate,
+    now: Timestamp,
+) -> Result<crate::wire::Hash, AcceptError> {
+    let content = &renewal.tbs;
+    if content.guest_certificate != guest_certificate_hash(certificate)
+        || content.workspace != certificate.tbs.workspace
+        || content.link != certificate.tbs.link
+    {
+        return Err(AcceptError::Invalid);
+    }
+    if now.abs_diff(content.created) > SERVER_REQUEST_WINDOW {
+        return Err(AcceptError::Expired);
+    }
+    verify_signed(&certificate.tbs.signing_key, label::GUEST_RENEWAL, renewal)
+        .map_err(|_| AcceptError::InvalidSignature)?;
+    Ok(guest_renewal_hash(renewal))
+}
 
 /// The permission an operation requires.
 pub fn server_operation_permission(operation: ServerOperation) -> Permission {

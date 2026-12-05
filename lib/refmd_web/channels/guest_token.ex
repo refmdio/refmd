@@ -16,25 +16,6 @@ defmodule RefmdWeb.GuestToken do
     })
   end
 
-  # A guest renews its registration with an expired token up to this age.
-  @renewal_max_age 365 * 24 * 60 * 60
-
-  @doc """
-  The guest an earlier token names, for renewing a registration: the token
-  may have expired, but not more than a year ago.
-  """
-  def verify_for_renewal(token) when is_binary(token) do
-    case Phoenix.Token.verify(RefmdWeb.Endpoint, @salt, token, max_age: @renewal_max_age) do
-      {:ok, %{"w" => workspace, "l" => link, "c" => certificate}} ->
-        {:ok, {workspace, link, certificate}}
-
-      _ ->
-        :error
-    end
-  end
-
-  def verify_for_renewal(_token), do: :error
-
   @doc "The guest a token names, if the token is valid."
   def verify(token) do
     case Phoenix.Token.verify(RefmdWeb.Endpoint, @salt, token, max_age: @max_age) do

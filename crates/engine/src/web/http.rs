@@ -354,20 +354,18 @@ pub async fn link_info(
 
 /// Registers a guest certificate with a share link and returns the guest
 /// token (sync, section 9.1). A registered certificate registers again for a
-/// new token with `previous`, a token the guest was given before.
+/// new token with `renewal`, a `GuestRenewal` signed by the guest's key.
 pub async fn register_guest(
     workspace: Id,
     link: Id,
     access_token: &[u8; 32],
     certificate: &[u8],
-    previous: Option<&str>,
+    renewal: &[u8],
 ) -> Result<Zeroizing<String>, String> {
     use base64ct::Base64UrlUnpadded;
     let mut body = guest_body(workspace, link, access_token);
     body["certificate"] = Base64UrlUnpadded::encode_string(certificate).into();
-    if let Some(previous) = previous {
-        body["previous_token"] = previous.into();
-    }
+    body["renewal"] = Base64UrlUnpadded::encode_string(renewal).into();
     let body = body.to_string();
     let reply = send(
         "POST",
