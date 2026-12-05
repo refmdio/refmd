@@ -444,6 +444,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "url",
+ "usvg",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

@@ -1,21 +1,26 @@
 //! Builds the font subsets the web client loads on demand (docs/technology.md,
-//! section 3.2), from a font already downloaded and checked
-//! (`mix refmd.web_fonts`). Its code points that the bundled Latin font does
-//! not cover are split into OpenType subsets with allsorts:
+//! section 3.2), from fonts already downloaded and checked
+//! (`mix refmd.web_fonts`), as a plan lists them. Each font's code points
+//! that the bundled Latin font and the fonts before it do not cover are split
+//! into OpenType subsets with allsorts, by the font's groups, most needed
+//! first:
 //!
-//! 1. the characters of the interface's Japanese messages, loaded as soon as
-//!    the interface is in Japanese;
-//! 2. kana, punctuation, symbols, and full-width forms;
-//! 3. the kanji of JIS X 0208 level 1, then of level 2, the most frequent
-//!    first;
-//! 4. everything else.
+//! - `interface`: the characters of the interface's messages in the font's
+//!   language, loaded as soon as the interface is in that language;
+//! - `symbols`: everything below the CJK ideographs, and the full-width and
+//!   half-width forms;
+//! - `jis-level-1` and `jis-level-2`: the kanji of JIS X 0208 by level, the
+//!   most frequent first;
+//! - `rest`: everything else.
 //!
 //! Each subset is named by the first half of its SHA-384 hash and stored
 //! beside a gzip copy; `manifest.json` lists each subset's file, hash, size,
-//! and code point ranges, and the font's license is copied to `OFL.txt`.
+//! code point ranges, and family, and each font's license is copied beside
+//! them.
 //!
-//! Usage: web-fonts --source FONT --latin FONT --catalog APP_YML --license
-//! FILE --source-url URL --source-sha256 HEX --out DIR
+//! Usage: web-fonts --plan PLAN.json, with
+//! `{"latin", "out", "fonts": [{"family", "language", "catalog", "source",
+//! "url", "sha256", "license", "license_file", "groups"}]}`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -27,9 +32,11 @@ use allsorts::subset::{CmapTarget, SubsetProfile, subset};
 use allsorts::tables::cmap::Cmap;
 use allsorts::tables::{FontTableProvider, NameTable};
 use allsorts::tag;
+use serde_json::Value;
 use sha2::{Digest, Sha384};
 
-/// Code points per subset, which keeps each to roughly 100–300 KB.
+/// Code points per subset of the split groups, which keeps each to roughly
+/// 100–300 KB.
 const CHUNK: usize = 600;
 
 type Failure = Box<dyn std::error::Error>;
@@ -42,111 +49,106 @@ fn main() {
 }
 
 fn run() -> Result<(), Failure> {
-    let mut options = BTreeMap::new();
     let mut args = std::env::args().skip(1);
-    while let Some(name) = args.next() {
-        let value = args.next().ok_or(format!("{name} needs a value"))?;
-        options.insert(name.trim_start_matches("--").to_owned(), value);
-    }
-    let option = |name: &str| -> Result<&String, Failure> {
-        options
-            .get(name)
-            .ok_or_else(|| format!("--{name} is missing").into())
+    let plan = match (args.next().as_deref(), args.next()) {
+        (Some("--plan"), Some(path)) => path,
+        _ => return Err("usage: web-fonts --plan PLAN.json".into()),
     };
-    let source = std::fs::read(option("source")?)?;
-    let latin = std::fs::read(option("latin")?)?;
-    let catalog = std::fs::read_to_string(option("catalog")?)?;
-    let out = PathBuf::from(option("out")?);
-
-    let font = Font::read(&source)?;
-    let available: BTreeMap<u32, u16> = font.mappings()?;
-    let covered: BTreeSet<u32> = Font::read(&latin)?.mappings()?.into_keys().collect();
-    let mut remaining: BTreeSet<u32> = available
-        .keys()
-        .copied()
-        .filter(|point| !covered.contains(point))
-        .collect();
-
-    let mut groups: Vec<(Option<&str>, Vec<Vec<u32>>)> = Vec::new();
-    let interface: Vec<u32> = interface_code_points(&catalog)
-        .into_iter()
-        .filter(|point| remaining.contains(point))
-        .collect();
-    for point in &interface {
-        remaining.remove(point);
-    }
-    groups.push((Some("ja"), vec![interface]));
-    let (level1, level2) = jis_levels();
-    let take = |remaining: &mut BTreeSet<u32>, points: &[u32]| -> Vec<u32> {
-        let taken: BTreeSet<u32> = points
-            .iter()
-            .copied()
-            .filter(|point| remaining.contains(point))
-            .collect();
-        for point in &taken {
-            remaining.remove(point);
-        }
-        taken.into_iter().collect()
+    let plan: Value = serde_json::from_slice(&std::fs::read(plan)?)?;
+    let text = |value: &Value, name: &str| -> Result<String, Failure> {
+        value[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the plan has no {name}").into())
     };
-    let level1 = take(&mut remaining, &level1);
-    let level2 = take(&mut remaining, &level2);
-    // Kana and symbols: everything below the CJK ideographs, and the
-    // full-width and half-width forms.
-    let symbols: Vec<u32> = remaining
-        .iter()
-        .copied()
-        .filter(|point| *point < 0x3400 || (0xFF00..=0xFFEF).contains(point))
-        .collect();
-    for point in &symbols {
-        remaining.remove(point);
-    }
-    groups.push((None, vec![symbols]));
-    groups.push((None, chunks(&level1)));
-    groups.push((None, chunks(&level2)));
-    groups.push((None, chunks(&remaining.into_iter().collect::<Vec<_>>())));
+    let out = PathBuf::from(text(&plan, "out")?);
+    let latin = std::fs::read(text(&plan, "latin")?)?;
+    // Code points that the bundled font or an earlier subset covers.
+    let mut covered: BTreeSet<u32> = Font::read(&latin)?.mappings()?.into_keys().collect();
 
     std::fs::create_dir_all(&out)?;
-    let mut files: BTreeSet<String> = ["manifest.json", "OFL.txt"].map(str::to_owned).into();
+    let mut files: BTreeSet<String> = ["manifest.json".to_owned()].into();
     let mut entries = Vec::new();
+    let mut fonts = Vec::new();
     let mut total = 0;
-    for (language, parts) in groups {
-        for points in parts.into_iter().filter(|points| !points.is_empty()) {
-            let mut glyphs = vec![0u16];
-            for point in &points {
-                let glyph = available[point];
-                if !glyphs.contains(&glyph) {
-                    glyphs.push(glyph);
+    for spec in plan["fonts"].as_array().ok_or("the plan has no fonts")? {
+        let source = std::fs::read(text(spec, "source")?)?;
+        let font = Font::read(&source)?;
+        let family = font.family().unwrap_or(text(spec, "family")?);
+        let available = font.mappings()?;
+        let mut remaining: BTreeSet<u32> = available
+            .keys()
+            .copied()
+            .filter(|point| !covered.contains(point))
+            .collect();
+        let language = spec["language"].as_str();
+        for group in spec["groups"].as_array().ok_or("a font has no groups")? {
+            let group = group.as_str().ok_or("a group is not a name")?;
+            let (parts, interface) = match group {
+                "interface" => {
+                    let catalog = std::fs::read_to_string(text(spec, "catalog")?)?;
+                    let language = language.ok_or("the interface group needs a language")?;
+                    let points = take(&mut remaining, interface_code_points(&catalog, language));
+                    (vec![points], Some(language))
                 }
+                "symbols" => {
+                    let points: Vec<u32> = remaining
+                        .iter()
+                        .copied()
+                        .filter(|point| *point < 0x3400 || (0xFF00..=0xFFEF).contains(point))
+                        .collect();
+                    (vec![take(&mut remaining, points)], None)
+                }
+                "jis-level-1" => (chunks(&take(&mut remaining, jis_levels().0)), None),
+                "jis-level-2" => (chunks(&take(&mut remaining, jis_levels().1)), None),
+                "rest" => {
+                    let points: Vec<u32> = remaining.iter().copied().collect();
+                    (chunks(&take(&mut remaining, points)), None)
+                }
+                other => return Err(format!("unknown group {other}").into()),
+            };
+            for points in parts.into_iter().filter(|points| !points.is_empty()) {
+                let mut glyphs = vec![0u16];
+                for point in &points {
+                    let glyph = available[point];
+                    if !glyphs.contains(&glyph) {
+                        glyphs.push(glyph);
+                    }
+                }
+                let data = font.subset(&glyphs)?;
+                let digest = Sha384::digest(&data);
+                let name = format!("{}.otf", hex(&digest[..16]));
+                write(&out.join(&name), &data)?;
+                gzip(&out.join(format!("{name}.gz")), &data)?;
+                files.extend([name.clone(), format!("{name}.gz")]);
+                eprintln!(
+                    "{family} {group}: {name}, {} code points, {} KB",
+                    points.len(),
+                    data.len() / 1024
+                );
+                total += data.len();
+                covered.extend(points.iter().copied());
+                entries.push(serde_json::json!({
+                    "file": name,
+                    "sha384": hex(&digest),
+                    "size": data.len(),
+                    "ranges": ranges(&points),
+                    "language": interface,
+                    "family": family,
+                }));
             }
-            let data = font.subset(&glyphs)?;
-            let digest = Sha384::digest(&data);
-            let name = format!("{}.otf", hex(&digest[..16]));
-            write(&out.join(&name), &data)?;
-            gzip(&out.join(format!("{name}.gz")), &data)?;
-            files.extend([name.clone(), format!("{name}.gz")]);
-            eprintln!(
-                "{name}: {} code points, {} KB",
-                points.len(),
-                data.len() / 1024
-            );
-            total += data.len();
-            entries.push(serde_json::json!({
-                "file": name,
-                "sha384": hex(&digest),
-                "size": data.len(),
-                "ranges": ranges(&points),
-                "language": language,
-            }));
         }
+        let license_file = text(spec, "license_file")?;
+        std::fs::copy(text(spec, "license")?, out.join(&license_file))?;
+        files.insert(license_file.clone());
+        fonts.push(serde_json::json!({
+            "family": family,
+            "source": { "url": text(spec, "url")?, "sha256": text(spec, "sha256")? },
+            "license": license_file,
+        }));
     }
-    let manifest = serde_json::json!({
-        "family": font.family(),
-        "source": { "url": option("source-url")?, "sha256": option("source-sha256")? },
-        "license": "OFL-1.1",
-        "subsets": entries,
-    });
+    let manifest = serde_json::json!({ "fonts": fonts, "subsets": entries });
     write(&out.join("manifest.json"), manifest.to_string().as_bytes())?;
-    std::fs::copy(option("license")?, out.join("OFL.txt"))?;
     for entry in std::fs::read_dir(&out)? {
         let entry = entry?;
         if !files.contains(&entry.file_name().to_string_lossy().into_owned()) {
@@ -155,6 +157,15 @@ fn run() -> Result<(), Failure> {
     }
     eprintln!("{} subsets, {} KB in all", entries.len(), total / 1024);
     Ok(())
+}
+
+/// Removes `points` that are still remaining, and returns them in order.
+fn take(remaining: &mut BTreeSet<u32>, points: impl IntoIterator<Item = u32>) -> Vec<u32> {
+    let taken: BTreeSet<u32> = points
+        .into_iter()
+        .filter(|point| remaining.remove(point))
+        .collect();
+    taken.into_iter().collect()
 }
 
 /// An OpenType font read with allsorts.
@@ -206,17 +217,29 @@ impl<'a> Font<'a> {
     }
 }
 
-/// The characters of the Japanese messages of the interface.
-fn interface_code_points(catalog: &str) -> BTreeSet<u32> {
+/// The characters of the interface's messages in `language`: the `ja:`
+/// values of a catalog of every language, or every value of the language's
+/// own catalog file.
+fn interface_code_points(catalog: &str, language: &str) -> Vec<u32> {
+    let prefix = format!("{language}:");
+    let own = !catalog
+        .lines()
+        .any(|line| line.trim_start().starts_with(&prefix));
     catalog
         .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("ja:"))
-        .filter_map(|value| {
-            let value = value.trim();
-            value.strip_prefix('"')?.strip_suffix('"')
+        .filter_map(|line| {
+            let line = line.trim_start();
+            match line.strip_prefix(&prefix) {
+                Some(value) => Some(value),
+                None if own => line.split_once(':').map(|(_, value)| value),
+                None => None,
+            }
         })
+        .filter_map(|value| value.trim().strip_prefix('"')?.strip_suffix('"'))
         .flat_map(str::chars)
         .map(u32::from)
+        .collect::<BTreeSet<u32>>()
+        .into_iter()
         .collect()
 }
 

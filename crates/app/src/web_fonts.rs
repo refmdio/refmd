@@ -97,6 +97,18 @@ impl Fonts {
         self.subsets[subset].state = if added { State::Loaded } else { State::Absent };
     }
 
+    /// The subsets covering these characters that are being fetched.
+    pub fn loading(&self, points: impl IntoIterator<Item = u32>) -> Vec<usize> {
+        let mut loading: Vec<usize> = points
+            .into_iter()
+            .filter_map(|point| self.subset_of(point))
+            .filter(|subset| self.subsets[*subset].state == State::Loading)
+            .collect();
+        loading.sort_unstable();
+        loading.dedup();
+        loading
+    }
+
     /// Marks the subsets to fetch for these characters, and returns them.
     pub fn wanted(&mut self, points: impl IntoIterator<Item = u32>) -> Vec<usize> {
         let mut wanted = Vec::new();
@@ -130,6 +142,7 @@ mod tests {
         assert_eq!(fonts.subset_of(0x41), None);
         assert_eq!(fonts.wanted([0x3042, 0x3043, 0x4e00]), vec![0, 1]);
         assert!(fonts.wanted([0x3042]).is_empty(), "already loading");
+        assert_eq!(fonts.loading([0x3042, 0x3043, 0x4e00, 0x41]), vec![0, 1]);
         fonts.finished(0, true);
         fonts.finished(1, false);
         assert!(fonts.wanted([0x3042]).is_empty(), "loaded");

@@ -14,6 +14,11 @@ mod web;
 // The web client's backend; tested on native targets.
 #[cfg(any(target_arch = "wasm32", test))]
 mod web_backend;
+/// The web client's bundled Latin font: the browser offers the page no font
+/// database.
+#[cfg(target_arch = "wasm32")]
+pub const LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
+
 // The manifest of the web client's fonts; tested on native targets.
 #[cfg(any(target_arch = "wasm32", test))]
 mod web_fonts;

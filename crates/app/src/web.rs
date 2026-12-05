@@ -341,7 +341,7 @@ impl WebShell {
             .get_or_insert_with(plugins::WebPlugins::new)
             .clone();
         plugins.set_backend(&backend);
-        let renderers = plugins::WebRenderers::start(&plugins);
+        let renderers = plugins::WebRenderers::start(&plugins, cx);
         let languages = renderers.languages();
         backend.set_plugins(plugins, renderers, languages);
         let view = cx.new(|cx| Workbench::new(backend.clone(), window, cx));

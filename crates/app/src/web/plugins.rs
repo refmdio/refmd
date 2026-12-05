@@ -619,7 +619,8 @@ pub struct WebRenderers {
 
 impl WebRenderers {
     /// Starts rendering with `plugins` as blocks ask for it.
-    pub fn start(plugins: &Rc<WebPlugins>) -> Arc<Self> {
+    pub fn start(plugins: &Rc<WebPlugins>, cx: &mut App) -> Arc<Self> {
+        let app = cx.to_async();
         let (jobs, mut queued) = mpsc::unbounded::<Key>();
         let renderers = Arc::new(Self {
             languages: plugins.renderers(),
@@ -656,6 +657,14 @@ impl WebRenderers {
                     Ok(result) => match result["svg"].as_str() {
                         Some(svg) if svg.len() > MAX_SVG => {
                             Rendered::Failed("the drawing is larger than 4 MiB".to_owned())
+                        }
+                        // Text beyond the bundled font is drawn with the
+                        // subsets that cover it, as outlines.
+                        Some(svg) if !svg.is_ascii() => {
+                            let loaded = app.update(|cx| crate::web::fonts::ensure(svg, cx));
+                            loaded.await;
+                            let svg = app.update(|cx| crate::web::fonts::outline_text(svg, cx));
+                            Rendered::from_svg(&svg)
                         }
                         Some(svg) => Rendered::from_svg(svg),
                         None => Rendered::Failed("the plugin returned no drawing".to_owned()),

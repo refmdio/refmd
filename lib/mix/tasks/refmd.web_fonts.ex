@@ -7,27 +7,52 @@ defmodule Mix.Tasks.Refmd.WebFonts do
 
       mix refmd.web_fonts [--require]
 
-  Downloads Noto Sans JP from a pinned Noto CJK release and its license,
-  checks both against their SHA-256 hashes, keeps them in `_build/fonts`, and
-  splits the font into subsets with the `web-fonts` program
-  (`crates/web-api/src/web_fonts.rs`). Without a connection or a Rust
-  toolchain it warns and leaves the web client with Latin text only, unless
-  `--require` is given.
+  For each font of `@fonts`, downloads it and its license from a pinned
+  release, checks both against their SHA-256 hashes, and keeps them in
+  `_build/fonts`. The `web-fonts` program (`crates/web-api/src/web_fonts.rs`)
+  then splits every font into subsets by its groups, leaving out the code
+  points the bundled Latin font or an earlier font covers. Without a
+  connection or a Rust toolchain it warns and leaves the web client with
+  Latin text only, unless `--require` is given.
+
+  A script is added with an entry of `@fonts`:
+
+  - `family`: the font's family name;
+  - `language`: the interface language whose messages the `interface` group
+    covers, if any;
+  - `source` and `license`: the cache name, pinned URL, and SHA-256 of the
+    font and of its license, which is served as `license_file`;
+  - `groups`: the subsets, most needed first. `interface` holds the
+    characters of the language's interface messages; `symbols` everything
+    below the CJK ideographs and the full-width forms; `jis-level-1` and
+    `jis-level-2` the kanji of JIS X 0208 by level; `rest` all that remains.
+    Groups after `interface` and `symbols` are split into subsets of 600 code
+    points.
   """
 
   use Mix.Task
 
-  @source %{
-    name: "NotoSansJP-Regular.otf",
-    url:
-      "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf",
-    sha256: "dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073"
-  }
-  @license %{
-    name: "LICENSE",
-    url: "https://github.com/notofonts/noto-cjk/raw/Sans2.004/LICENSE",
-    sha256: "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
-  }
+  @fonts [
+    %{
+      family: "Noto Sans JP",
+      language: "ja",
+      source: %{
+        name: "NotoSansJP-Regular.otf",
+        url:
+          "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf",
+        sha256: "dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073"
+      },
+      license: %{
+        name: "NotoSansCJK-LICENSE",
+        url: "https://github.com/notofonts/noto-cjk/raw/Sans2.004/LICENSE",
+        sha256: "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+      },
+      license_file: "OFL.txt",
+      groups: ~w(interface symbols jis-level-1 jis-level-2 rest)
+    }
+  ]
+  @latin "crates/app/assets/fonts/IBMPlexSans-Regular.ttf"
+  @locales "crates/app/locales"
   @cache "_build/fonts"
   @out "priv/static/fonts/web"
 
@@ -51,10 +76,43 @@ defmodule Mix.Tasks.Refmd.WebFonts do
   end
 
   defp build do
-    with {:ok, source} <- fetch(@source),
-         {:ok, license} <- fetch(@license) do
-      subset(source, license)
+    fonts =
+      Enum.reduce_while(@fonts, {:ok, []}, fn font, {:ok, fonts} ->
+        with {:ok, source} <- fetch(font.source),
+             {:ok, license} <- fetch(font.license) do
+          {:cont, {:ok, fonts ++ [plan(font, source, license)]}}
+        else
+          error -> {:halt, error}
+        end
+      end)
+
+    with {:ok, fonts} <- fonts do
+      plan = Path.join(@cache, "plan.json")
+      File.write!(plan, Jason.encode!(%{latin: @latin, out: @out, fonts: fonts}))
+      subset(plan)
     end
+  end
+
+  # What the program needs to know about a font that is here.
+  defp plan(font, source, license) do
+    %{
+      family: font.family,
+      language: font[:language],
+      catalog: font[:language] && catalog(font.language),
+      source: source,
+      url: font.source.url,
+      sha256: font.source.sha256,
+      license: license,
+      license_file: font.license_file,
+      groups: font.groups
+    }
+  end
+
+  # The interface's messages in `language`: its own catalog file, or the
+  # catalog of every language.
+  defp catalog(language) do
+    own = Path.join(@locales, "#{language}.yml")
+    if File.exists?(own), do: own, else: Path.join(@locales, "app.yml")
   end
 
   # The cached file of `item`, downloaded first if needed; its hash is
@@ -105,25 +163,10 @@ defmodule Mix.Tasks.Refmd.WebFonts do
     end
   end
 
-  defp subset(source, license) do
+  defp subset(plan) do
     args =
       ~w(run --release --quiet -p refmd-web-api --features web-fonts --bin web-fonts --) ++
-        [
-          "--source",
-          source,
-          "--latin",
-          "crates/app/assets/fonts/IBMPlexSans-Regular.ttf",
-          "--catalog",
-          "crates/app/locales/app.yml",
-          "--license",
-          license,
-          "--source-url",
-          @source.url,
-          "--source-sha256",
-          @source.sha256,
-          "--out",
-          @out
-        ]
+        ["--plan", plan]
 
     case System.cmd("cargo", args, stderr_to_stdout: true, into: IO.stream()) do
       {_, 0} -> :ok

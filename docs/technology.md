@@ -204,11 +204,15 @@ whose text is served beside the subsets as `/fonts/web/OFL.txt`; the bundled
 Latin fonts are IBM Plex Sans in regular and semibold weight, for text and
 emphasis, and IBM Plex Mono, for code, keys, and codes to compare, under the
 same license. `mix refmd.web_fonts`
-builds the subsets as part of `mix assets.build` and `mix assets.deploy`: it
-downloads the release's font and license and checks them against their
-SHA-256 hashes, and the `web-fonts` program of the `refmd-web-api` crate
-subsets the font with allsorts, leaving out the code points IBM Plex Sans
-already covers. The rest is split, the most needed first, into the characters
+builds the subsets as part of `mix assets.build` and `mix assets.deploy`
+from a table of fonts, one entry per script, each with its family, the
+pinned URLs and SHA-256 hashes of the font and its license, the language
+whose interface messages it covers, and its groups of code points; adding a
+script is adding an entry. The task downloads each font and license and
+checks their hashes, and the `web-fonts` program of the `refmd-web-api` crate
+subsets the fonts with allsorts, leaving out the code points IBM Plex Sans and
+earlier fonts already cover. Noto Sans JP is split, the most needed first,
+into the characters
 of the interface's Japanese messages, which load as soon as the interface is
 in Japanese; kana, punctuation, symbols, and full-width forms; the kanji of
 JIS X 0208 level 1 and then level 2, as the most frequent; and everything
@@ -219,6 +223,12 @@ serves at `/fonts/web/<hash>.otf` as immutable. The client's build embeds the
 manifest from there, or from `REFMD_WEB_FONTS`; without it the client shows
 Latin text only. Han characters take their Japanese shapes, the only ones
 the client has.
+
+GPUI draws SVG, such as a plugin's diagram, with a font database of its own,
+which on desktop holds the installed fonts. On the web it holds only the
+bundled font, so before the client draws a plugin's SVG with text beyond
+Latin it loads the subsets that cover the text and turns the text into
+outlines with them.
 
 ### 3.3 Accessibility
 

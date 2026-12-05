@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 /// The browser has no font database, so the interface's fonts are bundled:
 /// the text face in the two weights the interface uses, and a monospace face
 /// for code, keys, and codes to compare.
-const IBM_PLEX_SANS: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf");
+const IBM_PLEX_SANS: &[u8] = app::LATIN_FONT;
 const IBM_PLEX_SANS_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSans-SemiBold.ttf");
 const IBM_PLEX_MONO: &[u8] = include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf");
 

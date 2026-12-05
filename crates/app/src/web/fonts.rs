@@ -4,10 +4,19 @@
 //! from this origin, checked against their SHA-384 hashes, and added to the
 //! text system, and the windows are drawn again. The subset of the
 //! interface's messages in its language is loaded as soon as it is chosen.
+//!
+//! GPUI draws SVG with fonts of its own, which the page cannot add to, so the
+//! text of a plugin's drawing is turned into outlines with the same fonts
+//! before it is drawn (`outline_text`).
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use futures::channel::oneshot;
+use futures::future::LocalBoxFuture;
 
 use gpui_kit::{App, Global, Subscription};
 use js_sys::{ArrayBuffer, Uint8Array};
@@ -20,11 +29,21 @@ use crate::web_fonts::Fonts;
 /// Where the subsets are served, by file name.
 const PATH: &str = "/fonts/web/";
 
-/// The manifest, as `packaging/web-fonts.py` built it.
+/// The manifest, as `mix refmd.web_fonts` built it.
 const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/web_fonts.json"));
 
+/// The subsets and what is known of them.
+#[derive(Default)]
+struct State {
+    fonts: RefCell<Fonts>,
+    /// Who waits for a subset being fetched.
+    waiters: RefCell<HashMap<usize, Vec<oneshot::Sender<()>>>>,
+    /// The subsets added to the text system, for outlining SVG text.
+    faces: RefCell<Vec<Arc<Vec<u8>>>>,
+}
+
 struct WebFonts {
-    fonts: Rc<RefCell<Fonts>>,
+    state: Rc<State>,
     _missing: Subscription,
 }
 
@@ -33,23 +52,26 @@ impl Global for WebFonts {}
 /// Starts loading fonts on demand, and the subset of the interface's
 /// messages if the interface is not in English.
 pub fn install(cx: &mut App) {
-    let fonts = Rc::new(RefCell::new(Fonts::parse(MANIFEST)));
-    if fonts.borrow().is_empty() {
+    let state = Rc::new(State {
+        fonts: RefCell::new(Fonts::parse(MANIFEST)),
+        ..State::default()
+    });
+    if state.fonts.borrow().is_empty() {
         return;
     }
-    let reported = fonts.clone();
+    let reported = state.clone();
     let missing = cx.on_missing_glyphs(move |missing, cx| {
         let points = missing
             .iter()
             .flat_map(|glyph| glyph.grapheme().chars())
             .map(u32::from);
-        let wanted = reported.borrow_mut().wanted(points);
+        let wanted = reported.fonts.borrow_mut().wanted(points);
         for subset in wanted {
             load(reported.clone(), subset, cx);
         }
     });
     cx.set_global(WebFonts {
-        fonts,
+        state,
         _missing: missing,
     });
     interface_language_changed(crate::i18n::current(), cx);
@@ -57,41 +79,125 @@ pub fn install(cx: &mut App) {
 
 /// Loads the subset of the interface's messages in `language`.
 pub fn interface_language_changed(language: Language, cx: &mut App) {
-    let Some(fonts) = cx
+    let Some(state) = cx
         .try_global::<WebFonts>()
-        .map(|global| global.fonts.clone())
+        .map(|global| global.state.clone())
     else {
         return;
     };
-    let wanted = fonts.borrow_mut().wanted_for_language(language.tag());
+    let wanted = state.fonts.borrow_mut().wanted_for_language(language.tag());
     for subset in wanted {
-        load(fonts.clone(), subset, cx);
+        load(state.clone(), subset, cx);
+    }
+}
+
+/// Loads the subsets that cover `text`, and resolves once they are added or
+/// failed.
+pub fn ensure(text: &str, cx: &mut App) -> LocalBoxFuture<'static, ()> {
+    let Some(state) = cx
+        .try_global::<WebFonts>()
+        .map(|global| global.state.clone())
+    else {
+        return Box::pin(futures::future::ready(()));
+    };
+    let points: Vec<u32> = text.chars().map(u32::from).collect();
+    let wanted = state.fonts.borrow_mut().wanted(points.iter().copied());
+    for subset in wanted {
+        load(state.clone(), subset, cx);
+    }
+    let waits: Vec<oneshot::Receiver<()>> = state
+        .fonts
+        .borrow()
+        .loading(points)
+        .into_iter()
+        .map(|subset| {
+            let (sender, receiver) = oneshot::channel();
+            state
+                .waiters
+                .borrow_mut()
+                .entry(subset)
+                .or_default()
+                .push(sender);
+            receiver
+        })
+        .collect();
+    Box::pin(async move {
+        for wait in waits {
+            let _ = wait.await;
+        }
+    })
+}
+
+thread_local! {
+    /// The font database for outlining, and how many subsets it holds.
+    static OUTLINE_FONTS: RefCell<(usize, Arc<usvg::fontdb::Database>)> =
+        RefCell::new((usize::MAX, Arc::default()));
+}
+
+/// The SVG with the text of its `<text>` elements turned into outlines with
+/// the bundled font and the subsets loaded so far, or as it is if it cannot
+/// be read.
+pub fn outline_text(svg: &str, cx: &App) -> String {
+    let faces = cx
+        .try_global::<WebFonts>()
+        .map(|global| global.state.faces.borrow().clone())
+        .unwrap_or_default();
+    let fontdb = OUTLINE_FONTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.0 != faces.len() {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(crate::LATIN_FONT)));
+            for face in &faces {
+                db.load_font_source(usvg::fontdb::Source::Binary(face.clone()));
+            }
+            db.set_sans_serif_family("IBM Plex Sans");
+            db.set_serif_family("IBM Plex Sans");
+            *cache = (faces.len(), Arc::new(db));
+        }
+        cache.1.clone()
+    });
+    let options = usvg::Options {
+        fontdb,
+        ..usvg::Options::default()
+    };
+    match usvg::Tree::from_str(svg, &options) {
+        Ok(tree) => tree.to_string(&usvg::WriteOptions::default()),
+        Err(_) => svg.to_owned(),
     }
 }
 
 /// Fetches a subset, checks it, and adds it to the text system.
-fn load(fonts: Rc<RefCell<Fonts>>, subset: usize, cx: &mut App) {
+fn load(state: Rc<State>, subset: usize, cx: &mut App) {
     let (file, sha384) = {
-        let fonts = fonts.borrow();
+        let fonts = state.fonts.borrow();
         let (file, sha384) = fonts.source(subset);
         (file.to_owned(), sha384.to_owned())
     };
     cx.spawn(async move |cx| {
         let result = fetch_verified(&format!("{PATH}{file}"), &sha384).await;
         cx.update(|cx| {
-            let mut state = fonts.borrow_mut();
-            match result.and_then(|bytes| {
+            let added = result.and_then(|bytes| {
                 cx.text_system()
-                    .add_fonts(vec![Cow::Owned(bytes)])
+                    .add_fonts(vec![Cow::Owned(bytes.clone())])
+                    .map(|()| bytes)
                     .map_err(|error| error.to_string())
-            }) {
-                Ok(()) => {
-                    state.finished(subset, true);
-                    drop(state);
+            });
+            let finished = added.is_ok();
+            state.fonts.borrow_mut().finished(subset, finished);
+            for waiter in state
+                .waiters
+                .borrow_mut()
+                .remove(&subset)
+                .unwrap_or_default()
+            {
+                let _ = waiter.send(());
+            }
+            match added {
+                Ok(bytes) => {
+                    state.faces.borrow_mut().push(Arc::new(bytes));
                     cx.refresh_windows();
                 }
                 Err(error) => {
-                    state.finished(subset, false);
                     web_sys::console::warn_1(
                         &format!("couldn't load the font subset {file}: {error}").into(),
                     );
