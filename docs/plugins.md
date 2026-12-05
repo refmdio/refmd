@@ -338,8 +338,9 @@ another workspace, where that workspace's members would receive it.
 "tasks": [{ "id": "sync", "interval_minutes": 15 }]
 ```
 
-While the client runs, it sends `task.run` at the declared interval, which is at
-least one minute, within the limits of section 6.
+While a workbench window of the desktop client is open, the client sends
+`task.run` at the declared interval, which is at least one minute, within the
+limits of section 6. The web client does not run background tasks.
 
 ### 5.8 Views
 
