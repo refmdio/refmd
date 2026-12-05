@@ -400,7 +400,10 @@ impl<B: Manage> MembersPanel<B> {
             };
         v_flex()
             .gap_2()
-            .child(Label::new(tr("members.settings")).font_weight(FontWeight::SEMIBOLD))
+            .child(crate::shared::workbench::section_heading(
+                "heading-members-settings",
+                tr("members.settings"),
+            ))
             .child(
                 v_flex()
                     .gap_1()
@@ -604,10 +607,10 @@ impl<B: Manage> Render for MembersPanel<B> {
                 this.child(
                     v_flex()
                         .gap_2()
-                        .child(
-                            Label::new(tr("members.invite_by_email"))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
+                        .child(crate::shared::workbench::section_heading(
+                            "heading-members-invite-by-email",
+                            tr("members.invite_by_email"),
+                        ))
                         .child(
                             Input::new(&self.email)
                                 .id("invite-email")
@@ -682,7 +685,10 @@ impl<B: Manage> Render for MembersPanel<B> {
                 this.child(
                     v_flex()
                         .gap_2()
-                        .child(Label::new(tr("members.waiting")).font_weight(FontWeight::SEMIBOLD))
+                        .child(crate::shared::workbench::section_heading(
+                            "heading-members-waiting",
+                            tr("members.waiting"),
+                        ))
                         .children(self.accepted.iter().enumerate().map(|(index, invitation)| {
                             let (add, decline) = (invitation.clone(), invitation.clone());
                             v_flex()
@@ -743,7 +749,10 @@ impl<B: Manage> Render for MembersPanel<B> {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(Label::new(tr("members.members")).font_weight(FontWeight::SEMIBOLD))
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-members-members",
+                        tr("members.members"),
+                    ))
                     .children(rows),
             )
             .when_some(selected, |this, member| {

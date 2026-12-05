@@ -242,7 +242,7 @@ impl<B: References> Render for DocumentDetails<B> {
                                             "remove-tag-{tag}"
                                         )))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::Close)
                                         .tooltip(tr_with("tags.remove", &[("tag", tag)]))
                                         .accessibility_label(tr_with(
@@ -284,7 +284,7 @@ impl<B: References> Render for DocumentDetails<B> {
                                     let added = tag.clone();
                                     Button::new(SharedString::from(format!("suggest-{tag}")))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(format!("#{tag}"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.add(added.clone(), window, cx)

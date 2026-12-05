@@ -222,7 +222,10 @@ impl Render for CommentsPanel {
             .p_3()
             .gap_3()
             .overflow_y_scroll()
-            .child(Label::new(tr("comments.title")).font_weight(FontWeight::SEMIBOLD))
+            .child(crate::shared::workbench::section_heading(
+                "heading-comments-title",
+                tr("comments.title"),
+            ))
             .child(
                 v_flex()
                     .gap_2()
@@ -312,7 +315,7 @@ impl Render for CommentsPanel {
                                                     index * 1000 + position,
                                                 ))
                                                 .ghost()
-                                                .xsmall()
+                                                .small()
                                                 .label(tr("common.delete"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let result =
@@ -354,7 +357,7 @@ impl Render for CommentsPanel {
                                 this.child(
                                     Button::new(("reply-to", index))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(tr("comments.reply"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.replying_to = Some(thread_id);
@@ -367,7 +370,7 @@ impl Render for CommentsPanel {
                             .child(
                                 Button::new(("resolve", index))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(if thread.resolved {
                                         tr("comments.reopen")
                                     } else {
@@ -390,7 +393,7 @@ impl Render for CommentsPanel {
                 this.child(
                     Button::new("toggle-resolved")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(if self.show_resolved {
                             tr("comments.hide_resolved").to_string()
                         } else {

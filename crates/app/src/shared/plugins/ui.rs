@@ -219,7 +219,8 @@ impl<B: Hooks> Workbench<B> {
                         });
                     }
                     Ok(_) => {}
-                    Err(error) => window.push_notification(
+                    Err(error) => crate::shared::workbench::notify(
+                        window,
                         tr_with(
                             "plugins.request_failed",
                             &[("title", &title), ("error", &error.message)],
@@ -287,7 +288,7 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) {
         let Some(workspace) = self.workspace else {
-            window.push_notification(tr("workbench.create_workspace_first"), cx);
+            crate::shared::workbench::notify(window, tr("workbench.create_workspace_first"), cx);
             return;
         };
         let reply =
@@ -310,7 +311,7 @@ impl<B: Hooks> Workbench<B> {
                         },
                     );
                 }
-                Err(error) => window.push_notification(error, cx),
+                Err(error) => crate::shared::workbench::notify(window, error, cx),
             }
         });
     }
@@ -541,7 +542,8 @@ impl<B: Hooks> Workbench<B> {
                         editor.replace_text(text, window, cx);
                         editor.save_now(cx);
                     }),
-                    Err(error) => window.push_notification(
+                    Err(error) => crate::shared::workbench::notify(
+                        window,
                         tr_with(
                             "plugins.request_failed",
                             &[("title", &title), ("error", &error.message)],
@@ -582,7 +584,8 @@ impl<B: Hooks> Workbench<B> {
                 this.after_plugin_request(window, cx);
                 match result {
                     Ok(file) => B::save_file(this, file.name, file.content, window, cx),
-                    Err(error) => window.push_notification(
+                    Err(error) => crate::shared::workbench::notify(
+                        window,
                         tr_with(
                             "plugins.request_failed",
                             &[("title", &name), ("error", &error.message)],
@@ -634,7 +637,7 @@ impl<B: Hooks> Workbench<B> {
                         &[("title", &title), ("error", &error)],
                     ),
                 };
-                window.push_notification(message, cx);
+                crate::shared::workbench::notify(window, message, cx);
             })
             .ok();
         })

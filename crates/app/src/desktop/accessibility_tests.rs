@@ -419,3 +419,112 @@ fn text_and_controls_have_enough_contrast_in_both_themes(cx: &mut TestAppContext
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Targets of other modules still below 24 pixels, to be enlarged by their
+/// owners.
+const SMALL_TARGETS_PENDING: [&str; 2] = ["Import Markdown Files", "Export as Markdown Files"];
+
+/// Controls a pointer reaches are at least 24 by 24 pixels (WCAG 2.5.8);
+/// at 320 pixels wide, at 640, and with text at twice its size, every
+/// control stays inside the window without scrolling sideways (1.4.10,
+/// 1.4.4), and the sidebar takes turns with the document.
+#[gpui_kit::test]
+fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    for (width, zoomed) in [(1180., false), (640., false), (320., false), (1180., true)] {
+        let (backend, engine) = local_backend();
+        let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+        backend.changed();
+        let plan = engine
+            .lock()
+            .unwrap()
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        backend.changed();
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+                origin: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                size: gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.)),
+            })),
+            ..window_options()
+        };
+        let (handle, workbench) = cx.update(|cx| {
+            let backend = Rc::clone(&backend);
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Workbench::new(backend, window, cx))
+            })
+            .expect("open test window")
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.open_document(plan.into(), window, cx);
+                workbench.zoom(None, cx);
+                if zoomed {
+                    for _ in 0..8 {
+                        workbench.zoom(Some(2.), cx);
+                    }
+                }
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let check = |cx: &mut TestAppContext, what: &str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let size = window.bounds().size;
+                for element in window.elements() {
+                    let Some(role) = element.role().filter(|role| is_control(*role)) else {
+                        continue;
+                    };
+                    if !element.visible() {
+                        continue;
+                    }
+                    let bounds = element.bounds();
+                    let label = element.label().unwrap_or_default().to_owned();
+                    assert!(
+                        bounds.origin.x >= gpui_kit::px(-1.)
+                            && bounds.origin.x + bounds.size.width <= size.width + gpui_kit::px(1.),
+                        "{what}, {width} wide: {role:?} {label:?} at {:?} is outside the window",
+                        bounds.origin.x
+                    );
+                    // A text field's target is its box, around the text the
+                    // node covers.
+                    let field = matches!(role, Role::TextInput | Role::MultilineTextInput);
+                    if !zoomed && !field && !SMALL_TARGETS_PENDING.contains(&label.as_str()) {
+                        assert!(
+                            bounds.size.width >= gpui_kit::px(24.)
+                                && bounds.size.height >= gpui_kit::px(24.),
+                            "{what}: {role:?} {label:?} is {:?} by {:?}",
+                            bounds.size.width,
+                            bounds.size.height
+                        );
+                    }
+                }
+            })
+            .unwrap();
+        };
+        check(cx, "the document");
+        let narrow = cx
+            .update_window(handle, |_, window, _| {
+                window.try_find("toggle-sidebar").is_some()
+            })
+            .unwrap();
+        assert_eq!(
+            narrow,
+            width < 640. || zoomed,
+            "{width} wide, zoomed {zoomed}"
+        );
+        if narrow {
+            // The sidebar, in turn, fits as well.
+            cx.update_window(handle, |_, window, cx| window.click("toggle-sidebar", cx))
+                .unwrap();
+            cx.run_until_parked();
+            check(cx, "the sidebar");
+        }
+        cx.update(|cx| {
+            workbench.update(cx, |workbench, cx| workbench.zoom(None, cx));
+        });
+    }
+}

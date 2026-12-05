@@ -557,7 +557,10 @@ impl<B: Manage> Render for AccountPanel<B> {
             .w_full()
             .min_w_0()
             .gap_4()
-            .child(Label::new(tr("account.devices")).font_weight(FontWeight::SEMIBOLD))
+            .child(crate::shared::workbench::section_heading(
+                "heading-account-devices",
+                tr("account.devices"),
+            ))
             .child(
                 v_flex()
                     .gap_1()
@@ -584,7 +587,7 @@ impl<B: Manage> Render for AccountPanel<B> {
                                 this.child(
                                     Button::new(("remove-device", index))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(tr("common.remove"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.removing = Some(target.clone());

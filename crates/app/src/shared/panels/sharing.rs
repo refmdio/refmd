@@ -251,7 +251,10 @@ impl<B: Manage> Render for SharingPanel<B> {
                 this.child(
                     v_flex()
                         .gap_2()
-                        .child(Label::new(tr("share.new_link")).font_weight(FontWeight::SEMIBOLD))
+                        .child(crate::shared::workbench::section_heading(
+                            "heading-share-new-link",
+                            tr("share.new_link"),
+                        ))
                         .child(h_flex().id("share-level").gap_1().children(
                             LEVELS.iter().enumerate().map(|(index, (_, label))| {
                                 Button::new(("share-level-option", index))
@@ -278,10 +281,10 @@ impl<B: Manage> Render for SharingPanel<B> {
                 this.child(
                     v_flex()
                         .gap_2()
-                        .child(
-                            Label::new(tr("share.publish_section"))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
+                        .child(crate::shared::workbench::section_heading(
+                            "heading-share-publish-section",
+                            tr("share.publish_section"),
+                        ))
                         .child(
                             Label::new(tr("share.publish_section_hint"))
                                 .text_sm()

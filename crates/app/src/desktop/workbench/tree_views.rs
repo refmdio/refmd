@@ -239,7 +239,7 @@ impl Workbench {
                 self.backend.changed();
                 self.refresh_lists(cx);
             }
-            Err(error) => window.push_notification(describe(&error), cx),
+            Err(error) => crate::shared::workbench::notify(window, describe(&error), cx),
         }
     }
 
@@ -275,6 +275,7 @@ impl Workbench {
             .px_6()
             .pt_2()
             .gap_1()
+            .flex_wrap()
             .justify_end()
             .when(can_share, |this| {
                 this.child(

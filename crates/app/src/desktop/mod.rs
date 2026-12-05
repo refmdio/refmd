@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use refmd_engine::platform_keys::PlatformKeyStorage;
 use refmd_engine::session::{
@@ -245,7 +245,8 @@ impl RefmdApp {
                     if let Some(session) = session
                         && let Err(error) = session.sign_out()
                     {
-                        window.push_notification(
+                        crate::shared::workbench::notify(
+                            window,
                             tr_with("app.delete_failed", &[("error", &error.to_string())]),
                             cx,
                         );

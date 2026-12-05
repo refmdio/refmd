@@ -40,10 +40,13 @@ pub enum Command {
     ClosePane,
     GrowPane,
     ShrinkPane,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
 }
 
 impl Command {
-    pub const ALL: [Command; 24] = [
+    pub const ALL: [Command; 27] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -68,6 +71,9 @@ impl Command {
         Command::ClosePane,
         Command::GrowPane,
         Command::ShrinkPane,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ResetZoom,
     ];
 
     /// The stable name in the stored keymap.
@@ -97,6 +103,9 @@ impl Command {
             Command::ClosePane => "close_pane",
             Command::GrowPane => "grow_pane",
             Command::ShrinkPane => "shrink_pane",
+            Command::ZoomIn => "zoom_in",
+            Command::ZoomOut => "zoom_out",
+            Command::ResetZoom => "reset_zoom",
         }
     }
 
@@ -136,6 +145,9 @@ impl Command {
                 Command::ShowCommands => Some("cmd-shift-p"),
                 Command::KeyboardShortcuts => Some("cmd-,"),
                 Command::GoToDocument => Some("cmd-p"),
+                Command::ZoomIn => Some("cmd-="),
+                Command::ZoomOut => Some("cmd--"),
+                Command::ResetZoom => Some("cmd-0"),
                 Command::SwitchWorkspace => Some("cmd-shift-o"),
                 Command::NewDocument => Some("cmd-n"),
                 Command::NewFolder => Some("cmd-shift-n"),
@@ -155,6 +167,9 @@ impl Command {
             Command::ShowCommands => Some("ctrl-shift-p"),
             Command::KeyboardShortcuts => Some("ctrl-,"),
             Command::GoToDocument => Some("ctrl-p"),
+            Command::ZoomIn => Some("ctrl-="),
+            Command::ZoomOut => Some("ctrl--"),
+            Command::ResetZoom => Some("ctrl-0"),
             Command::SwitchWorkspace => Some("ctrl-shift-o"),
             Command::NewDocument => Some("ctrl-n"),
             Command::NewFolder => Some("ctrl-shift-n"),

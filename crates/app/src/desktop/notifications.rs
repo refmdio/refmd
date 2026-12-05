@@ -228,7 +228,7 @@ impl Render for NotificationsPanel {
                         h_flex().justify_end().child(
                             Button::new(("open-notification", index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(if security {
                                     tr("notifications.show_devices")
                                 } else {

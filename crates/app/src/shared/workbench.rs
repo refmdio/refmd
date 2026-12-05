@@ -208,6 +208,9 @@ pub struct Workbench<B: Hooks> {
     /// another language, or the web client learning the browser's after the
     /// workbench opened, shows them in it.
     language: Option<crate::i18n::Language>,
+    /// In a narrow window, whether the sidebar is shown in place of the
+    /// document (WCAG 1.4.10).
+    pub sidebar_open: bool,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
 }
@@ -268,6 +271,7 @@ impl<B: Hooks> Workbench<B> {
             forks,
             plugins: Default::default(),
             language: None,
+            sidebar_open: false,
             _events: events,
             subscriptions,
         };
@@ -345,10 +349,12 @@ impl<B: Hooks> Workbench<B> {
                 B::changed(self, &event, window, cx);
                 cx.notify();
             }
-            BackendEvent::Warning(message) => window.push_notification(message, cx),
-            BackendEvent::Rejected(reason) => {
-                window.push_notification(tr_with("workbench.rejected", &[("reason", &reason)]), cx)
-            }
+            BackendEvent::Warning(message) => crate::shared::workbench::notify(window, message, cx),
+            BackendEvent::Rejected(reason) => crate::shared::workbench::notify(
+                window,
+                tr_with("workbench.rejected", &[("reason", &reason)]),
+                cx,
+            ),
             BackendEvent::InvitationAccepted {
                 email,
                 account,
@@ -451,6 +457,7 @@ impl<B: Hooks> Workbench<B> {
         self.save_editor(cx);
         self.place = Place::Nothing;
         self.folder = document.parent;
+        self.sidebar_open = false;
         self.open_tab(workspace, resource, &document.title, window, cx);
     }
 
@@ -463,7 +470,7 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) {
         if !self.workspaces.iter().any(|w| w.workspace == workspace) {
-            window.push_notification(tr("links.unavailable"), cx);
+            crate::shared::workbench::notify(window, tr("links.unavailable"), cx);
             return;
         }
         self.select_workspace(workspace, cx);
@@ -475,7 +482,7 @@ impl<B: Hooks> Workbench<B> {
             if this.documents.iter().any(|d| d.resource == resource) {
                 this.open_document(resource, window, cx);
             } else {
-                window.push_notification(tr("links.unavailable"), cx);
+                crate::shared::workbench::notify(window, tr("links.unavailable"), cx);
             }
         });
     }
@@ -502,7 +509,7 @@ impl<B: Hooks> Workbench<B> {
 
     pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace else {
-            window.push_notification(tr("workbench.create_workspace_first"), cx);
+            crate::shared::workbench::notify(window, tr("workbench.create_workspace_first"), cx);
             return;
         };
         let reply = self.backend.create_document(
@@ -529,14 +536,14 @@ impl<B: Hooks> Workbench<B> {
                         }
                     });
                 }
-                Err(error) => window.push_notification(error, cx),
+                Err(error) => crate::shared::workbench::notify(window, error, cx),
             },
         );
     }
 
     pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.is_none() {
-            window.push_notification(tr("workbench.create_workspace_first"), cx);
+            crate::shared::workbench::notify(window, tr("workbench.create_workspace_first"), cx);
             return;
         }
         self.ask_name(Creating::Folder, window, cx);
@@ -601,7 +608,7 @@ impl<B: Hooks> Workbench<B> {
         };
         let name = self.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            window.push_notification(tr("workbench.enter_name"), cx);
+            crate::shared::workbench::notify(window, tr("workbench.enter_name"), cx);
             return;
         }
         let reply = match creating {
@@ -635,7 +642,7 @@ impl<B: Hooks> Workbench<B> {
                     window.focus(&this.focus, cx);
                     this.refresh_lists(cx);
                 }
-                Err(error) => window.push_notification(error, cx),
+                Err(error) => crate::shared::workbench::notify(window, error, cx),
             },
         );
     }
@@ -765,7 +772,7 @@ impl<B: Hooks> Workbench<B> {
                 let this = this.clone();
                 Button::new("new-workspace")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Plus)
                     .tooltip(tr("workbench.new_workspace"))
                     .accessibility_label(tr("workbench.new_workspace"))
@@ -785,7 +792,7 @@ impl<B: Hooks> Workbench<B> {
                     .child(
                         Button::new("new-folder")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Folder)
                             .tooltip_with_action(tr("workbench.new_folder"), &NewFolder, None)
                             .accessibility_label(tr("workbench.new_folder"))
@@ -798,7 +805,7 @@ impl<B: Hooks> Workbench<B> {
                     .child(
                         Button::new("new-document")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Plus)
                             .tooltip_with_action(tr("workbench.new_document"), &NewDocument, None)
                             .accessibility_label(tr("workbench.new_document"))
@@ -960,6 +967,7 @@ impl<B: Hooks> Workbench<B> {
         };
         h_flex()
             .id("status-bar")
+            .flex_wrap()
             .px_3()
             .py_1()
             .gap_2()
@@ -967,7 +975,7 @@ impl<B: Hooks> Workbench<B> {
             .border_color(cx.theme().border)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(icon).xsmall())
+            .child(Icon::new(icon).small())
             .child(
                 div()
                     .id("sync-status")
@@ -975,16 +983,23 @@ impl<B: Hooks> Workbench<B> {
                     .aria_label(text.clone())
                     .test_support()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(120.))
                     .truncate()
-                    .child(text),
+                    .child(text.clone()),
+            )
+            // Changes of the status are announced (WCAG 4.1.3).
+            .child(
+                gpui_kit::component::live_region::LiveRegion::new("sync-announcement", text)
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
             )
             .child(div().truncate().child(self.backend.label()))
             .children(B::status_actions(self, cx))
             .child(
                 Button::new("show-commands")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::SquareTerminal)
                     .tooltip(tr("workbench.all_commands"))
                     .accessibility_label(tr("workbench.all_commands"))
@@ -993,7 +1008,7 @@ impl<B: Hooks> Workbench<B> {
             .child(
                 Button::new("sign-out")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(tr("workbench.sign_out"))
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_sign_out(window, cx))),
             )
@@ -1039,19 +1054,115 @@ impl<B: Hooks> Render for Workbench<B> {
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
             );
-        B::actions(element, cx)
+        // In a window narrower than 40 rem, as at 320 CSS pixels or with
+        // text at 200%, the sidebar and the document take turns (WCAG
+        // 1.4.10, 1.4.4).
+        let narrow = window.bounds().size.width < window.rem_size() * 40.;
+        let main = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(announcer(cx))
+            .child(self.forks.clone())
+            .child(div().flex_1().min_h_0().child(self.render_main(cx)))
+            .child(self.render_status(cx));
+        let element = B::actions(element, cx)
             .size_full()
             .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(self.render_sidebar(cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.forks.clone())
-                    .child(div().flex_1().min_h_0().child(self.render_main(cx)))
-                    .child(self.render_status(cx)),
-            )
+            .text_color(cx.theme().foreground);
+        if !narrow {
+            return element.child(self.render_sidebar(cx)).child(main);
+        }
+        let open = self.sidebar_open;
+        element.child(
+            v_flex()
+                .size_full()
+                .child(
+                    h_flex()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Button::new("toggle-sidebar")
+                                .ghost()
+                                .small()
+                                .icon(if open {
+                                    IconName::ChevronLeft
+                                } else {
+                                    IconName::PanelLeftOpen
+                                })
+                                .label(if open {
+                                    tr("workbench.back_to_document")
+                                } else {
+                                    tr("workbench.documents")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sidebar_open = !this.sidebar_open;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(if open {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_sidebar(cx))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .child(main)
+                        .into_any_element()
+                }),
+        )
     }
+}
+
+/// The message a notification showed last, and how many have been shown,
+/// for the live region that announces them (WCAG 4.1.3).
+#[derive(Default)]
+struct Announcement(SharedString, u64);
+
+impl Global for Announcement {}
+
+/// Shows a message in a notification and announces it to assistive
+/// technology, which GPUI Kit's notifications do not do themselves.
+pub fn notify(window: &mut Window, message: impl Into<SharedString>, cx: &mut App) {
+    let message = message.into();
+    window.push_notification(message.clone(), cx);
+    let shown = cx.try_global::<Announcement>().map_or(0, |last| last.1) + 1;
+    cx.set_global(Announcement(message, shown));
+}
+
+/// The live region that announces the last notification; each one has its
+/// own node, so that a message shown again is announced again.
+pub fn announcer(cx: &App) -> impl IntoElement {
+    let (text, shown) = cx
+        .try_global::<Announcement>()
+        .map(|last| (last.0.clone(), last.1))
+        .unwrap_or_default();
+    gpui_kit::component::live_region::LiveRegion::new(
+        ElementId::NamedInteger("announcement".into(), shown),
+        text,
+    )
+    .absolute()
+    .size_0()
+    .overflow_hidden()
+}
+
+/// The heading of a section of a panel, sheet, or screen, which assistive
+/// technology lists and navigates by (WCAG 1.3.1, 2.4.6).
+pub fn section_heading(id: &'static str, text: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(text.clone())
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(Label::new(text))
 }

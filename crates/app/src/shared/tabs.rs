@@ -111,6 +111,15 @@ impl<B: Hooks> Workbench<B> {
         });
         self.subscriptions.push(interceptor);
 
+        let reply = self.backend.setting(ZOOM_SETTING);
+        settle_in(self, window, cx, reply, |_, result, _, cx| {
+            if let Ok(Some(text)) = result
+                && let Ok(size) = text.parse::<f32>()
+            {
+                apply_zoom(size, cx);
+                cx.refresh_windows();
+            }
+        });
         let reply = self.backend.setting(commands::SETTING);
         settle_in(self, window, cx, reply, |this, result, _, cx| {
             if let Ok(Some(text)) = result
@@ -242,7 +251,7 @@ impl<B: Hooks> Workbench<B> {
                                 }
                             }
                             EditorEvent::Failed(message) => {
-                                window.push_notification(message.clone(), cx)
+                                crate::shared::workbench::notify(window, message.clone(), cx)
                             }
                         }
                     }),
@@ -331,6 +340,9 @@ impl<B: Hooks> Workbench<B> {
                 B::document_opened(self, window, cx);
                 self.plugins_follow_document(false, window, cx);
             }
+            // The window, or the browser tab, names the open document
+            // (WCAG 2.4.2).
+            window.set_window_title(&format!("{} — RefMD", self.tab_title(&tab)));
             self.send_presence(cx);
         }
         cx.notify();
@@ -588,6 +600,9 @@ impl<B: Hooks> Workbench<B> {
             Command::FocusPreviousPane => self.cycle_pane(false, window, cx),
             Command::MoveTabToNextPane => self.move_tab_to_next_pane(window, cx),
             Command::ClosePane => self.close_pane(window, cx),
+            Command::ZoomIn => self.zoom(Some(ZOOM_STEP), cx),
+            Command::ZoomOut => self.zoom(Some(-ZOOM_STEP), cx),
+            Command::ResetZoom => self.zoom(None, cx),
             Command::GrowPane => self.resize_focused_pane(PANE_STEP, window, cx),
             Command::ShrinkPane => self.resize_focused_pane(-PANE_STEP, window, cx),
         }
@@ -862,6 +877,23 @@ impl<B: Hooks> Workbench<B> {
                     }),
             )
         });
+    }
+
+    /// Makes text and controls larger or smaller by `step` pixels of the
+    /// base text size, or back to 16 pixels, up to twice that size (WCAG
+    /// 1.4.4), and keeps the choice on this device.
+    pub fn zoom(&mut self, step: Option<f32>, cx: &mut Context<Self>) {
+        let size = match step {
+            Some(step) => (f32::from(cx.theme().font_size) + step).clamp(ZOOM_MIN, ZOOM_MAX),
+            None => ZOOM_DEFAULT,
+        };
+        apply_zoom(size, cx);
+        let reply = self.backend.set_setting(ZOOM_SETTING, size.to_string());
+        cx.spawn(async move |_, _| {
+            let _ = reply.await;
+        })
+        .detach();
+        cx.refresh_windows();
     }
 
     /// Makes the focused pane larger or smaller by `step`, along the split
@@ -1301,7 +1333,7 @@ impl<B: Hooks> Workbench<B> {
                         index as u64,
                     ))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Close)
                     .tooltip(tr_with("tabs.close_named", &[("title", &title)]))
                     .accessibility_label(tr_with("tabs.close_named", &[("title", &title)]))
@@ -1317,7 +1349,7 @@ impl<B: Hooks> Workbench<B> {
                 u64::from(id.0),
             ))
             .ghost()
-            .xsmall()
+            .small()
             .label(tr(&format!("tabs.mode_{}", target.name())))
             .selected(mode == Some(target))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1331,8 +1363,15 @@ impl<B: Hooks> Workbench<B> {
             .children(tabs)
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
                 this.activate_tab(id, *index, window, cx)
-            }))
-            .suffix(
+            }));
+        // The tabs, and beside them the modes, which wrap under the tabs
+        // in a narrow pane (WCAG 1.4.10).
+        let tab_bar = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .child(div().flex_1().min_w(px(160.)).child(tab_bar))
+            .child(
                 h_flex()
                     .gap_1()
                     .px_1()
@@ -1347,7 +1386,7 @@ impl<B: Hooks> Workbench<B> {
                             u64::from(id.0),
                         ))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::PanelRight)
                         .tooltip(tr("command.split_right"))
                         .accessibility_label(tr("command.split_right"))
@@ -1526,6 +1565,23 @@ enum Entry {
 
 /// What a picker does with the item chosen.
 pub(crate) type Chooser<T> = Rc<dyn Fn(&mut T, ItemId, &mut Window, &mut Context<T>)>;
+
+/// The base text size, which rem-based sizes of text and controls follow,
+/// and how far the zoom commands change it.
+const ZOOM_DEFAULT: f32 = 16.;
+const ZOOM_MIN: f32 = 12.;
+const ZOOM_MAX: f32 = 32.;
+const ZOOM_STEP: f32 = 2.;
+/// The device setting that keeps the zoom.
+pub const ZOOM_SETTING: &str = "zoom";
+
+/// Sets the base text size of every window.
+pub fn apply_zoom(size: f32, cx: &mut App) {
+    let size = size.clamp(ZOOM_MIN, ZOOM_MAX);
+    if f32::from(cx.theme().font_size) != size {
+        gpui_kit::component::Theme::global_mut(cx).font_size = px(size);
+    }
+}
 
 /// How much a pane grows or shrinks by a command.
 const PANE_STEP: f32 = 80.;

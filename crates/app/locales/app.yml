@@ -1303,3 +1303,15 @@ plugins.tools:
 offline.needs_connection:
   en: "Changes to members, roles, share links, and devices need a connection to the server. Try again when you're online; documents can still be edited."
   ja: "メンバー、ロール、共有リンク、デバイスの変更にはサーバーへの接続が必要です。オンラインになってからもう一度お試しください。文書の編集は引き続きできます。"
+workbench.back_to_document:
+  en: "Back to Document"
+  ja: "文書に戻る"
+command.zoom_in:
+  en: "Zoom In"
+  ja: "拡大"
+command.zoom_out:
+  en: "Zoom Out"
+  ja: "縮小"
+command.reset_zoom:
+  en: "Actual Size"
+  ja: "実際のサイズ"

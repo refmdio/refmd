@@ -179,7 +179,7 @@ pub fn audit_button<H: super::workbench::Hooks + Audit>(
     let workbench = workbench.clone();
     Button::new("open-audit")
         .ghost()
-        .xsmall()
+        .small()
         .icon(gpui_kit::component::IconName::BookOpen)
         .tooltip(tr("audit.title"))
         .accessibility_label(tr("audit.title"))

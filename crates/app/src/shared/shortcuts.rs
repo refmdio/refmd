@@ -175,7 +175,7 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                     .child(
                         Button::new(id("change-shortcut"))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(tr("shortcuts.change"))
                             .accessibility_label(tr_with(
                                 "shortcuts.change_named",
@@ -191,7 +191,7 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                         row.child(
                             Button::new(id("remove-shortcut"))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(tr("common.remove"))
                                 .accessibility_label(tr_with(
                                     "shortcuts.remove_named",
@@ -206,7 +206,7 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                         row.child(
                             Button::new(id("reset-shortcut"))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(tr("shortcuts.reset"))
                                 .accessibility_label(tr_with(
                                     "shortcuts.reset_named",

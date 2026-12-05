@@ -192,9 +192,11 @@ impl Render for RecommendationsPanel {
             .test_support()
             .gap_2()
             .child(
-                Label::new(tr("recommend.title"))
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD),
+                crate::shared::workbench::section_heading(
+                    "heading-recommend-title",
+                    tr("recommend.title"),
+                )
+                .text_sm(),
             )
             .child(Label::new(tr("recommend.hint")).text_xs().text_color(muted))
             .children(
@@ -227,7 +229,7 @@ impl Render for RecommendationsPanel {
                             .child(
                                 Button::new(("remove-recommended", index))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(tr("common.remove"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let mut recommended = this.recommended.clone();

@@ -50,8 +50,7 @@ fn has_japanese_family(names: &[String]) -> bool {
 /// Shows once, when the interface is in Japanese, that no font covers it.
 pub fn warn_missing_japanese_font(window: &mut Window, cx: &mut App) {
     if crate::i18n::current() == Language::Japanese && !japanese_font_available(cx) {
-        use gpui_kit::component::WindowExt as _;
-        window.push_notification(tr("fonts.missing_japanese"), cx);
+        crate::shared::workbench::notify(window, tr("fonts.missing_japanese"), cx);
     }
 }
 
@@ -107,9 +106,11 @@ impl Render for PreferencesPanel {
             .w_full()
             .gap_3()
             .child(
-                Label::new(tr("language.label"))
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD),
+                crate::shared::workbench::section_heading(
+                    "heading-language-label",
+                    tr("language.label"),
+                )
+                .text_sm(),
             )
             .child(
                 h_flex()

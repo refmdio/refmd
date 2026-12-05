@@ -359,6 +359,8 @@ impl<B: Backend> Render for DocumentEditor<B> {
                 Input::new(&self.title)
                     .id("document-title")
                     .appearance(false)
+                    // A target of at least 24 pixels (WCAG 2.5.8).
+                    .py_1()
                     .text_xl()
                     .font_semibold()
                     .aria_label(tr("editor.title")),

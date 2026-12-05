@@ -93,7 +93,8 @@ impl Hooks for Backend {
                                     .plugin(&notice.plugin)
                                     .map(|plugin| plugin.name())
                                     .unwrap_or(notice.plugin.clone());
-                                window.push_notification(
+                                crate::shared::workbench::notify(
+                                    window,
                                     format!("{name}: {}. {}", notice.title, notice.body),
                                     cx,
                                 );
@@ -221,7 +222,7 @@ impl Hooks for Backend {
                     Ok(()) => tr_with("plugins.exported", &[("name", &path.display().to_string())]),
                     Err(error) => tr_with("plugins.save_failed", &[("error", &error.to_string())]),
                 };
-                window.push_notification(message, cx);
+                crate::shared::workbench::notify(window, message, cx);
             })
             .ok();
         })
@@ -284,7 +285,7 @@ impl Hooks for Backend {
         vec![
             Button::new("open-trash")
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(IconName::Delete)
                 .tooltip(tr("tree.trash"))
                 .accessibility_label(tr("tree.trash"))
@@ -294,7 +295,7 @@ impl Hooks for Backend {
                 .into_any_element(),
             Button::new("open-members")
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(IconName::User)
                 .tooltip(tr("members.members"))
                 .accessibility_label(tr("members.members"))
@@ -315,7 +316,7 @@ impl Hooks for Backend {
         vec![
             Button::new("open-notifications")
                 .ghost()
-                .xsmall()
+                .small()
                 .label(if unread == 0 {
                     tr("notifications.title").to_string()
                 } else {
@@ -331,7 +332,7 @@ impl Hooks for Backend {
                 .into_any_element(),
             Button::new("open-preferences")
                 .ghost()
-                .xsmall()
+                .small()
                 .label(tr("preferences.title"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_preferences(window, cx);
@@ -339,13 +340,13 @@ impl Hooks for Backend {
                 .into_any_element(),
             Button::new("open-plugins")
                 .ghost()
-                .xsmall()
+                .small()
                 .label(tr("plugins.title"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_plugins(window, cx)))
                 .into_any_element(),
             Button::new("open-account")
                 .ghost()
-                .xsmall()
+                .small()
                 .label(tr("account.title"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_account(window, cx)))
                 .into_any_element(),
@@ -548,7 +549,7 @@ impl Workbench {
                     let invitation = invitation.clone();
                     this.update(cx, |this, cx| {
                         if let Err(error) = this.backend.require_connection() {
-                            window.push_notification(error, cx);
+                            crate::shared::workbench::notify(window, error, cx);
                             return;
                         }
                         let result =
@@ -560,7 +561,9 @@ impl Workbench {
                                 this.backend.changed();
                                 this.refresh_lists(cx);
                             }
-                            Err(error) => window.push_notification(describe(&error), cx),
+                            Err(error) => {
+                                crate::shared::workbench::notify(window, describe(&error), cx)
+                            }
                         }
                     })
                     .ok();
@@ -726,7 +729,8 @@ impl Workbench {
         let data = match std::fs::read(path) {
             Ok(data) => data,
             Err(error) => {
-                window.push_notification(
+                crate::shared::workbench::notify(
+                    window,
                     tr_with("attach.read_failed", &[("error", &error.to_string())]),
                     cx,
                 );
@@ -750,9 +754,9 @@ impl Workbench {
                 self.backend.changed();
             }
             Err(refmd_engine::Error::Refused("too_large")) => {
-                window.push_notification(tr("attach.too_large"), cx)
+                crate::shared::workbench::notify(window, tr("attach.too_large"), cx)
             }
-            Err(error) => window.push_notification(describe(&error), cx),
+            Err(error) => crate::shared::workbench::notify(window, describe(&error), cx),
         }
     }
 

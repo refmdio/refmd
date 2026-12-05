@@ -734,7 +734,7 @@ impl PluginsPanel {
                     h_flex().child(
                         Button::new(SharedString::from(format!("plugin-details-{index}")))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(if expanded {
                                 tr("plugins.hide_settings")
                             } else {
@@ -829,7 +829,7 @@ impl PluginsPanel {
                                             "remove-origin-{index}-{position}"
                                         )))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(tr("common.remove"))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
@@ -1003,9 +1003,11 @@ impl Render for PluginsPanel {
             })
             .when(!self.recommended.is_empty(), |this| {
                 this.child(
-                    Label::new(tr("plugins.recommended"))
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD),
+                    crate::shared::workbench::section_heading(
+                        "heading-plugins-recommended",
+                        tr("plugins.recommended"),
+                    )
+                    .text_sm(),
                 )
                 .children(self.recommended.clone().into_iter().enumerate().map(
                     |(index, (workspace, id, url, hash))| {
