@@ -338,9 +338,13 @@ another workspace, where that workspace's members would receive it.
 "tasks": [{ "id": "sync", "interval_minutes": 15 }]
 ```
 
-While a workbench window of the desktop client is open, the client sends
-`task.run` at the declared interval, which is at least one minute, within the
-limits of section 6. The web client does not run background tasks.
+While a workbench of either client is open, the client sends `task.run` to
+each enabled plugin at the interval its task declares, which is at least one
+minute, within the limits of section 6: a task first runs one interval after
+the workbench opens or the plugin is turned on, and runs again one interval
+after its last run started. The client looks for due tasks each minute and
+runs them one after another, so that runs of one task never overlap. A task
+that fails is tried again at its next interval.
 
 ### 5.8 Views
 
@@ -484,8 +488,7 @@ The desktop client hosts plugins as follows:
   titled with the plugin's identifier. If two devices create one at the same
   time, every device uses the one with the lowest identifier.
 - Each enabled plugin runs on its own thread, started on its first request and
-  restarted when its grants or settings change. Background tasks run while a
-  workbench window is open.
+  restarted when its grants or settings change.
 
 The web client hosts plugins as follows:
 
@@ -504,6 +507,8 @@ The web client hosts plugins as follows:
   data, and secrets to the engine worker, which performs them with the same
   rules as the desktop (`refmd_engine::plugin_host`); secrets are kept in the
   worker's encrypted store.
+- Background tasks run in the plugin's worker as on the desktop
+  (section 5.7), while the workbench is open in a tab.
 - A request runs out of CPU time when the page's timer fires first. The timer
   pauses while the page performs a host call or a network request runs; the
   current time is answered in the worker and counts. A request may make

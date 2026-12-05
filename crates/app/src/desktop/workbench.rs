@@ -110,20 +110,15 @@ impl Hooks for Backend {
                 })
                 .detach();
             }
-            let mut last: std::collections::HashMap<(String, String), std::time::Instant> =
-                std::collections::HashMap::new();
+            let mut schedule = crate::shared::plugins::manager::TaskSchedule::default();
+            // The executor's clock, which tests advance.
+            let start = cx.background_executor().now();
             loop {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_secs(60))
+                    .timer(crate::shared::plugins::manager::TASK_CHECK)
                     .await;
-                // The executor's clock, which tests advance.
-                let now = cx.background_executor().now();
-                for (plugin, task, interval) in manager.tasks() {
-                    let started = *last.entry((plugin.clone(), task.clone())).or_insert(now);
-                    if now.duration_since(started) < interval {
-                        continue;
-                    }
-                    last.insert((plugin.clone(), task.clone()), now);
+                let now = cx.background_executor().now().duration_since(start);
+                for (plugin, task) in schedule.due(now, &manager.tasks()) {
                     let reply = manager.request(
                         &plugin,
                         "task.run",

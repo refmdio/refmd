@@ -152,6 +152,48 @@ pub trait PluginStore {
     fn stop(&self, plugin: &str);
 }
 
+/// How often clients look for background tasks that are due (section 5.7).
+pub const TASK_CHECK: Duration = Duration::from_secs(60);
+/// The CPU time of a background task (section 6).
+pub const TASK_LIMIT: Duration = Duration::from_secs(10);
+
+/// When each background task of the enabled plugins last ran, which both
+/// clients use to run them at their intervals: a task first seen runs once
+/// its interval has passed, and a task runs again only an interval after its
+/// last run started. Clients run the due tasks one after another, so that
+/// runs of one task never overlap.
+#[derive(Default)]
+pub struct TaskSchedule {
+    last: HashMap<(String, String), Duration>,
+}
+
+impl TaskSchedule {
+    /// The tasks due at `now`, a time since any fixed moment, among `tasks`
+    /// as [`Registry::tasks`] lists them; each is recorded as started now.
+    /// Tasks of plugins no longer listed are forgotten.
+    pub fn due(
+        &mut self,
+        now: Duration,
+        tasks: &[(String, String, Duration)],
+    ) -> Vec<(String, String)> {
+        self.last.retain(|(plugin, task), _| {
+            tasks
+                .iter()
+                .any(|(listed, id, _)| listed == plugin && id == task)
+        });
+        let mut due = Vec::new();
+        for (plugin, task, interval) in tasks {
+            let key = (plugin.clone(), task.clone());
+            let started = *self.last.entry(key.clone()).or_insert(now);
+            if now.saturating_sub(started) >= *interval {
+                self.last.insert(key, now);
+                due.push((plugin.clone(), task.clone()));
+            }
+        }
+        due
+    }
+}
+
 /// The installed plugins of a device.
 pub struct Registry {
     store: Box<dyn PluginStore>,
@@ -567,6 +609,47 @@ mod tests {
         }
         module.extend_from_slice(&section);
         module
+    }
+
+    #[test]
+    fn tasks_run_at_their_intervals() {
+        use std::time::Duration;
+
+        use super::TaskSchedule;
+
+        let minute = Duration::from_secs(60);
+        let tasks = vec![
+            ("org.example.a".to_owned(), "sync".to_owned(), minute),
+            ("org.example.b".to_owned(), "tick".to_owned(), minute * 5),
+        ];
+        let mut schedule = TaskSchedule::default();
+        // First seen: each waits its interval.
+        assert!(schedule.due(Duration::ZERO, &tasks).is_empty());
+        assert_eq!(
+            schedule.due(minute, &tasks),
+            vec![("org.example.a".to_owned(), "sync".to_owned())]
+        );
+        assert!(
+            schedule
+                .due(minute + Duration::from_secs(30), &tasks)
+                .is_empty()
+        );
+        let due = schedule.due(minute * 5, &tasks);
+        assert_eq!(due.len(), 2, "{due:?}");
+        // A plugin turned off is forgotten, and waits again when back.
+        assert!(schedule.due(minute * 6, &tasks[..1]).len() == 1);
+        assert!(
+            schedule
+                .due(minute * 7, &tasks)
+                .iter()
+                .all(|(plugin, _)| plugin != "org.example.b")
+        );
+        assert!(
+            schedule
+                .due(minute * 12, &tasks)
+                .iter()
+                .any(|(plugin, _)| plugin == "org.example.b")
+        );
     }
 
     #[test]

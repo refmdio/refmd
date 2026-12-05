@@ -124,6 +124,10 @@ fn official() -> (Vec<Official>, HashMap<String, String>) {
 pub type Notice = (String, String, String);
 
 /// The plugins of the web client and what they may do.
+///
+/// While a workbench is open, the background tasks of enabled plugins run in
+/// their workers at their intervals, one after another, as on the desktop
+/// (section 5.7).
 pub struct WebPlugins {
     this: Weak<WebPlugins>,
     registry: Registry,
@@ -191,6 +195,41 @@ impl WebPlugins {
             this.registry
                 .restore(records, |hash| modules.get(hash).cloned());
             this.running.borrow_mut().clear();
+        })
+    }
+
+    /// Runs the background tasks of enabled plugins at their intervals for
+    /// as long as the returned task is kept, within the CPU time of a task.
+    pub fn run_tasks(self: &Rc<Self>, cx: &mut App) -> gpui_kit::Task<()> {
+        let this = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            let mut schedule = crate::shared::plugins::manager::TaskSchedule::default();
+            let start = js_sys::Date::now();
+            loop {
+                cx.background_executor()
+                    .timer(crate::shared::plugins::manager::TASK_CHECK)
+                    .await;
+                let Some(plugins) = this.upgrade() else {
+                    return;
+                };
+                let now = std::time::Duration::from_millis((js_sys::Date::now() - start) as u64);
+                for (plugin, task) in schedule.due(now, &plugins.registry.tasks()) {
+                    let limit = crate::shared::plugins::manager::TASK_LIMIT.as_millis() as f64;
+                    // A task that fails is tried again at its next interval.
+                    let _ = plugins
+                        .send(
+                            &plugin,
+                            "task.run",
+                            json!({ "task": task }),
+                            Vec::new(),
+                            limit,
+                        )
+                        .await;
+                    // Its changes reach the interface through the engine
+                    // worker's reports.
+                    plugins.wrote.set(false);
+                }
+            }
         })
     }
 

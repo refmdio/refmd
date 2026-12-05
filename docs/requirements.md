@@ -236,12 +236,6 @@ specified in [Technology](technology.md).
 
 RefMD is under development. These requirements are not met yet:
 
-- **Plugin background tasks in the web client** (F-EXT-1). Background tasks
-  run only in the desktop client.
-- **Offline start of the web client** (section 2.4). The web client keeps
-  working while offline, but opening or reloading it without a connection
-  fails, because it asks the server which account is signed in before it
-  opens the account held in the browser.
 - **Accessibility** (section 2.5). The web client does not expose its
   interface to screen readers yet ([Accessibility](accessibility.md),
   section 5).

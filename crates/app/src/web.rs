@@ -89,6 +89,8 @@ pub struct WebShell {
     /// The plugins of the page, started with the first workbench.
     plugins: Option<Rc<plugins::WebPlugins>>,
     _tasks: Vec<Task<()>>,
+    /// The plugins' background tasks, which run while a workbench is open.
+    _plugin_tasks: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,6 +106,7 @@ impl WebShell {
             persistence_requested: false,
             plugins: None,
             _tasks: Vec::new(),
+            _plugin_tasks: None,
             _subscriptions: Vec::new(),
         };
         match Bridge::start() {
@@ -362,6 +365,8 @@ impl WebShell {
             }));
         }
         let renderers = plugins::WebRenderers::start(&plugins, cx);
+        // Background tasks run while the workbench is open.
+        self._plugin_tasks = Some(plugins.run_tasks(cx));
         if let Some(bridge) = bridge {
             // The plugins this browser recorded take effect once read.
             let loaded = plugins.set_bridge(bridge.clone());
@@ -385,6 +390,7 @@ impl WebShell {
                 WorkbenchEvent::SignedOut => this.sign_out(window, cx),
                 WorkbenchEvent::SignInAgain => {
                     this._subscriptions.clear();
+                    this._plugin_tasks = None;
                     this.screen = Screen::SignedOut;
                     cx.notify();
                 }
@@ -442,6 +448,7 @@ impl WebShell {
             bridge::end_server_session();
             return;
         };
+        self._plugin_tasks = None;
         let request = bridge.call(Call::SignOut);
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
@@ -490,6 +497,7 @@ impl WebShell {
                 } => {
                     self.screen = Screen::SignedOut;
                     self._subscriptions.clear();
+                    self._plugin_tasks = None;
                     cx.notify();
                 }
                 WorkerMessage::Status { status } => {

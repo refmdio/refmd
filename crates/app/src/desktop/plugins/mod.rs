@@ -33,8 +33,7 @@ use host::{HostServices, Notice};
 
 /// The CPU time of a request (docs/plugins.md, section 6).
 pub const TIME_LIMIT: Duration = Duration::from_secs(2);
-/// The CPU time of a background task.
-pub const TASK_LIMIT: Duration = Duration::from_secs(10);
+pub use crate::shared::plugins::manager::TASK_LIMIT;
 
 /// The official plugins: module name, and whether they start enabled.
 const OFFICIAL: [(&str, bool); 3] = [

@@ -11,7 +11,8 @@
 //!   in the folder `Imported`; the export format writes a `.txt` file of the
 //!   title and the text.
 //! - The background task `tick` counts its runs in the plugin data of the
-//!   first workspace it may use.
+//!   first workspace it may use, and says each in a notification where it
+//!   may show one.
 //! - The command `fetch` requests the address the active document's first
 //!   line names, with a header and a body, and inserts the status and the
 //!   response's text at the caret; `secret` keeps a credential, reads it
@@ -219,6 +220,11 @@ impl Plugin for Sample {
                     .as_u64()
                     .unwrap_or(0);
                 call::<_, Value>("data.set", &json!({ "place": place, "value": runs + 1 }))?;
+                // Said in a notification where the plugin may show one.
+                let _ = call::<_, Value>(
+                    "notify",
+                    &json!({ "title": "Sample", "body": format!("Task run {}", runs + 1) }),
+                );
                 Ok(Value::Null)
             }
             "process.convert" => Ok(json!({ "text": text(&params["text"])?.to_uppercase() })),
