@@ -485,8 +485,6 @@ fn a_remaining_member_replaces_the_keys_after_a_member_leaves() {
     assert!(!state.needs_key_replacement());
     assert_eq!(state.epoch(), 1);
     assert_eq!(bob.workspace_key(workspace, 1).unwrap(), None);
-    alice.remember_member_email(b, "bob@example.com").unwrap();
-    assert_eq!(alice.member_email(b).as_deref(), Some("bob@example.com"));
 }
 
 /// Search on the device of a member who was removed finds nothing of the

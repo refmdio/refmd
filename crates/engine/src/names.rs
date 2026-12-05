@@ -245,8 +245,8 @@ impl Engine {
         }
     }
 
-    /// The name a member is shown by everywhere: the name it published, the
-    /// address it was added with, or the address this device added it with.
+    /// The name a member is shown by everywhere: the name it published, or
+    /// the address it was added with.
     pub fn person_name(&self, account: Id) -> Option<String> {
         self.member_display_name(account)
             .or_else(|| self.member_email(account))

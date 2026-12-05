@@ -85,14 +85,9 @@ defmodule RefmdWeb.GuestTest do
 
     # The same guest registers again for a new token without taking another
     # place, with a renewal signed by its key; the certificate alone, which
-    # others can see, or a token it was given before, is not enough.
+    # others can see, is not enough.
     assert %{"error" => "registered"} =
              build_conn() |> post("/api/guests", params) |> json_response(403)
-
-    assert %{"error" => "registered"} =
-             build_conn()
-             |> post("/api/guests", Map.put(params, "previous_token", token))
-             |> json_response(403)
 
     assert %{"token" => _, "certificate" => ^certificate} =
              build_conn()

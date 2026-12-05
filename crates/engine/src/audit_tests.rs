@@ -104,17 +104,18 @@ fn holders_of_view_audit_read_what_members_did() {
     server.sync(&mut alice).unwrap();
 
     // Bob becomes an admin, which holds view_audit, and Carol an editor.
-    for (log, name) in [
-        (server.account_records(b), "Admin"),
-        (server.account_records(c), "Editor"),
+    for (log, name, address) in [
+        (server.account_records(b), "Admin", "bob@example.com"),
+        (server.account_records(c), "Editor", "carol@example.com"),
     ] {
         let account = log[0].tbs.account;
         for record in &log {
             alice.add_account_record(account, record).unwrap();
         }
         let role = role(&alice, workspace, name);
-        let member_log = alice.account_log(&account).unwrap().clone();
-        alice.add_member(workspace, &member_log, role, 5).unwrap();
+        alice
+            .add_member_by_address(workspace, account, address, role, 5)
+            .unwrap();
         server.sync(&mut alice).unwrap();
     }
     settle(
@@ -168,8 +169,7 @@ fn holders_of_view_audit_read_what_members_did() {
         );
     }
 
-    // The clients' rows name the role and the members this device knows.
-    alice.remember_member_email(b, "bob@example.com").unwrap();
+    // The clients' rows name the role and the members by their addresses.
     let rows = alice.audit_rows(workspace).unwrap();
     let added = rows
         .rows

@@ -291,26 +291,4 @@ fn links_limit_their_guests_and_invitations_name_their_guest() {
             .windows(5)
             .any(|window| window == b"Carol")
     );
-
-    // A link stored by an earlier version, without limits, still works.
-    let mut old = crate::secrets::get(
-        alice.store().connection(),
-        &super::secret_name_for_tests(limited),
-    )
-    .unwrap()
-    .unwrap()
-    .to_vec();
-    old.truncate(57);
-    crate::secrets::put(
-        alice.store().connection(),
-        &super::secret_name_for_tests(limited),
-        &old,
-    )
-    .unwrap();
-    assert!(
-        alice
-            .share_link_url(workspace, limited, "https://refmd.example")
-            .unwrap()
-            .is_some()
-    );
 }

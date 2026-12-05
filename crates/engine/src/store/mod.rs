@@ -7,7 +7,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags};
 use zeroize::Zeroizing;
 
-pub use schema::{FORMAT_VERSION, SCHEMA_VERSION};
+pub use schema::SCHEMA_VERSION;
 
 /// The 256-bit raw key of a database.
 pub struct DatabaseKey(Zeroizing<[u8; 32]>);
@@ -54,11 +54,9 @@ impl core::fmt::Debug for DatabaseKey {
 pub enum StoreError {
     /// The key does not decrypt the database, or the file is not a database.
     WrongKey,
-    /// The database was written by a newer version of the client.
-    NewerSchema(u32),
-    /// The database's data was written by a version of the client whose
-    /// encodings this one does not read: the data must be removed from this
-    /// device and the device added to its account again.
+    /// The database was written by another version of the client, whose
+    /// tables or encodings this one does not read: the data must be removed
+    /// from this device and the device added to its account again.
     Incompatible,
     Sqlite(rusqlite::Error),
 }
@@ -67,10 +65,6 @@ impl core::fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::WrongKey => formatter.write_str("the database key does not match"),
-            Self::NewerSchema(version) => write!(
-                formatter,
-                "database schema {version} is newer than this client"
-            ),
             Self::Incompatible => formatter
                 .write_str("this device's data was written by an incompatible version of RefMD"),
             Self::Sqlite(error) => write!(formatter, "{error}"),
@@ -154,7 +148,7 @@ impl Store {
         #[cfg(not(target_arch = "wasm32"))]
         connection.execute_batch("PRAGMA journal_mode = WAL;")?;
         let mut store = Self { connection };
-        schema::migrate(&mut store.connection)?;
+        schema::prepare(&mut store.connection)?;
         Ok(store)
     }
 

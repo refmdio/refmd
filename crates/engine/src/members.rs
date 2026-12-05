@@ -264,8 +264,9 @@ impl Engine {
         Ok(true)
     }
 
-    /// Remembers the email address of an account, as it was invited from
-    /// this device, to show instead of its identifier.
+    /// Remembers the email address of an account, as this device invites or
+    /// adds it: the entry that adds the account attests it, and a later
+    /// account of the same address is recognized (threat model, C3).
     pub fn remember_member_email(&self, account: Id, email: &str) -> Result<(), Error> {
         self.store().connection().execute(
             "INSERT INTO settings (name, value) VALUES (?1, ?2)
@@ -275,13 +276,25 @@ impl Engine {
         Ok(())
     }
 
-    /// The address of an account: the one this device added or invited it
-    /// with, or the one the entry that added it to a workspace attests.
+    /// Adds an account to a workspace by the address it was found or
+    /// invited with, which the entry attests (key hierarchy, section 6.9).
+    pub fn add_member_by_address(
+        &mut self,
+        workspace: Id,
+        account: Id,
+        address: &str,
+        role: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.remember_member_email(account, address)?;
+        self.change_members(workspace, Intent::AddMember { account, role }, created)
+    }
+
+    /// The address of a member, as the entry that added it to a workspace
+    /// attests it.
     pub fn member_email(&self, account: Id) -> Option<String> {
-        self.remembered_email(account).or_else(|| {
-            self.attested_address(account)
-                .map(|attested| attested.address)
-        })
+        self.attested_address(account)
+            .map(|attested| attested.address)
     }
 
     /// The address this device added or invited an account with.

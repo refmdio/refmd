@@ -49,21 +49,16 @@ pub fn module_url(text: &str) -> Option<url::Url> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub enabled: bool,
-    #[serde(default)]
     pub grants: Grants,
     /// The workspaces whose documents the plugin may read and change, by
     /// their base64url identifiers.
-    #[serde(default)]
     pub workspaces: BTreeSet<String>,
-    #[serde(default)]
     pub settings: Value,
     /// For a plugin installed from a file, the hash of its module, which is
     /// kept in the device settings.
-    #[serde(default)]
     pub module: Option<String>,
     /// The address a plugin was installed from, where updates are looked
     /// for.
-    #[serde(default)]
     pub source: Option<String>,
 }
 

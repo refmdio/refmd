@@ -97,9 +97,8 @@ fn invited(
             } else {
                 let identity_changed = engine.other_account_for_email(email, account).is_some();
                 engine
-                    .change_members(workspace, Intent::AddMember { account, role }, now())
+                    .add_member_by_address(workspace, account, email.trim(), role, now())
                     .map_err(|error| describe(&error))?;
-                let _ = engine.remember_member_email(account, email.trim());
                 Invited::Added {
                     account: account.into(),
                     identity_changed,
@@ -156,6 +155,8 @@ impl Manage for Backend {
     fn members(&self, workspace: ItemId) -> Reply<Members> {
         let engine = self.engine();
         let workspace = Id::from(workspace);
+        // Who added a member is shown unless it was this account.
+        let own = engine.account().ok().flatten();
         let members = engine
             .members(workspace)
             .unwrap_or_default()
@@ -170,7 +171,7 @@ impl Manage for Backend {
                 name: engine.member_display_name(member.account),
                 added_by: engine
                     .attested_address(member.account)
-                    .filter(|_| engine.remembered_email(member.account).is_none())
+                    .filter(|attested| Some(attested.added_by) != own)
                     .and_then(|attested| engine.person_name(attested.added_by)),
                 safety_number: (!member.you)
                     .then(|| engine.safety_number(member.account))

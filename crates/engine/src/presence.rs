@@ -523,8 +523,9 @@ mod tests {
             .find(|(_, name, _)| name == "Editor")
             .unwrap()
             .0;
-        let log = alice.account_log(&b).unwrap().clone();
-        alice.add_member(workspace, &log, editor, 3).unwrap();
+        alice
+            .add_member_by_address(workspace, b, "bob@example.com", editor, 3)
+            .unwrap();
         let plan = alice
             .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
             .unwrap();
@@ -552,8 +553,7 @@ mod tests {
                 email: None
             }
         );
-        // Alice knows Bob's address, from inviting him.
-        alice.remember_member_email(b, "bob@example.com").unwrap();
+        // Alice knows Bob's address, which she added him with.
         let back = bob
             .seal_presence(workspace, plan, 0, 0, 44, &mut Generations::default())
             .unwrap();

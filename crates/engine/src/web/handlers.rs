@@ -272,6 +272,8 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
         Call::Members { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| {
+                // Who added a member is shown unless it was this account.
+                let own = engine.account()?;
                 let members = engine
                     .members(workspace)?
                     .into_iter()
@@ -285,7 +287,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         name: engine.member_display_name(member.account),
                         added_by: engine
                             .attested_address(member.account)
-                            .filter(|_| engine.remembered_email(member.account).is_none())
+                            .filter(|attested| Some(attested.added_by) != own)
                             .and_then(|attested| engine.person_name(attested.added_by)),
                         safety_number: (!member.you)
                             .then(|| engine.safety_number(member.account))
@@ -1080,10 +1082,7 @@ async fn invite(workspace: Id, email: &str, role: Id) -> Result<Reply, String> {
             } else {
                 let identity_changed = engine.other_account_for_email(email, account).is_some();
                 engine
-                    .change_members(workspace, Intent::AddMember { account, role }, now())
-                    .map_err(|error| error.to_string())?;
-                engine
-                    .remember_member_email(account, email.trim())
+                    .add_member_by_address(workspace, account, email.trim(), role, now())
                     .map_err(|error| error.to_string())?;
                 drop(engine);
                 changed();

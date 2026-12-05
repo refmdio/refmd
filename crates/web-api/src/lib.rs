@@ -255,9 +255,7 @@ pub enum Call {
     ApproveEnrollment {
         request: String,
         emoji: Vec<u8>,
-        #[serde(default)]
         workspaces: Option<Vec<String>>,
-        #[serde(default)]
         edit: bool,
     },
     /// Denies the request to join the account with hash `request`.
@@ -276,10 +274,8 @@ pub enum Call {
         /// Milliseconds since the Unix epoch.
         expires: Option<u64>,
         /// How many guests may join through it.
-        #[serde(default)]
         guest_limit: Option<u32>,
         /// A guest invitation: the name of its one guest, which members read.
-        #[serde(default)]
         invitee_name: Option<String>,
     },
     /// The URL of a link whose secret this browser holds.
@@ -376,15 +372,11 @@ pub enum Call {
     Publish {
         workspace: String,
         resource: String,
-        #[serde(default)]
         title: Option<String>,
-        #[serde(default)]
         markdown: Option<String>,
         /// Whether search engines may list the page.
-        #[serde(default)]
         listed: bool,
         /// The publisher's interface language, as a BCP 47 tag.
-        #[serde(default)]
         language: Option<String>,
     },
     /// The document's publication, if any; answered with
@@ -608,7 +600,6 @@ pub struct Version {
     pub mine: bool,
     /// Whether this account made it, in this browser or on another of its
     /// devices.
-    #[serde(default)]
     pub own_account: bool,
 }
 
@@ -649,7 +640,6 @@ pub struct Guest {
     pub names: Vec<String>,
     pub revoked: bool,
     /// Whether the guest may comment.
-    #[serde(default)]
     pub can_comment: bool,
 }
 
@@ -674,18 +664,14 @@ pub struct Member {
     /// The address the member was added with, if this device knows it.
     pub email: Option<String>,
     /// The name the member published, if any.
-    #[serde(default)]
     pub name: Option<String>,
     /// Who attested the address, by name.
-    #[serde(default)]
     pub added_by: Option<String>,
     /// The code the user can compare with the member, once both account logs
     /// are verified.
-    #[serde(default)]
     pub safety_number: Option<String>,
     /// Whether the user marked the member as verified on this device, for its
     /// current identity key.
-    #[serde(default)]
     pub verified: bool,
 }
 
@@ -752,12 +738,9 @@ pub struct Device {
     pub this_device: bool,
     /// For a device with limited access, its workspaces, and whether it may
     /// edit in them.
-    #[serde(default)]
     pub scope: Vec<String>,
-    #[serde(default)]
     pub edit: bool,
     /// How the device described itself when it asked to join.
-    #[serde(default)]
     pub name: Option<String>,
 }
 
@@ -801,10 +784,8 @@ pub struct Link {
     pub level: ShareLevel,
     pub expires: Option<u64>,
     /// How many guests may join through it.
-    #[serde(default)]
     pub guest_limit: Option<u32>,
     /// For a guest invitation, the name its creator gave the guest.
-    #[serde(default)]
     pub invitee_name: Option<String>,
     pub creator: String,
     /// Whether this browser holds the link's secret, and so can show its URL.
@@ -852,7 +833,6 @@ pub struct Document {
     pub parent: Option<String>,
     /// When it was moved to the trash, in milliseconds since the Unix epoch,
     /// if it is there.
-    #[serde(default)]
     pub trashed: Option<u64>,
 }
 
@@ -1006,14 +986,12 @@ pub enum Reply {
         text: String,
         /// The document is being fetched because this browser does not hold
         /// it yet; it is reported as changed when it arrives.
-        #[serde(default)]
         pending: bool,
     },
     Hits {
         hits: Vec<Hit>,
         /// How many changed documents still wait to be indexed; until none
         /// do, searches may miss some of them.
-        #[serde(default)]
         unindexed: u64,
     },
     /// A workspace or document was created.
@@ -1034,7 +1012,6 @@ pub enum Reply {
         /// Whether this account may add, change, and remove members.
         can_manage: bool,
         /// Whether this account may change the workspace's settings.
-        #[serde(default)]
         can_configure: bool,
     },
     AuditLog {
@@ -1090,7 +1067,6 @@ pub enum Reply {
     /// no address when the document isn't published.
     Publication {
         url: Option<String>,
-        #[serde(default)]
         listed: bool,
     },
     Guest {

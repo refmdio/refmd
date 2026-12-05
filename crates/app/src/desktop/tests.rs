@@ -899,6 +899,17 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     };
     assert_eq!(member(cx).unwrap().role_name, "Editor");
     assert!(!member(cx).unwrap().verified);
+    // The entry that adds Bob attests the address he was added by, which
+    // every member reads (key hierarchy, section 6.9).
+    shared.sync(&alice);
+    assert_eq!(
+        alice
+            .lock()
+            .unwrap()
+            .attested_address(b)
+            .map(|attested| attested.address),
+        Some("bob@example.com".to_owned())
+    );
 
     // The held invitation is listed with its role, and can be cancelled.
     let pending = cx.read(|cx| panel.read(cx).pending().to_vec());
@@ -2638,11 +2649,15 @@ fn an_incompatible_store_is_removed_after_confirming(cx: &mut TestAppContext) {
         refmd_engine::keystore::load_or_create(keys.as_ref(), &Paths::key_name(&server, &account))
             .unwrap();
     {
-        // A store of an older format.
+        // A store of another version.
         let store = Store::open(&path, &key).unwrap();
         store
             .connection()
-            .execute("DELETE FROM settings WHERE name = 'store.format'", [])
+            .pragma_update(
+                None,
+                "user_version",
+                refmd_engine::store::SCHEMA_VERSION + 1,
+            )
             .unwrap();
     }
     let profile = Profile {

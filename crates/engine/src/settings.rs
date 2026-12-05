@@ -210,8 +210,6 @@ impl Engine {
     ) -> Result<(), Error> {
         let mut stored = trash_days.to_be_bytes().to_vec();
         stored.extend_from_slice(&history_days.to_be_bytes());
-        // A marker that no UTF-8 name starts with, then the private settings.
-        stored.push(0xff);
         stored.extend_from_slice(&encode(private));
         self.store().connection().execute(
             "INSERT INTO settings (name, value) VALUES (?1, ?2)
@@ -238,14 +236,7 @@ impl Engine {
         }
         let trash = u32::from_be_bytes(stored[0..4].try_into().expect("four bytes"));
         let history = u32::from_be_bytes(stored[4..8].try_into().expect("four bytes"));
-        let private = match stored.get(8) {
-            Some(0xff) => decode::<PrivateSettings>(&stored[9..])?,
-            // A change stored before recommendations could be changed.
-            _ => PrivateSettings {
-                name: stored[8..].to_vec(),
-                recommended_plugins: self.recommended_plugins(workspace),
-            },
-        };
+        let private = decode::<PrivateSettings>(&stored[8..])?;
         Ok(WorkspaceSettings {
             trash_retention_days: trash,
             history_retention_days: history,

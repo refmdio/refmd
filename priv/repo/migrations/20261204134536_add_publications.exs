@@ -15,6 +15,8 @@ defmodule Refmd.Repo.Migrations.AddPublications do
       add :resource, :binary, null: false
       add :title, :text, null: false
       add :html, :text, null: false
+      add :listed, :boolean, null: false, default: false
+      add :language, :text
 
       add :inserted_at, :utc_datetime_usec,
         null: false,

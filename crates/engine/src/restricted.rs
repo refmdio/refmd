@@ -35,10 +35,10 @@ fn delivered_setting(device: Id, certificate: Hash) -> String {
     format!("scoped-keys.{}.{}", hex(&device.0), hex(&certificate.0))
 }
 
-/// The prefix of every record of deliveries to a device, including the
-/// records of earlier versions, which named the device alone.
+/// The prefix of the records of deliveries to a device, for any of its
+/// certificates.
 fn delivered_prefix(device: Id) -> String {
-    format!("scoped-keys.{}", hex(&device.0))
+    format!("scoped-keys.{}.", hex(&device.0))
 }
 
 /// A key item's identity, without the key.
@@ -368,7 +368,7 @@ impl Engine {
             // Records of the device's earlier certificates are no longer
             // used.
             self.store().connection().execute(
-                "DELETE FROM settings WHERE (name = ?1 OR name LIKE ?1 || '.%') AND name != ?2",
+                "DELETE FROM settings WHERE name LIKE ?1 || '%' AND name != ?2",
                 [delivered_prefix(recipient.device), setting.clone()],
             )?;
             queued = true;

@@ -17,7 +17,7 @@ use refmd_protocol::sync::{Invitation, InvitationContent, invitation_email};
 use refmd_protocol::wire::{Id, Timestamp};
 use rusqlite::params;
 
-use crate::{Engine, Error, Intent};
+use crate::{Engine, Error};
 
 /// An invited address whose account a device of this account added.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,15 +208,13 @@ impl Engine {
         if self.account_log(&invitation.account).is_none() {
             return Err(Error::NoAccount);
         }
-        self.change_members(
+        self.add_member_by_address(
             invitation.workspace,
-            Intent::AddMember {
-                account: invitation.account,
-                role,
-            },
+            invitation.account,
+            &invitation.email,
+            role,
             created,
-        )?;
-        self.remember_member_email(invitation.account, &invitation.email)
+        )
     }
 
     /// The invitations the server says it holds for `workspace`, as (email,

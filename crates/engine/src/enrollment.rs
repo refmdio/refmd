@@ -237,29 +237,8 @@ impl Engine {
         };
         let this =
             secrets::get_fixed::<16>(self.store().connection(), name::DEVICE_ID)?.map(|id| Id(*id));
-        // Devices certified before certificates carried names are named by
-        // their requests, while this device holds them.
-        let requests: Vec<EnrollmentRequest> = self
-            .account_objects(account)?
-            .into_iter()
-            .filter_map(|stored| match stored.object {
-                AnyObject::EnrollmentRequest(request) => Some(request),
-                _ => None,
-            })
-            .collect();
         let name_of = |certificate: &DeviceCertificate| {
-            let named = String::from_utf8_lossy(&certificate.name).into_owned();
-            if !named.trim().is_empty() {
-                return Some(named);
-            }
-            requests
-                .iter()
-                .rev()
-                .find(|request| {
-                    request.device == certificate.device
-                        && request.signing_key == certificate.signing_key
-                })
-                .map(|request| String::from_utf8_lossy(&request.description).into_owned())
+            Some(String::from_utf8_lossy(&certificate.name).into_owned())
                 .filter(|name| !name.trim().is_empty())
         };
         let mut devices: Vec<DeviceSummary> = log

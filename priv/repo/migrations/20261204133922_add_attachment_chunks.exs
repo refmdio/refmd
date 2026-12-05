@@ -15,6 +15,8 @@ defmodule Refmd.Repo.Migrations.AddAttachmentChunks do
       add :index, :bigint, null: false
       add :size, :bigint, null: false
       add :manifest_position, :bigint
+      add :digest, :binary
+      add :uploader, :binary
 
       add :uploaded_at, :utc_datetime_usec,
         null: false,

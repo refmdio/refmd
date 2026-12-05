@@ -15,6 +15,7 @@ defmodule Refmd.Repo.Migrations.CreateAccounts do
       add :workspace, :binary, null: false
       add :accepted_account, :binary
       add :accepted_at, :utc_datetime_usec
+      add :grant, :binary
 
       add :inserted_at, :utc_datetime_usec,
         null: false,
@@ -86,6 +87,9 @@ defmodule Refmd.Repo.Migrations.CreateAccounts do
       add :email, :citext, null: false
       add :hashed_password, :text
       add :account_id, :binary
+      add :confirmed_at, :utc_datetime_usec
+      add :disabled_at, :utc_datetime_usec
+      add :signed_out_at, :utc_datetime_usec
 
       add :inserted_at, :utc_datetime_usec,
         null: false,
@@ -109,6 +113,9 @@ defmodule Refmd.Repo.Migrations.CreateAccounts do
     alter table(:users) do
       remove :updated_at
       remove :inserted_at
+      remove :signed_out_at
+      remove :disabled_at
+      remove :confirmed_at
       remove :account_id
       remove :hashed_password
       remove :email

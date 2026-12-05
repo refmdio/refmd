@@ -14,6 +14,7 @@ defmodule Refmd.Repo.Migrations.AddTrashAndJobs do
       add :id, :uuid, null: false, default: fragment("gen_random_uuid()"), primary_key: true
       add :workspace, :binary, null: false
       add :resource, :binary, null: false
+      add :trashed_by, :binary
 
       add :trashed_at, :utc_datetime_usec,
         null: false,

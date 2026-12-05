@@ -111,8 +111,8 @@ impl KeyStorage for PlatformKeyStorage {
         if let Some(entry) = self.entry(name)? {
             match entry.get_secret() {
                 Ok(secret) => return key_from(secret).map(Some),
-                // A key kept in a file before the store existed is read
-                // below.
+                // A key kept in a file while the system had no credential
+                // store is read below.
                 Err(KeyringError::NoEntry) => {}
                 Err(error) => return Err(unavailable(error)),
             }

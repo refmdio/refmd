@@ -180,13 +180,12 @@ impl Engine {
             retried: BTreeMap::new(),
         };
         // Stored data that does not decode was written in other encodings,
-        // whatever the store's format says.
+        // whatever the store's version says.
         let incompatible = |error: Error| match error {
             Error::Protocol(_) => Error::Store(crate::store::StoreError::Incompatible),
             other => other,
         };
         engine.load_verified().map_err(incompatible)?;
-        engine.mark_unread_once().map_err(incompatible)?;
         Ok(engine)
     }
 
@@ -200,72 +199,6 @@ impl Engine {
         refmd_protocol::wire::ops::replay_verified(|| {
             self.load_accounts()?;
             self.load_workspaces()
-        })
-    }
-
-    /// Records which accepted key batches and update batches could not be
-    /// read for lack of a key, for stores written before the store recorded
-    /// it, so that only those are read again when a key arrives.
-    fn mark_unread_once(&mut self) -> Result<(), Error> {
-        const MARKED: &str = "engine.unread-marked";
-        let connection = self.store.connection();
-        let marked = connection
-            .prepare("SELECT 1 FROM settings WHERE name = ?1")?
-            .exists([MARKED])?;
-        if marked {
-            return Ok(());
-        }
-        let mut unread = Vec::new();
-        {
-            let mut statement = connection.prepare(
-                "SELECT scope_id, position, object FROM objects
-                 WHERE scope_kind = 1 AND status = 1 AND object_type IN (19, 25)",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (workspace, position, bytes) = row?;
-                let Ok(workspace) = <[u8; 16]>::try_from(workspace.as_slice()).map(Id) else {
-                    continue;
-                };
-                let Ok(object) = decode::<refmd_protocol::sync::Object>(&bytes) else {
-                    continue;
-                };
-                let missing = match object.parse() {
-                    Ok(AnyObject::ResourceKeys(keys)) => self
-                        .workspace_key(workspace, keys.batch.tbs.epoch)?
-                        .is_none(),
-                    Ok(AnyObject::UpdateBatch(batch)) => crate::document::resource_key(
-                        connection,
-                        workspace,
-                        batch.tbs.header.resource,
-                        batch.tbs.header.key_version,
-                    )?
-                    .is_none(),
-                    _ => false,
-                };
-                if missing {
-                    unread.push((workspace, position));
-                }
-            }
-        }
-        self.store.transaction(|transaction| -> Result<(), Error> {
-            for (workspace, position) in &unread {
-                transaction.execute(
-                    "UPDATE objects SET unread = 1 WHERE scope_kind = 1 AND scope_id = ?1 AND position = ?2",
-                    params![workspace.0.to_vec(), position],
-                )?;
-            }
-            transaction.execute(
-                "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, x'01')",
-                [MARKED],
-            )?;
-            Ok(())
         })
     }
 

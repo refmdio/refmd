@@ -58,11 +58,6 @@ struct StoredLink {
     invitee_name: Option<String>,
 }
 
-#[cfg(test)]
-pub(crate) fn secret_name_for_tests(link: Id) -> String {
-    secret_name(link)
-}
-
 fn secret_name(link: Id) -> String {
     let hex: String = link.0.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("link.{hex}")
@@ -219,21 +214,16 @@ impl Engine {
         let Some(bytes) = secrets::get(self.store().connection(), &secret_name(link))? else {
             return Ok(None);
         };
-        // Links stored before guest limits are 57 bytes long.
-        if bytes.len() < 57 || (bytes.len() > 57 && bytes.len() < 61) {
+        // The secret, resource, level, expiry, guest limit, and the
+        // invited guest's name, as `create_share_link` stores them.
+        if bytes.len() < 61 {
             return Ok(None);
         }
         let expires = u64::from_be_bytes(bytes[49..57].try_into().expect("eight bytes"));
-        let (guest_limit, invitee_name) = if bytes.len() >= 61 {
-            let limit = u32::from_be_bytes(bytes[57..61].try_into().expect("four bytes"));
-            let name = String::from_utf8(bytes[61..].to_vec()).unwrap_or_default();
-            (
-                (limit != 0).then_some(limit),
-                (!name.is_empty()).then_some(name),
-            )
-        } else {
-            (None, None)
-        };
+        let limit = u32::from_be_bytes(bytes[57..61].try_into().expect("four bytes"));
+        let name = String::from_utf8(bytes[61..].to_vec()).unwrap_or_default();
+        let guest_limit = (limit != 0).then_some(limit);
+        let invitee_name = (!name.is_empty()).then_some(name);
         Ok(Some(StoredLink {
             secret: Zeroizing::new(bytes[..32].try_into().expect("32 bytes")),
             resource: Id(bytes[32..48].try_into().expect("16 bytes")),
