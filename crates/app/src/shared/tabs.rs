@@ -1452,11 +1452,14 @@ impl<B: Hooks> Workbench<B> {
             ))
             .w_full()
             .flex_wrap()
-            // The tab bar draws its own baseline; the controls continue it,
-            // so that the header reads as one bar, also when they wrap.
+            // One border spans the header, also when the controls wrap
+            // under the tabs; the tab bar's own baseline and its selected
+            // tab's underline lie on it, one pixel lower.
             .items_end()
+            .border_b_1()
+            .border_color(cx.theme().border)
             .themed(&header_chain, cx)
-            .child(div().flex_1().min_w(px(160.)).child(tab_bar))
+            .child(div().flex_1().min_w(px(160.)).mb(px(-1.)).child(tab_bar))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -1464,8 +1467,6 @@ impl<B: Hooks> Workbench<B> {
                     .px_2()
                     .py_1()
                     .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
                     .when(!typed, |this| {
                         this.child(
                             h_flex()
