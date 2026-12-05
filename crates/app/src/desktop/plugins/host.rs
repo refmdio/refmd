@@ -4,22 +4,22 @@
 //! form of their identifiers, `{workspace}` and `{workspace}.{resource}`,
 //! which are the same on every device.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use base64ct::{Base64, Encoding as _};
 use futures::channel::mpsc::UnboundedSender;
-use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
-use refmd_engine::plugins::DataPlace;
-use refmd_engine::session::auth::{decode_id, encode_id};
+use refmd_engine::plugin_host::{HostError, PluginScope};
 use refmd_engine::session::fetch::{FetchRequest, MAX_BODY, fetch};
-use refmd_engine::{DocumentSummary, Engine, Id};
+use refmd_engine::{Engine, Id};
 use refmd_plugins::PluginError;
 use refmd_plugins::dispatch::Services;
 use serde_json::{Map, Value, json};
 
-use super::super::backend::{describe, now};
+use super::super::backend::now;
+
+pub use refmd_engine::plugin_host::{document_id, parse_document};
 
 /// A notification a plugin shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,18 +29,8 @@ pub struct Notice {
     pub body: String,
 }
 
-/// The engine, for the length of one host function.
-struct Shared(Arc<Mutex<Engine>>);
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Engine> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}
-
-/// The services of one plugin instance.
+/// The services of one plugin instance: the engine's host functions
+/// (`refmd_engine::plugin_host`), network requests, and notifications.
 pub struct HostServices {
     /// Held weakly, so that the engine is closed by the interface's thread
     /// and never by a plugin's thread, which may outlive it at exit.
@@ -60,45 +50,8 @@ pub struct HostServices {
     insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
 }
 
-/// The identifier of a document or folder for plugins.
-pub fn document_id(workspace: Id, resource: Id) -> String {
-    format!("{}.{}", encode_id(&workspace), encode_id(&resource))
-}
-
-/// The workspace and resource of a plugin's document identifier.
-pub fn parse_document(text: &str) -> Result<(Id, Id), PluginError> {
-    text.split_once('.')
-        .and_then(|(workspace, resource)| Some((decode_id(workspace)?, decode_id(resource)?)))
-        .ok_or_else(|| PluginError::new("not_found", format!("no document {text}")))
-}
-
-fn parse_workspace(text: &str) -> Result<Id, PluginError> {
-    decode_id(text).ok_or_else(|| PluginError::new("not_found", format!("no workspace {text}")))
-}
-
-fn engine_error(error: refmd_engine::Error) -> PluginError {
-    match error {
-        refmd_engine::Error::NoWorkspace => PluginError::new("not_found", describe(&error)),
-        refmd_engine::Error::Refused("forbidden") => PluginError::denied(describe(&error)),
-        error => PluginError::failed(describe(&error)),
-    }
-}
-
-/// The folder titles and title of a resource, joined by `/`.
-fn path(documents: &BTreeMap<Id, DocumentSummary>, document: &DocumentSummary) -> String {
-    let mut parts = vec![document.title.clone()];
-    let mut parent = document.parent;
-    let mut steps = 0;
-    while let Some(folder) = parent.and_then(|id| documents.get(&id)) {
-        parts.push(folder.title.clone());
-        parent = folder.parent;
-        steps += 1;
-        if steps > 64 {
-            break;
-        }
-    }
-    parts.reverse();
-    parts.join("/")
+fn host_error(error: HostError) -> PluginError {
+    PluginError::new(error.code, error.message)
 }
 
 impl HostServices {
@@ -134,284 +87,81 @@ impl HostServices {
         self
     }
 
-    /// The type of a document the plugin creates: Markdown, or one of its
-    /// own types, by its identifier or with the plugin's prefix.
-    fn own_kind(&self, requested: &str) -> Result<String, PluginError> {
-        if requested == KIND_MARKDOWN {
-            return Ok(KIND_MARKDOWN.to_owned());
-        }
-        let id = match crate::shared::plugins::parse_kind(requested) {
-            Some((plugin, id)) if plugin == self.plugin => id,
-            Some(_) => "",
-            None => requested,
-        };
-        if self.types.iter().any(|own| own == id) {
-            Ok(crate::shared::plugins::kind(&self.plugin, id))
-        } else {
-            Err(PluginError::invalid(
-                "a plugin creates Markdown documents and documents of its own types",
-            ))
-        }
-    }
-
-    fn engine(&self) -> Result<Shared, PluginError> {
-        self.engine
+    /// Performs a host function with the engine.
+    fn call(&self, plugin: &str, method: &str, params: Value) -> Result<Value, PluginError> {
+        let engine = self
+            .engine
             .upgrade()
-            .map(Shared)
-            .ok_or_else(|| PluginError::failed("the account is closed"))
-    }
-
-    /// A workspace whose documents the plugin may use.
-    fn allowed(&self, workspace: Id) -> Result<Id, PluginError> {
-        if self.workspaces.contains(&workspace) {
-            Ok(workspace)
-        } else {
-            Err(PluginError::denied(
-                "the plugin may not use the documents of this workspace",
-            ))
-        }
-    }
-
-    /// The workspaces a listing covers.
-    fn listed(&self, workspace: Option<&str>) -> Result<Vec<Id>, PluginError> {
-        match workspace {
-            Some(text) => Ok(vec![self.allowed(parse_workspace(text)?)?]),
-            None => Ok(self.workspaces.iter().copied().collect()),
-        }
-    }
-
-    /// A document the plugin may use: given in the request, or in a
-    /// workspace the user chose.
-    fn document(&self, text: &str) -> Result<(Id, Id), PluginError> {
-        let (workspace, resource) = parse_document(text)?;
-        if !self.context.contains(text) {
-            self.allowed(workspace)?;
-        }
-        Ok((workspace, resource))
-    }
-
-    fn summary(&self, workspace: Id, resource: Id) -> Result<DocumentSummary, PluginError> {
-        self.engine()?
+            .ok_or_else(|| PluginError::failed("the account is closed"))?;
+        let scope = PluginScope {
+            plugin: plugin.to_owned(),
+            types: self.types.clone(),
+            workspaces: self.workspaces.clone(),
+            context: self.context.clone(),
+        };
+        let answer = engine
             .lock()
-            .documents(workspace)
-            .map_err(engine_error)?
-            .into_iter()
-            .find(|document| document.resource == resource)
-            .ok_or_else(|| PluginError::new("not_found", "no such document"))
-    }
-
-    /// The place of plugin data a request names: the data resource of a
-    /// workspace the user chose for the plugin, or a document in one, or a
-    /// document given in the request. A plugin cannot keep data where it
-    /// cannot read, which would let it copy text from one workspace into
-    /// another's members' hands.
-    fn place(&self, place: &Value) -> Result<(Id, DataPlace), PluginError> {
-        if let Some(workspace) = place.get("workspace").and_then(Value::as_str) {
-            let workspace = self.allowed(parse_workspace(workspace)?)?;
-            return Ok((workspace, DataPlace::Workspace));
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .plugin_host_call(&scope, method, &params, now())
+            .map_err(host_error)?;
+        if answer.wrote {
+            self.wrote.store(true, Ordering::Relaxed);
         }
-        if let Some(document) = place.get("type_document").and_then(Value::as_str) {
-            // The collaborative state of a document of one of the plugin's
-            // own types.
-            let (workspace, resource) = self.document(document)?;
-            let kind = self.summary(workspace, resource)?.kind;
-            let own = crate::shared::plugins::parse_kind(&kind).is_some_and(|(plugin, id)| {
-                plugin == self.plugin && self.types.iter().any(|own| own == id)
-            });
-            if !own {
-                return Err(PluginError::invalid(
-                    "the document is not of one of the plugin's types",
-                ));
-            }
-            return Ok((workspace, DataPlace::Document(resource)));
+        if let Some((document, end)) = answer.insertion {
+            self.insertions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(crate::shared::plugins::Insertion {
+                    plugin: plugin.to_owned(),
+                    document,
+                    end,
+                });
         }
-        let document = place
-            .get("document")
-            .and_then(Value::as_str)
-            .ok_or_else(|| PluginError::invalid("a place names a workspace or a document"))?;
-        let (workspace, resource) = self.document(document)?;
-        Ok((workspace, DataPlace::Document(resource)))
-    }
-
-    fn wrote(&self) {
-        self.wrote.store(true, Ordering::Relaxed);
+        Ok(answer.value)
     }
 }
 
 impl Services for HostServices {
     fn documents_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError> {
-        let mut out = Vec::new();
-        for workspace in self.listed(workspace)? {
-            let documents: BTreeMap<Id, DocumentSummary> = self
-                .engine()?
-                .lock()
-                .documents(workspace)
-                .map_err(engine_error)?
-                .into_iter()
-                .map(|document| (document.resource, document))
-                .collect();
-            for document in documents.values().filter(|d| d.kind != KIND_FOLDER) {
-                out.push(json!({
-                    "workspace": encode_id(&workspace),
-                    "document": document_id(workspace, document.resource),
-                    "parent": document.parent.map(|parent| document_id(workspace, parent)),
-                    "path": path(&documents, document),
-                    "title": document.title,
-                    "type": document.kind,
-                }));
-            }
-        }
-        Ok(Value::Array(out))
+        self.call(
+            &self.plugin.clone(),
+            "documents.list",
+            json!({ "workspace": workspace }),
+        )
     }
 
     fn folders_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError> {
-        let mut out = Vec::new();
-        for workspace in self.listed(workspace)? {
-            let documents: BTreeMap<Id, DocumentSummary> = self
-                .engine()?
-                .lock()
-                .documents(workspace)
-                .map_err(engine_error)?
-                .into_iter()
-                .map(|document| (document.resource, document))
-                .collect();
-            for folder in documents.values().filter(|d| d.kind == KIND_FOLDER) {
-                out.push(json!({
-                    "workspace": encode_id(&workspace),
-                    "folder": document_id(workspace, folder.resource),
-                    "parent": folder.parent.map(|parent| document_id(workspace, parent)),
-                    "path": path(&documents, folder),
-                    "title": folder.title,
-                }));
-            }
-        }
-        Ok(Value::Array(out))
+        self.call(
+            &self.plugin.clone(),
+            "folders.list",
+            json!({ "workspace": workspace }),
+        )
     }
 
     fn document_get(&mut self, document: &str) -> Result<Value, PluginError> {
-        let (workspace, resource) = self.document(document)?;
-        let summary = self.summary(workspace, resource)?;
-        if summary.kind == KIND_FOLDER {
-            return Err(PluginError::new("not_found", "a folder has no text"));
-        }
-        let text = self
-            .engine()?
-            .lock()
-            .document_text(workspace, resource)
-            .map_err(engine_error)?;
-        Ok(json!({
-            "workspace": encode_id(&workspace),
-            "document": document,
-            "title": summary.title,
-            "type": summary.kind,
-            "text": text,
-        }))
+        self.call(
+            &self.plugin.clone(),
+            "document.get",
+            json!({ "document": document }),
+        )
     }
 
     fn document_create(&mut self, request: &Value) -> Result<Value, PluginError> {
-        let workspace = self.allowed(parse_workspace(
-            request["workspace"].as_str().unwrap_or_default(),
-        )?)?;
-        let kind = self.own_kind(request["type"].as_str().unwrap_or(KIND_MARKDOWN))?;
-        let kind = kind.as_str();
-        let parent = parent(request, workspace)?;
-        let title = request["title"].as_str().unwrap_or_default();
-        let shared = self.engine()?;
-        let mut engine = shared.lock();
-        let resource = engine
-            .create_document(workspace, title, kind, parent, now())
-            .map_err(engine_error)?;
-        if let Some(text) = request["text"].as_str().filter(|text| !text.is_empty()) {
-            engine
-                .set_document_text(workspace, resource, text, now())
-                .map_err(engine_error)?;
-        }
-        drop(engine);
-        self.wrote();
-        Ok(json!({ "document": document_id(workspace, resource) }))
+        self.call(&self.plugin.clone(), "document.create", request.clone())
     }
 
     fn folder_create(&mut self, request: &Value) -> Result<Value, PluginError> {
-        let workspace = self.allowed(parse_workspace(
-            request["workspace"].as_str().unwrap_or_default(),
-        )?)?;
-        let parent = parent(request, workspace)?;
-        let title = request["title"].as_str().unwrap_or_default();
-        let resource = self
-            .engine()?
-            .lock()
-            .create_document(workspace, title, KIND_FOLDER, parent, now())
-            .map_err(engine_error)?;
-        self.wrote();
-        Ok(json!({ "folder": document_id(workspace, resource) }))
+        self.call(&self.plugin.clone(), "folder.create", request.clone())
     }
 
     fn document_edit(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
-        let (workspace, resource) = parse_document(document)?;
-        self.allowed(workspace)?;
-        let summary = self.summary(workspace, resource)?;
-        if summary.kind == KIND_FOLDER {
-            return Err(PluginError::invalid("a folder has no text"));
-        }
-        let shared = self.engine()?;
-        let mut engine = shared.lock();
-        let mut inserted = None;
-        let text = match edit.get("text").and_then(Value::as_str) {
-            Some(text) => text.to_owned(),
-            None => {
-                let current = engine
-                    .document_text(workspace, resource)
-                    .map_err(engine_error)?;
-                let start = edit["start"].as_u64().unwrap_or(0) as usize;
-                let end = edit["end"].as_u64().unwrap_or(0) as usize;
-                let insert = edit["insert"].as_str().unwrap_or_default();
-                if start > end
-                    || end > current.len()
-                    || !current.is_char_boundary(start)
-                    || !current.is_char_boundary(end)
-                {
-                    return Err(PluginError::invalid(
-                        "the range is not within the text at character boundaries",
-                    ));
-                }
-                inserted = Some(start + insert.len());
-                format!("{}{insert}{}", &current[..start], &current[end..])
-            }
-        };
-        // Text inserted in the document given in the request, as at its
-        // caret: the client puts the caret after it.
-        if let Some(end) = inserted
-            && self.context.contains(document)
-        {
-            self.insertions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(crate::shared::plugins::Insertion {
-                    plugin: self.plugin.clone(),
-                    document: document.to_owned(),
-                    end,
-                });
-        }
-        if engine
-            .set_document_text(workspace, resource, &text, now())
-            .map_err(engine_error)?
-        {
-            drop(engine);
-            self.wrote();
-        }
-        Ok(Value::Null)
+        let mut params = edit.clone();
+        params["document"] = document.into();
+        self.call(&self.plugin.clone(), "document.edit", params)
     }
 
     fn data_get(&mut self, plugin: &str, place: &Value) -> Result<Value, PluginError> {
-        let (workspace, place) = self.place(place)?;
-        let stored = self
-            .engine()?
-            .lock()
-            .plugin_data(workspace, place, plugin)
-            .map_err(engine_error)?;
-        Ok(stored
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or(Value::Null))
+        self.call(plugin, "data.get", json!({ "place": place }))
     }
 
     fn data_set(
@@ -420,14 +170,11 @@ impl Services for HostServices {
         place: &Value,
         value: &Value,
     ) -> Result<Value, PluginError> {
-        let (workspace, place) = self.place(place)?;
-        let text = (!value.is_null()).then(|| value.to_string());
-        self.engine()?
-            .lock()
-            .set_plugin_data(workspace, place, plugin, text.as_deref(), now())
-            .map_err(engine_error)?;
-        self.wrote();
-        Ok(Value::Null)
+        self.call(
+            plugin,
+            "data.set",
+            json!({ "place": place, "value": value }),
+        )
     }
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
@@ -486,12 +233,7 @@ impl Services for HostServices {
     }
 
     fn credential_get(&mut self, plugin: &str, name: &str) -> Result<Value, PluginError> {
-        let value = self
-            .engine()?
-            .lock()
-            .plugin_secret(plugin, name)
-            .map_err(engine_error)?;
-        Ok(value.map(Value::String).unwrap_or(Value::Null))
+        self.call(plugin, "credentials.get", json!({ "name": name }))
     }
 
     fn credential_set(
@@ -500,11 +242,11 @@ impl Services for HostServices {
         name: &str,
         value: Option<&str>,
     ) -> Result<Value, PluginError> {
-        self.engine()?
-            .lock()
-            .set_plugin_secret(plugin, name, value)
-            .map_err(engine_error)?;
-        Ok(Value::Null)
+        self.call(
+            plugin,
+            "credentials.set",
+            json!({ "name": name, "value": value }),
+        )
     }
 
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError> {
@@ -515,20 +257,6 @@ impl Services for HostServices {
             body: text("body"),
         });
         Ok(Value::Null)
-    }
-}
-
-/// The folder a plugin creates something in: a folder of the same workspace.
-fn parent(request: &Value, workspace: Id) -> Result<Option<Id>, PluginError> {
-    match request.get("parent").and_then(Value::as_str) {
-        Some(text) => {
-            let (folder_workspace, folder) = parse_document(text)?;
-            if folder_workspace != workspace {
-                return Err(PluginError::invalid("the folder is in another workspace"));
-            }
-            Ok(Some(folder))
-        }
-        None => Ok(None),
     }
 }
 

@@ -28,11 +28,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
-use crate::shared::Backend as _;
-use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply, parse_document_id};
+use crate::shared::plugins::{Insertion, PluginHost, PluginInfo, PluginReply};
 use crate::shared::preview::{BlockRenderer, RENDER_WIDTH, Rendered, TIME_LIMIT};
-
-use super::Backend;
 
 /// Where the official plugins are served, by file name.
 const PATH: &str = "/plugins/web/";
@@ -46,6 +43,8 @@ const MAX_SVG: usize = 4 << 20;
 /// A plugin the client can run.
 struct Plugin {
     info: PluginInfo,
+    /// The workspaces whose documents the user lets the plugin use.
+    workspaces: RefCell<std::collections::BTreeSet<String>>,
     file: String,
     sha384: String,
     /// The module, fetched, checked, and limited.
@@ -75,6 +74,7 @@ fn official() -> Vec<Plugin> {
                     enabled: true,
                     grants: Grants::default(),
                 },
+                workspaces: RefCell::default(),
                 file: entry["file"].as_str()?.to_owned(),
                 sha384: entry["sha384"].as_str()?.to_ascii_lowercase(),
                 module: RefCell::new(None),
@@ -86,26 +86,41 @@ fn official() -> Vec<Plugin> {
 }
 
 /// The plugins of the web client and what they may do.
+/// A notification a plugin shows: the plugin's name, a title, and a body.
+pub type Notice = (String, String, String);
+
 pub struct WebPlugins {
     this: Weak<WebPlugins>,
     plugins: Vec<Plugin>,
-    backend: RefCell<Weak<Backend>>,
+    bridge: RefCell<Option<Rc<super::bridge::Bridge>>>,
     wrote: Cell<bool>,
+    insertions: RefCell<Vec<Insertion>>,
+    notices: mpsc::UnboundedSender<Notice>,
+    notice_receiver: RefCell<Option<mpsc::UnboundedReceiver<Notice>>>,
 }
 
 impl WebPlugins {
     pub fn new() -> Rc<Self> {
+        let (notices, notice_receiver) = mpsc::unbounded();
         Rc::new_cyclic(|this| Self {
             this: this.clone(),
             plugins: official(),
-            backend: RefCell::new(Weak::new()),
+            bridge: RefCell::new(None),
             wrote: Cell::new(false),
+            insertions: RefCell::default(),
+            notices,
+            notice_receiver: RefCell::new(Some(notice_receiver)),
         })
     }
 
-    /// Lets plugins' host calls reach the account's documents.
-    pub fn set_backend(&self, backend: &Rc<Backend>) {
-        *self.backend.borrow_mut() = Rc::downgrade(backend);
+    /// Lets plugins' host functions reach the engine worker.
+    pub fn set_bridge(&self, bridge: Rc<super::bridge::Bridge>) {
+        *self.bridge.borrow_mut() = Some(bridge);
+    }
+
+    /// The notifications plugins show; taken once.
+    pub fn take_notices(&self) -> Option<mpsc::UnboundedReceiver<Notice>> {
+        self.notice_receiver.borrow_mut().take()
     }
 
     /// The languages the plugins render, and the plugin of each.
@@ -204,53 +219,66 @@ impl WebPlugins {
     }
 
     /// Performs a host call the worker passed to the page, after the worker
-    /// checked the plugin's grants. A document given in a request can be
-    /// read; the client offers no other host functions to plugins yet.
-    async fn host_call(self: Rc<Self>, call: Value) -> Value {
-        let result = match call["method"].as_str() {
-            Some("document.get") => self.document_get(&call["params"]).await,
-            Some(method) => Err(PluginError::new(
-                "not_found",
-                format!("the web client does not provide {method}"),
-            )),
-            None => Err(PluginError::invalid("no method")),
-        };
-        match result {
-            Ok(result) => json!({ "result": result }),
-            Err(error) => json!({ "error": { "code": error.code, "message": error.message } }),
+    /// checked the plugin's grants: the engine worker performs those that
+    /// use the engine with the same rules as the desktop
+    /// (`refmd_engine::plugin_host`), and the page shows notifications.
+    async fn host_call(self: Rc<Self>, plugin: String, context: Vec<String>, call: Value) -> Value {
+        let method = call["method"].as_str().unwrap_or_default().to_owned();
+        let failed = |error: PluginError| json!({ "error": { "code": error.code, "message": error.message } });
+        if method == "notify" {
+            let name = self
+                .plugin(&plugin)
+                .map(|plugin| plugin.info.name())
+                .unwrap_or_else(|| plugin.clone());
+            let text = |field: &str| crate::shared::plugins::localized(&call["params"][field]);
+            let _ = self
+                .notices
+                .unbounded_send((name, text("title"), text("body")));
+            return json!({ "result": null });
         }
-    }
-
-    async fn document_get(&self, params: &Value) -> Result<Value, PluginError> {
-        let document = params["document"]
-            .as_str()
-            .ok_or_else(|| PluginError::invalid("no document"))?;
-        let (workspace, resource) = parse_document_id(document)
-            .ok_or_else(|| PluginError::new("not_found", "no such document"))?;
-        let backend = self
-            .backend
-            .borrow()
-            .upgrade()
-            .ok_or_else(|| PluginError::failed("the account is closed"))?;
-        let documents = backend
-            .documents(workspace)
-            .await
-            .map_err(PluginError::failed)?;
-        let item = documents
+        let Some(entry) = self.plugin(&plugin) else {
+            return failed(PluginError::new("not_found", "no such plugin"));
+        };
+        let Some(bridge) = self.bridge.borrow().clone() else {
+            return failed(PluginError::failed("the account is closed"));
+        };
+        let types = entry
+            .info
+            .manifest
+            .contributes
+            .document_types
             .iter()
-            .find(|item| item.resource == resource)
-            .ok_or_else(|| PluginError::new("not_found", "no such document"))?;
-        let text = backend
-            .document_text(workspace, resource)
-            .await
-            .map_err(PluginError::failed)?;
-        Ok(json!({
-            "workspace": workspace.encode(),
-            "document": document,
-            "title": item.title,
-            "type": item.kind,
-            "text": text,
-        }))
+            .filter_map(|kind| kind["id"].as_str().map(str::to_owned))
+            .collect();
+        let request = refmd_web_api::Call::PluginHost {
+            plugin: plugin.clone(),
+            types,
+            workspaces: entry.workspaces.borrow().iter().cloned().collect(),
+            context,
+            method,
+            params: call["params"].to_string(),
+        };
+        match bridge.call(request).await {
+            Ok(refmd_web_api::Reply::PluginHost {
+                response,
+                wrote,
+                insertion,
+            }) => {
+                if wrote {
+                    self.wrote.set(true);
+                }
+                if let Some((document, end)) = insertion {
+                    self.insertions.borrow_mut().push(Insertion {
+                        plugin,
+                        document,
+                        end: end as usize,
+                    });
+                }
+                serde_json::from_str(&response).unwrap_or(Value::Null)
+            }
+            Ok(_) => failed(PluginError::failed("the engine answered unexpectedly")),
+            Err(error) => failed(PluginError::failed(error)),
+        }
     }
 }
 
@@ -281,6 +309,10 @@ impl PluginHost for WebPlugins {
     fn take_wrote(&self) -> bool {
         self.wrote.replace(false)
     }
+
+    fn take_insertions(&self) -> Vec<Insertion> {
+        std::mem::take(&mut self.insertions.borrow_mut())
+    }
 }
 
 /// One running plugin worker.
@@ -305,6 +337,8 @@ struct InstanceState {
     /// The answer to the worker's host call, and how much of it was sent.
     answer: Vec<u8>,
     sent: usize,
+    /// The documents given to the plugin in the current request.
+    context: Vec<String>,
 }
 
 fn now() -> f64 {
@@ -350,8 +384,17 @@ impl Instance {
             let (state, dead, worker, channel) =
                 (state.clone(), dead.clone(), worker.clone(), channel.clone());
             let plugins = Rc::downgrade(plugins);
+            let plugin = info.id.clone();
             Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-                handle(&event.data(), &state, &dead, &worker, &channel, &plugins);
+                handle(
+                    &plugin,
+                    &event.data(),
+                    &state,
+                    &dead,
+                    &worker,
+                    &channel,
+                    &plugins,
+                );
             })
         };
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -414,6 +457,7 @@ impl Instance {
             let mut state = self.state.borrow_mut();
             state.pending = Some((id, sender));
             state.budget = limit;
+            state.context = documents.to_vec();
         }
         let message = Object::new();
         let _ = Reflect::set(&message, &"kind".into(), &"request".into());
@@ -494,6 +538,7 @@ fn field(object: &JsValue, name: &str) -> JsValue {
 }
 
 fn handle(
+    plugin: &str,
     data: &JsValue,
     state: &Rc<RefCell<InstanceState>>,
     dead: &Rc<Cell<bool>>,
@@ -550,9 +595,10 @@ fn handle(
             let Some(plugins) = plugins.upgrade() else {
                 return;
             };
-            let (state, channel) = (state.clone(), channel.clone());
+            let (state, channel, plugin) = (state.clone(), channel.clone(), plugin.to_owned());
+            let context = state.borrow().context.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = plugins.host_call(call).await;
+                let answer = plugins.host_call(plugin, context, call).await;
                 {
                     let mut state = state.borrow_mut();
                     state.answer = answer.to_string().into_bytes();

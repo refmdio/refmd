@@ -364,6 +364,50 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             change(|engine| engine.approve_restricted_device(scope, &code, now()))
         }
         Call::SignOutEverywhere => sign_out_everywhere().await,
+        Call::PluginHost {
+            plugin,
+            types,
+            workspaces,
+            context,
+            method,
+            params,
+        } => {
+            let scope = crate::plugin_host::PluginScope {
+                plugin,
+                types,
+                workspaces: workspaces
+                    .iter()
+                    .map(|workspace| id(workspace))
+                    .collect::<Result<_, _>>()?,
+                context: context.into_iter().collect(),
+            };
+            let params: serde_json::Value =
+                serde_json::from_str(&params).map_err(|error| error.to_string())?;
+            let answer =
+                with_engine(|engine| Ok(engine.plugin_host_call(&scope, &method, &params, now())))?;
+            Ok(match answer {
+                Ok(answer) => {
+                    if answer.wrote {
+                        changed();
+                    }
+                    Reply::PluginHost {
+                        response: serde_json::json!({ "result": answer.value }).to_string(),
+                        wrote: answer.wrote,
+                        insertion: answer
+                            .insertion
+                            .map(|(document, end)| (document, end as u64)),
+                    }
+                }
+                Err(error) => Reply::PluginHost {
+                    response: serde_json::json!({
+                        "error": { "code": error.code, "message": error.message }
+                    })
+                    .to_string(),
+                    wrote: false,
+                    insertion: None,
+                },
+            })
+        }
         Call::WorkspaceSettings { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| {

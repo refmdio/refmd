@@ -340,7 +340,28 @@ impl WebShell {
             .plugins
             .get_or_insert_with(plugins::WebPlugins::new)
             .clone();
-        plugins.set_backend(&backend);
+        if let Some(bridge) = self.bridge() {
+            plugins.set_bridge(bridge);
+        }
+        // Plugins' notifications show as the desktop's do.
+        if let Some(mut notices) = plugins.take_notices() {
+            self._tasks.push(cx.spawn_in(window, async move |_, cx| {
+                while let Some((name, title, body)) = notices.next().await {
+                    if cx
+                        .update(|window, cx| {
+                            crate::shared::workbench::notify(
+                                window,
+                                format!("{name}: {title}. {body}"),
+                                cx,
+                            )
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
         let renderers = plugins::WebRenderers::start(&plugins, cx);
         let languages = renderers.languages();
         backend.set_plugins(plugins, renderers, languages);

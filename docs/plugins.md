@@ -420,6 +420,10 @@ theme, keyboard operation, and accessibility.
 Installed modules, their grants, and their settings are device settings
 (storage, section 4).
 
+Both clients perform the host functions that use the engine, documents,
+folders, plugin data, and secrets, with `refmd_engine::plugin_host`, so that
+the rules below are the same on each.
+
 The desktop client hosts plugins as follows:
 
 - It names a workspace by the base64url form of its identifier, and a
@@ -449,9 +453,11 @@ The web client hosts plugins as follows:
   cross-origin isolated. The worker answers `time.now` and `network.fetch`
   itself, the latter with a synchronous request that the browser sends
   without cookies to other origins and only to servers that allow it by
-  CORS; requests to the client's own origin are refused. The page answers
-  `document.get` for documents given in the request, and `not_found` for
-  the other host functions, which the web client does not provide yet.
+  CORS; requests to the client's own origin are refused. The page shows
+  notifications, and passes the host functions that use documents, plugin
+  data, and secrets to the engine worker, which performs them with the same
+  rules as the desktop (`refmd_engine::plugin_host`); secrets are kept in the
+  worker's encrypted store.
 - A request runs out of CPU time when the page's timer, paused while host
   calls run, fires first: the page terminates the worker and starts a new one
   for the next request.

@@ -358,6 +358,21 @@ pub enum Call {
     },
     /// Signs out every device of the account.
     SignOutEverywhere,
+    /// A plugin's host function that uses the engine (docs/plugins.md,
+    /// section 2.4), after the plugin's grants were checked; answered with
+    /// [`Reply::PluginHost`].
+    PluginHost {
+        plugin: String,
+        /// The identifiers of the plugin's document types.
+        types: Vec<String>,
+        /// The workspaces whose documents the user lets the plugin use.
+        workspaces: Vec<String>,
+        /// The documents given to the plugin in the request.
+        context: Vec<String>,
+        method: String,
+        /// The parameters, as JSON.
+        params: String,
+    },
 }
 
 /// A comment as a guest sees it.
@@ -779,6 +794,16 @@ pub enum Reply {
     },
     Allowed {
         allowed: bool,
+    },
+    PluginHost {
+        /// The plugin's response, as JSON: `{"result"}` or `{"error":
+        /// {"code", "message"}}`.
+        response: String,
+        /// Whether the plugin changed documents or data.
+        wrote: bool,
+        /// Text inserted in a document given in the request: the document
+        /// and the byte offset after it.
+        insertion: Option<(String, u64)>,
     },
 }
 
