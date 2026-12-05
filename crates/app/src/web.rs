@@ -5,6 +5,7 @@
 //! The browser signs in with the server's pages, which set the session
 //! cookie; the worker obtains socket tokens with it.
 
+pub(crate) mod appearance;
 mod bridge;
 mod enroll;
 mod fonts;

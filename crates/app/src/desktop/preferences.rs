@@ -138,6 +138,7 @@ impl Render for PreferencesPanel {
                         .text_color(muted),
                 )
             })
+            .child(crate::shared::appearance_view::appearance_section(cx))
     }
 }
 

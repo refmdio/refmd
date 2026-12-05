@@ -1,5 +1,6 @@
 //! The desktop client: signing in, and the workbench of a signed-in account.
 
+pub mod appearance;
 pub mod attach;
 pub mod backend;
 pub mod comments;

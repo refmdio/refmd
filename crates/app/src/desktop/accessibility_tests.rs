@@ -404,18 +404,18 @@ fn contrast_failures(cx: &gpui_kit::App) -> Vec<String> {
 #[gpui_kit::test]
 fn text_and_controls_have_enough_contrast_in_both_themes(cx: &mut TestAppContext) {
     init(cx);
+    use crate::shared::appearance::{Appearance, Mode, ThemeChoice};
     let mut failures = Vec::new();
-    for (name, mode) in [
-        ("light", gpui_kit::component::ThemeMode::Light),
-        ("dark", gpui_kit::component::ThemeMode::Dark),
-    ] {
-        cx.update(|cx| {
-            gpui_kit::component::Theme::change(mode, None, cx);
-            crate::apply_accessible_colors(cx);
-            for failure in contrast_failures(cx) {
-                failures.push(format!("{name}: {failure}"));
-            }
-        });
+    for theme in [ThemeChoice::Default, ThemeChoice::HighContrast] {
+        for (name, mode) in [("light", Mode::Light), ("dark", Mode::Dark)] {
+            cx.update(|cx| {
+                Appearance::choose_theme(theme.clone(), None, cx);
+                Appearance::choose_mode(mode, None, cx);
+                for failure in contrast_failures(cx) {
+                    failures.push(format!("{theme:?} {name}: {failure}"));
+                }
+            });
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

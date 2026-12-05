@@ -2,10 +2,13 @@
 //! and the backend it asks, which the desktop answers from its engine and the
 //! web client from its engine worker.
 
+pub mod appearance;
+pub mod appearance_view;
 pub mod audit;
 pub mod backend;
 pub mod blocks;
 pub mod commands;
+pub mod contrast;
 pub mod doclinks;
 pub mod editor;
 pub mod forks;
@@ -22,6 +25,7 @@ pub mod shortcuts;
 pub mod tabs;
 pub mod tags;
 pub mod text;
+pub mod theme_builtin;
 pub mod transfer;
 pub mod workbench;
 
