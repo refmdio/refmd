@@ -206,6 +206,9 @@ impl Engine {
     /// Searches the titles and bodies of every document on this device.
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
         self.index_documents()?;
+        if let Some(hits) = self.search_tags(query)? {
+            return Ok(hits);
+        }
         let hits = if query.chars().count() < 3 {
             // The trigram index matches substrings of three or more
             // characters; shorter queries match titles only.

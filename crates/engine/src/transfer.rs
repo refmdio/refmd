@@ -8,7 +8,8 @@
 //!
 //! Import makes a document of each Markdown file and a folder of each
 //! directory on the way to one. Links between the files become links between
-//! the documents (`document:{id}`), wiki links and embeds included, and files
+//! the documents (`refmd://items/{workspace}/{item}`), wiki links included,
+//! and files
 //! that documents embed or link to become their attachments
 //! (`attachment:{id}`). Tags in YAML front matter or written as `#tag` become
 //! the documents' tags. Export reverses this: links become relative paths,
@@ -266,8 +267,34 @@ impl Index {
     }
 }
 
-fn document_url(resource: Id) -> String {
-    format!("document:{}", Base64UrlUnpadded::encode_string(&resource.0))
+/// The prefix of links to documents and folders:
+/// `refmd://items/{workspace}/{item}`, with both identifiers in base64url.
+pub const ITEM_LINK_PREFIX: &str = "refmd://items/";
+
+/// The link to a document or folder.
+pub fn item_link(workspace: Id, item: Id) -> String {
+    format!(
+        "{ITEM_LINK_PREFIX}{}/{}",
+        Base64UrlUnpadded::encode_string(&workspace.0),
+        Base64UrlUnpadded::encode_string(&item.0)
+    )
+}
+
+/// The workspace and item a link names, ignoring any `#fragment`.
+pub fn item_reference(url: &str) -> Option<(Id, Id)> {
+    let head = url.get(..ITEM_LINK_PREFIX.len())?;
+    if !head.eq_ignore_ascii_case(ITEM_LINK_PREFIX) {
+        return None;
+    }
+    let rest = url[ITEM_LINK_PREFIX.len()..].split(['#', '?']).next()?;
+    let (workspace, item) = rest.split_once('/')?;
+    let decode = |text: &str| -> Option<Id> {
+        Some(Id(Base64UrlUnpadded::decode_vec(text)
+            .ok()?
+            .try_into()
+            .ok()?))
+    };
+    Some((decode(workspace)?, decode(item)?))
 }
 
 fn attachment_url(attachment: Id) -> String {
@@ -277,8 +304,12 @@ fn attachment_url(attachment: Id) -> String {
     )
 }
 
-/// The resource a `document:` or `attachment:` URL names.
-pub fn reference(url: &str, scheme: &str) -> Option<Id> {
+/// The attachment an `attachment:{id}` URL names.
+pub fn attachment_reference(url: &str) -> Option<Id> {
+    reference(url, "attachment")
+}
+
+fn reference(url: &str, scheme: &str) -> Option<Id> {
     let encoded = url.strip_prefix(scheme)?.strip_prefix(':')?;
     let encoded = encoded.split(['#', '?']).next()?;
     let bytes = Base64UrlUnpadded::decode_vec(encoded).ok()?;
@@ -545,7 +576,7 @@ impl Engine {
                         if is_note {
                             let resource = index.note(directory, name)?;
                             let shown = label.unwrap_or(target);
-                            let mut url = document_url(resource);
+                            let mut url = item_link(workspace, resource);
                             if let Some(heading) = heading.filter(|h| !h.is_empty()) {
                                 url.push('#');
                                 url.push_str(&percent_encode_path(heading));
@@ -584,7 +615,7 @@ impl Engine {
                         let bang = if image { "!" } else { "" };
                         if is_markdown(&target) {
                             let resource = index.note(directory, &target)?;
-                            let mut new = document_url(resource);
+                            let mut new = item_link(workspace, resource);
                             if let Some(fragment) = fragment.filter(|f| !f.is_empty()) {
                                 new.push('#');
                                 new.push_str(fragment);
@@ -672,7 +703,9 @@ impl Engine {
                     return None;
                 };
                 let bang = if image { "!" } else { "" };
-                if let Some(target) = reference(url, "document") {
+                if let Some((_, target)) =
+                    item_reference(url).filter(|(linked, _)| *linked == workspace)
+                {
                     let fragment = url.split_once('#').map(|(_, fragment)| fragment);
                     return Some(match paths.get(&target) {
                         Some(target_path) => {

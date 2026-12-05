@@ -1,0 +1,155 @@
+//! Tests of tags and links between documents.
+
+use crate::document::KIND_MARKDOWN;
+use crate::store::{DatabaseKey, Store};
+use crate::testing::LocalServer;
+use crate::transfer::item_link;
+use crate::{Engine, Id};
+
+fn person(server: &mut LocalServer) -> (Engine, Id) {
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let account = engine.create_account(1).unwrap().account;
+    server.sync(&mut engine).unwrap();
+    (engine, account)
+}
+
+fn titles(hits: Vec<crate::queries::SearchHit>) -> Vec<String> {
+    hits.into_iter().map(|hit| hit.title).collect()
+}
+
+#[test]
+fn tags_are_searched_and_counted() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let notes = alice
+        .create_document(workspace, "Notes", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_tags(workspace, plan, &["#q3".into(), "roadmap".into()], 4)
+        .unwrap();
+    alice
+        .set_document_tags(workspace, notes, &["roadmap".into(), "1".into()], 4)
+        .unwrap();
+    assert_eq!(
+        alice.document_tags(workspace, plan).unwrap(),
+        ["q3", "roadmap"]
+    );
+    assert_eq!(alice.document_tags(workspace, notes).unwrap(), ["roadmap"]);
+
+    // `#tag` finds tags exactly, even short ones; other searches cover tags
+    // with the text.
+    assert_eq!(titles(alice.search("#Q3").unwrap()), ["Plan"]);
+    assert_eq!(titles(alice.search("#roadmap").unwrap()), ["Notes", "Plan"]);
+    assert_eq!(titles(alice.search("roadm").unwrap()).len(), 2);
+    assert_eq!(
+        alice.workspace_tags(workspace).unwrap(),
+        [("q3".to_owned(), 1), ("roadmap".to_owned(), 2)]
+    );
+
+    alice
+        .set_document_tags(workspace, plan, &["roadmap".into()], 5)
+        .unwrap();
+    assert!(alice.search("#q3").unwrap().is_empty());
+    alice.trash_document(workspace, notes, 6).unwrap();
+    assert_eq!(titles(alice.search("#roadmap").unwrap()), ["Plan"]);
+}
+
+#[test]
+fn documents_list_the_documents_that_link_to_them() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let notes = alice
+        .create_document(workspace, "Notes", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let ideas = alice
+        .create_document(workspace, "Ideas", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let link = item_link(workspace, plan);
+    alice
+        .set_document_text(
+            workspace,
+            notes,
+            &format!("See [the plan]({link}#Goals) and [it again]({link})."),
+            4,
+        )
+        .unwrap();
+    alice
+        .set_document_text(workspace, ideas, &format!("`[code]({link})` only"), 4)
+        .unwrap();
+    let linking = |engine: &Engine| -> Vec<String> {
+        engine
+            .backlinks(workspace, plan)
+            .unwrap()
+            .into_iter()
+            .map(|document| document.title)
+            .collect()
+    };
+    assert_eq!(linking(&alice), ["Notes"]);
+
+    // Links in code do not count; edits and the trash change the list.
+    alice
+        .set_document_text(workspace, ideas, &format!("[plan]({link})"), 5)
+        .unwrap();
+    assert_eq!(linking(&alice), ["Ideas", "Notes"]);
+    alice
+        .set_document_text(workspace, notes, "No link now.", 6)
+        .unwrap();
+    alice.trash_document(workspace, ideas, 7).unwrap();
+    assert!(linking(&alice).is_empty());
+}
+
+#[test]
+fn tags_added_on_two_devices_at_once_are_both_kept() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    for record in &server.account_records(b) {
+        alice.add_account_record(b, record).unwrap();
+    }
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    // Neither has tagged the document before.
+    alice
+        .set_document_tags(workspace, plan, &["alpha".into()], 5)
+        .unwrap();
+    bob.set_document_tags(workspace, plan, &["beta".into()], 5)
+        .unwrap();
+    for _ in 0..2 {
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+    }
+    assert_eq!(
+        alice.document_tags(workspace, plan).unwrap(),
+        ["alpha", "beta"]
+    );
+    assert_eq!(
+        bob.document_tags(workspace, plan).unwrap(),
+        ["alpha", "beta"]
+    );
+}

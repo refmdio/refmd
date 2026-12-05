@@ -415,6 +415,35 @@ purging its resource deletes it. When the operator configures a separate
 origin, pages are served only from it. Rendered pages larger than 8 MiB are
 refused.
 
+### 8.5 Document contents
+
+Each resource is one Loro document, so that every client reads and merges
+the others' changes in the same way. Its root containers are:
+
+| Container | Type | Contents |
+| --- | --- | --- |
+| `meta` | Map | `title` (string); `type` (string: `markdown`, `folder`, or a plugin's type); `parent` (the 16-byte identifier of the containing folder, absent at the top level); `trashed` (milliseconds since the epoch, while in the trash); `tags` (a mergeable map whose keys are the tags) |
+| `body` | Text | The Markdown text of a document |
+| `plugins` | Map | Data that plugins keep in the resource, as JSON text by plugin |
+
+The `tags` map is created as a mergeable child container, so that devices
+that tag a document for the first time at once share one map, and a tag added
+on one device and removed on another resolves like any other map key. A tag is
+letters, digits, `_`, `-`, and `/`, without `#`, and not only digits.
+
+Markdown in a body refers to other resources with two kinds of link:
+
+- `refmd://items/{workspace}/{item}`, with both identifiers in base64url
+  without padding, links to a document or folder. It names the item by its
+  identifier, so links survive renames and moves. Text after `#` names a
+  heading. Clients list, for each document, the documents of the same
+  workspace that link to it.
+- `attachment:{id}` embeds or links to an attachment of the document
+  (section 12).
+
+Clients show any other link only as the user's own decision to follow it, and
+draw images only from attachments (threat model, C11).
+
 ## 9. Share Links and Guests
 
 ### 9.1 Opening a link

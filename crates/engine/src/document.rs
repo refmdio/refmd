@@ -775,6 +775,7 @@ pub(crate) fn forget(connection: &Connection, workspace: Id, resource: Id) -> ru
     if let Some(Some(rowid)) = rowid {
         connection.execute("DELETE FROM search WHERE rowid = ?1", [rowid])?;
     }
+    crate::references::forget(connection, workspace, resource)?;
     for table in [
         "documents",
         "document_states",
@@ -832,13 +833,14 @@ pub fn index_pending(connection: &Connection, limit: Option<usize>) -> Result<us
             && let Some(document) = load_stored(connection, Id(workspace_id), Id(resource_id), 0)?
         {
             connection.execute(
-                "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
-                params![document.title(), document.body().to_string(), workspace, resource],
+                "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, ?5, ?3, ?4)",
+                params![document.title(), document.body().to_string(), workspace, resource, crate::references::tag_text(&document)],
             )?;
             connection.execute(
                 "UPDATE documents SET search_rowid = ?3 WHERE workspace = ?1 AND resource = ?2",
                 params![workspace, resource, connection.last_insert_rowid()],
             )?;
+            crate::references::index(connection, Id(workspace_id), Id(resource_id), &document)?;
         }
         connection.execute(
             "DELETE FROM search_pending WHERE workspace = ?1 AND resource = ?2",

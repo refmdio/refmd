@@ -1,6 +1,6 @@
 //! Tests of importing and exporting trees of Markdown files.
 
-use super::{MemoryTree, TreeFile, document_url, reference};
+use super::{MemoryTree, TreeFile, attachment_reference, item_link};
 use crate::store::{DatabaseKey, Store};
 use crate::testing::LocalServer;
 use crate::{Engine, Id};
@@ -73,7 +73,7 @@ fn imports_an_obsidian_vault_with_links_embeds_and_tags() {
         find(&engine, workspace, "Readme"),
     );
     let text = engine.document_text(workspace, plan).unwrap();
-    let ideas_url = document_url(ideas);
+    let ideas_url = item_link(workspace, ideas);
     assert!(
         text.starts_with("---\ntitle: Plan\n---\n# Plan #idea\n"),
         "{text}"
@@ -87,7 +87,7 @@ fn imports_an_obsidian_vault_with_links_embeds_and_tags() {
         "{text}"
     );
     assert!(
-        text.contains(&format!("[the readme]({})", document_url(readme))),
+        text.contains(&format!("[the readme]({})", item_link(workspace, readme))),
         "{text}"
     );
     assert!(
@@ -100,7 +100,7 @@ fn imports_an_obsidian_vault_with_links_embeds_and_tags() {
         .nth(1)
         .and_then(|rest| rest.split(')').next())
         .unwrap();
-    let attachment = reference(embed, "attachment").unwrap();
+    let attachment = attachment_reference(embed).unwrap();
     assert_eq!(
         engine
             .attachment_data(workspace, attachment)
@@ -194,7 +194,7 @@ fn exports_links_as_relative_paths_and_attachments_as_files() {
         .document_text(second, find(&other, second, "Plan"))
         .unwrap();
     assert!(
-        plan.contains(&format!("[the ideas]({})", document_url(ideas))),
+        plan.contains(&format!("[the ideas]({})", item_link(second, ideas))),
         "{plan}"
     );
 }
