@@ -2,6 +2,7 @@
 //! members and invitations, devices, and share links. Each mirrors an engine
 //! operation; changes wake the session so that it sends them.
 
+use base64ct::{Base64, Encoding};
 use refmd_protocol::authorization::Permission;
 
 use super::http;
@@ -228,13 +229,15 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         name,
                     })
                     .collect();
-                let can_manage = engine
-                    .permissions(workspace)
-                    .is_some_and(|permissions| permissions.contains(Permission::ManageMembers));
+                let permissions = engine.permissions(workspace);
+                let has = |permission| {
+                    permissions.is_some_and(|permissions| permissions.contains(permission))
+                };
                 Ok(Reply::Members {
                     members,
                     roles,
-                    can_manage,
+                    can_manage: has(Permission::ManageMembers),
+                    can_configure: has(Permission::ManageWorkspace),
                 })
             })
         }
@@ -318,6 +321,92 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             })
         }
         Call::ApproveDevice { code } => change(|engine| engine.approve_device(&code, now())),
+        Call::ApproveLimitedDevice {
+            workspaces,
+            edit,
+            code,
+        } => {
+            let mut permissions = vec![Permission::Comment];
+            if edit {
+                permissions.push(Permission::Edit);
+            }
+            let permissions = refmd_protocol::authorization::Permissions::of(&permissions);
+            let scope = workspaces
+                .iter()
+                .map(|workspace| {
+                    Ok(refmd_protocol::account::ScopeEntry {
+                        workspace: id(workspace)?,
+                        resource: None,
+                        permissions,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            change(|engine| engine.approve_restricted_device(scope, &code, now()))
+        }
+        Call::SignOutEverywhere => sign_out_everywhere().await,
+        Call::WorkspaceSettings { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| {
+                Ok(Reply::WorkspaceSettings {
+                    settings: engine.workspace_settings(workspace).map(|settings| {
+                        refmd_web_api::WorkspaceSettings {
+                            name: settings.name,
+                            trash_days: settings.trash_days,
+                            history_days: settings.history_days,
+                        }
+                    }),
+                })
+            })
+        }
+        Call::SaveWorkspaceSettings {
+            workspace,
+            settings,
+        } => {
+            let workspace = id(&workspace)?;
+            let settings = crate::WorkspaceSettingsSummary {
+                name: settings.name,
+                trash_days: settings.trash_days,
+                history_days: settings.history_days,
+            };
+            change(|engine| engine.change_workspace_settings(workspace, &settings, now()))
+        }
+        Call::Retention => with_engine(|engine| {
+            let retention = engine.retention();
+            let range = |bounds: crate::DayBounds| refmd_web_api::DayRange {
+                min: bounds.min,
+                max: bounds.max,
+            };
+            Ok(Reply::Retention {
+                retention: refmd_web_api::Retention {
+                    trash_days: range(retention.trash_days),
+                    history_days: range(retention.history_days),
+                },
+            })
+        }),
+        Call::CanPublish {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| {
+                let document = engine.documents(workspace)?.into_iter().any(|item| {
+                    item.resource == resource && item.kind != crate::document::KIND_FOLDER
+                });
+                let allowed = document
+                    && engine
+                        .permissions(workspace)
+                        .is_some_and(|permissions| permissions.contains(Permission::Publish));
+                Ok(Reply::Allowed { allowed })
+            })
+        }
+        Call::Publish {
+            workspace,
+            resource,
+        } => publish(id(&workspace)?, id(&resource)?).await,
+        Call::WithdrawPublication {
+            workspace,
+            resource,
+        } => withdraw(id(&workspace)?, id(&resource)?).await,
         Call::ShareLinks { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| {
@@ -379,6 +468,91 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             change(|engine| engine.revoke_share_link(workspace, link, now()))
         }
         other => Err(format!("unsupported request: {other:?}")),
+    }
+}
+
+/// Publishes a document as a plaintext web page, through a request signed
+/// for the server, and answers its address.
+async fn publish(workspace: Id, resource: Id) -> Result<Reply, String> {
+    let publication = with_engine(|engine| engine.prepare_publication(workspace, resource, now()))?;
+    let body = serde_json::json!({
+        "request": Base64::encode_string(&refmd_protocol::wire::encode(&publication.request)),
+        "title": publication.title,
+        "markdown": publication.markdown,
+    })
+    .to_string();
+    let reply = http::request(
+        "POST",
+        "/api/publications",
+        Some(("application/json", body.as_bytes())),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if reply.status != 200 && reply.status != 201 {
+        return Err(publication_error(&reply));
+    }
+    let url = reply
+        .json()
+        .and_then(|json| json["url"].as_str().map(str::to_owned))
+        .ok_or("the server answered without an address")?;
+    with_engine(|engine| {
+        engine.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Publish,
+            resource,
+            now(),
+        )
+    })?;
+    changed();
+    Ok(Reply::Url { url: Some(url) })
+}
+
+/// Withdraws a document's publication.
+async fn withdraw(workspace: Id, resource: Id) -> Result<Reply, String> {
+    let request = with_engine(|engine| engine.withdraw_request(workspace, resource, now()))?;
+    let body = serde_json::json!({
+        "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
+    })
+    .to_string();
+    let reply = http::request(
+        "POST",
+        "/api/publications/withdraw",
+        Some(("application/json", body.as_bytes())),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if !(200..300).contains(&reply.status) {
+        return Err(publication_error(&reply));
+    }
+    with_engine(|engine| {
+        engine.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Withdraw,
+            resource,
+            now(),
+        )
+    })?;
+    changed();
+    Ok(Reply::Done)
+}
+
+fn publication_error(reply: &http::Reply) -> String {
+    let reason = reply
+        .json()
+        .and_then(|json| json["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("status {}", reply.status));
+    format!("The server refused the publication ({reason}).")
+}
+
+/// Signs out every device of the account; this browser signs in again.
+async fn sign_out_everywhere() -> Result<Reply, String> {
+    let reply = http::request("POST", "/api/sign-out-everywhere", None)
+        .await
+        .map_err(|error| error.to_string())?;
+    if (200..300).contains(&reply.status) {
+        Ok(Reply::Done)
+    } else {
+        Err(format!("The server answered with status {}.", reply.status))
     }
 }
 

@@ -15,8 +15,8 @@ use gpui_kit::SharedString;
 use refmd_web_api::{Call, Reply as Answer, WorkerMessage};
 
 use crate::shared::manage::{
-    AddingDevice, DeviceItem, InvitationItem, Invited, LinkItem, Links, Manage, MemberItem,
-    Members, RoleItem, ShareLevel,
+    AddingDevice, DayRange, DeviceItem, InvitationItem, Invited, LinkItem, Links, Manage,
+    MemberItem, Members, Retention, RoleItem, ShareLevel, WorkspaceSettings,
 };
 use crate::shared::workbench::{Hooks, Workbench};
 use crate::shared::{
@@ -409,6 +409,7 @@ impl<T: Transport> Manage for WebBackend<T> {
                 members,
                 roles,
                 can_manage,
+                can_configure,
             } => Some(Members {
                 members: members
                     .into_iter()
@@ -433,7 +434,7 @@ impl<T: Transport> Manage for WebBackend<T> {
                     })
                     .collect(),
                 can_manage,
-                can_configure: false,
+                can_configure,
             }),
             _ => None,
         })
@@ -520,6 +521,99 @@ impl<T: Transport> Manage for WebBackend<T> {
             },
             add,
         })
+    }
+
+    fn workspace_settings(&self, workspace: ItemId) -> Reply<Option<WorkspaceSettings>> {
+        let call = Call::WorkspaceSettings {
+            workspace: workspace.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::WorkspaceSettings { settings } => {
+                Some(settings.map(|settings| WorkspaceSettings {
+                    name: settings.name,
+                    trash_days: settings.trash_days,
+                    history_days: settings.history_days,
+                }))
+            }
+            _ => None,
+        })
+    }
+
+    fn retention(&self) -> Reply<Retention> {
+        self.ask(Call::Retention, |answer| match answer {
+            Answer::Retention { retention } => {
+                let range = |range: refmd_web_api::DayRange| DayRange {
+                    min: range.min,
+                    max: range.max,
+                };
+                Some(Retention {
+                    trash_days: range(retention.trash_days),
+                    history_days: range(retention.history_days),
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn save_workspace_settings(&self, workspace: ItemId, settings: WorkspaceSettings) -> Reply<()> {
+        self.done(Call::SaveWorkspaceSettings {
+            workspace: workspace.encode(),
+            settings: refmd_web_api::WorkspaceSettings {
+                name: settings.name,
+                trash_days: settings.trash_days,
+                history_days: settings.history_days,
+            },
+        })
+    }
+
+    fn can_publish(&self, workspace: ItemId, resource: ItemId) -> Reply<bool> {
+        let call = Call::CanPublish {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Allowed { allowed } => Some(allowed),
+            _ => None,
+        })
+    }
+
+    fn publish(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
+        let call = Call::Publish {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Url { url } => url,
+            _ => None,
+        })
+    }
+
+    fn withdraw_publication(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
+        self.done(Call::WithdrawPublication {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+        })
+    }
+
+    fn approve_limited_device(
+        &self,
+        workspaces: Vec<ItemId>,
+        edit: bool,
+        code: String,
+    ) -> Reply<()> {
+        self.done(Call::ApproveLimitedDevice {
+            workspaces: workspaces.iter().map(ItemId::encode).collect(),
+            edit,
+            code,
+        })
+    }
+
+    fn can_sign_out_everywhere(&self) -> bool {
+        true
+    }
+
+    fn sign_out_everywhere(&self) -> Reply<()> {
+        self.done(Call::SignOutEverywhere)
     }
 
     fn share_links(&self, workspace: ItemId) -> Reply<Links> {
@@ -720,5 +814,6 @@ mod references;
 mod transfer;
 mod zip;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

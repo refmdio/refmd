@@ -307,6 +307,41 @@ pub enum Call {
         workspace: String,
         resource: String,
     },
+
+    // A workspace's settings and the retention periods the server accepts.
+    WorkspaceSettings {
+        workspace: String,
+    },
+    SaveWorkspaceSettings {
+        workspace: String,
+        settings: WorkspaceSettings,
+    },
+    Retention,
+
+    // Publishing a document as a plaintext web page.
+    CanPublish {
+        workspace: String,
+        resource: String,
+    },
+    /// Answered with [`Reply::Url`].
+    Publish {
+        workspace: String,
+        resource: String,
+    },
+    WithdrawPublication {
+        workspace: String,
+        resource: String,
+    },
+
+    /// Approves the device whose code the user compared, for only these
+    /// workspaces, to comment and, if `edit`, to change documents.
+    ApproveLimitedDevice {
+        workspaces: Vec<String>,
+        edit: bool,
+        code: String,
+    },
+    /// Signs out every device of the account.
+    SignOutEverywhere,
 }
 
 /// A comment as a guest sees it.
@@ -628,6 +663,9 @@ pub enum Reply {
         roles: Vec<Role>,
         /// Whether this account may add, change, and remove members.
         can_manage: bool,
+        /// Whether this account may change the workspace's settings.
+        #[serde(default)]
+        can_configure: bool,
     },
     AuditLog {
         log: AuditLog,
@@ -683,6 +721,37 @@ pub enum Reply {
     Comments {
         threads: Vec<GuestThread>,
     },
+    WorkspaceSettings {
+        settings: Option<WorkspaceSettings>,
+    },
+    Retention {
+        retention: Retention,
+    },
+    Allowed {
+        allowed: bool,
+    },
+}
+
+/// The settings of a workspace that its members change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSettings {
+    pub name: String,
+    pub trash_days: u32,
+    pub history_days: u32,
+}
+
+/// The days a retention period may last on the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayRange {
+    pub min: u32,
+    pub max: u32,
+}
+
+/// The retention periods the server accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retention {
+    pub trash_days: DayRange,
+    pub history_days: DayRange,
 }
 
 /// The connection state.

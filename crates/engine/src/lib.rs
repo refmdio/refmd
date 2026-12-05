@@ -26,7 +26,6 @@ pub mod outbox;
 pub mod platform_keys;
 pub mod plugins;
 pub mod presence;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod publication;
 pub mod queries;
 pub mod references;

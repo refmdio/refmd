@@ -163,7 +163,16 @@ impl Worker {
                     },
                 ],
                 can_manage: true,
+                can_configure: true,
             },
+            Call::WorkspaceSettings { .. } => Answer::WorkspaceSettings {
+                settings: Some(refmd_web_api::WorkspaceSettings {
+                    name: "Team".into(),
+                    trash_days: 30,
+                    history_days: 90,
+                }),
+            },
+            Call::SaveWorkspaceSettings { .. } => Answer::Done,
             Call::Invite { .. } => Answer::Invited {
                 invited: refmd_web_api::Invited::Account {
                     account: encode_id(&[5; 16]),
@@ -560,6 +569,22 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     assert_eq!(
         added,
         Some(("ada@example.com".to_owned(), encode_id(&[8; 16])))
+    );
+
+    // Members who may configure the workspace change its settings there.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("save-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        worker
+            .0
+            .borrow()
+            .requests
+            .iter()
+            .any(|call| matches!(call, Call::SaveWorkspaceSettings { settings, .. } if settings.trash_days == 30))
     );
 
     // The status bar offers the choice of language.

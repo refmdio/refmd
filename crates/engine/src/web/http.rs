@@ -92,7 +92,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn json(&self) -> Option<serde_json::Value> {
+    pub(super) fn json(&self) -> Option<serde_json::Value> {
         serde_json::from_slice(&self.body).ok()
     }
 }
