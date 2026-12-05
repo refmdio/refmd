@@ -227,6 +227,19 @@ pub enum Call {
     },
     /// Deletes this browser's copy of the open link.
     LeaveLink,
+    /// The comment threads of a shared document, answered with
+    /// [`Reply::Comments`].
+    GuestComments {
+        resource: String,
+    },
+    /// Posts a comment as the guest: a new thread anchored at a character
+    /// offset, or a reply to `thread`.
+    GuestComment {
+        resource: String,
+        thread: Option<String>,
+        anchor: Option<u64>,
+        text: String,
+    },
 
     // Device settings of the interface, such as its layout and shortcuts.
     Setting {
@@ -257,6 +270,30 @@ pub enum Call {
     },
 }
 
+/// A comment as a guest sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestComment {
+    pub id: String,
+    /// Another guest's display name; members' names are not shown to guests.
+    pub guest_name: Option<String>,
+    pub member: bool,
+    pub text: String,
+    pub edited: bool,
+    pub deleted: bool,
+    pub mine: bool,
+    pub pending: bool,
+}
+
+/// A thread of comments as a guest sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestThread {
+    pub id: String,
+    pub comments: Vec<GuestComment>,
+    pub resolved: bool,
+    /// The character offset the thread is anchored to, if it still exists.
+    pub anchor: Option<u64>,
+}
+
 /// The guest of an open share link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Guest {
@@ -269,6 +306,9 @@ pub struct Guest {
     /// The display names of the guests the shared resources are open to.
     pub names: Vec<String>,
     pub revoked: bool,
+    /// Whether the guest may comment.
+    #[serde(default)]
+    pub can_comment: bool,
 }
 
 /// What a share link lets its holder do.
@@ -491,6 +531,9 @@ pub enum Reply {
     },
     Setting {
         value: Option<String>,
+    },
+    Comments {
+        threads: Vec<GuestThread>,
     },
 }
 

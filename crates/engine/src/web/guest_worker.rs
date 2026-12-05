@@ -93,6 +93,7 @@ fn info() -> Result<Reply, String> {
                 display_name: guest.display_name()?,
                 names,
                 revoked: guest.revoked(),
+                can_comment: guest.can_comment(),
             },
         })
     })
@@ -215,9 +216,12 @@ fn document(summary: crate::DocumentSummary) -> Document {
 /// document requests while a link is open.
 pub fn handles(call: &Call) -> bool {
     match call {
-        Call::OpenLink { .. } | Call::GuestInfo | Call::SetDisplayName { .. } | Call::LeaveLink => {
-            true
-        }
+        Call::OpenLink { .. }
+        | Call::GuestInfo
+        | Call::SetDisplayName { .. }
+        | Call::LeaveLink
+        | Call::GuestComments { .. }
+        | Call::GuestComment { .. } => true,
         Call::Workspaces
         | Call::Documents { .. }
         | Call::DocumentText { .. }
@@ -248,6 +252,51 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
             result.map(|()| Reply::Done)
         }
         Call::LeaveLink => leave().await.map(|()| Reply::Done),
+        Call::GuestComments { resource } => {
+            let resource = id(&resource)?;
+            with_guest(|guest| {
+                let threads = guest
+                    .comments(resource)?
+                    .into_iter()
+                    .map(|thread| super::messages::GuestThread {
+                        id: encode_id(&thread.thread),
+                        resolved: thread.resolved,
+                        anchor: thread.anchor.map(|anchor| anchor as u64),
+                        comments: thread
+                            .comments
+                            .into_iter()
+                            .map(|comment| super::messages::GuestComment {
+                                id: encode_id(&comment.comment),
+                                guest_name: comment.guest_name,
+                                member: comment.member,
+                                text: comment.text,
+                                edited: comment.edited,
+                                deleted: comment.deleted,
+                                mine: comment.mine,
+                                pending: comment.pending,
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                Ok(Reply::Comments { threads })
+            })
+        }
+        Call::GuestComment {
+            resource,
+            thread,
+            anchor,
+            text,
+        } => {
+            let resource = id(&resource)?;
+            let thread = thread.as_deref().map(id).transpose()?;
+            let result = with_guest(|guest| {
+                guest.post_comment(resource, thread, anchor.map(|a| a as usize), &text, now())
+            });
+            changed();
+            result.map(|comment| Reply::Created {
+                id: encode_id(&comment),
+            })
+        }
         Call::Workspaces => with_guest(|guest| {
             Ok(Reply::Workspaces {
                 workspaces: vec![Workspace {

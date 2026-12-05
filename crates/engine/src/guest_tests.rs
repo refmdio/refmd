@@ -301,3 +301,66 @@ fn a_guest_trusts_only_a_log_its_link_secret_anchors() {
     assert!(guest.anchored());
     assert_eq!(guest.document_text(plan).unwrap(), "Hello");
 }
+
+#[test]
+fn guests_comment_at_the_comment_level() {
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, "Hello world", 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let commenting = alice
+        .create_share_link(workspace, plan, ShareLevel::Comment, None, 5)
+        .unwrap();
+    // Each link is an authorization entry that follows the last one.
+    server.sync(&mut alice).unwrap();
+    let viewing = alice
+        .create_share_link(workspace, plan, ShareLevel::View, None, 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let mut guest = join(&mut server, &alice, workspace, commenting);
+    catch_up(&server, &mut guest);
+    guest.set_display_name("Ada", 7).unwrap();
+    assert!(guest.can_comment());
+    let thread = guest
+        .post_comment(plan, None, Some(6), "Which world?", 8)
+        .unwrap();
+    // Not yet sent, the comment shows as pending.
+    let threads = guest.comments(plan).unwrap();
+    assert!(threads[0].comments[0].pending && threads[0].comments[0].mine);
+    flush(&mut server, &guest);
+    server.sync(&mut alice).unwrap();
+
+    // The member reads it, and replies.
+    let threads = alice.comments(workspace, plan).unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].comments[0].text, "Which world?");
+    assert_eq!(threads[0].comments[0].author, None);
+    assert_eq!(threads[0].anchor, Some(6));
+    alice
+        .post_comment(workspace, plan, Some(thread), None, "This one", 9)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    catch_up(&server, &mut guest);
+    let threads = guest.comments(plan).unwrap();
+    assert_eq!(threads[0].comments.len(), 2);
+    assert!(threads[0].comments[1].member);
+    assert_eq!(threads[0].comments[1].text, "This one");
+    assert_eq!(threads[0].comments[0].guest_name.as_deref(), Some("Ada"));
+
+    // A view link reads comments but does not comment.
+    let mut viewer = join(&mut server, &alice, workspace, viewing);
+    catch_up(&server, &mut viewer);
+    assert_eq!(viewer.comments(plan).unwrap()[0].comments.len(), 2);
+    assert!(!viewer.can_comment());
+    assert!(viewer.post_comment(plan, None, Some(0), "Hi", 10).is_err());
+}
