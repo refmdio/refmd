@@ -264,8 +264,8 @@ evaluation against WCAG 2.2 of both clients and the server pages.
   rows, and the text of primary, danger, and secondary buttons.
 - **Limits.** The checks are automated against GPUI Kit's observed elements
   and theme colors; they do not replace testing with screen readers on each
-  platform, which is part of the release checklist (section 6). Images that
-  plugins render carry the names their plugins give them.
+  platform (section 6.1). Images that plugins render carry the names their
+  plugins give them.
 
 ## 4. Rust Core
 
