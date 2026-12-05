@@ -1,7 +1,7 @@
 //! The views of the document tree beyond the editor: a selected folder, the
 //! trash, and choosing where to move a document or folder.
 
-use crate::shared::theme_parts::dialog_part;
+use crate::shared::theme_parts::sheet_part;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
@@ -102,12 +102,13 @@ impl Workbench {
             .find(|document| document.resource == target)
             .map(|document| display_title(&document.title))
             .unwrap_or_default();
-        window.open_dialog(
+        // A sheet, as on the web: sharing has many fields and a list.
+        window.open_sheet(
             cx,
-            dialog_part(move |dialog, _, _| {
-                dialog
+            sheet_part(move |sheet, _, _| {
+                sheet
                     .title(tr_with("tree.share_title", &[("name", &name)]))
-                    .w(px(480.))
+                    .size(px(420.))
                     .child(panel.clone())
             }),
         );
