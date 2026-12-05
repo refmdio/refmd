@@ -84,6 +84,10 @@ pub enum Call {
     /// Creates the signed-in user's account in this browser, as its first
     /// device, and opens its session.
     CreateAccount,
+    /// Starts over with a new account for the signed-in user, who lost every
+    /// device and the recovery key, from a browser waiting to be added; the
+    /// answer is [`Reply::AccountCreated`].
+    ResetAccount,
     Workspaces,
     Documents {
         workspace: String,

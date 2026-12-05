@@ -21,6 +21,9 @@ use crate::shared::theme_parts::{SafeTone, safe_text};
 pub enum EnrollEvent {
     /// The user gave up; the browser signs out.
     Cancel,
+    /// The user lost every device and the recovery key, and starts over
+    /// with a new account.
+    Reset,
 }
 
 pub struct EnrollView {
@@ -35,6 +38,8 @@ pub struct EnrollView {
     /// How many full devices of the account are connected, once known.
     online: Option<u32>,
     using_recovery_key: bool,
+    /// The confirmation of starting over with a new account, while shown.
+    reset: Option<Entity<crate::shared::account_reset::ResetForm>>,
     restoring: bool,
     recovery: Entity<InputState>,
     error: Option<SharedString>,
@@ -67,6 +72,7 @@ impl EnrollView {
             status: Status::Connecting,
             online: None,
             using_recovery_key: false,
+            reset: None,
             restoring: false,
             recovery,
             error: None,
@@ -134,6 +140,22 @@ impl EnrollView {
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    /// Shows what starting over means, and asks the user to confirm it.
+    fn offer_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shared::account_reset::{ResetEvent, ResetForm};
+        let form = cx.new(|cx| ResetForm::new(window, cx));
+        self._subscriptions
+            .push(cx.subscribe(&form, |this, _, event, cx| match event {
+                ResetEvent::Confirm => cx.emit(EnrollEvent::Reset),
+                ResetEvent::Cancel => {
+                    this.reset = None;
+                    cx.notify();
+                }
+            }));
+        self.reset = Some(form);
         cx.notify();
     }
 
@@ -239,6 +261,14 @@ impl Render for EnrollView {
                             .loading(self.restoring)
                             .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
                     ),
+            )
+            .child(
+                h_flex().child(
+                    Button::new("lost-everything")
+                        .ghost()
+                        .label(tr("reset.lost_everything"))
+                        .on_click(cx.listener(|this, _, window, cx| this.offer_reset(window, cx))),
+                ),
             );
         let waiting = v_flex().gap_4().child(self.render_progress(cx)).child(
             h_flex()
@@ -284,7 +314,9 @@ impl Render for EnrollView {
                         Label::new(tr("web.enroll_hint")).text_color(cx.theme().muted_foreground),
                     )
                     .map(|this| {
-                        if self.using_recovery_key {
+                        if let Some(reset) = self.reset.clone() {
+                            this.child(reset)
+                        } else if self.using_recovery_key {
                             this.child(recovery)
                         } else {
                             this.child(waiting)

@@ -167,7 +167,14 @@ impl Client {
             let cursor = engine.cursor(scope).unwrap_or(0);
             // The account channel counts the full devices connected, for a
             // device waiting to be added (sync, section 11.2).
+            // An account that replaces the user's previous one says so until
+            // the user is bound to it (section 11.1).
             let payload = match scope {
+                Scope::Account(_) if engine.account_reset() => json!({
+                    "after": cursor,
+                    "full": engine.is_full_device().unwrap_or(false),
+                    "reset": true,
+                }),
                 Scope::Account(_) => json!({
                     "after": cursor,
                     "full": engine.is_full_device().unwrap_or(false),

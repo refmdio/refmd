@@ -612,7 +612,9 @@ at most one user:
 - A bound user joins only the channel of its own account, except that it may
   join a new identifier with the join payload `{"reset": true}` to reset its
   account (key hierarchy, section 2.7). The first stored submission then binds
-  the user to the new identifier instead.
+  the user to the new identifier instead. A client that created such an
+  account keeps adding `"reset": true` to its account channel joins until a
+  socket token names the new account.
 - Workspace and resource channels admit only sockets that carry an account.
   After the binding changes, the client obtains a new socket token and
   reconnects.

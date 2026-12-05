@@ -510,6 +510,7 @@ pub struct Session {
     presence: Arc<crate::presence::PresenceHub>,
     /// Documents opened before the catch-up reached them, to fetch.
     fetch: Arc<Mutex<std::collections::BTreeSet<(Id, Id)>>>,
+    refresh: Arc<RefreshToken>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -544,7 +545,7 @@ impl Session {
             server: server.clone(),
             account,
             credentials: credentials.clone(),
-            refresh,
+            refresh: refresh.clone(),
             wake: wake.clone(),
             stop: stop.clone(),
             events: sender,
@@ -571,8 +572,55 @@ impl Session {
             events: Some(events),
             presence,
             fetch,
+            refresh,
             thread: Some(thread),
         })
+    }
+
+    /// Starts over with a new account for the same sign-in, when the user
+    /// lost every device and the recovery key (key hierarchy, section 2.7):
+    /// only from a device waiting to be added, which holds nothing of the
+    /// previous account. Deletes what this device prepared for it, creates
+    /// the new account here, and opens its session, which asks the server to
+    /// bind the user to it. Returns the new recovery key, shown once.
+    pub fn reset_account(
+        mut self,
+        created: Timestamp,
+    ) -> Result<(Session, Zeroizing<String>), SessionError> {
+        if self.is_full_device() || self.is_restricted_device() {
+            return Err(SessionError::Engine(Error::Refused(
+                "this device holds the account",
+            )));
+        }
+        self.stop_thread();
+        let mut engine = Engine::open(Store::open_in_memory(&DatabaseKey::generate()?)?)?;
+        let account =
+            engine.create_account_named(&device_description(self.options.client), created)?;
+        engine.set_account_reset(true)?;
+        let path = self.options.paths.database(&self.server, &account.account);
+        std::fs::create_dir_all(path.parent().expect("server directory"))?;
+        let name = Paths::key_name(&self.server, &account.account);
+        let key = load_or_create(&*self.options.keys, &name)?;
+        engine.store().export(&path, &key)?;
+        drop(engine);
+        let store = Store::open(&path, &key)?;
+        // What this device prepared for the previous account goes.
+        let options = self.options.clone();
+        let (server, credentials, refresh) = (
+            self.server.clone(),
+            self.credentials.clone(),
+            self.refresh.clone(),
+        );
+        self.sign_out()?;
+        let session = Session::start(
+            options,
+            server,
+            account.account,
+            store,
+            credentials,
+            refresh,
+        )?;
+        Ok((session, account.recovery_key))
     }
 
     /// Tells the synchronization loop that a document is open. If this device

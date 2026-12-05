@@ -873,3 +873,11 @@ incompatible.confirm_text: "RefMD がこのデバイスに保存しているこ�
 
 # Objects from the server whose type this version does not know.
 account.skipped_objects.other: "サーバーからのデータの一部を、このバージョンの RefMD では読み取れませんでした（%{count} 件）。読み取るには RefMD を更新してください。"
+
+reset.lost_everything: "すべてのデバイスと復旧キーを失いました…"
+reset.title: "新しいアカウントでやり直しますか?"
+reset.lost: "アカウントのノートとワークスペースは復元できません。失ったデバイスと復旧キーだけが持っていた鍵で暗号化されています。"
+reset.others: "ワークスペースのメンバーには本人の確認情報が変わったことが表示され、改めて本人確認が必要になることがあります。各ワークスペースから改めて追加してもらう必要があります。"
+reset.word: "リセット"
+reset.type_word: "確認のため「%{word}」と入力してください"
+reset.start: "やり直す"

@@ -252,6 +252,37 @@ impl RefmdApp {
                         }
                         this.show_sign_in(Some(server), None, window, cx);
                     }
+                    EnrollEvent::Reset => {
+                        let server = backend.label().to_owned();
+                        let Some(session) = backend.take_session() else {
+                            return;
+                        };
+                        let created = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+                        match session.reset_account(created) {
+                            Ok((session, key)) => {
+                                this.show_sign_in(Some(server), None, window, cx);
+                                if let Screen::SignIn(view) = &this.screen {
+                                    view.update(cx, |view, cx| {
+                                        view.show_recovery_key(key, session, cx)
+                                    });
+                                }
+                            }
+                            Err(error) => this.show_sign_in(
+                                Some(server),
+                                Some(
+                                    tr_with(
+                                        "sign_in.create_failed",
+                                        &[("error", &error.to_string())],
+                                    )
+                                    .to_string(),
+                                ),
+                                window,
+                                cx,
+                            ),
+                        }
+                    }
                 },
             );
         self._subscriptions = vec![subscription];

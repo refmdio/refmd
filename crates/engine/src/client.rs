@@ -181,18 +181,24 @@ impl Client {
     ) -> Result<JoinedScope, ClientError> {
         let engine = self.engine.clone();
         let loader: NativeJoinPayloadLoader = Arc::new(move |_| {
-            let (cursor, full) = engine
+            let (cursor, full, reset) = engine
                 .lock()
                 .map(|engine| {
                     (
                         engine.cursor(scope).unwrap_or(0),
                         engine.is_full_device().unwrap_or(false),
+                        engine.account_reset(),
                     )
                 })
-                .unwrap_or((0, false));
+                .unwrap_or((0, false, false));
             // The account channel counts the full devices connected, for a
-            // device waiting to be added (sync, section 11.2).
+            // device waiting to be added (sync, section 11.2); an account
+            // that replaces the user's previous one says so until the user is
+            // bound to it (section 11.1).
             let payload = match scope {
+                Scope::Account(_) if reset => {
+                    json!({ "after": cursor, "full": full, "reset": true })
+                }
                 Scope::Account(_) => json!({ "after": cursor, "full": full }),
                 Scope::Workspace(_) => json!({ "after": cursor }),
             };

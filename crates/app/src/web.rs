@@ -358,6 +358,29 @@ impl WebShell {
         cx.notify();
     }
 
+    /// Starts over with a new account for the signed-in user, who lost every
+    /// device and the recovery key, then shows its recovery key once.
+    fn reset_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        let request = bridge.call(Call::ResetAccount);
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(Reply::AccountCreated { recovery_key, .. }) => {
+                        this.screen = Screen::RecoveryKey(recovery_key.into());
+                    }
+                    Ok(_) => this.screen = Screen::Failed(tr("web.unexpected")),
+                    Err(error) => window.push_notification(failure(&error), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn create_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge() else {
             return;
@@ -491,6 +514,7 @@ impl WebShell {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 EnrollEvent::Cancel => this.sign_out(window, cx),
+                EnrollEvent::Reset => this.reset_account(window, cx),
             });
         self._subscriptions = vec![subscription];
         self.screen = Screen::Enrolling(view);

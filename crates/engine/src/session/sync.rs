@@ -142,7 +142,13 @@ async fn connection(context: &Context) -> Result<Exit, SessionError> {
     }
     let first = context.credentials.socket_token().await?;
     let bound = first.account;
-    if bound.is_some_and(|account| account != context.account) {
+    // An account that replaces the user's previous one claims the binding;
+    // once the user is bound to it, it is an account like any other.
+    let resetting = context.engine()?.account_reset();
+    if resetting && bound == Some(context.account) {
+        context.engine()?.set_account_reset(false)?;
+    }
+    if !resetting && bound.is_some_and(|account| account != context.account) {
         return Err(SessionError::OtherDevice(bound.unwrap_or(context.account)));
     }
     let credentials = context.credentials.clone();
@@ -170,7 +176,7 @@ async fn connection(context: &Context) -> Result<Exit, SessionError> {
     )
     .await
     .map_err(|error| SessionError::Connection(error.to_string()))?;
-    let result = joined_loop(context, &client, bound.is_none()).await;
+    let result = joined_loop(context, &client, bound != Some(context.account)).await;
     let _ = client.shutdown().await;
     result
 }

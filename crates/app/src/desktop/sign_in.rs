@@ -107,6 +107,24 @@ impl SignInView {
         }
     }
 
+    /// Shows the recovery key of an account created elsewhere in the app,
+    /// such as one that replaces a lost account, until the user stored it.
+    pub fn show_recovery_key(
+        &mut self,
+        key: Zeroizing<String>,
+        session: Session,
+        cx: &mut Context<Self>,
+    ) {
+        self.step = Step::RecoveryKey {
+            key,
+            session: Rc::new(RefCell::new(Some(session))),
+            stored: false,
+        };
+        self.error = None;
+        self.refocus = true;
+        cx.notify();
+    }
+
     pub fn server_input(&self) -> &Entity<InputState> {
         &self.server
     }

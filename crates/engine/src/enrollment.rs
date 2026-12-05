@@ -160,6 +160,37 @@ pub(crate) struct StoredAccountObject {
 }
 
 impl Engine {
+    /// Marks this device's account as replacing the user's previous one
+    /// (sync, section 11.1; key hierarchy, section 2.7): until the server
+    /// binds the user to it, the device joins its channel with
+    /// `{"reset": true}`.
+    pub fn set_account_reset(&self, reset: bool) -> Result<(), Error> {
+        let connection = self.store().connection();
+        if reset {
+            connection.execute(
+                "INSERT INTO settings (name, value) VALUES ('account.reset', x'01')
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                [],
+            )?;
+        } else {
+            connection.execute("DELETE FROM settings WHERE name = 'account.reset'", [])?;
+        }
+        Ok(())
+    }
+
+    /// Whether this device's account replaces the user's previous one and is
+    /// not bound to the user yet.
+    pub fn account_reset(&self) -> bool {
+        self.store()
+            .connection()
+            .query_row(
+                "SELECT 1 FROM settings WHERE name = 'account.reset'",
+                [],
+                |_| Ok(()),
+            )
+            .is_ok()
+    }
+
     /// Whether this device holds the account secrets of a full device.
     pub fn is_full_device(&self) -> Result<bool, Error> {
         let connection = self.store().connection();

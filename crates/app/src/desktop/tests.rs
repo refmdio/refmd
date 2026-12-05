@@ -739,6 +739,88 @@ fn a_new_device_restores_the_account_with_the_recovery_key(cx: &mut TestAppConte
     assert!(cx.read(|cx| app.read(cx).workbench().is_some()));
 }
 
+#[gpui_kit::test]
+fn a_new_device_offers_to_start_over_only_after_the_user_confirms(cx: &mut TestAppContext) {
+    use super::enroll::{EnrollEvent, EnrollView};
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    let created = alice.lock().unwrap().create_account(1).unwrap();
+    shared.sync(&alice);
+    let phone = shared.engine();
+    phone
+        .lock()
+        .unwrap()
+        .prepare_device(created.account)
+        .unwrap();
+    let backend = Rc::new(shared.backend(&phone));
+    let resets = Rc::new(std::cell::Cell::new(0));
+    let (handle, _view) = cx.update(|cx| {
+        let resets = resets.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            let view = cx.new(|cx| EnrollView::new(backend, window, cx));
+            cx.subscribe(&view, move |_, event, _| {
+                if let EnrollEvent::Reset = event {
+                    resets.set(resets.get() + 1);
+                }
+            })
+            .detach();
+            view
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("use-recovery-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("lost-everything", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // The warning says what is lost; nothing happens until the word is typed.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("reset-account").visible());
+        window.click("reset-start", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(resets.get(), 0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("reset-confirm", cx);
+        window.input("reset", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("reset-start", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(resets.get(), 1);
+    // Going back leaves the device waiting to be added.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("reset-cancel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("reset-account").is_none());
+        assert!(window.find("restore-account").visible());
+    })
+    .unwrap();
+}
+
 /// Teaches one engine another's account log, as an account lookup does.
 fn learn(engine: &Arc<Mutex<Engine>>, other: &Arc<Mutex<Engine>>) {
     let other = other.lock().unwrap();

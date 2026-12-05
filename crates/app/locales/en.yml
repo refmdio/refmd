@@ -876,3 +876,11 @@ incompatible.confirm_text: "Everything RefMD keeps on this device for this accou
 # Objects from the server whose type this version does not know.
 account.skipped_objects.one: "Some data from the server couldn't be read by this version of RefMD (%{count} item). Update RefMD to read it."
 account.skipped_objects.other: "Some data from the server couldn't be read by this version of RefMD (%{count} items). Update RefMD to read it."
+
+reset.lost_everything: "I lost all my devices and my recovery key…"
+reset.title: "Start over with a new account?"
+reset.lost: "Your account's notes and workspaces can't be recovered: they are encrypted with keys that only your lost devices and recovery key held."
+reset.others: "Members of your workspaces will see that your identity changed and may need to verify you again, and each workspace has to add you again."
+reset.word: "reset"
+reset.type_word: "Type “%{word}” to confirm"
+reset.start: "Start over"

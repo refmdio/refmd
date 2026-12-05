@@ -342,6 +342,215 @@ fn signs_in_creates_an_account_and_synchronizes() {
     );
 }
 
+#[test]
+#[ignore = "needs a running server"]
+fn a_user_who_lost_every_device_starts_over_with_a_new_account() {
+    use refmd_engine::keystore::MemoryKeyStorage;
+    use refmd_engine::session::{
+        Paths, SessionEvent, SessionOptions, SignIn, SignedIn, SyncStatus, auth, http, run_blocking,
+    };
+
+    let Ok(server) = std::env::var("REFMD_LIVE_SERVER") else {
+        return;
+    };
+    let (cookie, email) = run_blocking(new_named_user(&server)).unwrap();
+    let owner_cookie = run_blocking(new_user(&server)).unwrap();
+    // A device of its own: a directory and a key store, signed in through
+    // the browser session of `cookie`.
+    let device = |directory: &tempfile::TempDir, cookie: &str| -> (SessionOptions, SignedIn) {
+        let options = SessionOptions {
+            paths: Paths::at(directory.path()),
+            keys: Arc::new(MemoryKeyStorage::default()),
+            client: auth::DESKTOP_CLIENT,
+        };
+        let sign_in = SignIn::begin(options.clone(), Server::parse(&server).unwrap()).unwrap();
+        let url = url::Url::parse(sign_in.url()).unwrap();
+        let location = run_blocking(location(&url, cookie)).unwrap();
+        run_blocking(async {
+            let callback = url::Url::parse(&location).unwrap();
+            http::request("GET", &callback, &[], None).await.unwrap();
+        })
+        .unwrap();
+        let signed_in = run_blocking(sign_in.finish()).unwrap().unwrap();
+        (options, signed_in)
+    };
+    let online =
+        |events: &mut refmd_engine::session::tokio_mpsc::UnboundedReceiver<SessionEvent>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::time::Instant::now() < deadline {
+                match events.try_recv() {
+                    Ok(SessionEvent::Status(SyncStatus::Online)) => return true,
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+            false
+        };
+
+    // The first device creates the account, then is lost with the recovery
+    // key.
+    let first_directory = tempfile::tempdir().unwrap();
+    let (_, signed_in) = device(&first_directory, &cookie);
+    let (mut first, _lost_key) = signed_in.create_account(now()).unwrap();
+    let previous = first.account();
+    let mut events = first.take_events().unwrap();
+    assert!(online(&mut events));
+
+    // Another user owns a workspace and adds the user to it.
+    let owner_directory = tempfile::tempdir().unwrap();
+    let (_, signed_in) = device(&owner_directory, &owner_cookie);
+    let (mut owner, _) = signed_in.create_account(now()).unwrap();
+    let mut owner_events = owner.take_events().unwrap();
+    assert!(online(&mut owner_events));
+    let team = owner
+        .engine()
+        .lock()
+        .unwrap()
+        .create_workspace("Team", now())
+        .unwrap();
+    owner.changed();
+    let settle = |session: &refmd_engine::session::Session| {
+        for _ in 0..200 {
+            if session
+                .engine()
+                .lock()
+                .unwrap()
+                .scopes_with_outbox()
+                .unwrap()
+                .is_empty()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the outbox was not sent");
+    };
+    // Until the server's copy of the creation is taken in, the workspace
+    // can be absent for a moment.
+    let stored = |session: &refmd_engine::session::Session, workspace: refmd_engine::Id| {
+        for _ in 0..200 {
+            let held = session
+                .engine()
+                .lock()
+                .unwrap()
+                .workspaces()
+                .unwrap()
+                .iter()
+                .any(|summary| summary.workspace == workspace && !summary.pending);
+            if held {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the workspace was not stored");
+    };
+    settle(&owner);
+    stored(&owner, team);
+    let editor = owner
+        .engine()
+        .lock()
+        .unwrap()
+        .roles(team)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let add = |owner: &refmd_engine::session::Session, expected: refmd_engine::Id| {
+        let api = owner.api();
+        let found = run_blocking(api.invite(&email, team, editor))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found,
+            refmd_engine::session::api::Invited::Account(expected)
+        );
+        let mut engine = owner.engine().lock().unwrap();
+        let previous = engine.other_account_for_email(&email, expected);
+        engine
+            .change_members(
+                team,
+                refmd_engine::Intent::AddMember {
+                    account: expected,
+                    role: editor,
+                },
+                now(),
+            )
+            .unwrap();
+        engine.remember_member_email(expected, &email).unwrap();
+        drop(engine);
+        owner.changed();
+        settle(owner);
+        previous
+    };
+    assert_eq!(add(&owner, previous), None, "a first addition");
+
+    // The user's only device and recovery key are lost.
+    drop(first);
+    drop(first_directory);
+
+    // A new device signs in, finds the account it cannot join, and starts
+    // over: the user is bound to a new account.
+    let second_directory = tempfile::tempdir().unwrap();
+    let (_, signed_in) = device(&second_directory, &cookie);
+    assert_eq!(signed_in.account(), Some(previous));
+    let waiting = signed_in.add_this_device().unwrap();
+    let (mut session, recovery_key) = waiting.reset_account(now()).unwrap();
+    assert_eq!(recovery_key.split('-').count(), 14);
+    let account = session.account();
+    assert_ne!(account, previous);
+    let mut events = session.take_events().unwrap();
+    assert!(online(&mut events), "the new account is bound and online");
+    // Bound to the user, it no longer claims the binding.
+    let reset_flag = session.engine().lock().unwrap().account_reset();
+    assert!(!reset_flag);
+    let workspace = session
+        .engine()
+        .lock()
+        .unwrap()
+        .create_workspace("Again", now())
+        .unwrap();
+    session.changed();
+    // It works like any account: the workspace is stored.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut stored = false;
+    while std::time::Instant::now() < deadline && !stored {
+        if let Ok(SessionEvent::Changed(changes)) = events.try_recv()
+            && changes.workspaces.contains(&workspace)
+        {
+            stored = session
+                .engine()
+                .lock()
+                .unwrap()
+                .workspaces()
+                .unwrap()
+                .iter()
+                .any(|summary| summary.workspace == workspace && !summary.pending);
+        } else {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    assert!(stored, "the new account's workspace is stored");
+
+    // The owner adds the user again: the address now belongs to another
+    // account, which the owner's device notices as an identity change, and
+    // the new account becomes a member.
+    assert_eq!(add(&owner, account), Some(previous), "an identity change");
+    assert!(
+        owner
+            .engine()
+            .lock()
+            .unwrap()
+            .workspace(&team)
+            .unwrap()
+            .log()
+            .current()
+            .members()
+            .contains_key(&account)
+    );
+    assert!(!owner.engine().lock().unwrap().identity_verified(account));
+}
+
 /// The `Location` header of the redirect to the loopback address: after the
 /// consent page, when the server asks for consent, by approving it.
 async fn location(url: &url::Url, cookie: &str) -> String {
@@ -402,6 +611,11 @@ async fn location(url: &url::Url, cookie: &str) -> String {
 /// its address with the code the development server's mailbox shows, and
 /// returns the session cookie of the browser it signed in.
 async fn new_user(server: &str) -> String {
+    new_named_user(server).await.0
+}
+
+/// A new confirmed user, as its session cookie and its email address.
+async fn new_named_user(server: &str) -> (String, String) {
     let base = url::Url::parse(server).unwrap();
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).unwrap();
@@ -463,7 +677,7 @@ async fn new_user(server: &str) -> String {
     let confirm = base.join("/login/code").unwrap();
     let (status, headers, _) = raw_request(&confirm, &cookie, "POST", Some(&form)).await;
     assert_eq!(status, 302, "confirmation");
-    session_cookie(&headers, &cookie)
+    (session_cookie(&headers, &cookie), email)
 }
 
 /// A socket token for the user signed in with `cookie`.

@@ -356,7 +356,13 @@ async fn connection(context: &Context, signals: &mut Signals) -> Result<Exit, Sy
     }
     let first = http::socket_token().await?;
     let bound = first.account;
-    if bound.is_some_and(|account| account != context.account) {
+    // An account that replaces the user's previous one claims the binding;
+    // once the user is bound to it, it is an account like any other.
+    let resetting = context.with(|engine| Ok(engine.account_reset()))?;
+    if resetting && bound == Some(context.account) {
+        context.with(|engine| engine.set_account_reset(false))?;
+    }
+    if !resetting && bound.is_some_and(|account| account != context.account) {
         return Err(SyncError::OtherDevice);
     }
     let pending_first = Rc::new(std::cell::RefCell::new(Some(first.token.to_string())));
@@ -374,7 +380,7 @@ async fn connection(context: &Context, signals: &mut Signals) -> Result<Exit, Sy
     });
     let url = http::socket_url().map_err(SyncError::Connection)?;
     let client = Client::connect(&url, tokens, context.engine.clone()).await?;
-    let result = joined_loop(context, signals, &client, bound.is_none()).await;
+    let result = joined_loop(context, signals, &client, bound != Some(context.account)).await;
     let _ = client.shutdown().await;
     result
 }

@@ -208,6 +208,14 @@ the identity changed (threat model, C3), and the new account is not verified
 on any device. A recovery key that may be compromised also requires an
 account reset, because old backups encrypted to it remain decryptable.
 
+A user who has lost every device and the recovery key starts the reset from a
+new device waiting to be added: the client says that the old account's
+documents and workspaces cannot be recovered, that members will see an
+identity change and that each workspace has to add the user again, and asks
+the user to type a confirmation word. It then deletes what the device holds
+for the old account, creates the new account with a new recovery key, which
+it shows once, and binds the user to it (sync, section 11.1).
+
 ## 3. Identity Verification Between Accounts
 
 A client trusts the account identity key of every account the first time it

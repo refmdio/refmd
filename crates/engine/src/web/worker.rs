@@ -199,6 +199,7 @@ async fn answer(call: Call) -> Result<Reply, String> {
             let account = decode_id(&account).ok_or("invalid account")?;
             remove_local_data(account).await.map(|()| Reply::Done)
         }
+        Call::ResetAccount => reset_account().await,
         Call::Workspaces => with_engine(|engine| {
             Ok(Reply::Workspaces {
                 workspaces: engine
@@ -555,6 +556,36 @@ async fn create_account() -> Result<Reply, String> {
         Ok(_) => {}
         Err(error) => return Err(error.to_string()),
     }
+    new_account(false).await
+}
+
+/// Starts over with a new account for the signed-in user, who lost every
+/// device and the recovery key (key hierarchy, section 2.7): only from a
+/// browser waiting to be added, which holds nothing of the previous account.
+/// Deletes what the browser prepared for it, creates the new account, and
+/// opens its session, which asks the server to bind the user to it.
+async fn reset_account() -> Result<Reply, String> {
+    let waiting =
+        with_engine(|engine| Ok(!engine.is_full_device()? && !engine.is_restricted_device()?))?;
+    if !waiting {
+        return Err("this browser holds the account".into());
+    }
+    let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
+        return Err(Error::NoAccount.to_string());
+    };
+    let previous = session.account();
+    session.stop();
+    drop(session);
+    opfs::remove(&database(&previous))?;
+    keys::delete(&key_name(&previous))
+        .await
+        .map_err(|error| error.to_string())?;
+    new_account(true).await
+}
+
+/// Creates an account in this browser and opens its session; `reset` marks
+/// it as replacing the user's previous account.
+async fn new_account(reset: bool) -> Result<Reply, String> {
     // The account's identifier names its database, so the account is created
     // in memory first and then written to its file.
     let memory = DatabaseKey::generate().map_err(|error| error.to_string())?;
@@ -564,6 +595,9 @@ async fn create_account() -> Result<Reply, String> {
     let created = engine
         .create_account_named(&super::session::browser_description(), now())
         .map_err(engine_error)?;
+    if reset {
+        engine.set_account_reset(true).map_err(engine_error)?;
+    }
     let account = created.account;
     let key = keys::load_or_create(&key_name(&account))
         .await
