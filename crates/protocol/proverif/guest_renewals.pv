@@ -1,0 +1,71 @@
+(*****************************************************************)
+(* Renewing a guest's registration (sync, section 9.1; wire        *)
+(* format, section 7.3).                                           *)
+(*                                                                 *)
+(* The honest guest G of a link signs renewals of its              *)
+(* registration. The attacker controls the network and holds the  *)
+(* link's access token, G's certificate, which members and other   *)
+(* guests see, and every guest token G was ever given. The server  *)
+(* issues a new guest token for a registered certificate only for  *)
+(* a renewal that names it and verifies under the certificate's    *)
+(* signing key, and records each renewal it accepts by its         *)
+(* content; the uniqueness of that record is a restriction, and    *)
+(* time is abstract, as in server_requests.pv.                     *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false true true false *)
+
+free WORKSPACE, LINK, CERTIFICATE_G, ACCESS_TOKEN, OLD_TOKEN: bitstring.
+
+free SK_G: bitstring [private].
+
+(* Registered certificates with their signing keys. *)
+table registered(bitstring, bitstring).
+
+event Signed(bitstring, bitstring).
+event Recorded(bitstring, bitstring).
+event Issued(bitstring, bitstring).
+
+restriction r: bitstring, s1: bitstring, s2: bitstring;
+  event(Recorded(r, s1)) && event(Recorded(r, s2)) ==> s1 = s2.
+
+(* Sanity: the server renews the honest guest's registration. *)
+query t: bitstring; event(Issued(CERTIFICATE_G, t)).
+
+(* A token is issued for G's certificate only on a renewal G signed. *)
+query h: bitstring, t: bitstring; event(Issued(h, t)) ==> event(Signed(h, t)).
+
+(* Each renewal G signed is honoured at most once. *)
+query h: bitstring, t: bitstring; inj-event(Issued(h, t)) ==> inj-event(Signed(h, t)).
+
+(* Sanity: the server records renewals. *)
+query r: bitstring, s: bitstring; event(Recorded(r, s)).
+
+let Guest() =
+  new created: bitstring;
+  event Signed(CERTIFICATE_G, created);
+  out(c, refmd_protocol__keys__link__Impl_13__sign(
+    refmd_protocol__keys__link__GuestRenewalContent__GuestRenewalContent(
+      WORKSPACE, LINK, CERTIFICATE_G, created),
+    SK_G)).
+
+let Server() =
+  (* The access token is checked first; the attacker holds it. *)
+  in(c, (=ACCESS_TOKEN, renewal: bitstring));
+  let refmd_protocol__keys__link__GuestRenewalContent__GuestRenewalContent(
+    =WORKSPACE, =LINK, certificate, created) =
+    refmd_protocol__wire__types__Signed__Signed__tbs(renewal) in
+  get registered(=certificate, vk) in
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk),
+    refmd_protocol__wire__label__signature__GUEST_RENEWAL(), renewal) in
+  new run: bitstring;
+  event Recorded(refmd_protocol__wire__types__Signed__Signed__tbs(renewal), run);
+  event Issued(certificate, created).
+
+process
+  insert registered(CERTIFICATE_G, crypto__vk_of(SK_G));
+  out(c, ACCESS_TOKEN);
+  out(c, OLD_TOKEN);
+  ( !Guest() | !Server() )

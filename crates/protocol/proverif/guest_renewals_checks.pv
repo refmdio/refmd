@@ -1,0 +1,59 @@
+(*****************************************************************)
+(* The checks of guest_renewals.pv are necessary: the same         *)
+(* scenario with two servers that each omit one. The first renews  *)
+(* a registration for anyone who shows the link's access token and *)
+(* a guest token issued before, as servers did before renewals     *)
+(* were signed: the attacker, holding a stolen token, renews G's   *)
+(* registration. The second does not record the renewals it       *)
+(* accepts, and honours one renewal many times. ProVerif finds     *)
+(* both attacks.                                                    *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false *)
+
+free WORKSPACE, LINK, CERTIFICATE_G, ACCESS_TOKEN, OLD_TOKEN: bitstring.
+
+free SK_G: bitstring [private].
+
+table registered(bitstring, bitstring).
+
+event Signed(bitstring, bitstring).
+event IssuedForToken(bitstring, bitstring).
+event IssuedUnrecorded(bitstring, bitstring).
+
+query h: bitstring, t: bitstring; event(IssuedForToken(h, t)) ==> event(Signed(h, t)).
+query h: bitstring, t: bitstring;
+  inj-event(IssuedUnrecorded(h, t)) ==> inj-event(Signed(h, t)).
+
+let Guest() =
+  new created: bitstring;
+  event Signed(CERTIFICATE_G, created);
+  out(c, refmd_protocol__keys__link__Impl_13__sign(
+    refmd_protocol__keys__link__GuestRenewalContent__GuestRenewalContent(
+      WORKSPACE, LINK, CERTIFICATE_G, created),
+    SK_G)).
+
+(* Renews for a previous token of the certificate's guest. *)
+let TokenServer() =
+  in(c, (=ACCESS_TOKEN, =OLD_TOKEN, certificate: bitstring, created: bitstring));
+  get registered(=certificate, vk) in
+  event IssuedForToken(certificate, created).
+
+(* Verifies renewals but keeps no record of them. *)
+let UnrecordedServer() =
+  in(c, (=ACCESS_TOKEN, renewal: bitstring));
+  let refmd_protocol__keys__link__GuestRenewalContent__GuestRenewalContent(
+    =WORKSPACE, =LINK, certificate, created) =
+    refmd_protocol__wire__types__Signed__Signed__tbs(renewal) in
+  get registered(=certificate, vk) in
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk),
+    refmd_protocol__wire__label__signature__GUEST_RENEWAL(), renewal) in
+  event IssuedUnrecorded(certificate, created).
+
+process
+  insert registered(CERTIFICATE_G, crypto__vk_of(SK_G));
+  out(c, ACCESS_TOKEN);
+  out(c, OLD_TOKEN);
+  ( !Guest() | !TokenServer() | !UnrecordedServer() )

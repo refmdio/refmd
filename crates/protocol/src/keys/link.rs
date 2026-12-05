@@ -64,55 +64,6 @@ pub struct GuestProfileContent {
 /// `GuestProfile`, signed by the guest.
 pub type GuestProfile = Signed<GuestProfileContent>;
 
-/// `GuestRenewalContent`: a registered guest's request for a new guest
-/// token (sync, section 9.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GuestRenewalContent {
-    pub workspace: Id,
-    pub link: Id,
-    pub guest_certificate: Hash,
-    /// When the guest signed it, in milliseconds since the Unix epoch.
-    pub created: crate::wire::Timestamp,
-}
-
-/// `GuestRenewal`, signed by the guest.
-pub type GuestRenewal = Signed<GuestRenewalContent>;
-
-impl GuestRenewalContent {
-    /// Signs the renewal with the guest's signing key.
-    pub fn sign(self, guest_key: &signature::SigningKey) -> Result<GuestRenewal, Error> {
-        signed(guest_key, label::GUEST_RENEWAL, self)
-    }
-}
-
-/// The SHA-384 hash of a renewal's content, by which the server accepts each
-/// renewal once.
-pub fn guest_renewal_hash(renewal: &GuestRenewal) -> Hash {
-    Hash(crate::suite::hash::sha384(&[&crate::wire::encode(
-        &renewal.tbs,
-    )]))
-}
-
-impl Encode for GuestRenewalContent {
-    fn encode(&self, writer: &mut Writer) {
-        self.workspace.encode(writer);
-        self.link.encode(writer);
-        self.guest_certificate.encode(writer);
-        writer.u64(self.created);
-    }
-}
-
-impl Decode for GuestRenewalContent {
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            workspace: Id::decode(reader)?,
-            link: Id::decode(reader)?,
-            guest_certificate: Hash::decode(reader)?,
-            created: reader.u64()?,
-        })
-    }
-}
-
 /// `GuestKeyContext`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuestKeyContext {
@@ -658,6 +609,58 @@ impl Decode for GuestKeys {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
             items: reader.vector(1, 0xffff_ffff)?,
+        })
+    }
+}
+
+// Guest renewals are defined last so that the order of the impls before them,
+// by which the protocol models name the translated functions, stays the same.
+
+/// `GuestRenewalContent`: a registered guest's request for a new guest
+/// token (sync, section 9.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestRenewalContent {
+    pub workspace: Id,
+    pub link: Id,
+    pub guest_certificate: Hash,
+    /// When the guest signed it, in milliseconds since the Unix epoch.
+    pub created: crate::wire::Timestamp,
+}
+
+/// `GuestRenewal`, signed by the guest.
+pub type GuestRenewal = Signed<GuestRenewalContent>;
+
+impl GuestRenewalContent {
+    /// Signs the renewal with the guest's signing key.
+    pub fn sign(self, guest_key: &signature::SigningKey) -> Result<GuestRenewal, Error> {
+        signed(guest_key, label::GUEST_RENEWAL, self)
+    }
+}
+
+/// The SHA-384 hash of a renewal's content, by which the server accepts each
+/// renewal once.
+pub fn guest_renewal_hash(renewal: &GuestRenewal) -> Hash {
+    Hash(crate::suite::hash::sha384(&[&crate::wire::encode(
+        &renewal.tbs,
+    )]))
+}
+
+impl Encode for GuestRenewalContent {
+    fn encode(&self, writer: &mut Writer) {
+        self.workspace.encode(writer);
+        self.link.encode(writer);
+        self.guest_certificate.encode(writer);
+        writer.u64(self.created);
+    }
+}
+
+impl Decode for GuestRenewalContent {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            workspace: Id::decode(reader)?,
+            link: Id::decode(reader)?,
+            guest_certificate: Hash::decode(reader)?,
+            created: reader.u64()?,
         })
     }
 }
