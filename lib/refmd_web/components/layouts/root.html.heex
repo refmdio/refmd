@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
+    <%!-- The client sends this token with the session requests it makes, such
+         as signing out and passkey sign-in. --%>
+    <meta name="csrf-token" content={get_csrf_token()} />
     <.live_title default="RefMD" phx-no-format>{assigns[:page_title]}</.live_title>
     <%!-- The web client renders the whole page; this page has no inline
          scripts or styles, as its content security policy requires. --%>
@@ -17,10 +20,6 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="RefMD" />
-    <%!-- The service worker is left out in development, where the client is
-         rebuilt on every change. --%>
-    <script :if={!RefmdWeb.Endpoint.config(:code_reloader)} defer src={~p"/js/client.js"}>
-    </script>
   </head>
   <body>
     <script type="module" src={Rekindle.Phoenix.web_entry_path(RefmdWeb.Endpoint)}>

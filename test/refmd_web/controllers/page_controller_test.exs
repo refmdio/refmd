@@ -29,7 +29,9 @@ defmodule RefmdWeb.PageControllerTest do
   test "the web client can be installed and start offline", %{conn: conn} do
     page = conn |> get(~p"/") |> html_response(200)
     assert page =~ ~s(rel="manifest" href="/manifest.webmanifest")
-    assert page =~ ~s(src="/js/client.js")
+    # The client registers the service worker itself.
+    refute page =~ "client.js"
+    assert page =~ ~s(<meta name="csrf-token")
 
     manifest = build_conn() |> get("/manifest.webmanifest")
     assert manifest.status == 200
