@@ -21,10 +21,10 @@ const HIGH_CONTRAST: &str = r##"{
         "border": "#000000",
         "caret": "#000000",
         "ring": "#0030b0",
-        "input.border": "#000000",
+        "input.border": "#595959",
         "muted.background": "#f0f0f0",
         "muted.foreground": "#2b2b2b",
-        "primary.background": "#0030b0",
+        "primary.background": "#002a9c",
         "primary.hover.background": "#00248a",
         "primary.active.background": "#001a66",
         "primary.foreground": "#ffffff",
@@ -72,14 +72,30 @@ const HIGH_CONTRAST: &str = r##"{
         "link": "#0030b0",
         "link.hover": "#001a66",
         "link.active": "#001a66",
-        "danger.background": "#a30000",
+        "danger.background": "#740000",
         "danger.foreground": "#ffffff",
-        "warning.background": "#6b4400",
+        "warning.background": "#573800",
         "warning.foreground": "#ffffff",
-        "success.background": "#005c00",
+        "success.background": "#004d00",
         "success.foreground": "#ffffff",
-        "info.background": "#00467a",
+        "info.background": "#004375",
         "info.foreground": "#ffffff",
+        "button.danger.background": "#7f0000",
+        "button.danger.hover.background": "#6b0000",
+        "button.danger.active.background": "#570000",
+        "button.danger.foreground": "#ffffff",
+        "button.warning.background": "#613e00",
+        "button.warning.hover.background": "#523400",
+        "button.warning.active.background": "#432a00",
+        "button.warning.foreground": "#ffffff",
+        "button.success.background": "#004d00",
+        "button.success.hover.background": "#004000",
+        "button.success.active.background": "#003300",
+        "button.success.foreground": "#ffffff",
+        "button.info.background": "#004375",
+        "button.info.hover.background": "#003862",
+        "button.info.active.background": "#002d4f",
+        "button.info.foreground": "#ffffff",
         "scrollbar.background": "#ffffff00",
         "scrollbar.thumb.background": "#000000aa",
         "scrollbar.thumb.hover.background": "#000000",
@@ -103,7 +119,7 @@ const HIGH_CONTRAST: &str = r##"{
         "border": "#ffffff",
         "caret": "#ffffff",
         "ring": "#ffd400",
-        "input.border": "#ffffff",
+        "input.border": "#999999",
         "muted.background": "#141414",
         "muted.foreground": "#dedede",
         "primary.background": "#ffd400",
@@ -162,6 +178,22 @@ const HIGH_CONTRAST: &str = r##"{
         "success.foreground": "#000000",
         "info.background": "#8ad1ff",
         "info.foreground": "#000000",
+        "button.danger.background": "#ff8a8a",
+        "button.danger.hover.background": "#ffa3a3",
+        "button.danger.active.background": "#ffbdbd",
+        "button.danger.foreground": "#000000",
+        "button.warning.background": "#ffd400",
+        "button.warning.hover.background": "#ffe14d",
+        "button.warning.active.background": "#ffea80",
+        "button.warning.foreground": "#000000",
+        "button.success.background": "#7ee787",
+        "button.success.hover.background": "#9aeda1",
+        "button.success.active.background": "#b6f2bb",
+        "button.success.foreground": "#000000",
+        "button.info.background": "#8ad1ff",
+        "button.info.hover.background": "#a6dcff",
+        "button.info.active.background": "#c2e7ff",
+        "button.info.foreground": "#000000",
         "scrollbar.background": "#00000000",
         "scrollbar.thumb.background": "#ffffffaa",
         "scrollbar.thumb.hover.background": "#ffffff",
@@ -219,10 +251,33 @@ mod tests {
                 let ratio = contrast_ratio(text, background);
                 assert!(ratio >= 7., "{} {name}: {ratio}", config.name);
             }
+            let css = |color: gpui_kit::Hsla| {
+                let rgba = gpui_kit::Rgba::from(color);
+                let byte = |value: f32| (value * 255.).round() as u8;
+                format!(
+                    "#{:02x}{:02x}{:02x}{:02x}",
+                    byte(rgba.r),
+                    byte(rgba.g),
+                    byte(rgba.b),
+                    byte(rgba.a)
+                )
+            };
             assert!(contrast_ratio(colors.ring, colors.background) >= 3.);
             assert!(contrast_ratio(colors.input, colors.background) >= 3.);
             // The guard has nothing to change.
-            assert!(adjusted(&colors, true).1.is_empty(), "{}", config.name);
+            let changes: Vec<String> = adjusted(&colors, true)
+                .1
+                .iter()
+                .map(|change| {
+                    format!(
+                        "{} {} -> {}",
+                        change.token(),
+                        css(change.before()),
+                        css(change.after())
+                    )
+                })
+                .collect();
+            assert!(changes.is_empty(), "{}: {changes:#?}", config.name);
         }
     }
 }

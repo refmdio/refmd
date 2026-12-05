@@ -73,114 +73,323 @@ impl ContrastReport {
     }
 }
 
-/// A rule of the guard: the token drawn on the given backgrounds, at least
-/// `ratio`, and the tokens that take the same color.
+/// A fill a color is drawn on, composited over the window's background.
+#[derive(Clone, Copy)]
+enum Fill {
+    /// A token's color as it is.
+    Token(fn(&ThemeColor) -> Hsla),
+    /// A token's color at an opacity, as GPUI Kit's soft fills.
+    Tinted(fn(&ThemeColor) -> Hsla, f32),
+    /// The color itself at an opacity, as the fill of an outline button
+    /// whose text is that color.
+    Own(f32),
+}
+
+/// A rule of the guard: the token drawn on the given fills, at least
+/// `ratio`.
 struct Rule {
     token: &'static str,
     color: fn(&ThemeColor) -> Hsla,
     set: fn(&mut ThemeColor, Hsla),
-    backgrounds: fn(&ThemeColor) -> Vec<Hsla>,
+    fills: Vec<Fill>,
     ratio: f32,
 }
 
+impl Rule {
+    /// The opaque backgrounds the rule's color is drawn on, when it is
+    /// `own`.
+    fn backgrounds(&self, colors: &ThemeColor, own: Hsla) -> Vec<Hsla> {
+        let base = colors.background;
+        self.fills
+            .iter()
+            .map(|fill| {
+                let fill = match *fill {
+                    Fill::Token(color) => color(colors),
+                    Fill::Tinted(color, opacity) => color(colors).opacity(opacity),
+                    Fill::Own(opacity) => own.opacity(opacity),
+                };
+                over(fill, base)
+            })
+            .collect()
+    }
+}
+
+macro_rules! fill {
+    ($field:ident) => {
+        Fill::Token(|colors| colors.$field)
+    };
+    ($field:ident, $opacity:expr) => {
+        Fill::Tinted(|colors| colors.$field, $opacity)
+    };
+}
+
 macro_rules! rule {
-    ($token:literal, $field:ident $(= $mirror:ident)*, [$($background:ident),+], $ratio:expr) => {
+    ($token:literal, $field:ident, [$($fill:expr),+ $(,)?], $ratio:expr) => {
         Rule {
             token: $token,
             color: |colors| colors.$field,
-            set: |colors, color| {
-                colors.$field = color;
-                $(colors.$mirror = color;)*
-            },
-            backgrounds: |colors| {
-                let base = colors.background;
-                vec![$(over(colors.$background, base)),+]
-            },
+            set: |colors, color| colors.$field = color,
+            fills: vec![$($fill),+],
             ratio: $ratio,
         }
     };
 }
 
-/// The pairs the interface draws. The order matters: a background adjusted
-/// by an earlier rule is what later rules measure against.
-fn rules() -> [Rule; 21] {
-    [
+/// The pairs the interface draws, with the fills GPUI Kit 0.12 paints them
+/// on (gpui-component's `button.rs`): solid buttons on their `button.*`
+/// fills, normal, hovered, and pressed; outline buttons' text, which is the
+/// role's color, on that color at 10%, 20%, and 40%; ghost buttons on the
+/// window, the accent, and the pressed fill. The order matters: a fill
+/// adjusted by an earlier rule is what later rules measure against.
+fn rules() -> Vec<Rule> {
+    vec![
+        // Edges, measured against the window: the default outline button's
+        // fills are tinted with the input's edge.
+        rule!("caret", caret, [fill!(background)], EDGE),
+        rule!("input.border", input, [fill!(background)], EDGE),
+        rule!("ring", ring, [fill!(background)], EDGE),
         rule!(
             "foreground",
             foreground,
-            [background, secondary, sidebar, popover],
+            [
+                fill!(background),
+                fill!(secondary),
+                fill!(sidebar),
+                fill!(popover)
+            ],
             TEXT
         ),
         rule!(
             "muted.foreground",
             muted_foreground,
-            [background, secondary, sidebar, popover],
+            [
+                fill!(background),
+                fill!(secondary),
+                fill!(sidebar),
+                fill!(popover)
+            ],
             TEXT
         ),
-        rule!("sidebar.foreground", sidebar_foreground, [sidebar], TEXT),
+        rule!(
+            "sidebar.foreground",
+            sidebar_foreground,
+            [fill!(sidebar)],
+            TEXT
+        ),
         rule!(
             "sidebar.accent.foreground",
             sidebar_accent_foreground,
-            [sidebar_accent],
+            [fill!(sidebar_accent)],
             TEXT
         ),
         rule!(
             "sidebar.primary.foreground",
             sidebar_primary_foreground,
-            [sidebar_primary],
+            [fill!(sidebar_primary)],
             TEXT
         ),
-        rule!("popover.foreground", popover_foreground, [popover], TEXT),
+        rule!(
+            "popover.foreground",
+            popover_foreground,
+            [fill!(popover)],
+            TEXT
+        ),
+        rule!(
+            "primary.background",
+            primary,
+            [
+                fill!(background),
+                Fill::Own(0.1),
+                fill!(primary_hover, 0.2),
+                fill!(primary_active, 0.4)
+            ],
+            TEXT
+        ),
         rule!(
             "primary.foreground",
-            primary_foreground = button_primary_foreground,
-            [primary],
+            primary_foreground,
+            [fill!(primary)],
             TEXT
         ),
         rule!(
             "secondary.foreground",
-            secondary_foreground = button_secondary_foreground,
-            [secondary],
+            secondary_foreground,
+            [
+                fill!(secondary),
+                fill!(background),
+                fill!(sidebar),
+                fill!(popover),
+                fill!(button_active),
+                fill!(secondary, 0.1),
+                fill!(secondary_hover, 0.2),
+                fill!(secondary_active, 0.4)
+            ],
             TEXT
         ),
-        rule!("accent.foreground", accent_foreground, [accent], TEXT),
-        rule!("tab.foreground", tab_foreground, [tab_bar], TEXT),
+        rule!(
+            "accent.foreground",
+            accent_foreground,
+            [fill!(accent), fill!(accent, 0.5)],
+            TEXT
+        ),
+        rule!(
+            "button.foreground",
+            button_foreground,
+            [
+                fill!(button),
+                fill!(button_hover),
+                fill!(button_active),
+                fill!(background),
+                fill!(input, 0.3),
+                fill!(input, 0.5),
+                fill!(input, 0.7)
+            ],
+            TEXT
+        ),
+        rule!(
+            "button.primary.foreground",
+            button_primary_foreground,
+            [
+                fill!(button_primary),
+                fill!(button_primary_hover),
+                fill!(button_primary_active)
+            ],
+            TEXT
+        ),
+        rule!(
+            "button.secondary.foreground",
+            button_secondary_foreground,
+            [
+                fill!(button_secondary),
+                fill!(button_secondary_hover),
+                fill!(button_secondary_active)
+            ],
+            TEXT
+        ),
+        rule!(
+            "button.danger.foreground",
+            button_danger_foreground,
+            [
+                fill!(button_danger),
+                fill!(button_danger_hover),
+                fill!(button_danger_active)
+            ],
+            TEXT
+        ),
+        rule!(
+            "button.warning.foreground",
+            button_warning_foreground,
+            [
+                fill!(button_warning),
+                fill!(button_warning_hover),
+                fill!(button_warning_active)
+            ],
+            TEXT
+        ),
+        rule!(
+            "button.success.foreground",
+            button_success_foreground,
+            [
+                fill!(button_success),
+                fill!(button_success_hover),
+                fill!(button_success_active)
+            ],
+            TEXT
+        ),
+        rule!(
+            "button.info.foreground",
+            button_info_foreground,
+            [
+                fill!(button_info),
+                fill!(button_info_hover),
+                fill!(button_info_active)
+            ],
+            TEXT
+        ),
+        rule!("tab.foreground", tab_foreground, [fill!(tab_bar)], TEXT),
         rule!(
             "tab.active.foreground",
             tab_active_foreground,
-            [tab_active],
+            [fill!(tab_active)],
             TEXT
         ),
         rule!(
             "table.head.foreground",
             table_head_foreground,
-            [table_head],
+            [fill!(table_head)],
             TEXT
         ),
-        rule!("link", link, [background], TEXT),
+        rule!("link", link, [fill!(background)], TEXT),
+        rule!("link.hover", link_hover, [fill!(background)], TEXT),
+        rule!("link.active", link_active, [fill!(background)], TEXT),
         rule!(
             "danger.background",
-            danger = button_danger,
-            [background],
+            danger,
+            [
+                fill!(background),
+                Fill::Own(0.1),
+                fill!(danger_hover, 0.2),
+                fill!(danger_active, 0.4)
+            ],
             TEXT
         ),
         rule!(
             "danger.foreground",
-            danger_foreground = button_danger_foreground,
-            [danger],
+            danger_foreground,
+            [fill!(danger)],
             TEXT
         ),
-        rule!("warning.background", warning, [background], TEXT),
-        rule!("success.background", success, [background], TEXT),
-        rule!("info.background", info, [background], TEXT),
-        rule!("caret", caret, [background], EDGE),
-        rule!("input.border", input, [background], EDGE),
-        rule!("ring", ring, [background], EDGE),
+        rule!(
+            "warning.background",
+            warning,
+            [
+                fill!(background),
+                Fill::Own(0.1),
+                fill!(warning_hover, 0.2),
+                fill!(warning_active, 0.4)
+            ],
+            TEXT
+        ),
+        rule!(
+            "warning.foreground",
+            warning_foreground,
+            [fill!(warning)],
+            TEXT
+        ),
+        rule!(
+            "success.background",
+            success,
+            [
+                fill!(background),
+                Fill::Own(0.1),
+                fill!(success_hover, 0.2),
+                fill!(success_active, 0.4)
+            ],
+            TEXT
+        ),
+        rule!(
+            "success.foreground",
+            success_foreground,
+            [fill!(success)],
+            TEXT
+        ),
+        rule!(
+            "info.background",
+            info,
+            [
+                fill!(background),
+                Fill::Own(0.1),
+                fill!(info_hover, 0.2),
+                fill!(info_active, 0.4)
+            ],
+            TEXT
+        ),
+        rule!("info.foreground", info_foreground, [fill!(info)], TEXT),
     ]
 }
 
 /// `color` drawn over `base`: the opaque color the eye sees.
-fn over(color: Hsla, base: Hsla) -> Hsla {
+pub fn over(color: Hsla, base: Hsla) -> Hsla {
     let base = Hsla { a: 1., ..base };
     if color.a >= 1. {
         color
@@ -212,8 +421,14 @@ pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
 /// the smaller change wins; if neither reaches the ratio, the color goes as
 /// far as it can from the first background.
 pub fn with_contrast(color: Hsla, backgrounds: &[Hsla], ratio: f32) -> Hsla {
+    with_contrast_on(color, |_| backgrounds.to_vec(), ratio)
+}
+
+/// As [`with_contrast`], against backgrounds that depend on the color, as
+/// fills tinted with it do.
+fn with_contrast_on(color: Hsla, backgrounds: impl Fn(Hsla) -> Vec<Hsla>, ratio: f32) -> Hsla {
     let enough = |color: Hsla| {
-        backgrounds
+        backgrounds(color)
             .iter()
             .all(|background| contrast_ratio(color, *background) >= ratio)
     };
@@ -249,7 +464,7 @@ pub fn with_contrast(color: Hsla, backgrounds: &[Hsla], ratio: f32) -> Hsla {
         (None, Some(lighter)) => lighter,
         (None, None) => {
             // Away from the first background's lightness, as far as possible.
-            let away_from_light = backgrounds
+            let away_from_light = backgrounds(opaque)
                 .first()
                 .is_some_and(|background| background.l >= 0.5);
             Hsla {
@@ -274,7 +489,7 @@ pub fn adjusted(colors: &ThemeColor, all: bool) -> (ThemeColor, Vec<Adjustment>)
     let mut adjustments = Vec::new();
     for rule in rules() {
         let before = (rule.color)(&colors);
-        let after = with_contrast(before, &(rule.backgrounds)(&colors), rule.ratio);
+        let after = with_contrast_on(before, |own| rule.backgrounds(&colors, own), rule.ratio);
         if after != before {
             let applied = all || PROTECTED_TOKENS.contains(&rule.token);
             if applied {
@@ -307,8 +522,9 @@ pub fn guard(cx: &mut App) {
         return;
     }
     if adjustments.iter().any(|adjustment| adjustment.applied) {
-        Theme::global_mut(cx).colors = colors;
-        Theme::sync_base(cx);
+        // Through `update`, so that the tokens GPUI Kit paints fills and
+        // text from follow the adjusted colors.
+        Theme::update(cx, |theme| theme.colors = colors);
     }
     let report = cx.default_global::<ContrastReport>();
     for adjustment in adjustments {
@@ -374,12 +590,275 @@ mod tests {
     }
 
     #[test]
-    fn mirrored_tokens_follow_their_source() {
+    fn button_fills_stay_and_their_text_is_measured_on_them() {
         let mut colors = ThemeColor::default();
-        colors.background = hsla(0., 0., 1.);
-        colors.danger = hsla(0., 0.8, 0.8);
+        colors.background = hsla(0., 0., 0.04);
+        colors.danger = hsla(0., 0.9, 0.71);
+        // Soft fills, as GPUI Kit's dark theme has them, and text that is
+        // legible only on the solid color.
+        colors.button_danger = colors.danger.opacity(0.2);
+        colors.button_danger_hover = colors.danger.opacity(0.3);
+        colors.button_danger_active = colors.danger.opacity(0.4);
+        colors.button_danger_foreground = hsla(0., 0.7, 0.24);
+        colors.danger_hover = colors.danger;
+        colors.danger_active = colors.danger;
         let (adjusted, _) = adjusted(&colors, true);
-        assert_eq!(adjusted.button_danger, adjusted.danger);
-        assert!(contrast_ratio(adjusted.danger, colors.background) >= TEXT);
+        assert_eq!(adjusted.button_danger, colors.button_danger);
+        for fill in [
+            colors.button_danger,
+            colors.button_danger_hover,
+            colors.button_danger_active,
+        ] {
+            let seen = over(fill, colors.background);
+            assert!(contrast_ratio(adjusted.button_danger_foreground, seen) >= TEXT);
+        }
+        // Outline buttons' text, the role's color, on its own tint at rest
+        // and on the pressed color's.
+        for fill in [
+            adjusted.danger.opacity(0.1),
+            colors.danger_active.opacity(0.4),
+        ] {
+            let seen = over(fill, colors.background);
+            assert!(contrast_ratio(adjusted.danger, seen) >= TEXT);
+        }
+    }
+
+    /// The colors GPUI Kit 0.12 paints buttons with (gpui-component's
+    /// `button.rs`), read from the theme as it reads them: fills from the
+    /// tokens, text from the colors. For each variant and state, the text
+    /// as seen and the fill as seen on `surface`.
+    fn painted_buttons(
+        theme: &gpui_kit::component::Theme,
+        surface: Hsla,
+    ) -> Vec<(String, Hsla, Hsla)> {
+        let (tokens, colors) = (&theme.tokens, &theme.colors);
+        let transparent = Hsla::transparent_black();
+        let mut pairs: Vec<(String, Hsla, [Hsla; 3], [Hsla; 3])> = Vec::new();
+        macro_rules! solid {
+            ($name:literal, $fg:ident, $fill:ident, $hover:ident, $active:ident) => {
+                pairs.push((
+                    $name.into(),
+                    colors.$fg,
+                    [
+                        tokens.$fill.color,
+                        tokens.$hover.color,
+                        tokens.$active.color,
+                    ],
+                    [colors.$fg; 3],
+                ));
+            };
+        }
+        solid!(
+            "default",
+            button_foreground,
+            button,
+            button_hover,
+            button_active
+        );
+        solid!(
+            "primary",
+            button_primary_foreground,
+            button_primary,
+            button_primary_hover,
+            button_primary_active
+        );
+        solid!(
+            "secondary",
+            button_secondary_foreground,
+            button_secondary,
+            button_secondary_hover,
+            button_secondary_active
+        );
+        solid!(
+            "danger",
+            button_danger_foreground,
+            button_danger,
+            button_danger_hover,
+            button_danger_active
+        );
+        solid!(
+            "warning",
+            button_warning_foreground,
+            button_warning,
+            button_warning_hover,
+            button_warning_active
+        );
+        solid!(
+            "success",
+            button_success_foreground,
+            button_success,
+            button_success_hover,
+            button_success_active
+        );
+        solid!(
+            "info",
+            button_info_foreground,
+            button_info,
+            button_info_hover,
+            button_info_active
+        );
+        macro_rules! outline {
+            ($name:literal, $fg:ident, $fill:ident, $hover:ident, $active:ident) => {
+                pairs.push((
+                    $name.into(),
+                    colors.$fg,
+                    [
+                        tokens.$fill.color.opacity(0.1),
+                        tokens.$hover.color.opacity(0.2),
+                        tokens.$active.color.opacity(0.4),
+                    ],
+                    [colors.$fg; 3],
+                ));
+            };
+        }
+        outline!(
+            "outline primary",
+            primary,
+            primary,
+            primary_hover,
+            primary_active
+        );
+        outline!(
+            "outline secondary",
+            secondary_foreground,
+            secondary,
+            secondary_hover,
+            secondary_active
+        );
+        outline!(
+            "outline danger",
+            danger,
+            danger,
+            danger_hover,
+            danger_active
+        );
+        outline!(
+            "outline warning",
+            warning,
+            warning,
+            warning_hover,
+            warning_active
+        );
+        outline!(
+            "outline success",
+            success,
+            success,
+            success_hover,
+            success_active
+        );
+        outline!("outline info", info, info, info_hover, info_active);
+        let input_background = if theme.mode.is_dark() {
+            colors.input.opacity(0.3)
+        } else {
+            colors.background
+        };
+        pairs.push((
+            "outline default".into(),
+            colors.button_foreground,
+            [
+                input_background,
+                colors.input.opacity(0.5),
+                colors.input.opacity(0.7),
+            ],
+            [colors.button_foreground; 3],
+        ));
+        let accent = if theme.mode.is_dark() {
+            tokens.accent.color.opacity(0.5)
+        } else {
+            tokens.accent.color
+        };
+        pairs.push((
+            "ghost".into(),
+            colors.secondary_foreground,
+            [transparent, accent, tokens.button_active.color],
+            [
+                colors.secondary_foreground,
+                colors.accent_foreground,
+                colors.secondary_foreground,
+            ],
+        ));
+        pairs.push((
+            "link".into(),
+            colors.link,
+            [transparent; 3],
+            [colors.link, colors.link_hover, colors.link_active],
+        ));
+        pairs.push((
+            "text".into(),
+            colors.foreground,
+            [transparent; 3],
+            [
+                colors.foreground.opacity(0.9),
+                colors.foreground,
+                colors.foreground.opacity(0.7),
+            ],
+        ));
+        let mut painted = Vec::new();
+        for (name, _, fills, texts) in pairs {
+            for ((state, fill), text) in ["normal", "hovered", "pressed"]
+                .iter()
+                .zip(fills)
+                .zip(texts)
+            {
+                let seen = over(fill, surface);
+                painted.push((format!("{name} {state}"), over(text, seen), seen));
+            }
+        }
+        painted
+    }
+
+    /// Every button variant, in every state, is legible in the built-in
+    /// themes as the client shows them, and so are the buttons of protected
+    /// surfaces; the guard finds nothing left to correct.
+    #[gpui_kit::test]
+    fn every_button_is_legible_in_the_built_in_themes(cx: &mut gpui_kit::TestAppContext) {
+        use crate::shared::appearance::{Appearance, Mode, NoStorage, ThemeChoice};
+        use crate::shared::theme_parts::{SafeButton, safe_button_colors};
+        use gpui_kit::component::Theme;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(std::rc::Rc::new(NoStorage), false, cx);
+        });
+        for choice in [ThemeChoice::Default, ThemeChoice::HighContrast] {
+            for mode in [Mode::Light, Mode::Dark] {
+                cx.update(|cx| {
+                    Appearance::choose_theme(choice.clone(), None, cx);
+                    Appearance::choose_mode(mode, None, cx);
+                });
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    let theme = Theme::global(cx);
+                    let mut failures = Vec::new();
+                    for surface in [theme.background, theme.popover] {
+                        for (name, text, fill) in painted_buttons(theme, surface) {
+                            let ratio = contrast_ratio(text, fill);
+                            if ratio < TEXT {
+                                failures.push(format!("{name}: {ratio:.2}"));
+                            }
+                        }
+                    }
+                    for kind in [
+                        SafeButton::Primary,
+                        SafeButton::Danger,
+                        SafeButton::Secondary,
+                    ] {
+                        let safe = safe_button_colors(kind, cx);
+                        for surface in [theme.background, theme.popover] {
+                            for fill in [safe.color.opacity(0.2), safe.hover, safe.active] {
+                                let ratio = contrast_ratio(safe.text, over(fill, surface));
+                                if ratio < TEXT {
+                                    failures.push(format!("safe {kind:?}: {ratio:.2}"));
+                                }
+                            }
+                        }
+                    }
+                    assert!(failures.is_empty(), "{choice:?} {mode:?}: {failures:#?}");
+                    assert!(
+                        adjusted(&theme.colors, true).1.is_empty(),
+                        "{choice:?} {mode:?}"
+                    );
+                });
+            }
+        }
     }
 }

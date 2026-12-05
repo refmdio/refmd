@@ -1357,27 +1357,15 @@ fn safe_variants(
     gpui_kit::component::button::ButtonCustomVariant,
     gpui_kit::component::button::ButtonCustomVariant,
 ) {
-    use gpui_kit::component::button::ButtonCustomVariant;
-    let colors = safe_colors(cx);
     let ok = if danger {
-        ButtonCustomVariant::new(cx)
-            .color(colors.danger)
-            .foreground(colors.danger_foreground)
-            .hover(colors.danger_hover)
-            .active(colors.danger_active)
+        SafeButton::Danger
     } else {
-        ButtonCustomVariant::new(cx)
-            .color(colors.primary)
-            .foreground(colors.primary_foreground)
-            .hover(colors.primary_hover)
-            .active(colors.primary_active)
+        SafeButton::Primary
     };
-    let cancel = ButtonCustomVariant::new(cx)
-        .color(colors.secondary)
-        .foreground(colors.secondary_foreground)
-        .hover(colors.secondary_hover)
-        .active(colors.secondary_active);
-    (ok, cancel)
+    (
+        safe_button_colors(ok, cx).variant(cx),
+        safe_button_colors(SafeButton::Secondary, cx).variant(cx),
+    )
 }
 
 /// What a button of a protected surface does.
@@ -1388,41 +1376,60 @@ pub enum SafeButton {
     Secondary,
 }
 
+/// The colors of a button on a protected surface. GPUI Kit paints a custom
+/// button at rest in its color at 20%, and hovered and pressed in the fills
+/// given, translucent here at 30% and 40% of the same color, so all three
+/// are tints of the button's color over what is behind it; the text is
+/// legible on each, over the window and over overlays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SafeButtonColors {
+    pub color: Hsla,
+    pub text: Hsla,
+    pub hover: Hsla,
+    pub active: Hsla,
+}
+
+impl SafeButtonColors {
+    fn variant(self, cx: &App) -> gpui_kit::component::button::ButtonCustomVariant {
+        gpui_kit::component::button::ButtonCustomVariant::new(cx)
+            .color(self.color)
+            .foreground(self.text)
+            .hover(self.hover)
+            .active(self.active)
+    }
+}
+
+/// The colors of a protected surface's button of `kind`, from
+/// [`safe_colors`].
+pub fn safe_button_colors(kind: SafeButton, cx: &App) -> SafeButtonColors {
+    use super::contrast::{over, with_contrast};
+    let colors = safe_colors(cx);
+    let (color, text) = match kind {
+        SafeButton::Primary => (colors.primary, colors.primary),
+        SafeButton::Danger => (colors.danger, colors.danger),
+        SafeButton::Secondary => (colors.secondary, colors.secondary_foreground),
+    };
+    let color = Hsla { a: 1., ..color };
+    let fills: Vec<Hsla> = [colors.background, colors.popover]
+        .into_iter()
+        .flat_map(|surface| [0.2, 0.3, 0.4].map(|opacity| over(color.opacity(opacity), surface)))
+        .collect();
+    SafeButtonColors {
+        color,
+        text: with_contrast(Hsla { a: 1., ..text }, &fills, TEXT),
+        hover: color.opacity(0.3),
+        active: color.opacity(0.4),
+    }
+}
+
 /// A button for a protected surface, in [`safe_colors`].
 pub fn safe_button(
     button: gpui_kit::component::button::Button,
     kind: SafeButton,
     cx: &App,
 ) -> gpui_kit::component::button::Button {
-    use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants as _};
-    let colors = safe_colors(cx);
-    let (color, foreground, hover, active) = match kind {
-        SafeButton::Primary => (
-            colors.primary,
-            colors.primary_foreground,
-            colors.primary_hover,
-            colors.primary_active,
-        ),
-        SafeButton::Danger => (
-            colors.danger,
-            colors.danger_foreground,
-            colors.danger_hover,
-            colors.danger_active,
-        ),
-        SafeButton::Secondary => (
-            colors.secondary,
-            colors.secondary_foreground,
-            colors.secondary_hover,
-            colors.secondary_active,
-        ),
-    };
-    button.custom(
-        ButtonCustomVariant::new(cx)
-            .color(color)
-            .foreground(foreground)
-            .hover(hover)
-            .active(active),
-    )
+    use gpui_kit::component::button::ButtonVariants as _;
+    button.custom(safe_button_colors(kind, cx).variant(cx))
 }
 
 /// The background image layer of an area, to be its first child (themes

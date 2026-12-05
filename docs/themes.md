@@ -318,7 +318,10 @@ limited only where a theme could otherwise harm the user:
 The client measures the contrast of every theme's colors and of the colors
 its rules set, against the backgrounds they are drawn on (4.5:1 for text,
 3:1 for large text, borders of controls, and focus indicators), and lists
-the shortfalls in the theme's details. With the appearance setting
+the shortfalls in the theme's details. Text on buttons is measured on the
+fills the buttons are painted with, at rest, hovered, and pressed, as they
+appear over the window: the soft fills of danger, warning, success, and info
+buttons, and the tints of outline buttons, included. With the appearance setting
 "Enforce minimum contrast", off by default, it raises them for any theme.
 Apart from the protected parts and the focus ring, a theme's colors are used
 as the theme gives them.
