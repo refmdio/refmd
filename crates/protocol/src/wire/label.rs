@@ -116,6 +116,7 @@ labels!(signature: SignatureLabel {
     ENROLLMENT_RESPONSE = "refmd.v1.enrollment-response",
     ENROLLMENT_REVEAL = "refmd.v1.enrollment-reveal",
     ENROLLMENT_DECLINE = "refmd.v1.enrollment-decline",
+    MEMBER_PROFILE = "refmd.v1.member-profile",
     INVITATION = "refmd.v1.invitation",
 });
 
@@ -127,6 +128,8 @@ labels!(aead: AeadLabel {
     LINK_KEY = "refmd.v1.link-key",
     KEY_CHAIN = "refmd.v1.key-chain",
     WORKSPACE_METADATA = "refmd.v1.workspace-metadata",
+    MEMBER_ADDRESS = "refmd.v1.member-address",
+    MEMBER_NAME = "refmd.v1.member-name",
     ATTACHMENT_CHUNK = "refmd.v1.attachment-chunk",
     PRESENCE = "refmd.v1.presence",
     GUEST_DISPLAY_NAME = "refmd.v1.guest-display-name",

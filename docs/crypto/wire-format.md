@@ -508,7 +508,13 @@ struct {
     Hash key_check;                     /* workspace key check of epoch 0 */
 } CreateWorkspace;
 
-struct { Id account; Hash identity_fingerprint; Id role; } AddMember;
+struct {
+    Id account;
+    Hash identity_fingerprint;
+    Id role;
+    optional<EncryptedMetadata> address;  /* label refmd.v1.member-address,
+                                             context MemberNameContext */
+} AddMember;
 struct { Id account; Id role; } ChangeMemberRole;
 struct { Id account; } RemoveMember;
 struct { Id role; } DeleteRole;
@@ -1050,6 +1056,31 @@ deleted; `email` is the address the invitation is used for; and `created` is
 no more than thirty days before the evaluator's clock and no more than five
 minutes after it.
 
+### 8.10 Member names
+
+```
+struct {
+    WorkspaceEpoch epoch;
+    Id account;               /* the member named */
+} MemberNameContext;
+
+struct {
+    Id workspace;
+    Signer signer;            /* a full device of the member */
+    uint64 revision;          /* the highest revision of a member wins */
+    EncryptedMetadata name;   /* Encrypt(workspace metadata key of name.epoch,
+                                 refmd.v1.member-name, MemberNameContext,
+                                 UTF-8 name of at most 128 bytes) */
+} MemberProfileContent;
+
+Signed MemberProfileContent MemberProfile;  /* label refmd.v1.member-profile */
+```
+
+The `address` of an `AddMember` operation is encrypted the same way with the
+label `refmd.v1.member-address`, for the epoch current in the state the entry
+refers to and the added account. Both open only for holders of the workspace
+key; members of later epochs open them through the chain of epochs.
+
 ## 9. Signers
 
 Unless stated otherwise, a structure is signed by the signing key of the device
@@ -1092,6 +1123,9 @@ only where this table says so.
 | `refmd.v1.enrollment-response` | Signature |
 | `refmd.v1.enrollment-reveal` | Signature |
 | `refmd.v1.enrollment-decline` | Signature |
+| `refmd.v1.member-profile` | Signature |
+| `refmd.v1.member-address` | AEAD |
+| `refmd.v1.member-name` | AEAD |
 | `refmd.v1.invitation` | Signature |
 | `refmd.v1.account-secrets` | HPKE |
 | `refmd.v1.recovery-backup` | HPKE |

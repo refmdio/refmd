@@ -21,6 +21,7 @@ pub mod invitations;
 pub mod keystore;
 pub mod links;
 pub mod members;
+pub mod names;
 pub mod notifications;
 pub mod outbox;
 #[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]

@@ -275,8 +275,17 @@ impl Engine {
         Ok(())
     }
 
-    /// The email address remembered for an account.
+    /// The address of an account: the one this device added or invited it
+    /// with, or the one the entry that added it to a workspace attests.
     pub fn member_email(&self, account: Id) -> Option<String> {
+        self.remembered_email(account).or_else(|| {
+            self.attested_address(account)
+                .map(|attested| attested.address)
+        })
+    }
+
+    /// The address this device added or invited an account with.
+    pub fn remembered_email(&self, account: Id) -> Option<String> {
         self.store()
             .connection()
             .query_row(
@@ -492,10 +501,24 @@ impl Engine {
         match intent {
             Intent::AddMember { account, role } => {
                 let log = member_log(&account)?;
+                // The entry attests the address this device added the
+                // member with (key hierarchy, section 6.9).
+                let address = self
+                    .remembered_email(account)
+                    .map(|email| {
+                        self.seal_member_metadata(
+                            workspace,
+                            account,
+                            refmd_protocol::wire::label::aead::MEMBER_ADDRESS,
+                            &email,
+                        )
+                    })
+                    .transpose()?;
                 operations.push(Operation::AddMember(AddMember {
                     account,
                     identity_fingerprint: log.fingerprint(),
                     role,
+                    address,
                 }));
                 members.insert(account);
                 added = Some(account);

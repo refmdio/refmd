@@ -37,6 +37,12 @@ pub struct AccountPanel<B: Manage> {
     /// The device being removed, waiting for the recovery key.
     removing: Option<DeviceItem>,
     recovery: Entity<InputState>,
+    /// The name this account publishes to its workspaces, and what saving it
+    /// said.
+    name: Entity<InputState>,
+    name_saved: Option<(SharedString, bool)>,
+    /// The published name read from the backend, to put in the field.
+    loaded_name: Option<String>,
     /// A device was just removed: signing out every device is offered.
     removed: Option<String>,
     /// A device with limited access whose workspaces are being changed, and
@@ -56,6 +62,7 @@ impl<B: Manage> AccountPanel<B> {
     pub fn new(backend: Rc<B>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let recovery =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("common.recovery_key")));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("account.your_name")));
         let mut panel = Self {
             backend,
             devices: Vec::new(),
@@ -63,6 +70,9 @@ impl<B: Manage> AccountPanel<B> {
             error: None,
             removing: None,
             recovery,
+            name,
+            name_saved: None,
+            loaded_name: None,
             removed: None,
             changing: None,
             changing_workspaces: BTreeSet::new(),
@@ -155,8 +165,28 @@ impl<B: Manage> AccountPanel<B> {
         self.removed.is_some() && self.backend.can_sign_out_everywhere()
     }
 
+    /// Publishes the name in the field to the account's workspaces.
+    fn save_name(&mut self, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).value().trim().to_owned();
+        let reply = self.backend.set_display_name(name);
+        settle(self, cx, reply, |this, result, cx| {
+            this.name_saved = Some(match result {
+                Ok(()) => (tr("account.name_saved"), false),
+                Err(error) => (error.into(), true),
+            });
+            cx.notify();
+        });
+    }
+
     /// Reads the devices and the workspaces again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let reply = self.backend.display_name();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(Some(name)) = result {
+                this.loaded_name = Some(name);
+            }
+            cx.notify();
+        });
         let reply = self.backend.devices();
         settle(self, cx, reply, |this, result, cx| {
             if let Ok(devices) = result {
@@ -486,7 +516,13 @@ fn device_label(device: &DeviceItem) -> String {
 }
 
 impl<B: Manage> Render for AccountPanel<B> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(name) = self.loaded_name.take()
+            && self.name.read(cx).value().is_empty()
+        {
+            self.name
+                .update(cx, |input, cx| input.set_value(name, window, cx));
+        }
         let muted = cx.theme().muted_foreground;
         v_flex()
             .id("account-panel")
@@ -498,6 +534,49 @@ impl<B: Manage> Render for AccountPanel<B> {
             .w_full()
             .min_w_0()
             .gap_4()
+            .child(crate::shared::workbench::section_heading(
+                "heading-account-name",
+                tr("account.your_name"),
+            ))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new(tr("account.name_hint"))
+                            .text_sm()
+                            .text_color(muted),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.name)
+                                        .id("display-name")
+                                        .aria_label(tr("account.your_name")),
+                                ),
+                            )
+                            .child(
+                                Button::new("save-display-name")
+                                    .label(tr("account.save_name"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_name(cx))),
+                            ),
+                    )
+                    .when_some(self.name_saved.clone(), |this, (message, failed)| {
+                        this.child(
+                            div()
+                                .id("display-name-status")
+                                .role(Role::Status)
+                                .aria_label(message.clone())
+                                .test_support()
+                                .child(Label::new(message).text_sm().text_color(if failed {
+                                    cx.theme().danger
+                                } else {
+                                    muted
+                                })),
+                        )
+                    }),
+            )
             .child(crate::shared::workbench::section_heading(
                 "heading-account-devices",
                 tr("account.devices"),

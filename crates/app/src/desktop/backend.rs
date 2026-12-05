@@ -211,15 +211,15 @@ impl Backend {
     }
 
     pub fn restore_with_recovery_key(&self, key: &str) -> Result<(), String> {
-        let result =
-            self.engine()
-                .restore_with_recovery_key(key, now())
-                .map_err(|error| match error {
-                    Error::Refused(_) => "That recovery key doesn't open this account's backup. \
+        let result = self
+            .engine()
+            .restore_with_recovery_key_named(key, &refmd_engine::native_description("RefMD"), now())
+            .map_err(|error| match error {
+                Error::Refused(_) => "That recovery key doesn't open this account's backup. \
                      Check the key and try again."
-                        .to_owned(),
-                    other => describe(&other),
-                });
+                    .to_owned(),
+                other => describe(&other),
+            });
         if result.is_ok() {
             self.changed();
         }

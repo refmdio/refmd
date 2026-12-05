@@ -282,6 +282,11 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         owner: member.owner,
                         you: member.you,
                         email: engine.member_email(member.account),
+                        name: engine.member_display_name(member.account),
+                        added_by: engine
+                            .attested_address(member.account)
+                            .filter(|_| engine.remembered_email(member.account).is_none())
+                            .and_then(|attested| engine.person_name(attested.added_by)),
                         safety_number: (!member.you)
                             .then(|| engine.safety_number(member.account))
                             .flatten(),
@@ -349,7 +354,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                     .map(|pending| refmd_web_api::PendingInvitation {
                         inviter_email: pending
                             .inviter
-                            .and_then(|account| engine.member_email(account)),
+                            .and_then(|account| engine.person_name(account)),
                         inviter: pending.inviter.as_ref().map(encode_id),
                         email: pending.email,
                         role: encode_id(&pending.role),
@@ -371,13 +376,16 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             change(|engine| engine.set_identity_verified(account, verified))
         }
         Call::RestoreWithRecoveryKey { key } => {
-            let restored =
-                with_engine(
-                    |engine| match engine.restore_with_recovery_key(&key, now()) {
-                        Err(crate::Error::Refused("recovery key")) => Ok(false),
-                        other => other.map(|()| true),
-                    },
-                )?;
+            let restored = with_engine(|engine| {
+                match engine.restore_with_recovery_key_named(
+                    &key,
+                    &super::session::browser_description(),
+                    now(),
+                ) {
+                    Err(crate::Error::Refused("recovery key")) => Ok(false),
+                    other => other.map(|()| true),
+                }
+            })?;
             if !restored {
                 return Err(super::messages::WRONG_RECOVERY_KEY.to_owned());
             }
@@ -450,6 +458,12 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             Ok(Reply::Done)
         }
         Call::SignOutEverywhere => sign_out_everywhere().await,
+        Call::MemberDisplayName => Ok(Reply::MemberDisplayName {
+            name: with_engine(|engine| engine.own_display_name())?,
+        }),
+        Call::SetMemberDisplayName { name } => {
+            change(|engine| engine.set_display_name(&name, now()))
+        }
         Call::DocumentComments {
             workspace,
             resource,
@@ -472,7 +486,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                                     author: comment.author.as_ref().map(encode_id),
                                     author_email: comment
                                         .author
-                                        .and_then(|account| engine.member_email(account)),
+                                        .and_then(|account| engine.person_name(account)),
                                     text: comment.text,
                                     edited: comment.edited,
                                     deleted: comment.deleted,
@@ -541,7 +555,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                             author: version.author.as_ref().map(encode_id),
                             author_email: version
                                 .author
-                                .and_then(|account| engine.member_email(account)),
+                                .and_then(|account| engine.person_name(account)),
                             mine: version.mine,
                             own_account: version.own_account,
                         })

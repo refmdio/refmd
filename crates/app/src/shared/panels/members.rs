@@ -246,10 +246,16 @@ impl<B: Manage> MembersPanel<B> {
         if member.you {
             return tr("common.you").to_string();
         }
-        member.email.clone().unwrap_or_else(|| {
-            let short = crate::shared::text::short_id(&member.account.0);
-            tr_with("common.account_named", &[("short", &short)]).to_string()
-        })
+        // The name the member published, then the address it was added with
+        // (key hierarchy, section 6.9).
+        member
+            .name
+            .clone()
+            .or_else(|| member.email.clone())
+            .unwrap_or_else(|| {
+                let short = crate::shared::text::short_id(&member.account.0);
+                tr_with("common.account_named", &[("short", &short)]).to_string()
+            })
     }
 
     /// Invites every address in the field with the chosen role: accounts are
@@ -806,7 +812,7 @@ impl<B: Manage> Render for MembersPanel<B> {
             .map(|(index, member)| {
                 let account = member.account;
                 let name = self.display_name(member);
-                let detail = if member.verified {
+                let role = if member.verified {
                     tr_with(
                         "members.role_verified",
                         &[("role", &role_label(&member.role_name))],
@@ -814,6 +820,18 @@ impl<B: Manage> Render for MembersPanel<B> {
                 } else {
                     role_label(&member.role_name)
                 };
+                // The address under a published name, and who attested it.
+                let mut parts: Vec<String> = Vec::new();
+                if member.name.is_some()
+                    && let Some(email) = &member.email
+                {
+                    parts.push(email.clone());
+                }
+                if let Some(by) = &member.added_by {
+                    parts.push(tr_with("members.added_by", &[("name", by)]).to_string());
+                }
+                parts.push(role.to_string());
+                let detail: SharedString = parts.join(" · ").into();
                 crate::shared::workbench::list_row(("member", index), None, name, Some(detail), cx)
                     .selected(self.selected == Some(account))
                     .toggled(self.selected == Some(account))

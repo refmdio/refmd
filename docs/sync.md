@@ -149,7 +149,7 @@ enum {
     link_keys(21), guest_certificate(22), guest_profile(23),
     guest_key_delivery(24), update_batch(25), snapshot(26),
     attachment_manifest(27), comment_event(28), audit_entry(29),
-    notification(30)
+    notification(30), member_profile(31)
 } ObjectType;
 
 struct {
@@ -190,7 +190,7 @@ acceptance.
 | Scope | Objects |
 | --- | --- |
 | Account | Account log records, the recovery backup, enrollment messages, account secrets transfers, deliveries to restricted devices |
-| Workspace | Authorization log entries, key deliveries, resource keys, link keys, guest certificates, profiles, and key deliveries, content changes, audit entries, notifications |
+| Workspace | Authorization log entries, key deliveries, resource keys, link keys, guest certificates, profiles, and key deliveries, content changes, audit entries, notifications, member profiles |
 
 Objects are immutable. A recovery backup with a greater `backup_sequence`
 replaces the previous one. Enrollment messages and notifications are deleted

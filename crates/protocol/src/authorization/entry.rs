@@ -108,11 +108,15 @@ pub struct CreateWorkspace {
 }
 
 /// `AddMember`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddMember {
     pub account: Id,
     pub identity_fingerprint: Hash,
     pub role: Id,
+    /// The address the author added the member with, encrypted under the
+    /// workspace metadata key with the label `refmd.v1.member-address` and
+    /// the context `MemberNameContext`.
+    pub address: Option<EncryptedMetadata>,
 }
 
 /// `ChangeMemberRole`.
@@ -381,6 +385,7 @@ impl Encode for AddMember {
         self.account.encode(writer);
         self.identity_fingerprint.encode(writer);
         self.role.encode(writer);
+        writer.optional(self.address.as_ref());
     }
 }
 
@@ -390,6 +395,7 @@ impl Decode for AddMember {
             account: Id::decode(reader)?,
             identity_fingerprint: Hash::decode(reader)?,
             role: Id::decode(reader)?,
+            address: reader.optional()?,
         })
     }
 }

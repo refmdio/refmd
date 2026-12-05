@@ -195,7 +195,7 @@ impl Engine {
             Scope::Account(account) if self.account().ok().flatten() == Some(account) => {
                 "your account".to_owned()
             }
-            Scope::Account(account) => match self.member_email(account) {
+            Scope::Account(account) => match self.person_name(account) {
                 Some(email) => format!("the account of {email}"),
                 None => "another account".to_owned(),
             },

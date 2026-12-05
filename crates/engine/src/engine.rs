@@ -296,7 +296,17 @@ impl Engine {
 
     /// Creates the account of this device (sync, section 11.1).
     pub fn create_account(&mut self, created: Timestamp) -> Result<account::CreatedAccount, Error> {
-        let created = account::create_account(&mut self.store, created)?;
+        self.create_account_named("", created)
+    }
+
+    /// Creates an account like [`Engine::create_account`], naming this device
+    /// `description` in its certificate.
+    pub fn create_account_named(
+        &mut self,
+        description: &str,
+        created: Timestamp,
+    ) -> Result<account::CreatedAccount, Error> {
+        let created = account::create_account_named(&mut self.store, description, created)?;
         let records: Vec<AccountRecord> = created
             .submission
             .objects
@@ -1352,7 +1362,7 @@ fn object_resource(object: &refmd_protocol::sync::Object) -> Option<Id> {
 }
 
 /// The name of the workspace metadata key of an epoch for sender counters.
-fn metadata_base(workspace: Id, epoch: u64) -> Vec<u8> {
+pub(crate) fn metadata_base(workspace: Id, epoch: u64) -> Vec<u8> {
     let mut base = b"workspace-metadata:".to_vec();
     base.extend_from_slice(&workspace.0);
     base.extend_from_slice(&epoch.to_be_bytes());

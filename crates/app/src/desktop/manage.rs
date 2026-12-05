@@ -167,6 +167,11 @@ impl Manage for Backend {
                 owner: member.owner,
                 you: member.you,
                 email: engine.member_email(member.account),
+                name: engine.member_display_name(member.account),
+                added_by: engine
+                    .attested_address(member.account)
+                    .filter(|_| engine.remembered_email(member.account).is_none())
+                    .and_then(|attested| engine.person_name(attested.added_by)),
                 safety_number: (!member.you)
                     .then(|| engine.safety_number(member.account))
                     .flatten(),
@@ -253,7 +258,7 @@ impl Manage for Backend {
                 .map(|pending| PendingInvitationItem {
                     inviter: pending
                         .inviter
-                        .and_then(|account| engine.member_email(account)),
+                        .and_then(|account| engine.person_name(account)),
                     email: pending.email,
                     role_name: pending.role_name,
                     created: pending.created,
@@ -640,6 +645,18 @@ impl Manage for Backend {
         }
     }
 
+    fn display_name(&self) -> Reply<Option<String>> {
+        answer(
+            self.engine()
+                .own_display_name()
+                .map_err(|error| describe(&error)),
+        )
+    }
+
+    fn set_display_name(&self, name: String) -> Reply<()> {
+        self.change(move |engine| engine.set_display_name(&name, now()))
+    }
+
     fn can_sign_out_everywhere(&self) -> bool {
         self.api().is_some()
     }
@@ -705,7 +722,7 @@ fn comment_items(
                     author: comment.author.map(Into::into),
                     author_email: comment
                         .author
-                        .and_then(|account| engine.member_email(account)),
+                        .and_then(|account| engine.person_name(account)),
                     text: comment.text,
                     edited: comment.edited,
                     deleted: comment.deleted,
@@ -796,7 +813,7 @@ impl History for Backend {
                     .map(|version| {
                         let email = version
                             .author
-                            .and_then(|account| engine.member_email(account));
+                            .and_then(|account| engine.person_name(account));
                         (
                             DocumentVersion {
                                 peer: version.peer,

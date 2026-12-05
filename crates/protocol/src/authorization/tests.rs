@@ -429,6 +429,7 @@ fn entries_of_a_later_revoked_device_remain_valid_and_new_ones_are_rejected() {
             account: first.account,
             identity_fingerprint: first.fingerprint(),
             role: viewer,
+            address: None,
         }),
     );
     workspace.apply(&mut log, entry).unwrap();
@@ -455,6 +456,7 @@ fn entries_of_a_later_revoked_device_remain_valid_and_new_ones_are_rejected() {
             account: second.account,
             identity_fingerprint: second.fingerprint(),
             role: Id::OWNER_ROLE,
+            address: None,
         }),
     );
     assert_eq!(
@@ -469,6 +471,7 @@ fn entries_of_a_later_revoked_device_remain_valid_and_new_ones_are_rejected() {
             account: second.account,
             identity_fingerprint: second.fingerprint(),
             role: viewer,
+            address: None,
         }),
     );
     assert_eq!(
@@ -543,6 +546,7 @@ fn authors_must_be_members_with_valid_signatures_and_known_account_states() {
             account: impostor.account,
             identity_fingerprint: renamed.fingerprint(),
             role: workspace.viewer,
+            address: None,
         }),
     );
     workspace.apply(&mut log, entry).unwrap();

@@ -194,6 +194,7 @@ mod view {
                 account: member.account,
                 identity_fingerprint: member.fingerprint(),
                 role,
+                address: None,
             }),
         );
         fixture
@@ -938,6 +939,7 @@ mod scenario {
                 account: member.0.account,
                 identity_fingerprint: member.0.fingerprint(),
                 role,
+                address: None,
             }),
         );
         workspace.apply(&mut log, add.clone()).unwrap();

@@ -2068,4 +2068,55 @@ mod principals {
             Err(AcceptError::InvalidSignature)
         );
     }
+
+    #[test]
+    fn member_profiles_come_from_full_devices_of_members() {
+        use crate::authorization::EncryptedMetadata;
+        use crate::content::MemberProfileContent;
+        use crate::wire::AeadCiphertext;
+
+        let p = Principals::new();
+        let context = p.context();
+        let owner = &p.fixture.owner.1;
+        let profile = |signer: Signer, device: &TestDevice, workspace: Id| {
+            MemberProfileContent {
+                workspace,
+                signer,
+                revision: 1,
+                name: EncryptedMetadata {
+                    epoch: 0,
+                    ciphertext: AeadCiphertext {
+                        suite: crate::suite::ContentSuite::Aes256Gcm,
+                        sender_certificate: Hash([2; 48]),
+                        generation: 0,
+                        nonce: vec![0; 12],
+                        ciphertext: vec![1; 24],
+                    },
+                },
+            }
+            .sign(&device.key)
+            .unwrap()
+        };
+        let workspace = p.fixture.workspace.workspace;
+        assert!(
+            context
+                .accept_member_profile(&profile(p.owner_signer(owner), owner, workspace))
+                .is_ok()
+        );
+        let scoped = profile(p.editor_signer(&p.scoped), &p.scoped, workspace);
+        assert_eq!(
+            context.accept_member_profile(&scoped).err(),
+            Some(FORBIDDEN)
+        );
+        let guest = profile(p.guest_signer(), &p.guest, workspace);
+        assert!(context.accept_member_profile(&guest).is_err());
+        let elsewhere = profile(p.owner_signer(owner), owner, Id::random().unwrap());
+        assert!(context.accept_member_profile(&elsewhere).is_err());
+        let mut forged = profile(p.owner_signer(owner), owner, workspace);
+        forged.tbs.revision = 2;
+        assert_eq!(
+            context.accept_member_profile(&forged).err(),
+            Some(AcceptError::InvalidSignature)
+        );
+    }
 }

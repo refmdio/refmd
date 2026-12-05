@@ -6,7 +6,8 @@ use crate::account::{
 };
 use crate::authorization::AuthorizationEntry;
 use crate::content::{
-    AttachmentManifest, AuditEntry, CommentEvent, Notification, Snapshot, UpdateBatch,
+    AttachmentManifest, AuditEntry, CommentEvent, MemberProfile, Notification, Snapshot,
+    UpdateBatch,
 };
 use crate::keys::{
     AuditKeyDelivery, GuestCertificate, GuestKeyDelivery, GuestProfile, LinkKeys,
@@ -145,6 +146,7 @@ object_types! {
     CommentEvent(CommentEvent) = 28, Workspace;
     AuditEntry(AuditEntry) = 29, Workspace;
     Notification(Notification) = 30, Workspace;
+    MemberProfile(MemberProfile) = 31, Workspace;
 }
 
 /// `Object`: an encoded structure with its type.

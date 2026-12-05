@@ -42,6 +42,16 @@ const SIGNATURE: SignatureSuite = SignatureSuite::MlDsa87;
 /// the device keys and account secrets, and queues the account's first
 /// records and recovery backup in the outbox.
 pub fn create_account(store: &mut Store, created: Timestamp) -> Result<CreatedAccount, Error> {
+    create_account_named(store, "", created)
+}
+
+/// Creates an account like [`create_account`], naming this device
+/// `description` in its certificate, as an enrollment request would.
+pub fn create_account_named(
+    store: &mut Store,
+    description: &str,
+    created: Timestamp,
+) -> Result<CreatedAccount, Error> {
     if secrets::get(store.connection(), name::ACCOUNT_ID)?.is_some() {
         return Err(Error::AccountExists);
     }
@@ -87,7 +97,7 @@ pub fn create_account(store: &mut Store, created: Timestamp) -> Result<CreatedAc
             signing_key: SignaturePublicKey(device.signing.verifying_key()),
             encryption_key: KemPublicKey(device.encryption.encapsulation_key()),
             kind: DeviceKind::Full,
-            name: Vec::new(),
+            name: crate::enrollment::description_bytes(description),
         }),
         &mut log,
     )?;

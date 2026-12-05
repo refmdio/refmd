@@ -19,6 +19,10 @@ pub struct MemberItem {
     pub you: bool,
     /// The address the member was added with, if this device knows it.
     pub email: Option<String>,
+    /// The name the member published, if any; nothing verifies it.
+    pub name: Option<String>,
+    /// Who attested the address, by name, when another member added it.
+    pub added_by: Option<String>,
     /// The code the user can compare with the member, once both account logs
     /// are verified; none for this account.
     pub safety_number: Option<String>,
@@ -381,6 +385,17 @@ pub trait Manage: Backend {
         unsupported()
     }
     /// Whether every device can be signed out from here.
+    /// The name this account publishes to its workspaces (key hierarchy,
+    /// section 6.9).
+    fn display_name(&self) -> Reply<Option<String>> {
+        unsupported()
+    }
+
+    /// Sets the name this account publishes to its workspaces.
+    fn set_display_name(&self, _name: String) -> Reply<()> {
+        unsupported()
+    }
+
     fn can_sign_out_everywhere(&self) -> bool {
         false
     }

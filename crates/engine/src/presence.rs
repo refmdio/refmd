@@ -73,6 +73,8 @@ pub enum Sender {
     OwnDevice,
     /// A device of another member, with the email address this device knows
     /// for the member, if any.
+    /// `email` is how the member is named: the name it published, or its
+    /// address.
     Member { account: Id, email: Option<String> },
     /// A guest's device, with the display name the guest published, if any.
     Guest { name: Option<String> },
@@ -183,7 +185,7 @@ impl Engine {
             Some(account) if Some(account) == own_account => Sender::OwnDevice,
             Some(account) => Sender::Member {
                 account,
-                email: self.member_email(account),
+                email: self.person_name(account),
             },
             None => Sender::Guest {
                 name: self.guest_name(workspace, &device),

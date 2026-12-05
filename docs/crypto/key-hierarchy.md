@@ -515,6 +515,29 @@ Plugins store data in three places, each protected like a document:
 Changing plugin data requires the permissions for editing the resource that
 holds it. The server cannot distinguish plugin data resources from documents.
 
+### 6.9 Member names
+
+Members are named in two ways, both encrypted under the workspace metadata key
+so that the server does not learn them (wire format, section 8.10):
+
+- **Attested address.** The authorization entry that adds a member carries
+  the address its author added the member with: the address of the signed
+  invitation the member accepted, or the address the author looked up. It is
+  as trustworthy as the author's view of who owns the address, which members
+  trust on first use and may confirm with a safety number (section 3), and
+  clients show it with its author ("added by Alice").
+- **Display name.** Each member may publish a name for itself, of at most 128
+  bytes, in a `MemberProfile` signed by one of its full devices; of the
+  profiles of a member, the one with the highest revision wins. Clients
+  publish the name to every workspace of the account when the user changes
+  it, and to a workspace the account joins.
+
+Clients show a member by its display name, with the attested address as
+secondary text; without them, by the address the device itself added the
+member with, and otherwise by a short form of the account identifier. Guests
+are shown by the names of their guest profiles (section 7). Nothing verifies a
+display name: members may choose any name, including another member's.
+
 ## 7. Share Links and Guests
 
 A **share link secret** is 256 bits from the system random number generator,

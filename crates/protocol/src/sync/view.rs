@@ -430,6 +430,10 @@ impl WorkspaceView {
                 Context::new(&self.log, &self.directory).accept_audit_entry(entry)?;
                 summary.signer_certificate = Some(entry.tbs.context.signer.certificate);
             }
+            AnyObject::MemberProfile(profile) => {
+                Context::new(&self.log, &self.directory).accept_member_profile(profile)?;
+                summary.signer_certificate = Some(profile.tbs.signer.certificate);
+            }
             AnyObject::Notification(notification) => {
                 Context::new(&self.log, &self.directory).accept_notification(notification)?;
                 summary.recipient_account = Some(notification.tbs.context.recipient_account);

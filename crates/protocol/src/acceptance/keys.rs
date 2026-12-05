@@ -576,3 +576,23 @@ pub fn accept_scoped_keys_delivery(
     verify_signed(&sender.signing_key, label::SCOPED_KEYS, delivery)
         .map_err(|_| AcceptError::InvalidSignature)
 }
+
+impl<D: Directory> Context<'_, D> {
+    /// Evaluates a member profile (key hierarchy, section 6.9): it is signed
+    /// by a full device of a member of the referenced state, for this
+    /// workspace. Its name opens only for holders of the workspace key.
+    pub fn accept_member_profile(
+        &self,
+        profile: &crate::content::MemberProfile,
+    ) -> Result<ValidSigner<'_>, AcceptError> {
+        let content = &profile.tbs;
+        self.check_workspace(content.workspace)?;
+        let signer = self.signer(&content.signer)?;
+        if !signer.is_member_full_device(signer.state) {
+            return Err(AcceptError::Forbidden);
+        }
+        verify_signed(signer.signing_key, label::MEMBER_PROFILE, profile)
+            .map_err(|_| AcceptError::InvalidSignature)?;
+        Ok(signer)
+    }
+}

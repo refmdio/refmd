@@ -544,7 +544,9 @@ async fn create_account() -> Result<Reply, String> {
     let mut engine =
         Engine::open(Store::open_in_memory(&memory).map_err(|error| error.to_string())?)
             .map_err(engine_error)?;
-    let created = engine.create_account(now()).map_err(engine_error)?;
+    let created = engine
+        .create_account_named(&super::session::browser_description(), now())
+        .map_err(engine_error)?;
     let account = created.account;
     let key = keys::load_or_create(&key_name(&account))
         .await

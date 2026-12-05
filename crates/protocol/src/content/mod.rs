@@ -9,6 +9,7 @@ mod comment;
 mod header;
 mod notification;
 mod presence;
+mod profile;
 
 pub use attachment::*;
 pub use audit::*;
@@ -17,6 +18,7 @@ pub use comment::*;
 pub use header::*;
 pub use notification::*;
 pub use presence::*;
+pub use profile::*;
 
 #[cfg(test)]
 mod tests;

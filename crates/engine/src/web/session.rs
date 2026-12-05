@@ -811,6 +811,8 @@ async fn handle(
                 context.with(|engine| engine.replace_pending_keys(workspace, now()))?;
                 // Members this browser added are told once they are members.
                 context.with(|engine| engine.send_share_notifications(workspace, now()))?;
+                // This account's name reaches a workspace it joined.
+                context.with(|engine| engine.publish_display_name(workspace, now()))?;
                 // Documents that others added to a folder this browser shared
                 // are wrapped for its links.
                 context.with(|engine| engine.wrap_uncovered(workspace, now()))?;
@@ -893,7 +895,7 @@ async fn handle(
                             .map(|document| document.title)
                             .unwrap_or_default();
                         let name = engine
-                            .member_email(by)
+                            .person_name(by)
                             .unwrap_or_else(|| format!("the account {}", encode_id(&by)));
                         Ok((title, name))
                     })?;

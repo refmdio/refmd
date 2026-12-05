@@ -155,6 +155,8 @@ impl Worker {
                         owner: true,
                         you: true,
                         email: None,
+                        name: None,
+                        added_by: None,
                         safety_number: None,
                         verified: false,
                     },
@@ -165,6 +167,8 @@ impl Worker {
                         owner: false,
                         you: false,
                         email: Some("ada@example.com".into()),
+                        name: None,
+                        added_by: None,
                         safety_number: Some("12345 67890".into()),
                         // As the worker stores it: the last mark sent.
                         verified: self.requests.iter().rev().find_map(|call| match call {

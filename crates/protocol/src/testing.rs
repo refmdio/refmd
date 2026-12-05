@@ -292,6 +292,7 @@ impl Workspace {
                 account: member.account,
                 identity_fingerprint: member.fingerprint(),
                 role,
+                address: None,
             }),
         );
         self.apply(log, entry)

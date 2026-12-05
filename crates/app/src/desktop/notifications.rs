@@ -80,7 +80,7 @@ impl NotificationsPanel {
         if engine.account().ok().flatten() == Some(account) {
             return tr("common.you").to_string();
         }
-        engine.member_email(account).unwrap_or_else(|| {
+        engine.person_name(account).unwrap_or_else(|| {
             let short = crate::shared::text::short_id(&account.0);
             tr_with("common.account_named", &[("short", &short)]).to_string()
         })

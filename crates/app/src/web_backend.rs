@@ -586,6 +586,8 @@ impl<T: Transport> Manage for WebBackend<T> {
                             owner: member.owner,
                             you: member.you,
                             email: member.email,
+                            name: member.name,
+                            added_by: member.added_by,
                             safety_number: member.safety_number,
                             verified: member.verified,
                         })
@@ -902,6 +904,20 @@ impl<T: Transport> Manage for WebBackend<T> {
                 "This client can't add passkeys.".to_owned(),
             ))),
         }
+    }
+
+    fn display_name(&self) -> Reply<Option<String>> {
+        self.ask(Call::MemberDisplayName, |answer| match answer {
+            Answer::MemberDisplayName { name } => Some(name),
+            _ => None,
+        })
+    }
+
+    fn set_display_name(&self, name: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::SetMemberDisplayName { name })
     }
 
     fn can_sign_out_everywhere(&self) -> bool {

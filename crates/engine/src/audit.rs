@@ -850,7 +850,7 @@ impl Engine {
             .map(|(role, name, _)| (role, name))
             .chain([(Id::OWNER_ROLE, "Owner".to_owned())])
             .collect();
-        let name = |account: Id| self.member_email(account);
+        let name = |account: Id| self.person_name(account);
         let rows = log
             .items
             .into_iter()

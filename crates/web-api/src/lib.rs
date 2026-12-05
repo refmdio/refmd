@@ -409,6 +409,13 @@ pub enum Call {
     },
     /// Signs out every device of the account.
     SignOutEverywhere,
+    /// The name this account publishes to its workspaces, answered with
+    /// [`Reply::MemberDisplayName`].
+    MemberDisplayName,
+    /// Sets the name this account publishes to its workspaces.
+    SetMemberDisplayName {
+        name: String,
+    },
     /// The comment threads of a document, answered with
     /// [`Reply::MemberComments`].
     DocumentComments {
@@ -654,6 +661,12 @@ pub struct Member {
     pub you: bool,
     /// The address the member was added with, if this device knows it.
     pub email: Option<String>,
+    /// The name the member published, if any.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Who attested the address, by name.
+    #[serde(default)]
+    pub added_by: Option<String>,
     /// The code the user can compare with the member, once both account logs
     /// are verified.
     #[serde(default)]
@@ -987,6 +1000,10 @@ pub enum Reply {
     /// A workspace or document was created.
     Created {
         id: String,
+    },
+    /// The name this account publishes, if any.
+    MemberDisplayName {
+        name: Option<String>,
     },
     Done,
     Forks {

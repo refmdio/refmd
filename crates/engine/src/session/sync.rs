@@ -602,6 +602,8 @@ async fn handle(
                 context
                     .engine()?
                     .send_share_notifications(workspace, now())?;
+                // This account's name reaches a workspace it joined.
+                context.engine()?.publish_display_name(workspace, now())?;
                 // Documents that others added to a folder this device shared
                 // are wrapped for its links.
                 context.engine()?.wrap_uncovered(workspace, now())?;
@@ -685,7 +687,7 @@ async fn handle(
                             .find(|document| document.resource == resource)
                             .map(|document| document.title)
                             .unwrap_or_default();
-                        let name = engine.member_email(by).unwrap_or_else(|| {
+                        let name = engine.person_name(by).unwrap_or_else(|| {
                             format!("the account {}", super::auth::encode_id(&by))
                         });
                         (title, name)

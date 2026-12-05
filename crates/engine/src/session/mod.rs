@@ -182,6 +182,16 @@ pub struct SessionOptions {
     pub client: &'static str,
 }
 
+/// How this device describes itself in its certificate or request to join
+/// the account, by its OAuth client.
+fn device_description(client: &str) -> String {
+    crate::native_description(if client == auth::CLI_CLIENT {
+        "RefMD command line"
+    } else {
+        "RefMD"
+    })
+}
+
 /// The state of the connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncStatus {
@@ -378,7 +388,8 @@ impl SignedIn {
         // The account's identifier names its database, so the account is
         // created in memory first and then written to its file.
         let mut engine = Engine::open(Store::open_in_memory(&DatabaseKey::generate()?)?)?;
-        let created = engine.create_account(created)?;
+        let created =
+            engine.create_account_named(&device_description(self.options.client), created)?;
         let account = created.account;
         let path = self.options.paths.database(&self.server, &account);
         std::fs::create_dir_all(path.parent().expect("server directory"))?;
@@ -484,11 +495,7 @@ impl Session {
         let context = sync::Context {
             // How this device describes itself if it asks to join the
             // account (sync, section 11.2).
-            description: crate::native_description(if options.client == auth::CLI_CLIENT {
-                "RefMD command line"
-            } else {
-                "RefMD"
-            }),
+            description: device_description(options.client),
             fetch: fetch.clone(),
             presence: presence.clone(),
             engine: engine.clone(),
@@ -619,7 +626,11 @@ impl Session {
         self.engine
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
-            .restore_with_recovery_key(recovery_key, created)?;
+            .restore_with_recovery_key_named(
+                recovery_key,
+                &device_description(self.options.client),
+                created,
+            )?;
         self.changed();
         Ok(())
     }

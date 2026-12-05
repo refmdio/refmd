@@ -129,7 +129,7 @@ pub fn browser_description(user_agent: &str) -> String {
 }
 
 /// A description cut to at most 255 bytes at a character boundary.
-fn description_bytes(description: &str) -> Vec<u8> {
+pub(crate) fn description_bytes(description: &str) -> Vec<u8> {
     let mut end = description.len().min(ENROLLMENT_DESCRIPTION);
     while !description.is_char_boundary(end) {
         end -= 1;
@@ -644,6 +644,17 @@ impl Engine {
         recovery_key: &str,
         created: Timestamp,
     ) -> Result<(), Error> {
+        self.restore_with_recovery_key_named(recovery_key, "", created)
+    }
+
+    /// Restores like [`Engine::restore_with_recovery_key`], naming this
+    /// device `description` in its certificate.
+    pub fn restore_with_recovery_key_named(
+        &mut self,
+        recovery_key: &str,
+        description: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
         if self.is_full_device()? {
             return Ok(());
         }
@@ -677,7 +688,7 @@ impl Engine {
                     signing_key: SignaturePublicKey(keys.signing.verifying_key()),
                     encryption_key: KemPublicKey(keys.encryption.encapsulation_key()),
                     kind: DeviceKind::Full,
-                    name: Vec::new(),
+                    name: description_bytes(description),
                 }),
             ),
         )?;
