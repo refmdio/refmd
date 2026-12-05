@@ -51,6 +51,8 @@ struct State {
     workspaces: Vec<WorkspaceItem>,
     documents: BTreeMap<ItemId, Vec<DocumentItem>>,
     texts: BTreeMap<(ItemId, ItemId), String>,
+    /// Documents being fetched, as for a device that does not hold them yet.
+    pending: std::collections::BTreeSet<(ItemId, ItemId)>,
     next: u8,
 }
 
@@ -102,6 +104,10 @@ impl Backend for Fake {
             .get(&(workspace, resource))
             .cloned();
         later(Ok(text.unwrap_or_default()))
+    }
+
+    fn document_pending(&self, workspace: ItemId, resource: ItemId) -> bool {
+        self.state.borrow().pending.contains(&(workspace, resource))
     }
 
     fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
@@ -325,4 +331,57 @@ fn works_with_a_backend_that_answers_later(cx: &mut TestAppContext) {
         cx.read(|cx| workbench.read(cx).result_titles()),
         vec!["Plan".to_owned()]
     );
+}
+
+#[gpui_kit::test]
+fn a_document_being_fetched_shows_that_it_loads(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let (backend, _events) = Fake::new();
+    let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
+    backend
+        .state
+        .borrow_mut()
+        .pending
+        .insert((workspace, document));
+    let (handle, editor) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| {
+                super::editor::DocumentEditor::new(backend, workspace, document, "Plan", window, cx)
+            })
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    // Nothing can be typed while the document is fetched.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("document-title").is_none());
+    })
+    .unwrap();
+
+    // It arrives and is reported as changed.
+    {
+        let mut state = backend.state.borrow_mut();
+        state.pending.clear();
+        state
+            .texts
+            .insert((workspace, document), "Fetched text".to_owned());
+    }
+    cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |editor, cx| editor.refresh(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("document-title").visible());
+    })
+    .unwrap();
+    let shown = cx.read(|cx| editor.read(cx).body().read(cx).value().to_string());
+    assert_eq!(shown, "Fetched text");
 }

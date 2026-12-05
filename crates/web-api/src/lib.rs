@@ -692,6 +692,10 @@ pub enum Reply {
     },
     Text {
         text: String,
+        /// The document is being fetched because this browser does not hold
+        /// it yet; it is reported as changed when it arrives.
+        #[serde(default)]
+        pending: bool,
     },
     Hits {
         hits: Vec<Hit>,

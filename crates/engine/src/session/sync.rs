@@ -344,24 +344,33 @@ async fn fetch_opened(
     client: &Client,
     joined: &BTreeMap<Scope, JoinedScope>,
 ) -> Result<(), SessionError> {
-    let requested: Vec<(Id, Id)> = {
-        let mut fetch = context
+    // Each stays requested, and shown as loading, until its fetch ends.
+    let requested: Vec<(Id, Id)> = context
+        .fetch
+        .lock()
+        .map_err(|_| Error::Internal("fetch lock"))?
+        .iter()
+        .copied()
+        .collect();
+    for (workspace, resource) in requested {
+        let mut changes = Changes::default();
+        let held = context.engine()?.holds_document(workspace, resource)?;
+        if let Some(channel) = joined.get(&Scope::Workspace(workspace))
+            && !held
+        {
+            // A failed request is made again when the document is opened
+            // again.
+            if let Ok(fetched) = client.fetch_resource(channel, resource).await {
+                changes = fetched;
+            }
+        }
+        context
             .fetch
             .lock()
-            .map_err(|_| Error::Internal("fetch lock"))?;
-        std::mem::take(&mut *fetch).into_iter().collect()
-    };
-    for (workspace, resource) in requested {
-        let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
-            continue;
-        };
-        if context.engine()?.holds_document(workspace, resource)? {
-            continue;
-        }
-        // A failed request is made again when the document is opened again.
-        if let Ok(changes) = client.fetch_resource(channel, resource).await {
-            context.changed(changes);
-        }
+            .map_err(|_| Error::Internal("fetch lock"))?
+            .remove(&(workspace, resource));
+        changes.documents.insert((workspace, resource));
+        context.changed(changes);
     }
     Ok(())
 }

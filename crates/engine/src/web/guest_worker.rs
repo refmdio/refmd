@@ -316,6 +316,7 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
             with_guest(|guest| {
                 Ok(Reply::Text {
                     text: guest.document_text(resource)?,
+                    pending: false,
                 })
             })
         }

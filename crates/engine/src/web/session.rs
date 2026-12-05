@@ -200,6 +200,12 @@ impl WebSession {
         }
     }
 
+    /// Whether a document opened before the catch-up reached it is still
+    /// being fetched.
+    pub fn document_pending(&self, workspace: Id, resource: Id) -> bool {
+        self.fetch.borrow().contains(&(workspace, resource))
+    }
+
     /// The presence of the documents the page has open.
     pub fn presence(&self) -> &WebPresence {
         &self.presence
@@ -442,20 +448,22 @@ async fn fetch_opened(
     client: &Client,
     joined: &Joined,
 ) -> Result<(), SyncError> {
-    let requested: Vec<(Id, Id)> = std::mem::take(&mut *context.fetch.borrow_mut())
-        .into_iter()
-        .collect();
+    // Each stays requested, and shown as loading, until its fetch ends.
+    let requested: Vec<(Id, Id)> = context.fetch.borrow().iter().copied().collect();
     for (workspace, resource) in requested {
-        let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
-            continue;
-        };
-        if context.with(|engine| engine.holds_document(workspace, resource))? {
-            continue;
+        let mut changes = Changes::default();
+        if let Some(channel) = joined.get(&Scope::Workspace(workspace))
+            && !context.with(|engine| engine.holds_document(workspace, resource))?
+        {
+            // A failed request is made again when the document is opened
+            // again.
+            if let Ok(fetched) = client.fetch_resource(channel, resource).await {
+                changes = fetched;
+            }
         }
-        // A failed request is made again when the document is opened again.
-        if let Ok(changes) = client.fetch_resource(channel, resource).await {
-            context.changed(changes);
-        }
+        context.fetch.borrow_mut().remove(&(workspace, resource));
+        changes.documents.insert((workspace, resource));
+        context.changed(changes);
     }
     Ok(())
 }

@@ -45,6 +45,8 @@ pub struct WebBackend<T: Transport> {
     renderer: RefCell<Option<std::sync::Arc<dyn crate::shared::preview::BlockRenderer>>>,
     /// How the client adds a passkey to the account, if it can.
     passkeys: std::cell::Cell<Option<AddPasskey>>,
+    /// Documents the worker last said it was still fetching.
+    pending: Rc<RefCell<std::collections::BTreeSet<(ItemId, ItemId)>>>,
 }
 
 /// How a client adds a passkey to the account.
@@ -87,6 +89,7 @@ impl<T: Transport> WebBackend<T> {
             plugins: RefCell::new(None),
             renderer: RefCell::new(None),
             passkeys: std::cell::Cell::new(None),
+            pending: Rc::default(),
         }
     }
 
@@ -293,14 +296,31 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 
     fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
-        let call = Call::DocumentText {
+        let answer = self.transport.call(Call::DocumentText {
             workspace: workspace.encode(),
             resource: resource.encode(),
-        };
-        self.ask(call, |answer| match answer {
-            Answer::Text { text } => Some(text),
-            _ => None,
+        });
+        let pending = self.pending.clone();
+        Box::pin(async move {
+            match answer.await? {
+                Answer::Text {
+                    text,
+                    pending: fetching,
+                } => {
+                    if fetching {
+                        pending.borrow_mut().insert((workspace, resource));
+                    } else {
+                        pending.borrow_mut().remove(&(workspace, resource));
+                    }
+                    Ok(text)
+                }
+                _ => Err(crate::i18n::tr("web.unexpected").to_string()),
+            }
         })
+    }
+
+    fn document_pending(&self, workspace: ItemId, resource: ItemId) -> bool {
+        self.pending.borrow().contains(&(workspace, resource))
     }
 
     fn search(&self, query: String) -> Reply<Vec<SearchItem>> {

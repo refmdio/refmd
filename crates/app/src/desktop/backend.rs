@@ -300,6 +300,13 @@ mod shared_backend {
             )
         }
 
+        fn document_pending(&self, workspace: ItemId, resource: ItemId) -> bool {
+            self.session
+                .borrow()
+                .as_ref()
+                .is_some_and(|session| session.document_pending(workspace.into(), resource.into()))
+        }
+
         fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
             let result = self
                 .engine()

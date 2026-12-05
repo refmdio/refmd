@@ -68,6 +68,7 @@ impl Worker {
                 workspace,
                 resource,
             } => Answer::Text {
+                pending: false,
                 text: self
                     .texts
                     .get(&(workspace, resource))

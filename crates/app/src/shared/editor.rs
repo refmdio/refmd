@@ -9,7 +9,8 @@ use futures::FutureExt as _;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, Position, Textarea, TextareaState,
 };
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::backend::{Backend, settle, settle_in};
@@ -45,6 +46,9 @@ pub struct DocumentEditor<B: Backend> {
     /// Where the caret goes after the next merge, as after text a plugin
     /// inserted at it.
     caret_after_merge: Option<usize>,
+    /// The document is being fetched, because this device did not hold it
+    /// yet; nothing can be typed until it arrives.
+    pending: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -63,8 +67,12 @@ impl<B: Backend> DocumentEditor<B> {
         // The desktop answers at once; the web client fills the text in when
         // its worker answers.
         let mut reply = backend.document_text(workspace, resource);
+        let mut pending = false;
         let text = match (&mut reply).now_or_never() {
-            Some(result) => result.unwrap_or_default(),
+            Some(result) => {
+                pending = backend.document_pending(workspace, resource);
+                result.unwrap_or_default()
+            }
             None => {
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(text) = reply.await {
@@ -121,6 +129,7 @@ impl<B: Backend> DocumentEditor<B> {
             save: None,
             remote_waiting: false,
             caret_after_merge: None,
+            pending,
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -146,6 +155,8 @@ impl<B: Backend> DocumentEditor<B> {
     /// Shows text that arrived after the editor opened, unless the user has
     /// started typing.
     fn loaded(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = self.backend.document_pending(self.workspace, self.resource);
+        cx.notify();
         if self.body.read(cx).value().is_empty() {
             self.body
                 .update(cx, |body, cx| body.set_value(text.clone(), window, cx));
@@ -293,6 +304,7 @@ impl<B: Backend> DocumentEditor<B> {
     }
 
     fn merge_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = self.backend.document_pending(self.workspace, self.resource);
         if self.body.read(cx).is_composing() {
             self.remote_waiting = true;
             return;
@@ -345,6 +357,23 @@ impl<B: Backend> Render for DocumentEditor<B> {
             self.body.update(cx, |body, cx| {
                 body.set_placeholder(tr("editor.placeholder"), window, cx)
             });
+        }
+        if self.pending {
+            // The text arrives from the server; nothing can be typed before.
+            return v_flex()
+                .id("document-editor")
+                .track_focus(&self.focus)
+                .size_full()
+                .px_6()
+                .pt_4()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Spinner::new().color(cx.theme().muted_foreground))
+                        .child(tr("editor.loading")),
+                );
         }
         v_flex()
             .id("document-editor")

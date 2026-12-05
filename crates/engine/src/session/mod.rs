@@ -471,6 +471,14 @@ impl Session {
         self.wake.notify_one();
     }
 
+    /// Whether a document opened before the catch-up reached it is still
+    /// being fetched.
+    pub fn document_pending(&self, workspace: Id, resource: Id) -> bool {
+        self.fetch
+            .lock()
+            .is_ok_and(|fetch| fetch.contains(&(workspace, resource)))
+    }
+
     /// The presence of the documents open on this device (sync, section 10).
     pub fn presence(&self) -> &Arc<crate::presence::PresenceHub> {
         &self.presence

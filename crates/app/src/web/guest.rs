@@ -237,7 +237,7 @@ impl GuestView {
             resource: resource.clone(),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Reply::Text { text }) = request.await else {
+            let Ok(Reply::Text { text, .. }) = request.await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| {

@@ -33,6 +33,13 @@ pub trait Backend: 'static {
     fn workspaces(&self) -> Reply<Vec<WorkspaceItem>>;
     fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>>;
     fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String>;
+
+    /// Whether the document is being fetched because this device does not
+    /// hold it yet, as of the last answer of [`Backend::document_text`]; it
+    /// is reported as changed when it arrives.
+    fn document_pending(&self, _workspace: ItemId, _resource: ItemId) -> bool {
+        false
+    }
     fn search(&self, query: String) -> Reply<Vec<SearchItem>>;
 
     fn create_workspace(&self, name: String) -> Reply<ItemId>;

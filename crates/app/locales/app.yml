@@ -1102,6 +1102,9 @@ status.signed_out:
 common.untitled:
   en: "Untitled"
   ja: "無題"
+editor.loading:
+  en: "Loading the document"
+  ja: "文書を読み込んでいます"
 editor.placeholder:
   en: "Write in Markdown"
   ja: "Markdown で書く"

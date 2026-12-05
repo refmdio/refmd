@@ -205,14 +205,16 @@ async fn answer(call: Call) -> Result<Reply, String> {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             // A document the catch-up has not reached yet is fetched; it is
             // reported as changed when it arrives.
-            SESSION.with(|session| {
-                if let Some(session) = session.borrow().as_ref() {
+            let pending = SESSION.with(|session| {
+                session.borrow().as_ref().is_some_and(|session| {
                     session.open_document(workspace, resource);
-                }
+                    session.document_pending(workspace, resource)
+                })
             });
             with_engine(|engine| {
                 Ok(Reply::Text {
                     text: engine.document_text(workspace, resource)?,
+                    pending,
                 })
             })
         }
