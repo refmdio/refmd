@@ -629,6 +629,8 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                             resource: encode_id(&link.resource),
                             level: level_of(link.level),
                             expires: link.expires,
+                            guest_limit: link.guest_limit,
+                            invitee_name: link.invitee_name,
                             creator: encode_id(&link.creator),
                             has_secret: link.has_secret,
                         })
@@ -642,15 +644,21 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             resource,
             level: share_level,
             expires,
+            guest_limit,
+            invitee_name,
         } => {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             let host = host()?;
             let reply = with_engine(|engine| {
-                let link = engine.create_share_link(
+                let link = engine.create_share_link_with(
                     workspace,
                     resource,
                     level(share_level),
-                    expires,
+                    crate::LinkOptions {
+                        expires,
+                        guest_limit,
+                        invitee_name,
+                    },
                     now(),
                 )?;
                 let url = engine.share_link_url(workspace, link, &host)?;

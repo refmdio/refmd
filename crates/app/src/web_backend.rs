@@ -785,8 +785,8 @@ impl<T: Transport> Manage for WebBackend<T> {
                             resource: item(&link.resource)?,
                             level: link.level,
                             expires: link.expires,
-                            guest_limit: None,
-                            invitee_name: None,
+                            guest_limit: link.guest_limit,
+                            invitee_name: link.invitee_name,
                             has_secret: link.has_secret,
                         })
                     })
@@ -804,6 +804,24 @@ impl<T: Transport> Manage for WebBackend<T> {
         level: ShareLevel,
         expires: Option<u64>,
     ) -> Reply<(ItemId, Option<String>)> {
+        self.create_share_link_with(
+            workspace,
+            resource,
+            level,
+            crate::shared::manage::LinkSettings {
+                expires,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn create_share_link_with(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        level: ShareLevel,
+        settings: crate::shared::manage::LinkSettings,
+    ) -> Reply<(ItemId, Option<String>)> {
         if let Some(refused) = self.offline() {
             return refused;
         }
@@ -811,7 +829,9 @@ impl<T: Transport> Manage for WebBackend<T> {
             workspace: workspace.encode(),
             resource: resource.encode(),
             level,
-            expires,
+            expires: settings.expires,
+            guest_limit: settings.guest_limit,
+            invitee_name: settings.invitee_name,
         };
         self.ask(call, |answer| match answer {
             Answer::LinkCreated { id, url } => Some((item(&id)?, url)),

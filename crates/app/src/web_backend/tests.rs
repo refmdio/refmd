@@ -788,3 +788,27 @@ fn comments_and_history_go_through_the_worker() {
             .any(|call| matches!(call, Call::Versions { .. }))
     );
 }
+
+#[test]
+fn share_links_carry_their_guest_limit_and_invitee() {
+    use crate::shared::manage::{LinkSettings, Manage as _};
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    futures::executor::block_on(backend.create_share_link_with(
+        ItemId([1; 16]),
+        ItemId([2; 16]),
+        refmd_web_api::ShareLevel::Edit,
+        LinkSettings {
+            expires: None,
+            guest_limit: Some(1),
+            invitee_name: Some("Ada".into()),
+        },
+    ))
+    .ok();
+    let worker = worker.0.borrow();
+    assert!(worker.requests.iter().any(|call| matches!(
+        call,
+        Call::CreateShareLink { guest_limit: Some(1), invitee_name: Some(name), .. } if name == "Ada"
+    )));
+}

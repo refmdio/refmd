@@ -255,6 +255,12 @@ pub enum Call {
         level: ShareLevel,
         /// Milliseconds since the Unix epoch.
         expires: Option<u64>,
+        /// How many guests may join through it.
+        #[serde(default)]
+        guest_limit: Option<u32>,
+        /// A guest invitation: the name of its one guest, which members read.
+        #[serde(default)]
+        invitee_name: Option<String>,
     },
     /// The URL of a link whose secret this browser holds.
     ShareLinkUrl {
@@ -618,6 +624,12 @@ pub struct Link {
     pub resource: String,
     pub level: ShareLevel,
     pub expires: Option<u64>,
+    /// How many guests may join through it.
+    #[serde(default)]
+    pub guest_limit: Option<u32>,
+    /// For a guest invitation, the name its creator gave the guest.
+    #[serde(default)]
+    pub invitee_name: Option<String>,
     pub creator: String,
     /// Whether this browser holds the link's secret, and so can show its URL.
     pub has_secret: bool,
@@ -1069,6 +1081,8 @@ mod tests {
                 resource: encode_id(&[2; 16]),
                 level: ShareLevel::Comment,
                 expires: Some(1_700_000_000_000),
+                guest_limit: Some(3),
+                invitee_name: Some("Ada".into()),
             },
             Call::SettleInvitation {
                 invitation: Invitation {
