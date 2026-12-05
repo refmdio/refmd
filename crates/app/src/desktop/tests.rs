@@ -1359,7 +1359,7 @@ fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
             .read(cx)
             .versions()
             .iter()
-            .position(|version| *version == first)
+            .position(|version| (version.peer, version.counter) == (first.peer, first.counter))
             .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {

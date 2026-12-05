@@ -29,9 +29,9 @@ pub type Workbench = crate::shared::workbench::Workbench<Backend>;
 /// The state of the desktop's panels.
 pub struct Panels {
     pub share: Option<Entity<crate::shared::panels::sharing::SharingPanel<Backend>>>,
-    pub history: Option<Entity<super::history::HistoryPanel>>,
+    pub history: Option<Entity<crate::shared::history::HistoryPanel<Backend>>>,
     /// The comments beside the open document, while they are shown.
-    pub comments: Option<Entity<super::comments::CommentsPanel>>,
+    pub comments: Option<Entity<crate::shared::comments::CommentsPanel<Backend>>>,
     pub account: Option<Entity<AccountPanel<Backend>>>,
     pub members: Option<Entity<MembersPanel<Backend>>>,
     /// The trash of the selected workspace, while it is shown.
@@ -271,7 +271,7 @@ impl Hooks for Backend {
         let comments = workbench.extra.comments.clone()?;
         let shown = {
             let comments = comments.read(cx);
-            (Id::from(workspace), Id::from(resource)) == (comments.workspace(), comments.resource())
+            (workspace, resource) == (comments.workspace(), comments.resource())
         };
         (focused && shown).then(|| comments.into_any_element())
     }
@@ -690,7 +690,9 @@ impl Workbench {
     }
 
     /// The comments panel, while it is shown.
-    pub fn comments_panel(&self) -> Option<&Entity<super::comments::CommentsPanel>> {
+    pub fn comments_panel(
+        &self,
+    ) -> Option<&Entity<crate::shared::comments::CommentsPanel<Backend>>> {
         self.extra.comments.as_ref()
     }
 
@@ -701,9 +703,9 @@ impl Workbench {
         };
         if self.extra.comments.take().is_none() {
             let backend = self.backend.clone();
-            self.extra.comments = Some(
-                cx.new(|cx| super::comments::CommentsPanel::new(backend, &editor, window, cx)),
-            );
+            self.extra.comments = Some(cx.new(|cx| {
+                crate::shared::comments::CommentsPanel::new(backend, &editor, window, cx)
+            }));
         }
         cx.notify();
     }
@@ -777,7 +779,7 @@ impl Workbench {
     }
 
     /// The history panel, once opened.
-    pub fn history_panel(&self) -> Option<&Entity<super::history::HistoryPanel>> {
+    pub fn history_panel(&self) -> Option<&Entity<crate::shared::history::HistoryPanel<Backend>>> {
         self.extra.history.as_ref()
     }
 
@@ -792,11 +794,10 @@ impl Workbench {
             (editor.workspace(), editor.resource())
         };
         let backend = self.backend.clone();
-        let panel = cx.new(|cx| {
-            super::history::HistoryPanel::new(backend, Id::from(workspace), Id::from(resource), cx)
-        });
+        let panel = cx
+            .new(|cx| crate::shared::history::HistoryPanel::new(backend, workspace, resource, cx));
         let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-            let super::history::HistoryEvent::Restored = event;
+            let crate::shared::history::HistoryEvent::Restored = event;
             if let Some(editor) = &this.editor {
                 editor.update(cx, |editor, cx| editor.refresh(window, cx));
             }

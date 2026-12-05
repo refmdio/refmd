@@ -8,6 +8,8 @@ use refmd_engine::{Id, Intent, Permission, Permissions};
 use refmd_protocol::account::ScopeEntry;
 
 use super::backend::{Backend, describe, now};
+use crate::shared::comments::{Comment, CommentThread, Comments};
+use crate::shared::history::{DocumentVersion, History, Versions};
 use crate::shared::manage::{
     AddingDevice, DayRange, DeviceItem, InvitationItem, Invited, LinkItem, Links, Manage,
     MemberItem, Members, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY, WorkspaceSettings,
@@ -516,5 +518,166 @@ impl Manage for Backend {
 
     fn purge(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
         self.change(|engine| engine.purge_document(workspace.into(), resource.into()))
+    }
+}
+
+fn comment_items(
+    engine: &refmd_engine::Engine,
+    threads: Vec<refmd_engine::CommentThread>,
+) -> Vec<CommentThread> {
+    threads
+        .into_iter()
+        .map(|thread| CommentThread {
+            thread: thread.thread.into(),
+            resolved: thread.resolved,
+            anchor: thread.anchor,
+            comments: thread
+                .comments
+                .into_iter()
+                .map(|comment| Comment {
+                    comment: comment.comment.into(),
+                    author: comment.author.map(Into::into),
+                    author_email: comment
+                        .author
+                        .and_then(|account| engine.member_email(account)),
+                    text: comment.text,
+                    edited: comment.edited,
+                    deleted: comment.deleted,
+                    mine: comment.mine,
+                    pending: comment.pending,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+impl Comments for Backend {
+    fn comments(&self, workspace: ItemId, resource: ItemId) -> Reply<Vec<CommentThread>> {
+        let engine = self.engine();
+        let threads = engine
+            .comments(workspace.into(), resource.into())
+            .map(|threads| comment_items(&engine, threads))
+            .map_err(|error| describe(&error));
+        answer(threads)
+    }
+
+    fn post_comment(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        thread: Option<ItemId>,
+        anchor: Option<usize>,
+        text: String,
+    ) -> Reply<()> {
+        self.change(|engine| {
+            engine
+                .post_comment(
+                    workspace.into(),
+                    resource.into(),
+                    thread.map(Into::into),
+                    anchor,
+                    &text,
+                    now(),
+                )
+                .map(|_| ())
+        })
+    }
+
+    fn delete_comment(&self, workspace: ItemId, resource: ItemId, comment: ItemId) -> Reply<()> {
+        self.change(|engine| {
+            engine.delete_comment(workspace.into(), resource.into(), comment.into(), now())
+        })
+    }
+
+    fn resolve_thread(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        thread: ItemId,
+        resolved: bool,
+    ) -> Reply<()> {
+        self.change(|engine| {
+            engine.resolve_thread(
+                workspace.into(),
+                resource.into(),
+                thread.into(),
+                resolved,
+                now(),
+            )
+        })
+    }
+}
+
+fn engine_version(version: DocumentVersion) -> refmd_engine::DocumentVersion {
+    refmd_engine::DocumentVersion {
+        peer: version.peer,
+        counter: version.counter,
+        at: version.at,
+        author: version.author.map(Into::into),
+        mine: version.mine,
+    }
+}
+
+impl History for Backend {
+    fn versions(&self, workspace: ItemId, resource: ItemId) -> Reply<Versions> {
+        let engine = self.engine();
+        let versions = engine
+            .document_versions(workspace.into(), resource.into())
+            .map(|versions| Versions {
+                versions: versions
+                    .into_iter()
+                    .map(|version| {
+                        let email = version
+                            .author
+                            .and_then(|account| engine.member_email(account));
+                        (
+                            DocumentVersion {
+                                peer: version.peer,
+                                counter: version.counter,
+                                at: version.at,
+                                author: version.author.map(Into::into),
+                                mine: version.mine,
+                            },
+                            email,
+                        )
+                    })
+                    .collect(),
+                can_edit: engine
+                    .permissions(workspace.into())
+                    .is_some_and(|permissions| permissions.contains(Permission::Edit)),
+            })
+            .map_err(|error| describe(&error));
+        answer(versions)
+    }
+
+    fn version_text(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        version: DocumentVersion,
+    ) -> Reply<Option<String>> {
+        let text = self
+            .engine()
+            .document_text_at(workspace.into(), resource.into(), &engine_version(version))
+            .map_err(|error| describe(&error));
+        answer(text)
+    }
+
+    fn restore_version(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        version: DocumentVersion,
+    ) -> Reply<()> {
+        self.change(|engine| {
+            engine
+                .restore_version(
+                    workspace.into(),
+                    resource.into(),
+                    &engine_version(version),
+                    now(),
+                )
+                .map(|_| ())
+        })
     }
 }

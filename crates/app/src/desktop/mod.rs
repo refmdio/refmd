@@ -3,14 +3,12 @@
 pub mod appearance;
 pub mod attach;
 pub mod backend;
-pub mod comments;
 /// The shared document editor, over the desktop's backend.
 pub mod editor {
     pub use crate::shared::editor::{EditorEvent, SAVE_DELAY};
     pub type DocumentEditor = crate::shared::editor::DocumentEditor<super::backend::Backend>;
 }
 pub mod enroll;
-pub mod history;
 pub mod manage;
 pub mod notifications;
 pub mod plugins;

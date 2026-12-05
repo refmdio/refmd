@@ -1,6 +1,7 @@
 //! The comments of the open document, beside its editor: threads anchored
 //! to positions in the text, replies, resolving, and deleting one's own
-//! comments.
+//! comments (key hierarchy, section 6.4). Each client answers [`Comments`]:
+//! the desktop from its engine, the web client from its engine worker.
 
 use std::rc::Rc;
 
@@ -11,38 +12,103 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_engine::{Comment, CommentThread, Id};
 
-use super::backend::Backend as DesktopBackend;
-use super::backend::{Backend, describe, now};
 use crate::i18n::{tr, tr_with};
+use crate::shared::backend::{Backend, Reply, settle};
+use crate::shared::editor::DocumentEditor;
+use crate::shared::model::ItemId;
 
-type DocumentEditor = crate::shared::editor::DocumentEditor<DesktopBackend>;
+/// A comment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub comment: ItemId,
+    /// The account that wrote it, or `None` for a guest.
+    pub author: Option<ItemId>,
+    /// The address the author was added with, if this device knows it.
+    pub author_email: Option<String>,
+    pub text: String,
+    pub edited: bool,
+    pub deleted: bool,
+    /// Whether this account wrote it.
+    pub mine: bool,
+    /// Not yet stored by the server.
+    pub pending: bool,
+}
 
-pub struct CommentsPanel {
-    backend: Rc<Backend>,
-    workspace: Id,
-    resource: Id,
-    editor: WeakEntity<DocumentEditor>,
+/// A thread of comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentThread {
+    pub thread: ItemId,
+    pub comments: Vec<Comment>,
+    pub resolved: bool,
+    /// The character offset the thread is anchored to now, if it exists.
+    pub anchor: Option<usize>,
+}
+
+fn unsupported<T: 'static>() -> Reply<T> {
+    Box::pin(futures::future::ready(Err(
+        tr("manage.unavailable").to_string()
+    )))
+}
+
+/// The comments of documents, which every method answers as unavailable
+/// until a client implements it.
+pub trait Comments: Backend {
+    /// A document's threads, in the order they were started.
+    fn comments(&self, _workspace: ItemId, _resource: ItemId) -> Reply<Vec<CommentThread>> {
+        unsupported()
+    }
+    /// Posts a comment: a new thread anchored at a character offset, or a
+    /// reply to `thread`.
+    fn post_comment(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _thread: Option<ItemId>,
+        _anchor: Option<usize>,
+        _text: String,
+    ) -> Reply<()> {
+        unsupported()
+    }
+    fn delete_comment(&self, _workspace: ItemId, _resource: ItemId, _comment: ItemId) -> Reply<()> {
+        unsupported()
+    }
+    /// Resolves a thread, or reopens it.
+    fn resolve_thread(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _thread: ItemId,
+        _resolved: bool,
+    ) -> Reply<()> {
+        unsupported()
+    }
+}
+
+pub struct CommentsPanel<B: Comments> {
+    backend: Rc<B>,
+    workspace: ItemId,
+    resource: ItemId,
+    editor: WeakEntity<DocumentEditor<B>>,
     threads: Vec<CommentThread>,
     new_comment: Entity<InputState>,
     reply: Entity<InputState>,
-    replying_to: Option<Id>,
+    replying_to: Option<ItemId>,
     show_resolved: bool,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl CommentsPanel {
+impl<B: Comments> CommentsPanel<B> {
     pub fn new(
-        backend: Rc<Backend>,
-        editor: &Entity<DocumentEditor>,
+        backend: Rc<B>,
+        editor: &Entity<DocumentEditor<B>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (workspace, resource) = {
             let editor = editor.read(cx);
-            (editor.workspace().into(), editor.resource().into())
+            (editor.workspace(), editor.resource())
         };
         let new_comment =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("comments.placeholder")));
@@ -80,21 +146,20 @@ impl CommentsPanel {
         &self.threads
     }
 
-    pub fn workspace(&self) -> Id {
+    pub fn workspace(&self) -> ItemId {
         self.workspace
     }
 
-    pub fn resource(&self) -> Id {
+    pub fn resource(&self) -> ItemId {
         self.resource
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.threads = self
-            .backend
-            .engine()
-            .comments(self.workspace, self.resource)
-            .unwrap_or_default();
-        cx.notify();
+        let reply = self.backend.comments(self.workspace, self.resource);
+        settle(self, cx, reply, |this, result, cx| {
+            this.threads = result.unwrap_or_default();
+            cx.notify();
+        });
     }
 
     /// The character offset of the editor's caret.
@@ -112,19 +177,13 @@ impl CommentsPanel {
             return;
         }
         let anchor = self.caret(cx);
-        let result = self.backend.engine().post_comment(
-            self.workspace,
-            self.resource,
-            None,
-            anchor,
-            &text,
-            now(),
-        );
-        self.finish(result.map(|_| ()), cx);
-        if self.error.is_none() {
-            self.new_comment
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
+        let reply = self
+            .backend
+            .post_comment(self.workspace, self.resource, None, anchor, text);
+        // Cleared at once; a comment that is refused says so.
+        self.new_comment
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.finish(reply, cx);
     }
 
     fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,31 +194,21 @@ impl CommentsPanel {
         if text.is_empty() {
             return;
         }
-        let result = self.backend.engine().post_comment(
-            self.workspace,
-            self.resource,
-            Some(thread),
-            None,
-            &text,
-            now(),
-        );
-        self.finish(result.map(|_| ()), cx);
-        if self.error.is_none() {
-            self.replying_to = None;
-            self.reply
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
+        let reply =
+            self.backend
+                .post_comment(self.workspace, self.resource, Some(thread), None, text);
+        self.replying_to = None;
+        self.reply
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.finish(reply, cx);
     }
 
-    fn finish(&mut self, result: Result<(), refmd_engine::Error>, cx: &mut Context<Self>) {
-        match result {
-            Ok(()) => {
-                self.error = None;
-                self.backend.changed();
-            }
-            Err(error) => self.error = Some(describe(&error).into()),
-        }
-        self.refresh(cx);
+    /// Shows a change's failure, if any, and reads the threads again.
+    fn finish(&mut self, reply: Reply<()>, cx: &mut Context<Self>) {
+        settle(self, cx, reply, |this, result, cx| {
+            this.error = result.err().map(Into::into);
+            this.refresh(cx);
+        });
     }
 
     fn author(&self, comment: &Comment) -> String {
@@ -167,17 +216,13 @@ impl CommentsPanel {
             return tr("common.you").to_string();
         }
         match comment.author {
-            Some(account) => self
-                .backend
-                .engine()
-                .member_email(account)
-                .unwrap_or_else(|| {
-                    let short: String = account.0[..3]
-                        .iter()
-                        .map(|byte| format!("{byte:02X}"))
-                        .collect();
-                    tr_with("common.account_named", &[("short", &short)]).to_string()
-                }),
+            Some(account) => comment.author_email.clone().unwrap_or_else(|| {
+                let short: String = account.0[..3]
+                    .iter()
+                    .map(|byte| format!("{byte:02X}"))
+                    .collect();
+                tr_with("common.account_named", &[("short", &short)]).to_string()
+            }),
             None => tr("common.guest").to_string(),
         }
     }
@@ -200,7 +245,7 @@ impl CommentsPanel {
     }
 }
 
-impl Render for CommentsPanel {
+impl<B: Comments> Render for CommentsPanel<B> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let resolved = self.threads.iter().filter(|thread| thread.resolved).count();
@@ -318,14 +363,12 @@ impl Render for CommentsPanel {
                                                 .small()
                                                 .label(tr("common.delete"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let result =
-                                                        this.backend.engine().delete_comment(
-                                                            this.workspace,
-                                                            this.resource,
-                                                            id,
-                                                            now(),
-                                                        );
-                                                    this.finish(result, cx);
+                                                    let reply = this.backend.delete_comment(
+                                                        this.workspace,
+                                                        this.resource,
+                                                        id,
+                                                    );
+                                                    this.finish(reply, cx);
                                                 })),
                                             ),
                                         )
@@ -377,14 +420,13 @@ impl Render for CommentsPanel {
                                         tr("comments.resolve")
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let result = this.backend.engine().resolve_thread(
+                                        let reply = this.backend.resolve_thread(
                                             this.workspace,
                                             this.resource,
                                             thread_id,
                                             !thread.resolved,
-                                            now(),
                                         );
-                                        this.finish(result, cx);
+                                        this.finish(reply, cx);
                                     })),
                             ),
                     )
