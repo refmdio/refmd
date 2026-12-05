@@ -1469,3 +1469,88 @@ fn publications_carry_their_text_listing_and_language() {
         })
     );
 }
+
+/// The web client's sheets are dialogs named by their titles, which take
+/// focus when they open and give it back when they close (WCAG 4.1.2,
+/// 2.4.3), as the desktop's are.
+#[gpui_kit::test]
+fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    worker.0.borrow_mut().workspaces.push(Workspace {
+        id: encode_id(&[1; 16]),
+        name: Some("Team".into()),
+        pending: false,
+        can_edit: true,
+    });
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let before = cx
+        .update_window(handle, |_, window, cx| window.focused(cx))
+        .unwrap();
+
+    // The members sheet, named by its workspace.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("members.menu"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let sheet = window.find("sheet-dialog");
+        assert_eq!(sheet.role(), Some(gpui_kit::Role::Dialog));
+        assert_eq!(sheet.label(), Some("Team"));
+        assert_eq!(sheet.focused(), Some(true));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("sheet-dialog").is_none());
+        assert_eq!(window.focused(cx), before, "focus came back");
+    })
+    .unwrap();
+
+    // The account sheet, named by its server.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            super::panels::open_devices(workbench, window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let sheet = window.find("sheet-dialog");
+        assert_eq!(sheet.role(), Some(gpui_kit::Role::Dialog));
+        assert!(
+            sheet
+                .label()
+                .is_some_and(|label| label.contains("refmd.example"))
+        );
+        assert_eq!(sheet.focused(), Some(true));
+    })
+    .unwrap();
+}

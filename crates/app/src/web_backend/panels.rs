@@ -2,10 +2,10 @@
 //! and devices sheets, the trash, and the open document's comments, history,
 //! and attachments.
 
-use crate::shared::theme_parts::{protected_sheet, sheet_part};
+use crate::shared::theme_parts::{dialog_sheet, focus_sheet, protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -82,15 +82,16 @@ pub fn open_members<T: Transport>(
         .unwrap_or_default();
     // The members sheet shows safety numbers: a protected part (themes
     // section 8).
+    // Each sheet is a dialog named by its title, and takes focus.
+    let sheet_focus = cx.focus_handle();
+    let content_focus = sheet_focus.clone();
     window.open_sheet(
         cx,
         protected_sheet(move |sheet, _, _| {
-            sheet
-                .title(name.clone())
-                .size(px(440.))
-                .child(panel.clone())
+            dialog_sheet(sheet, name.clone(), px(440.), &content_focus, panel.clone())
         }),
     );
+    focus_sheet(&sheet_focus, window, cx);
 }
 
 /// Opens the sharing sheet of the open document.
@@ -119,15 +120,21 @@ pub fn open_sharing<T: Transport>(
         cx.new(|cx| SharingPanel::new(backend, workspace, resource, cx).with_renderer(renderer));
     this.extra.sharing = Some(panel.clone());
     let title = tr_with("tree.share_title", &[("name", &title)]);
+    let sheet_focus = cx.focus_handle();
+    let content_focus = sheet_focus.clone();
     window.open_sheet(
         cx,
         sheet_part(move |sheet, _, _| {
-            sheet
-                .title(title.clone())
-                .size(px(420.))
-                .child(panel.clone())
+            dialog_sheet(
+                sheet,
+                title.clone(),
+                px(420.),
+                &content_focus,
+                panel.clone(),
+            )
         }),
     );
+    focus_sheet(&sheet_focus, window, cx);
 }
 
 /// Opens the devices sheet of the account.
@@ -147,15 +154,21 @@ pub fn open_devices<T: Transport>(
     this.extra.devices = Some(panel.clone());
     let host = crate::shared::workbench::server_host(&this.backend.label_text());
     let title = tr_with("account.sheet_title", &[("server", &host)]);
+    let sheet_focus = cx.focus_handle();
+    let content_focus = sheet_focus.clone();
     window.open_sheet(
         cx,
         protected_sheet(move |sheet, _, _| {
-            sheet
-                .title(title.clone())
-                .size(px(420.))
-                .child(panel.clone())
+            dialog_sheet(
+                sheet,
+                title.clone(),
+                px(420.),
+                &content_focus,
+                panel.clone(),
+            )
         }),
     );
+    focus_sheet(&sheet_focus, window, cx);
 }
 
 /// Shows the trash of the selected workspace.
@@ -347,15 +360,21 @@ pub fn open_history<T: Transport>(
     });
     this.subscriptions.push(subscription);
     this.extra.history = Some(panel.clone());
+    let sheet_focus = cx.focus_handle();
+    let content_focus = sheet_focus.clone();
     window.open_sheet(
         cx,
         sheet_part(move |sheet, _, _| {
-            sheet
-                .title(tr("history.title"))
-                .size(px(440.))
-                .child(panel.clone())
+            dialog_sheet(
+                sheet,
+                tr("history.title"),
+                px(440.),
+                &content_focus,
+                panel.clone(),
+            )
         }),
     );
+    focus_sheet(&sheet_focus, window, cx);
 }
 
 /// The choice of the interface's language: the browser's, or one of the
@@ -439,16 +458,24 @@ pub fn account_menu<T: Transport>(
 /// Opens the sheet of the interface's language and appearance.
 pub fn open_language(store: super::LanguageStore, window: &mut Window, cx: &mut App) {
     let appearance = cx.new(crate::shared::appearance_view::AppearancePanel::new);
+    let sheet_focus = cx.focus_handle();
+    let content_focus = sheet_focus.clone();
     window.open_sheet(
         cx,
         sheet_part(move |sheet, _, _| {
-            sheet
-                .title(tr("language.label"))
-                .size(px(360.))
-                .child(language_choice(store))
-                .child(appearance.clone())
+            dialog_sheet(
+                sheet,
+                tr("language.label"),
+                px(360.),
+                &content_focus,
+                v_flex()
+                    .gap_3()
+                    .child(language_choice(store))
+                    .child(appearance.clone()),
+            )
         }),
     );
+    focus_sheet(&sheet_focus, window, cx);
 }
 
 /// Opens the plugins sheet: the installed plugins, what each may do, and
@@ -475,15 +502,21 @@ pub fn open_plugins<T: Transport>(
         return;
     };
     panel.update(cx, |panel, cx| panel.refresh(window, cx));
+    let sheet_focus = cx.focus_handle();
+    let content_focus = sheet_focus.clone();
     window.open_sheet(
         cx,
         protected_sheet(move |sheet, _, _| {
-            sheet
-                .title(tr("plugins.title"))
-                .size(px(480.))
-                .child(panel.clone())
+            dialog_sheet(
+                sheet,
+                tr("plugins.title"),
+                px(480.),
+                &content_focus,
+                panel.clone(),
+            )
         }),
     );
+    focus_sheet(&sheet_focus, window, cx);
 }
 
 /// The trash, while it is shown.
