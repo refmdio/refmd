@@ -101,6 +101,8 @@ pub struct Changes {
     pub documents: BTreeSet<(Id, Id)>,
     /// Enrollment messages or account secrets arrived on the account channel.
     pub account_messages: bool,
+    /// Scopes in which a fork was detected (threat model, C4).
+    pub forks: BTreeSet<crate::Scope>,
 }
 
 impl Changes {
@@ -110,6 +112,7 @@ impl Changes {
             && self.workspaces.is_empty()
             && self.documents.is_empty()
             && !self.account_messages
+            && self.forks.is_empty()
     }
 
     /// Adds the changes of `other`.
@@ -118,6 +121,7 @@ impl Changes {
         self.workspaces.extend(other.workspaces);
         self.documents.extend(other.documents);
         self.account_messages |= other.account_messages;
+        self.forks.extend(other.forks);
     }
 }
 
@@ -629,6 +633,11 @@ impl Engine {
     ) -> Result<Evaluation, Error> {
         match object.parse() {
             Ok(AnyObject::AccountRecord(record)) => {
+                if let Some(evidence) = self.account_fork_evidence(account, &record)? {
+                    self.record_fork(Scope::Account(account), &evidence)?;
+                    changes.forks.insert(Scope::Account(account));
+                    return Ok(Evaluation::rejected("conflict"));
+                }
                 let before = self.accounts.get(&account).map(AccountLog::sequence);
                 let status = self.add_account_record(account, &record)?;
                 if self.accounts.get(&account).map(AccountLog::sequence) != before {
@@ -661,7 +670,16 @@ impl Engine {
             None => AccountLog::first(record).map(|log| {
                 self.accounts.insert(account, log);
             }),
-            Some(log) if record.tbs.sequence <= log.sequence() => return Ok(Status::Accepted),
+            Some(log) if record.tbs.sequence <= log.sequence() => {
+                // Another record at a known sequence number is a fork.
+                return Ok(match self.account_fork_evidence(account, record)? {
+                    Some(evidence) => {
+                        self.record_fork(Scope::Account(account), &evidence)?;
+                        Status::Rejected
+                    }
+                    None => Status::Accepted,
+                });
+            }
             Some(log) => log.apply(record),
         };
         if result.is_err() {
@@ -714,10 +732,20 @@ impl Engine {
         };
         match admitted {
             Ok(()) => {}
-            // Objects that wait for account records or earlier objects, or
-            // entries that do not follow the last accepted one yet, are
+            // A conflict with the accepted history is evidence of a fork
+            // (threat model, C4), unless the object may only be waiting for
+            // entries before it.
+            Err(rejection @ Rejection::Conflict { .. }) => {
+                if let Some(evidence) = self.workspace_fork_evidence(workspace, object) {
+                    self.record_fork(Scope::Workspace(workspace), &evidence)?;
+                    changes.forks.insert(Scope::Workspace(workspace));
+                    return Ok(Evaluation::rejected(rejection.reason()));
+                }
+                return Ok(Evaluation::pending(rejection.reason()));
+            }
+            // Objects that wait for account records or earlier objects are
             // evaluated again later; the others never become acceptable.
-            Err(rejection @ (Rejection::Pending | Rejection::Conflict { .. })) => {
+            Err(rejection @ Rejection::Pending) => {
                 return Ok(Evaluation::pending(rejection.reason()));
             }
             Err(rejection) => return Ok(Evaluation::rejected(rejection.reason())),

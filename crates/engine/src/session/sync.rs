@@ -70,6 +70,12 @@ impl Context {
     }
 
     fn changed(&self, changes: Changes) {
+        for scope in &changes.forks {
+            let warning = self.engine().map(|engine| engine.fork_warning(*scope));
+            if let Ok(warning) = warning {
+                self.emit(SessionEvent::Warning(warning));
+            }
+        }
         if !changes.is_empty() {
             self.emit(SessionEvent::Changed(changes));
         }

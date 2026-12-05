@@ -240,7 +240,7 @@ impl Engine {
     /// keys of a new epoch after a replacement. Returns whether it queued a
     /// delivery.
     pub fn deliver_scoped_keys(&mut self, created: Timestamp) -> Result<bool, Error> {
-        if !self.is_full_device()? {
+        if !self.is_full_device()? || self.refuse_if_forked(None, None).is_err() {
             return Ok(false);
         }
         let (keys, certificate, account, log) = self.identity()?;
@@ -273,8 +273,18 @@ impl Engine {
                         .collect()
                 })
                 .unwrap_or_default();
+            // Nothing of a forked workspace is delivered (forks.rs).
+            let scope: Vec<ScopeEntry> = scope
+                .iter()
+                .filter(|entry| {
+                    !self
+                        .is_forked(Scope::Workspace(entry.workspace))
+                        .unwrap_or(true)
+                })
+                .cloned()
+                .collect();
             let items: Vec<KeyItem> = self
-                .keys_in_scope(scope)?
+                .keys_in_scope(&scope)?
                 .into_iter()
                 .filter(|item| !delivered.contains(&item_name(item)))
                 .collect();

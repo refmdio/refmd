@@ -381,6 +381,9 @@ impl Engine {
         code: &str,
         created: Timestamp,
     ) -> Result<EnrollmentRequest, Error> {
+        // The account secrets go to no device while the account's log may
+        // be forked (forks.rs).
+        self.refuse_if_forked(None, None)?;
         let pending = self
             .pending_request(created)?
             .ok_or(Error::Refused("no device to approve"))?;

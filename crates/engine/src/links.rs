@@ -299,7 +299,10 @@ impl Engine {
     /// this device has changes queued for the workspace. Returns whether it
     /// queued wrappings.
     pub fn wrap_uncovered(&mut self, workspace: Id, created: Timestamp) -> Result<bool, Error> {
-        if !self.is_full_device()? || self.has_outbox(Scope::Workspace(workspace))? {
+        if !self.is_full_device()?
+            || self.has_outbox(Scope::Workspace(workspace))?
+            || self.refuse_if_forked(Some(workspace), None).is_err()
+        {
             return Ok(false);
         }
         let Some(view) = self.workspace(&workspace) else {

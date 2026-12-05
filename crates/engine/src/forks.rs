@@ -1,0 +1,236 @@
+//! Detecting forks (threat model, C4): the server showing this device a
+//! history of a workspace or an account that cannot be the one it showed
+//! before, or that other principals saw.
+//!
+//! A server stores the objects of a scope in one order, and the core accepts
+//! at most one authorization entry and one account record at each sequence
+//! number. So this device has evidence of a fork when the server serves:
+//!
+//! - an authorization entry at a sequence number already accepted, other than
+//!   the accepted one, or one at the next sequence number that does not
+//!   follow the accepted entries;
+//! - a workspace object that the core refuses as conflicting: one whose
+//!   signer refers to a state of the workspace other than the accepted one,
+//!   or a resource key version already accepted with other keys;
+//! - an account record at a sequence number already accepted, other than the
+//!   accepted one.
+//!
+//! The device then records the fork, reports it, and until the user dismisses
+//! it delivers no keys in the workspace and adds no members to it, since the
+//! membership it sees may not be the one others see; a fork of an account
+//! stops deliveries to that account, and a fork of this device's own account
+//! stops all of them.
+
+use refmd_protocol::account::AccountRecord;
+use refmd_protocol::authorization::{AuthorizationEntry, authorization_entry_hash};
+use refmd_protocol::sync::{AnyObject, Object};
+use refmd_protocol::wire::{AuthorizationRef, Id, encode};
+use rusqlite::{OptionalExtension, params};
+
+use crate::{Engine, Error, Scope};
+
+/// A fork this device detected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fork {
+    pub scope: Scope,
+    /// What the server served, in a sentence.
+    pub evidence: String,
+}
+
+fn setting_name(scope: Scope) -> String {
+    let (kind, id) = match scope {
+        Scope::Account(id) => ("account", id),
+        Scope::Workspace(id) => ("workspace", id),
+    };
+    let hex: String = id.0.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("fork.{kind}.{hex}")
+}
+
+impl Engine {
+    /// The forks detected and not dismissed.
+    pub fn forks(&self) -> Result<Vec<Fork>, Error> {
+        let mut statement = self
+            .store()
+            .connection()
+            .prepare("SELECT name, value FROM settings WHERE name LIKE 'fork.%' ORDER BY name")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut forks = Vec::new();
+        for row in rows {
+            let (name, value) = row?;
+            let mut parts = name.splitn(3, '.');
+            let (Some(_), Some(kind), Some(hex)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Some(id) = parse_hex_id(hex) else {
+                continue;
+            };
+            let scope = match kind {
+                "account" => Scope::Account(id),
+                "workspace" => Scope::Workspace(id),
+                _ => continue,
+            };
+            forks.push(Fork {
+                scope,
+                evidence: String::from_utf8_lossy(&value).into_owned(),
+            });
+        }
+        Ok(forks)
+    }
+
+    /// Whether a fork of `scope` was detected and not dismissed.
+    pub fn is_forked(&self, scope: Scope) -> Result<bool, Error> {
+        Ok(self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT 1 FROM settings WHERE name = ?1",
+                [setting_name(scope)],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Forgets a detected fork, after the user resolved it, for example by
+    /// confirming with the other members which history is theirs.
+    pub fn dismiss_fork(&mut self, scope: Scope) -> Result<(), Error> {
+        self.store().connection().execute(
+            "DELETE FROM settings WHERE name = ?1",
+            [setting_name(scope)],
+        )?;
+        Ok(())
+    }
+
+    /// Refuses to deliver keys in `workspace` or to change its members while
+    /// a fork of it, or of this device's account, is not dismissed; and to
+    /// add `account` while its log is forked.
+    pub(crate) fn refuse_if_forked(
+        &self,
+        workspace: Option<Id>,
+        account: Option<Id>,
+    ) -> Result<(), Error> {
+        let own = self.account()?.map(Scope::Account);
+        let scopes = [
+            own,
+            workspace.map(Scope::Workspace),
+            account.map(Scope::Account),
+        ];
+        for scope in scopes.into_iter().flatten() {
+            if self.is_forked(scope)? {
+                return Err(Error::Refused(
+                    "the server showed this device a history that others may not see",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The warning shown when a fork of `scope` is detected.
+    pub fn fork_warning(&self, scope: Scope) -> String {
+        let what = match scope {
+            Scope::Workspace(workspace) => match self.workspace_name(workspace) {
+                Some(name) => format!("the workspace “{name}”"),
+                None => "a workspace".to_owned(),
+            },
+            Scope::Account(account) if self.account().ok().flatten() == Some(account) => {
+                "your account".to_owned()
+            }
+            Scope::Account(account) => match self.member_email(account) {
+                Some(email) => format!("the account of {email}"),
+                None => "another account".to_owned(),
+            },
+        };
+        format!(
+            "The server showed this device a history of {what} that differs from the one it \
+             showed before, which may mean that others see another one. Until you dismiss this \
+             warning after checking with the other members, this device shares no keys and adds \
+             no members there."
+        )
+    }
+
+    /// Records a fork once; returns whether it is new.
+    pub(crate) fn record_fork(&self, scope: Scope, evidence: &str) -> Result<bool, Error> {
+        let inserted = self.store().connection().execute(
+            "INSERT OR IGNORE INTO settings (name, value) VALUES (?1, ?2)",
+            params![setting_name(scope), evidence.as_bytes()],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    /// The evidence of a fork that a workspace object the core refused as
+    /// conflicting carries, if it is one.
+    pub(crate) fn workspace_fork_evidence(&self, workspace: Id, object: &Object) -> Option<String> {
+        let log = self.workspace(&workspace)?.log();
+        let current = log.current().sequence();
+        match object.parse() {
+            Ok(AnyObject::AuthorizationEntry(entry)) => entry_fork(log, current, &entry),
+            // The core refuses other objects as conflicting only when their
+            // signer refers to another state of the workspace, or when they
+            // give a resource key version already accepted.
+            Ok(_) => Some("an object that conflicts with the workspace's accepted history".into()),
+            Err(_) => None,
+        }
+    }
+
+    /// The evidence of a fork that an account record carries: another record
+    /// at a sequence number already accepted.
+    pub(crate) fn account_fork_evidence(
+        &self,
+        account: Id,
+        record: &AccountRecord,
+    ) -> Result<Option<String>, Error> {
+        let stored: Option<Vec<u8>> = self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT record FROM account_records WHERE account = ?1 AND sequence = ?2",
+                params![account.0.to_vec(), record.tbs.sequence as i64],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(stored.filter(|stored| *stored != encode(record)).map(|_| {
+            format!(
+                "a second account record at sequence number {}",
+                record.tbs.sequence
+            )
+        }))
+    }
+}
+
+fn entry_fork(
+    log: &refmd_protocol::authorization::AuthorizationLog,
+    current: u64,
+    entry: &AuthorizationEntry,
+) -> Option<String> {
+    let sequence = entry.tbs.sequence;
+    if sequence <= current {
+        let reference = AuthorizationRef {
+            sequence,
+            entry: authorization_entry_hash(entry),
+        };
+        // The accepted entry itself, served again, is no fork.
+        return log
+            .state(&reference)
+            .is_err()
+            .then(|| format!("a second authorization entry at sequence number {sequence}"));
+    }
+    // The next entry must follow the accepted ones; a later one may only be
+    // waiting for those between.
+    (sequence == current + 1).then(|| {
+        format!("an authorization entry at sequence number {sequence} that follows another history")
+    })
+}
+
+fn parse_hex_id(hex: &str) -> Option<Id> {
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (index, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    Some(Id(id))
+}

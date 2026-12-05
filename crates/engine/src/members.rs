@@ -473,6 +473,13 @@ impl Engine {
         intent: Intent,
         created: Timestamp,
     ) -> Result<Built, Error> {
+        // While the server may be showing this device a history others do
+        // not see, it delivers no keys and adds no members (forks.rs).
+        let added = match intent {
+            Intent::AddMember { account, .. } => Some(account),
+            _ => None,
+        };
+        self.refuse_if_forked(Some(workspace), added)?;
         let (device, certificate, account, log) = self.identity()?;
         let account_sequence = log.sequence();
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
@@ -487,6 +494,10 @@ impl Engine {
         };
 
         let mut members: BTreeSet<Id> = state.members().keys().copied().collect();
+        // Nor to members whose account log may be forked.
+        for member in &members {
+            self.refuse_if_forked(None, Some(*member))?;
+        }
         let mut operations = Vec::new();
         let mut replace = state
             .needs_key_replacement()

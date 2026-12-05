@@ -122,15 +122,31 @@ can substitute that account's identity key at first contact (N8).
 
 ### C4. Fork and rollback detection — detected
 
-Each client records the latest authorization state and account log states it
-has verified, and binds them into the changes it signs. A client that receives
-a state older than one it has already verified, or a signed change that refers
-to a state inconsistent with its own, reports the conflict and stops sending
-keys to newly added principals until the conflict is resolved.
-A malicious server that presents diverging views is detected once clients
-holding different views exchange signed changes. The protocol does not
-prevent such divergence, and does not guarantee freshness to a client that
-has never verified any state of the workspace (N12).
+Each client keeps the authorization states and account log states it has
+verified and never moves back to an older one, and every signed structure
+names the states its signer had verified. The server stores the objects of a
+scope in one order, and at most one authorization entry and one account record
+can be accepted at each sequence number. A client therefore detects a fork
+when the server serves it:
+
+- an authorization entry at a sequence number it has already accepted, other
+  than the accepted entry, or an entry at the next sequence number that does
+  not follow the accepted ones;
+- a signed structure whose signer names a state of the workspace other than
+  the one the client accepted, or a resource key version it has already
+  accepted with other keys;
+- an account record at a sequence number it has already accepted, other than
+  the accepted record.
+
+The client then warns the user and, until the user dismisses the warning,
+delivers no keys in that workspace and adds no members to it; a fork of an
+account stops additions of and deliveries to that account, and a fork of the
+user's own account stops every delivery, including account secrets to a new
+device. A malicious server that presents diverging views is detected once
+objects of one view reach a client holding the other. The protocol does not
+prevent such divergence, does not detect a server that only withholds newer
+objects, and does not guarantee freshness to a client that has never verified
+any state of the workspace (N12).
 
 ### C5. Secrecy after removal — prevented
 
@@ -139,8 +155,10 @@ affected resource to new keys that are not made available to the removed
 principal. The expiry of a share link takes effect when a member records the
 link's revocation, and a guest is removed by revoking its link. A removed principal
 cannot decrypt content written after this transition by clients that have
-verified it. A malicious server that withholds the transition from a client is
-detected under C4. Until the transition completes, the server stops serving a
+verified it. A malicious server that withholds the transition from a client
+cannot make it accept changes made after the transition: those changes name the
+transition's state and wait until the client has verified it (C4). Until the
+transition completes, the server stops serving a
 removed member or guest, but that restriction is not a cryptographic guarantee;
 it does not apply to a revoked device whose user is still signed in (N18).
 Content and keys obtained before removal remain exposed (N5).

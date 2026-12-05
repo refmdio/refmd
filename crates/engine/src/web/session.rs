@@ -219,6 +219,10 @@ impl Context {
     }
 
     fn changed(&self, changes: Changes) {
+        for scope in &changes.forks {
+            let warning = self.engine.borrow().fork_warning(*scope);
+            self.emit(SessionEvent::Warning(warning));
+        }
         if !changes.is_empty() {
             self.emit(SessionEvent::Changed(changes));
         }
