@@ -10,6 +10,7 @@ use futures::channel::mpsc;
 use futures::{FutureExt, StreamExt};
 use phoenix_channel_client::SocketStatus;
 use refmd_protocol::wire::Id;
+use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::spawn_local;
 
 use super::channel::{
@@ -20,15 +21,31 @@ use super::messages::{Status, encode_id};
 use super::presence::WebPresence;
 use crate::{AcceptedInvitation, Changes, Enrolling, Error, Scope, outbox};
 
-/// Delays between attempts to connect.
-const RETRY_DELAYS: [Duration; 6] = [
-    Duration::from_secs(1),
-    Duration::from_secs(2),
-    Duration::from_secs(5),
-    Duration::from_secs(10),
-    Duration::from_secs(30),
-    Duration::from_secs(60),
-];
+use super::offline::{NetworkChange, network_change, retry_delay};
+
+thread_local! {
+    /// What the page last said of the network, which it hears of even where
+    /// the worker does not.
+    static PAGE_ONLINE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Records what the page says of the network. Returns whether it changed.
+pub fn set_page_online(online: bool) -> bool {
+    PAGE_ONLINE.with(|page| page.replace(Some(online)) != Some(online))
+}
+
+/// Whether the browser says it is online, as the worker or the page hears
+/// it. Browsers that cannot tell say they are.
+pub fn browser_online() -> bool {
+    let worker = js_sys::global()
+        .dyn_into::<web_sys::WorkerGlobalScope>()
+        .map(|scope| scope.navigator().on_line())
+        .unwrap_or(true);
+    worker && PAGE_ONLINE.with(std::cell::Cell::get) != Some(false)
+}
+
+/// What the session says when the browser is offline.
+const OFFLINE: &str = "This device is offline";
 
 /// Rejection reasons after which the same submission may be accepted later
 /// (sync, section 6).
@@ -122,6 +139,7 @@ pub struct WebSession {
     fetch: Fetch,
     wake: mpsc::UnboundedSender<()>,
     stop: mpsc::UnboundedSender<()>,
+    network: mpsc::UnboundedSender<bool>,
 }
 
 /// Documents opened before the catch-up reached them, to fetch.
@@ -140,6 +158,8 @@ struct Context {
 struct Signals {
     wake: mpsc::UnboundedReceiver<()>,
     stop: mpsc::UnboundedReceiver<()>,
+    /// The browser went online (`true`) or offline.
+    network: mpsc::UnboundedReceiver<bool>,
 }
 
 /// Why a connection ended.
@@ -159,6 +179,7 @@ impl WebSession {
     pub fn start(engine: SharedEngine, account: Id, events: Rc<dyn Fn(SessionEvent)>) -> Self {
         let (wake, wake_receiver) = mpsc::unbounded();
         let (stop, stop_receiver) = mpsc::unbounded();
+        let (network, network_receiver) = mpsc::unbounded();
         let presence = Rc::new(WebPresence::default());
         let fetch = Fetch::default();
         let context = Context {
@@ -173,6 +194,7 @@ impl WebSession {
             Signals {
                 wake: wake_receiver,
                 stop: stop_receiver,
+                network: network_receiver,
             },
         ));
         Self {
@@ -182,7 +204,15 @@ impl WebSession {
             fetch,
             wake,
             stop,
+            network,
         }
+    }
+
+    /// The browser went online or offline: an open connection is dropped at
+    /// once when it goes offline, and a waiting session connects again at
+    /// once when it comes back.
+    pub fn network_changed(&self, online: bool) {
+        let _ = self.network.unbounded_send(online);
     }
 
     /// Tells the synchronization loop that a document is open. If this
@@ -281,14 +311,26 @@ async fn run(context: Context, mut signals: Signals) {
                 return;
             }
             Err(error) => {
+                let online = browser_online();
                 context.status(Status::Offline {
-                    reason: error.to_string(),
+                    reason: if online {
+                        error.to_string()
+                    } else {
+                        OFFLINE.to_owned()
+                    },
                 });
-                let delay = RETRY_DELAYS[attempt.min(RETRY_DELAYS.len() - 1)];
+                // While the browser is offline, its coming back online wakes
+                // the session rather than a timer.
+                let delay = retry_delay(attempt, online);
                 attempt += 1;
                 futures::select! {
                     _ = signals.stop.next() => return,
                     _ = signals.wake.next() => {}
+                    online = signals.network.next() => {
+                        if online == Some(true) {
+                            attempt = 0;
+                        }
+                    }
                     () = gloo_timers::future::sleep(delay).fuse() => {}
                 }
             }
@@ -299,6 +341,9 @@ async fn run(context: Context, mut signals: Signals) {
 /// One connection: joins the account and its workspaces, then sends local
 /// changes and processes what the server pushes until the session stops.
 async fn connection(context: &Context, signals: &mut Signals) -> Result<Exit, SyncError> {
+    if !browser_online() {
+        return Err(SyncError::Connection(OFFLINE.into()));
+    }
     // The server's retention bounds, for new workspaces and settings; the
     // last known ones serve while the server cannot be reached.
     if let Ok(retention) = http::server_retention().await {
@@ -392,6 +437,16 @@ async fn joined_loop(
         futures::select! {
             () = presence => {}
             _ = signals.stop.next() => return Ok(Exit::Stopped),
+            online = signals.network.next() => {
+                // The socket would notice the network only when it times out.
+                match network_change(online.unwrap_or(true), client.connected()) {
+                    NetworkChange::Drop => return Err(SyncError::Connection(OFFLINE.into())),
+                    NetworkChange::Reconnect => {
+                        return Err(SyncError::Connection("Reconnecting".into()));
+                    }
+                    NetworkChange::Ignore => {}
+                }
+            }
             _ = signals.wake.next() => {
                 flush_all(context, client, &mut joined, &sender).await?;
                 fetch_opened(context, client, &joined).await?;
@@ -496,6 +551,11 @@ async fn enroll(
         futures::select! {
             _ = signals.stop.next() => return Ok(Exit::Stopped),
             _ = signals.wake.next() => {}
+            online = signals.network.next() => {
+                if network_change(online.unwrap_or(true), client.connected()) != NetworkChange::Ignore {
+                    return Err(SyncError::Connection(OFFLINE.into()));
+                }
+            }
             event = events.next() => {
                 match event {
                     Some((_, ScopeEvent::Ingested(changes))) => context.changed(changes),
