@@ -9,6 +9,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
 
@@ -499,19 +500,28 @@ impl<B: Hooks> Workbench<B> {
                 .border_l_1()
                 .border_color(cx.theme().border)
                 .overflow_y_scroll()
-                .children(self.plugins.panes.iter().map(|(pane, view)| {
-                    v_flex()
-                        .p_3()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            Label::new(pane.title.clone())
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(view.clone())
-                }))
+                .children(
+                    self.plugins
+                        .panes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (pane, view))| {
+                            // A rule separates one pane from the next, not the last
+                            // from the empty space below it.
+                            v_flex()
+                                .p_3()
+                                .gap_2()
+                                .when(index > 0, |this| {
+                                    this.border_t_1().border_color(cx.theme().border)
+                                })
+                                .child(
+                                    Label::new(pane.title.clone())
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(view.clone())
+                        }),
+                )
                 .into_any_element(),
         )
     }
