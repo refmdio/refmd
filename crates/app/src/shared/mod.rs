@@ -30,6 +30,7 @@ pub mod tags;
 pub mod text;
 pub mod theme_builtin;
 pub mod theme_package;
+pub mod theme_parts;
 pub mod theme_render;
 pub mod theme_settings;
 pub mod theme_store;

@@ -236,6 +236,11 @@ impl Appearance {
             loading: None,
             host,
         });
+        // Computed styles of parts depend on the theme, including its font
+        // size, which the user's zoom changes.
+        super::theme_parts::invalidate(cx);
+        cx.observe_global::<Theme>(super::theme_parts::invalidate)
+            .detach();
         Self::apply(None, cx);
     }
 
@@ -304,6 +309,7 @@ impl Appearance {
             .unwrap_or_default();
         appearance.font_failures = failures;
         appearance.loaded = package.map(Rc::new);
+        super::theme_parts::invalidate(cx);
     }
 
     /// The installed theme in use, with its package, unless the default
@@ -402,6 +408,7 @@ impl Appearance {
             }
         }
         Self::save(cx);
+        super::theme_parts::invalidate(cx);
         cx.refresh_windows();
     }
 
@@ -412,6 +419,7 @@ impl Appearance {
             theme.settings = Value::Object(Default::default());
         }
         Self::save(cx);
+        super::theme_parts::invalidate(cx);
         cx.refresh_windows();
     }
 
@@ -493,6 +501,7 @@ impl Appearance {
             Mode::Dark => ThemeMode::Dark,
         };
         ContrastReport::clear(cx);
+        super::theme_parts::invalidate(cx);
         {
             let theme = Theme::global_mut(cx);
             theme.light_theme = light;
