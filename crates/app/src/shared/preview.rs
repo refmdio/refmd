@@ -113,6 +113,51 @@ pub fn attachment_of(url: &str) -> Option<ItemId> {
     ItemId::decode(url.strip_prefix("attachment:")?)
 }
 
+/// The link that embeds an attachment in Markdown, given the file's name: an
+/// image for image files, a link otherwise.
+pub fn attachment_link(name: &str, attachment: ItemId) -> String {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    let image = matches!(
+        extension.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
+    );
+    let name = if name.is_empty() { "attachment" } else { name }.replace(['[', ']'], "");
+    let prefix = if image { "!" } else { "" };
+    format!("{prefix}[{name}](attachment:{})", attachment.encode())
+}
+
+/// The image format of a file's contents, from its first bytes.
+pub fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(b"\x89PNG") {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF8") {
+        Some(ImageFormat::Gif)
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::Webp)
+    } else {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+        head.contains("<svg").then_some(ImageFormat::Svg)
+    }
+}
+
+/// An attached image as the preview draws it: SVG sanitized, and raster
+/// images at their own size, up to the render width, only when their header
+/// shows a size small enough to decode.
+pub fn attached_image(data: Vec<u8>) -> Rendered {
+    match image_format(&data) {
+        Some(ImageFormat::Svg) => Rendered::from_svg(&String::from_utf8_lossy(&data)),
+        Some(_) => match crate::shared::links::raster_image(data) {
+            Some(image) => Rendered::Image(image, 0., 0.),
+            None => Rendered::Failed(tr("preview.image_too_large").to_string()),
+        },
+        None => Rendered::Failed(tr("preview.not_an_image").to_string()),
+    }
+}
+
 /// An image a document embeds from an attachment.
 #[derive(Clone, Debug)]
 struct EmbeddedImage {
@@ -426,6 +471,22 @@ mod tests {
             (RENDER_WIDTH as f32, 150.)
         );
         assert_eq!(svg_size("<svg>"), (RENDER_WIDTH as f32, 200.));
+    }
+
+    #[test]
+    fn links_attachments_as_images_or_files() {
+        let id = crate::shared::model::ItemId([1; 16]);
+        assert!(super::attachment_link("Photo.PNG", id).starts_with("![Photo.PNG](attachment:"));
+        assert!(super::attachment_link("notes [v2].pdf", id).starts_with("[notes v2.pdf]("));
+        assert_eq!(
+            super::attachment_of(&format!("attachment:{}", id.encode())),
+            Some(id)
+        );
+        assert_eq!(
+            super::image_format(b"GIF89a"),
+            Some(gpui_kit::ImageFormat::Gif)
+        );
+        assert_eq!(super::image_format(b"plain"), None);
     }
 
     #[test]

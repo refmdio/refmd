@@ -1252,10 +1252,12 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
         .document_text(workspace, plan)
         .unwrap();
     assert!(text.starts_with("![logo.svg](attachment:"), "{text}");
-    let attachment = crate::desktop::attach::attachment_of(
-        text.split('(').nth(1).unwrap().trim_end_matches(')'),
-    )
-    .unwrap();
+    let attachment = refmd_engine::Id::from(
+        crate::shared::preview::attachment_of(
+            text.split('(').nth(1).unwrap().trim_end_matches(')'),
+        )
+        .unwrap(),
+    );
     assert!(
         engine
             .lock()

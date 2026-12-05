@@ -17,7 +17,6 @@ use refmd_plugins::PluginError;
 use refmd_plugins::capability::Grants;
 use refmd_plugins::dispatch::Services;
 use refmd_plugins::native::{Instance, LoadedPlugin, Runtime};
-use refmd_plugins::sanitize::sanitize_svg;
 use serde_json::{Value, json};
 
 mod official {
@@ -376,29 +375,7 @@ impl AttachmentImages {
             Ok(None) => return None,
             Err(error) => return Some(Rendered::Failed(error.to_string())),
         };
-        let Some(format) = super::attach::image_format(&data) else {
-            return Some(Rendered::Failed(tr("preview.not_an_image").into()));
-        };
-        if format == ImageFormat::Svg {
-            let text = String::from_utf8_lossy(&data);
-            return Some(match sanitize_svg(&text) {
-                Ok(svg) => {
-                    let (width, height) = svg_size(&svg);
-                    Rendered::Image(
-                        Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())),
-                        width,
-                        height,
-                    )
-                }
-                Err(error) => Rendered::Failed(error.to_string()),
-            });
-        }
-        // Raster images draw at their own size, up to the render width, and
-        // only when their header shows a size small enough to decode.
-        Some(match crate::shared::links::raster_image(data.to_vec()) {
-            Some(image) => Rendered::Image(image, 0., 0.),
-            None => Rendered::Failed(tr("preview.image_too_large").into()),
-        })
+        Some(crate::shared::preview::attached_image(data.to_vec()))
     }
 }
 

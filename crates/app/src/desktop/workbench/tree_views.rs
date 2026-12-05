@@ -10,7 +10,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use refmd_engine::Id;
-use refmd_engine::document::KIND_FOLDER;
 
 use super::Workbench;
 use crate::shared::ItemId;
@@ -86,35 +85,11 @@ impl Workbench {
         self.finish(result, window, cx);
     }
 
-    /// The resource the move and trash commands act on: the open document,
-    /// or the shown folder.
-    fn target(&self, cx: &App) -> Option<ItemId> {
-        match (&self.editor, self.place) {
-            (Some(editor), _) => Some(editor.read(cx).resource()),
-            (None, Place::Folder(folder)) => Some(folder),
-            _ => None,
-        }
-    }
-
-    pub fn trash_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(workspace), Some(target)) = (self.workspace, self.target(cx)) else {
-            return;
-        };
-        self.save_editor(cx);
-        let result =
-            self.backend
-                .engine()
-                .trash_document(Id::from(workspace), Id::from(target), now());
-        if result.is_ok() {
-            self.editor = None;
-            self.place = Place::Nothing;
-        }
-        self.finish(result, window, cx);
-    }
-
     /// Opens the share dialog of the open document or shown folder.
     pub fn share_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(workspace), Some(target)) = (self.workspace, self.target(cx)) else {
+        let (Some(workspace), Some(target)) =
+            (self.workspace, crate::shared::moving::target(self, cx))
+        else {
             return;
         };
         let backend = self.backend.clone();
@@ -139,96 +114,6 @@ impl Workbench {
         self.extra.share.as_ref()
     }
 
-    /// Opens the dialog that chooses where the open document or shown folder
-    /// moves.
-    pub fn choose_move_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.target(cx) else {
-            return;
-        };
-        // Folders, except the target and what is beneath it, by path.
-        let beneath = |id: ItemId| {
-            let mut current = Some(id);
-            let mut steps = 0;
-            while let Some(step) = current {
-                if step == target {
-                    return true;
-                }
-                steps += 1;
-                if steps > 1024 {
-                    return false;
-                }
-                current = self
-                    .documents
-                    .iter()
-                    .find(|document| document.resource == step)
-                    .and_then(|document| document.parent);
-            }
-            false
-        };
-        let mut choices: Vec<(Option<ItemId>, String)> =
-            vec![(None, tr("tree.top_level").to_string())];
-        for folder in self
-            .documents
-            .iter()
-            .filter(|document| document.kind == KIND_FOLDER && !beneath(document.resource))
-        {
-            choices.push((Some(folder.resource), self.path_of(folder.resource)));
-        }
-        choices[1..].sort_by(|a, b| a.1.cmp(&b.1));
-        let this = cx.entity().downgrade();
-        let name = self
-            .documents
-            .iter()
-            .find(|document| document.resource == target)
-            .map(|document| display_title(&document.title))
-            .unwrap_or_default();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .title(tr_with("tree.move_title", &[("name", &name)]))
-                .w(px(420.))
-                .child(v_flex().gap_1().children(choices.iter().enumerate().map(
-                    |(index, (parent, path))| {
-                        let this = this.clone();
-                        let parent = *parent;
-                        Button::new(("move-target", index))
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .icon(gpui_kit::component::IconName::Folder)
-                            .label(path.clone())
-                            .on_click(move |_, window, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.move_target(target, parent, window, cx)
-                                })
-                                .ok();
-                            })
-                    },
-                )))
-        });
-    }
-
-    fn move_target(
-        &mut self,
-        target: ItemId,
-        parent: Option<ItemId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(workspace) = self.workspace else {
-            return;
-        };
-        self.save_editor(cx);
-        let result = self.backend.engine().move_document(
-            Id::from(workspace),
-            Id::from(target),
-            parent.map(Id::from),
-            now(),
-        );
-        window.close_dialog(cx);
-        self.finish(result, window, cx);
-    }
-
     /// Sends a successful change and refreshes, or reports the failure.
     fn finish(
         &mut self,
@@ -243,28 +128,6 @@ impl Workbench {
             }
             Err(error) => crate::shared::workbench::notify(window, describe(&error), cx),
         }
-    }
-
-    /// The path of a folder, such as `Projects / Archive`.
-    fn path_of(&self, folder: ItemId) -> String {
-        let mut parts = Vec::new();
-        let mut current = Some(folder);
-        while let Some(id) = current {
-            let Some(document) = self
-                .documents
-                .iter()
-                .find(|document| document.resource == id)
-            else {
-                break;
-            };
-            parts.push(display_title(&document.title).to_string());
-            if parts.len() > 32 {
-                break;
-            }
-            current = document.parent;
-        }
-        parts.reverse();
-        parts.join(" / ")
     }
 
     /// The commands above the open document.
@@ -318,10 +181,10 @@ impl Workbench {
             }))
             .separator()
             .item(item(tr("tree.move_menu"), |this, window, cx| {
-                this.choose_move_target(window, cx)
+                crate::shared::moving::choose_move_target(this, window, cx)
             }))
             .item(item(tr("tree.move_to_trash"), |this, window, cx| {
-                this.trash_target(window, cx)
+                crate::shared::moving::trash_target(this, window, cx)
             }))
     }
 
@@ -373,15 +236,15 @@ impl Workbench {
                         Button::new("move-document")
                             .label(tr("tree.move"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.choose_move_target(window, cx)
+                                crate::shared::moving::choose_move_target(this, window, cx)
                             })),
                     )
                     .child(
                         Button::new("trash-document")
                             .label(tr("tree.move_to_trash"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.trash_target(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                crate::shared::moving::trash_target(this, window, cx)
+                            })),
                     ),
             )
             .into_any_element()

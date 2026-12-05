@@ -18,6 +18,7 @@ pub mod layout;
 pub mod links;
 pub mod manage;
 pub mod model;
+pub mod moving;
 pub mod panels;
 pub mod plugins;
 pub mod presence;

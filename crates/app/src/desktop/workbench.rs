@@ -767,7 +767,11 @@ impl Workbench {
         );
         match attached {
             Ok(attachment) => {
-                let link = super::attach::markdown_link(path, attachment);
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let link = crate::shared::preview::attachment_link(&name, attachment.into());
                 editor.update(cx, |editor, cx| editor.insert_at_cursor(&link, window, cx));
                 self.backend.changed();
             }
