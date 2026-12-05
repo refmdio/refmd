@@ -372,7 +372,7 @@ fn the_palette_runs_commands_and_shortcuts_can_be_changed(cx: &mut TestAppContex
     press(cx, handle, "ctrl-n");
     cx.read(|cx| {
         let message = view.read(cx).message().unwrap().to_string();
-        assert!(message.ends_with("is used by New Document."), "{message}");
+        assert!(message.ends_with("is used by New document."), "{message}");
     });
     cx.update(|cx| view.update(cx, |view, cx| view.replace(cx)));
     cx.run_until_parked();

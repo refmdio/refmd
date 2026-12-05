@@ -120,7 +120,7 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
         "New Counter",
         "Show Outline",
         "Shout",
-        "Import CSV Files…",
+        "Import CSV files…",
         "Export as TXT…",
     ] {
         assert!(
@@ -204,7 +204,7 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
     // An import format reads a file into documents in their folders.
     let csv = directory.path().join("ideas.csv");
     std::fs::write(&csv, "First,one\nSecond,two\n").unwrap();
-    let import = action(cx, "Import CSV Files…");
+    let import = action(cx, "Import CSV files…");
     run(cx, import);
     cx.run_until_parked();
     cx.simulate_path_prompt_response(move |_| Some(vec![csv]));
