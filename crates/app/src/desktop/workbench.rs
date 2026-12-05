@@ -114,7 +114,8 @@ impl Hooks for Backend {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(60))
                     .await;
-                let now = std::time::Instant::now();
+                // The executor's clock, which tests advance.
+                let now = cx.background_executor().now();
                 for (plugin, task, interval) in manager.tasks() {
                     let started = *last.entry((plugin.clone(), task.clone())).or_insert(now);
                     if now.duration_since(started) < interval {

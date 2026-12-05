@@ -285,6 +285,27 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
     })
     .unwrap();
 
+    // Its background task runs at its interval, in the workspace's plugin
+    // data, while the workbench is open.
+    let runs = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
+        engine
+            .lock()
+            .unwrap()
+            .plugin_data(workspace, DataPlace::Workspace, SAMPLE)
+            .unwrap()
+            .and_then(|text| text.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    assert_eq!(runs(&engine), 0);
+    for _ in 0..4 {
+        cx.executor().advance_clock(Duration::from_secs(61));
+        cx.run_until_parked();
+    }
+    settle(cx, "run its task", &|cx| {
+        cx.executor().advance_clock(Duration::from_secs(61));
+        runs(&engine) >= 1
+    });
+
     // Without the plugin, the document says which plugin it needs.
     manager.set_enabled(SAMPLE, false);
     cx.update_window(handle, |_, window, cx| {

@@ -10,6 +10,8 @@
 //!   import format reads `.csv` files, one document per line `title,text`
 //!   in the folder `Imported`; the export format writes a `.txt` file of the
 //!   title and the text.
+//! - The background task `tick` counts its runs in the plugin data of the
+//!   first workspace it may use.
 //! - The command `fetch` requests the address the active document's first
 //!   line names, with a header and a body, and inserts the status and the
 //!   response's text at the caret; `secret` keeps a credential, reads it
@@ -22,7 +24,7 @@ use refmd_plugin_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch Address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a Secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run Forever","ja":"終わらない処理"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}]}}"#
+    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch Address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a Secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run Forever","ja":"終わらない処理"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]}}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Sample);
@@ -64,6 +66,28 @@ impl Plugin for Sample {
                 _ => Err(Error::new("not_found", "no such view")),
             },
             "editor.decorate" => Ok(json!({ "decorations": decorate(text(&params["text"])?) })),
+            "task.run" if params["task"] == "tick" => {
+                // The workspace of the first document or folder it may use.
+                let mut workspace = None;
+                for method in ["documents.list", "folders.list"] {
+                    let listed: Value = call(method, &json!({}))?;
+                    workspace = listed
+                        .as_array()
+                        .and_then(|items| items.first())
+                        .and_then(|item| item["workspace"].as_str())
+                        .map(str::to_owned);
+                    if workspace.is_some() {
+                        break;
+                    }
+                }
+                let workspace = workspace.ok_or_else(|| Error::failed("no workspace"))?;
+                let place = json!({ "workspace": workspace });
+                let runs = call::<_, Value>("data.get", &json!({ "place": place }))?
+                    .as_u64()
+                    .unwrap_or(0);
+                call::<_, Value>("data.set", &json!({ "place": place, "value": runs + 1 }))?;
+                Ok(Value::Null)
+            }
             "process.convert" => Ok(json!({ "text": text(&params["text"])?.to_uppercase() })),
             "process.import" => {
                 let content = STANDARD

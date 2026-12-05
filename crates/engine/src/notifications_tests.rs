@@ -215,3 +215,89 @@ fn notifications_are_checked_shown_once_and_dated_by_their_sender() {
     // Listing again reads the opened notifications instead of opening them.
     assert_eq!(alice.notifications().unwrap(), items);
 }
+
+/// Removing a full device tells the account's other devices that a device
+/// was removed and that the account's keys were replaced, and tells the
+/// members of its workspaces that its keys changed (F-SHARE-5).
+#[test]
+fn removed_devices_and_replaced_keys_are_security_notifications() {
+    let mut server = LocalServer::default();
+    let mut desktop = engine();
+    let created = desktop.create_account(1).unwrap();
+    server.sync(&mut desktop).unwrap();
+    let mut bob = engine();
+    let b = bob.create_account(1).unwrap().account;
+    server.sync(&mut bob).unwrap();
+    for record in bob.account_records(b).unwrap() {
+        desktop.add_account_record(b, &record).unwrap();
+    }
+    let workspace = desktop.create_workspace("Team", 2).unwrap();
+    server.sync(&mut desktop).unwrap();
+    let editor = desktop
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let log = desktop.account_log(&b).unwrap().clone();
+    desktop.add_member(workspace, &log, editor, 3).unwrap();
+    server.sync(&mut desktop).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    let mut lost = engine();
+    lost.prepare_device(created.account).unwrap();
+    server.sync(&mut lost).unwrap();
+    lost.restore_with_recovery_key(&created.recovery_key, 4)
+        .unwrap();
+    server.sync(&mut lost).unwrap();
+    server.sync(&mut desktop).unwrap();
+    let lost_id = lost.devices().unwrap()[0].device;
+    desktop
+        .revoke_device(lost_id, Some(&created.recovery_key), 6)
+        .unwrap();
+    server.sync(&mut desktop).unwrap();
+    server.sync(&mut desktop).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    let kinds = |engine: &crate::Engine| -> Vec<(NotificationKind, Option<crate::Id>)> {
+        engine
+            .notifications()
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.kind, item.account))
+            .collect()
+    };
+    let own = kinds(&desktop);
+    assert!(
+        own.iter()
+            .any(|(kind, _)| *kind == NotificationKind::DeviceAdded),
+        "{own:?}"
+    );
+    assert!(
+        own.iter()
+            .any(|(kind, _)| *kind == NotificationKind::DeviceRemoved),
+        "{own:?}"
+    );
+    assert!(
+        own.iter()
+            .any(|(kind, who)| *kind == NotificationKind::KeysReplaced
+                && *who == Some(created.account)),
+        "{own:?}"
+    );
+    let member = kinds(&bob);
+    assert!(
+        member
+            .iter()
+            .any(|(kind, who)| *kind == NotificationKind::KeysReplaced
+                && *who == Some(created.account)),
+        "{member:?}"
+    );
+    // The member is not told about another account's devices.
+    assert!(!member.iter().any(|(kind, _)| matches!(
+        kind,
+        NotificationKind::DeviceAdded | NotificationKind::DeviceRemoved
+    )));
+}
