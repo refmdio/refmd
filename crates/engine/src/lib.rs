@@ -51,7 +51,7 @@ pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
 pub use forks::{Evidence as ForkEvidence, Fork};
 pub use history::DocumentVersion;
 pub use invitations::AcceptedInvitation;
-pub use links::LinkSummary;
+pub use links::{LinkOptions, LinkSummary};
 pub use members::{Intent, MemberSummary, Rebuilt};
 pub use notifications::{NotificationItem, NotificationKind};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};

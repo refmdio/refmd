@@ -24,11 +24,29 @@ pub struct LinkSummary {
     pub resource: Id,
     pub level: ShareLevel,
     pub expires: Option<Timestamp>,
+    /// How many guests may join through it, if limited.
+    pub guest_limit: Option<u32>,
+    /// For a guest invitation, the name its creator gave the guest.
+    pub invitee_name: Option<String>,
     /// The account that created it.
     pub creator: Id,
     /// Whether this device holds its secret, and so can show its URL.
     pub has_secret: bool,
 }
+
+/// What a share link allows besides its level (F-SHARE-2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkOptions {
+    pub expires: Option<Timestamp>,
+    /// How many guests may join through it.
+    pub guest_limit: Option<u32>,
+    /// A guest invitation: a link for one guest, with the name its creator
+    /// gives the guest, which members read. It implies a limit of one.
+    pub invitee_name: Option<String>,
+}
+
+/// The longest name of an invited guest, in bytes.
+pub const MAX_INVITEE_NAME: usize = 256;
 
 /// The settings of a link this device created, kept with its secret.
 struct StoredLink {
@@ -36,6 +54,13 @@ struct StoredLink {
     resource: Id,
     level: ShareLevel,
     expires: Option<Timestamp>,
+    guest_limit: Option<u32>,
+    invitee_name: Option<String>,
+}
+
+#[cfg(test)]
+pub(crate) fn secret_name_for_tests(link: Id) -> String {
+    secret_name(link)
 }
 
 fn secret_name(link: Id) -> String {
@@ -62,14 +87,52 @@ impl Engine {
         expires: Option<Timestamp>,
         created: Timestamp,
     ) -> Result<Id, Error> {
+        let options = LinkOptions {
+            expires,
+            ..LinkOptions::default()
+        };
+        self.create_share_link_with(workspace, resource, level, options, created)
+    }
+
+    /// Creates a share link with an expiry, a guest limit, or as a guest
+    /// invitation, and returns its identifier.
+    pub fn create_share_link_with(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        level: ShareLevel,
+        options: LinkOptions,
+        created: Timestamp,
+    ) -> Result<Id, Error> {
+        let invitee_name = options
+            .invitee_name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        if invitee_name
+            .as_ref()
+            .is_some_and(|name| name.len() > MAX_INVITEE_NAME)
+        {
+            return Err(Error::Refused("the guest's name is too long"));
+        }
+        if options.guest_limit == Some(0) {
+            return Err(Error::Refused("a link admits at least one guest"));
+        }
+        // A guest invitation admits its one guest.
+        let guest_limit = if invitee_name.is_some() {
+            Some(1)
+        } else {
+            options.guest_limit
+        };
         let link = Id::random()?;
         let mut secret = Zeroizing::new([0u8; 32]);
         getrandom::fill(secret.as_mut_slice()).map_err(|_| Error::Internal("random"))?;
-        let mut stored = Zeroizing::new(Vec::with_capacity(57));
+        let mut stored = Zeroizing::new(Vec::with_capacity(61));
         stored.extend_from_slice(secret.as_slice());
         stored.extend_from_slice(&resource.0);
         stored.push(level_byte(level));
-        stored.extend_from_slice(&expires.unwrap_or(0).to_be_bytes());
+        stored.extend_from_slice(&options.expires.unwrap_or(0).to_be_bytes());
+        stored.extend_from_slice(&guest_limit.unwrap_or(0).to_be_bytes());
+        stored.extend_from_slice(invitee_name.unwrap_or_default().as_bytes());
         secrets::put(self.store().connection(), &secret_name(link), &stored)?;
         if let Err(error) =
             self.change_members(workspace, Intent::CreateShareLink { link }, created)
@@ -100,11 +163,18 @@ impl Engine {
             if state.revoked_at.is_some() {
                 continue;
             }
+            let invitee_name = state.invitee_name.as_ref().and_then(|name| {
+                self.decrypt_workspace_metadata(workspace, name)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+            });
             links.push(LinkSummary {
                 link: *link,
                 resource: state.resource,
                 level: state.level,
                 expires: state.expires,
+                guest_limit: state.guest_limit,
+                invitee_name,
                 creator: state.creator,
                 has_secret: self.stored_link(*link)?.is_some(),
             });
@@ -149,10 +219,21 @@ impl Engine {
         let Some(bytes) = secrets::get(self.store().connection(), &secret_name(link))? else {
             return Ok(None);
         };
-        if bytes.len() != 57 {
+        // Links stored before guest limits are 57 bytes long.
+        if bytes.len() < 57 || (bytes.len() > 57 && bytes.len() < 61) {
             return Ok(None);
         }
         let expires = u64::from_be_bytes(bytes[49..57].try_into().expect("eight bytes"));
+        let (guest_limit, invitee_name) = if bytes.len() >= 61 {
+            let limit = u32::from_be_bytes(bytes[57..61].try_into().expect("four bytes"));
+            let name = String::from_utf8(bytes[61..].to_vec()).unwrap_or_default();
+            (
+                (limit != 0).then_some(limit),
+                (!name.is_empty()).then_some(name),
+            )
+        } else {
+            (None, None)
+        };
         Ok(Some(StoredLink {
             secret: Zeroizing::new(bytes[..32].try_into().expect("32 bytes")),
             resource: Id(bytes[32..48].try_into().expect("16 bytes")),
@@ -162,6 +243,8 @@ impl Engine {
                 _ => ShareLevel::Edit,
             },
             expires: (expires != 0).then_some(expires),
+            guest_limit,
+            invitee_name,
         }))
     }
 
@@ -176,10 +259,15 @@ impl Engine {
             resource: stored.resource,
             level: stored.level,
             expires: stored.expires,
-            guest_limit: None,
+            guest_limit: stored.guest_limit,
             grant_key: SignaturePublicKey(secrets.grant_key.verifying_key()),
             access_token: secrets.access_token_hash(),
-            invitee_name: None,
+            // The guest's name is for members only (key hierarchy, 7).
+            invitee_name: stored
+                .invitee_name
+                .as_ref()
+                .map(|name| self.encrypt_workspace_metadata(workspace, name.as_bytes()))
+                .transpose()?,
         })
     }
 

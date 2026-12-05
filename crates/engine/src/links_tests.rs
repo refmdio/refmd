@@ -183,3 +183,134 @@ fn the_creator_wraps_documents_that_others_add_to_a_shared_folder() {
     assert!(wrapped(&alice, workspace, added, link));
     assert!(!alice.wrap_uncovered(workspace, 7).unwrap(), "nothing left");
 }
+
+/// A link can limit its guests, and a guest invitation is a link for one
+/// named guest, whose name members read and the server does not.
+#[test]
+fn links_limit_their_guests_and_invitations_name_their_guest() {
+    use crate::LinkOptions;
+
+    let mut server = LocalServer::default();
+    let open =
+        || Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let (mut alice, mut bob) = (open(), open());
+    alice.create_account(1).unwrap();
+    let b = bob.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    for record in bob.account_records(b).unwrap() {
+        alice.add_account_record(b, &record).unwrap();
+    }
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &log, editor, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let limited = alice
+        .create_share_link_with(
+            workspace,
+            plan,
+            ShareLevel::View,
+            LinkOptions {
+                expires: Some(9_000),
+                guest_limit: Some(3),
+                invitee_name: None,
+            },
+            4,
+        )
+        .unwrap();
+    // The session sends each change as it is made.
+    server.sync(&mut alice).unwrap();
+    let invitation = alice
+        .create_share_link_with(
+            workspace,
+            plan,
+            ShareLevel::Comment,
+            LinkOptions {
+                invitee_name: Some("  Carol (reviewer) ".into()),
+                ..LinkOptions::default()
+            },
+            4,
+        )
+        .unwrap();
+    // A link admits at least one guest, and a name has a bounded length.
+    for options in [
+        LinkOptions {
+            guest_limit: Some(0),
+            ..LinkOptions::default()
+        },
+        LinkOptions {
+            invitee_name: Some("x".repeat(257)),
+            ..LinkOptions::default()
+        },
+    ] {
+        assert!(
+            alice
+                .create_share_link_with(workspace, plan, ShareLevel::View, options, 4)
+                .is_err()
+        );
+    }
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    // Every member sees the limits, and reads the invited guest's name.
+    for engine in [&alice, &bob] {
+        let links = engine.share_links(workspace).unwrap();
+        let find = |link| links.iter().find(|summary| summary.link == link).unwrap();
+        let limited = find(limited);
+        assert_eq!(
+            (limited.guest_limit, limited.expires),
+            (Some(3), Some(9_000))
+        );
+        assert_eq!(limited.invitee_name, None);
+        let invitation = find(invitation);
+        assert_eq!(invitation.guest_limit, Some(1));
+        assert_eq!(invitation.invitee_name.as_deref(), Some("Carol (reviewer)"));
+        assert_eq!(invitation.level, ShareLevel::Comment);
+    }
+    // The name is encrypted in what the server stores.
+    let state = alice.workspace(&workspace).unwrap().log().current().clone();
+    let stored = state.links().get(&invitation).unwrap();
+    let name = stored.invitee_name.as_ref().unwrap();
+    assert!(
+        !name
+            .ciphertext
+            .ciphertext
+            .windows(5)
+            .any(|window| window == b"Carol")
+    );
+
+    // A link stored by an earlier version, without limits, still works.
+    let mut old = crate::secrets::get(
+        alice.store().connection(),
+        &super::secret_name_for_tests(limited),
+    )
+    .unwrap()
+    .unwrap()
+    .to_vec();
+    old.truncate(57);
+    crate::secrets::put(
+        alice.store().connection(),
+        &super::secret_name_for_tests(limited),
+        &old,
+    )
+    .unwrap();
+    assert!(
+        alice
+            .share_link_url(workspace, limited, "https://refmd.example")
+            .unwrap()
+            .is_some()
+    );
+}
