@@ -60,7 +60,7 @@ changes. If the request is denied, the client tells the user what may be lost.
 
 | Group | Contents |
 | --- | --- |
-| Secrets | Device signing and encryption key seeds; the account secrets with their generations; workspace keys by epoch; resource keys by version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret |
+| Secrets | Device signing and encryption key seeds; the account secrets with their generations; workspace keys by epoch; resource keys by version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret; for a native client, its OAuth refresh token, stored as soon as the server issues it (sync, section 2.1) |
 | Counters | The sender counter of each base key and label (wire format, section 3.2); the next header sequence number of each resource |
 | Logs | The records of every account log and authorization log the client has verified, in their encodings, with the evaluated states |
 | Objects | Every object received, in its encoding, with its scope, position, type, resource, acceptance result and the reason for it, and whether its content waits for a key or could not be read |
@@ -69,10 +69,17 @@ changes. If the request is denied, the client tells the user what may be lost.
 | Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
 | Outbox | Submissions that await the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
-| Device settings | Installed plugins and their grants, keyboard shortcuts, and the window layout |
+| Device settings | Installed plugins and their grants, keyboard shortcuts, the window layout, and the text size |
 
 Decrypted document text exists only inside the encrypted database and in
 memory.
+
+Choices that apply before sign-in are kept outside the database: the
+interface language and the appearance, with the installed themes' records and
+settings, in the application data directory on desktop and in the browser's
+local storage on the web, and the theme packages, by hash, beside them or in
+the browser's cache storage ([Themes](themes.md), section 9). None of them is
+content of a workspace.
 
 ## 5. Consistency
 
