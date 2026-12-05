@@ -264,3 +264,21 @@ impl<'a, D: Directory> Context<'a, D> {
         }
     }
 }
+
+impl<D: Directory> Context<'_, D> {
+    /// Whether the device of a signer is not revoked in the latest verified
+    /// state of its account log, for rule 4 of content changes
+    /// (authorization, section 7). A device certified again, as when another
+    /// full device of the account is removed, keeps what it wrote; only a
+    /// revoked device loses what no snapshot covers. Guests have no account
+    /// log; their link is checked through their permissions.
+    pub fn device_still_active(&self, signer: &ValidSigner<'_>) -> bool {
+        match signer.principal {
+            Principal::Account(account) => self
+                .directory
+                .account_log(&account)
+                .is_some_and(|log| log.certified_device_active(&signer.certificate)),
+            Principal::Guest { .. } => true,
+        }
+    }
+}

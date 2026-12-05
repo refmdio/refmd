@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// The schema version that this client writes.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 const VERSION_1: &str = "
 CREATE TABLE settings (
@@ -245,9 +245,38 @@ CREATE INDEX objects_unread ON objects (scope_id, position) WHERE unread = 1;
 CREATE INDEX objects_pending ON objects (scope_kind, scope_id, position) WHERE status = 0;
 ";
 
+/// Version 8: several objects may share a position. The server delivers a
+/// guest an excerpt of each resource key item its link covers, all at the
+/// position of their key batch; each is kept, numbered by its part.
+const VERSION_8: &str = "
+CREATE TABLE objects_rebuilt (
+    scope_kind INTEGER NOT NULL,
+    scope_id BLOB NOT NULL,
+    position INTEGER NOT NULL,
+    part INTEGER NOT NULL DEFAULT 0,
+    object_type INTEGER NOT NULL,
+    stored_at INTEGER NOT NULL,
+    resource BLOB,
+    status INTEGER NOT NULL,
+    reason TEXT,
+    unread INTEGER NOT NULL DEFAULT 0,
+    object BLOB NOT NULL,
+    PRIMARY KEY (scope_kind, scope_id, position, part)
+) STRICT;
+INSERT INTO objects_rebuilt
+    (scope_kind, scope_id, position, part, object_type, stored_at, resource, status, reason, unread, object)
+    SELECT scope_kind, scope_id, position, 0, object_type, stored_at, resource, status, reason, unread, object
+    FROM objects;
+DROP TABLE objects;
+ALTER TABLE objects_rebuilt RENAME TO objects;
+CREATE INDEX objects_by_resource ON objects (scope_id, resource) WHERE resource IS NOT NULL;
+CREATE INDEX objects_unread ON objects (scope_id, position) WHERE unread = 1;
+CREATE INDEX objects_pending ON objects (scope_kind, scope_id, position) WHERE status = 0;
+";
+
 /// The statements that bring the schema from one version to the next.
 const STEPS: [&str; SCHEMA_VERSION as usize] = [
-    VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7,
+    VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7, VERSION_8,
 ];
 
 /// Brings the schema to [`SCHEMA_VERSION`].

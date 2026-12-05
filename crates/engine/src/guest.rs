@@ -332,13 +332,20 @@ impl GuestEngine {
     pub fn ingest(&mut self, batch: &ObjectBatch) -> Result<Changes, Error> {
         let (kind, id) = Scope::Workspace(self.workspace).key();
         let mut changes = Changes::default();
+        // Excerpts of one key batch share its position; each is a part.
+        let mut previous: Option<(u64, i64)> = None;
         for stored in &batch.objects {
+            let part = match previous {
+                Some((position, part)) if position == stored.position => part + 1,
+                _ => 0,
+            };
+            previous = Some((stored.position, part));
             let status = self.evaluate(&stored.object, &mut changes)?;
             let resource = content_resource(&stored.object);
             self.store.transaction(|transaction| -> Result<(), Error> {
                 transaction.execute(
-                    "INSERT OR IGNORE INTO objects (scope_kind, scope_id, position, object_type, object, stored_at, resource, status)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT OR IGNORE INTO objects (scope_kind, scope_id, position, part, object_type, object, stored_at, resource, status)
+                     VALUES (?1, ?2, ?3, ?9, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         kind,
                         id.to_vec(),
@@ -347,7 +354,8 @@ impl GuestEngine {
                         encode(&stored.object),
                         stored.stored as i64,
                         resource.map(|resource| resource.0.to_vec()),
-                        status as i64
+                        status as i64,
+                        part
                     ],
                 )?;
                 transaction.execute(
@@ -517,6 +525,23 @@ impl GuestEngine {
                 }
             }
         }
+        // Keys of earlier versions, from the chain each version carries.
+        if anchored {
+            let excerpts: Vec<_> = self
+                .objects_with_status(Status::Accepted, Some(20))?
+                .into_iter()
+                .filter_map(|(_, object)| match object.parse() {
+                    Ok(AnyObject::ResourceKeyExcerpt(excerpt)) => Some(excerpt),
+                    _ => None,
+                })
+                .collect();
+            received.extend(document::recover_earlier_versions(
+                connection,
+                self.workspace,
+                excerpts.iter().map(|excerpt| &excerpt.item),
+                key_check,
+            )?);
+        }
         let mut changes = Changes::default();
         if anchored && !self.anchored {
             changes.workspaces.insert(self.workspace);
@@ -539,12 +564,14 @@ impl GuestEngine {
         status: Status,
         object_type: Option<u16>,
     ) -> Result<Vec<(u64, Object)>, Error> {
+        // The first value is the row identifier: excerpts of one key batch
+        // share a position.
         let (kind, id) = Scope::Workspace(self.workspace).key();
         let mut statement = self.store.connection().prepare(
-            "SELECT position, object FROM objects
+            "SELECT rowid, object FROM objects
              WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
                AND (?4 IS NULL OR object_type = ?4)
-             ORDER BY position",
+             ORDER BY position, part",
         )?;
         let rows = statement.query_map(
             params![kind, id.to_vec(), status as i64, object_type],
@@ -564,7 +591,7 @@ impl GuestEngine {
             "SELECT position, object FROM objects
              WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3 AND resource = ?4
                AND object_type = ?5
-             ORDER BY position",
+             ORDER BY position, part",
         )?;
         let rows = statement.query_map(
             params![
@@ -664,13 +691,13 @@ impl GuestEngine {
         loop {
             let pending = self.objects_with_status(Status::Pending, None)?;
             let mut progressed = false;
-            for (position, object) in pending {
+            for (row, object) in pending {
                 let status = self.evaluate(&object, &mut changes)?;
                 if status != Status::Pending {
                     progressed = true;
                     self.store.connection().execute(
-                        "UPDATE objects SET status = ?1 WHERE scope_kind = ?2 AND scope_id = ?3 AND position = ?4",
-                        params![status as i64, kind, id.to_vec(), position as i64],
+                        "UPDATE objects SET status = ?1 WHERE scope_kind = ?2 AND scope_id = ?3 AND rowid = ?4",
+                        params![status as i64, kind, id.to_vec(), row as i64],
                     )?;
                 }
             }

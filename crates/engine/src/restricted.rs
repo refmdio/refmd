@@ -426,6 +426,7 @@ impl Engine {
         }
         for workspace in &received_in {
             changes.workspaces.insert(*workspace);
+            self.recover_earlier_resource_keys(*workspace)?;
             self.reread_with_new_key(*workspace, changes)?;
         }
         Ok(!received_in.is_empty())
@@ -433,6 +434,43 @@ impl Engine {
 
     /// Stores a delivered key if it checks against its record and is new.
     /// Returns the workspace it belongs to.
+    /// Recovers the earlier versions of the resource keys this device was
+    /// given, from the chain in the accepted key batches of the workspace.
+    fn recover_earlier_resource_keys(&self, workspace: Id) -> Result<(), Error> {
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(());
+        };
+        let mut batches = Vec::new();
+        {
+            let mut statement = self.store().connection().prepare(
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 AND object_type = 19 AND status = 1 ORDER BY position",
+            )?;
+            let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })?;
+            for row in rows {
+                if let Ok(object) =
+                    refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)
+                    && let Ok(AnyObject::ResourceKeys(keys)) = object.parse()
+                {
+                    batches.push(keys);
+                }
+            }
+        }
+        crate::document::recover_earlier_versions(
+            self.store().connection(),
+            workspace,
+            batches.iter().flat_map(|keys| keys.items.iter()),
+            |resource, version| {
+                view.resource_keys(&resource)?
+                    .version(version)
+                    .map(|version| version.key_check)
+            },
+        )?;
+        Ok(())
+    }
+
     fn store_scoped_key(&self, item: &KeyItem) -> Result<Option<Id>, Error> {
         let connection = self.store().connection();
         match item.kind {

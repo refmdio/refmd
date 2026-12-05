@@ -952,6 +952,55 @@ pub fn index_pending(connection: &Connection, limit: Option<usize>) -> Result<us
     Ok(pending.len())
 }
 
+/// Recovers earlier versions of resource keys from the chain that each
+/// version carries (key hierarchy, section 5.2): a device that holds a
+/// version, such as a guest or a restricted device given only the current
+/// one, opens the previous version with it from the version's accepted key
+/// item, checks it against the key check of the previous version, and goes
+/// on down. `items` are accepted key items; `key_check` gives the accepted
+/// key check of a version. Returns the resources it recovered keys of.
+pub(crate) fn recover_earlier_versions<'a>(
+    connection: &Connection,
+    workspace: Id,
+    items: impl IntoIterator<Item = &'a refmd_protocol::keys::ResourceKeyItem>,
+    key_check: impl Fn(Id, u64) -> Option<Hash>,
+) -> Result<std::collections::BTreeSet<Id>, Error> {
+    let items: std::collections::BTreeMap<(Id, u64), &refmd_protocol::keys::ResourceKeyItem> =
+        items
+            .into_iter()
+            .map(|item| ((item.resource, item.version), item))
+            .collect();
+    let mut recovered = std::collections::BTreeSet::new();
+    // From the newest version of each resource down, so that one pass walks
+    // a whole chain.
+    for ((resource, version), item) in items.iter().rev() {
+        if *version == 0 || resource_key(connection, workspace, *resource, version - 1)?.is_some() {
+            continue;
+        }
+        let Some(key) = resource_key(connection, workspace, *resource, *version)? else {
+            continue;
+        };
+        let Ok(Some(previous)) = item.previous_key(workspace, &key) else {
+            continue;
+        };
+        let earlier = ResourceVersion {
+            workspace,
+            resource: *resource,
+            version: version - 1,
+        };
+        if key_check(*resource, version - 1)
+            != Some(refmd_protocol::keys::resource_key_check(
+                &earlier, &previous,
+            ))
+        {
+            continue;
+        }
+        store_resource_key(connection, workspace, *resource, version - 1, &previous)?;
+        recovered.insert(*resource);
+    }
+    Ok(recovered)
+}
+
 pub(crate) fn store_resource_key(
     connection: &Connection,
     workspace: Id,

@@ -520,3 +520,101 @@ fn a_removed_member_s_search_finds_nothing_of_the_workspace() {
     // Alice still finds it.
     assert_eq!(found(&alice, "zanzibar"), 1);
 }
+
+#[test]
+fn a_member_added_after_a_key_replacement_reads_earlier_documents() {
+    let mut server = LocalServer::default();
+    let mut alice = crate::Engine::open(
+        crate::store::Store::open_in_memory(&crate::store::DatabaseKey::generate().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let created = alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let document = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, document, "before", 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    // Another full device of Alice's is removed, which replaces the keys.
+    let mut lost = crate::Engine::open(
+        crate::store::Store::open_in_memory(&crate::store::DatabaseKey::generate().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    lost.prepare_device(created.account).unwrap();
+    server.sync(&mut lost).unwrap();
+    lost.restore_with_recovery_key(&created.recovery_key, 4)
+        .unwrap();
+    server.sync(&mut lost).unwrap();
+    server.sync(&mut alice).unwrap();
+    let lost_id = lost.devices().unwrap()[0].device;
+    alice
+        .revoke_device(lost_id, Some(&created.recovery_key), 5)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Bob is added afterwards and reads what was written before.
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+    let editor = role(&alice, workspace, "Editor");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 6).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(
+        bob.documents(workspace).unwrap().len(),
+        1,
+        "the document is listed"
+    );
+    assert_eq!(bob.document_text(workspace, document).unwrap(), "before");
+}
+
+#[test]
+fn a_member_added_again_after_removal_reads_what_was_written() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = role(&alice, workspace, "Editor");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+    let document = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, document, "before", 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(bob.document_text(workspace, document).unwrap(), "before");
+
+    // Removing Bob replaces the keys; what is written then is under them.
+    alice
+        .change_members(workspace, Intent::RemoveMember { account: b }, 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice
+        .set_document_text(workspace, document, "before and after", 5)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Added again, Bob reads both, and a new device of his would too.
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 6).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(
+        bob.document_text(workspace, document).unwrap(),
+        "before and after"
+    );
+}

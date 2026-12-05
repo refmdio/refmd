@@ -66,7 +66,7 @@ impl<D: Directory> Context<'_, D> {
             && !(signer
                 .permissions(self.latest(), Some(header.resource))
                 .contains(permission)
-                && self.still_valid(&signer))
+                && self.device_still_active(&signer))
         {
             return Err(AcceptError::Discarded);
         }

@@ -378,3 +378,54 @@ fn guests_comment_at_the_comment_level() {
     assert!(!viewer.can_comment());
     assert!(viewer.post_comment(plan, None, Some(0), "Hi", 10).is_err());
 }
+
+#[test]
+fn a_guest_reads_what_was_written_before_a_device_was_removed() {
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    let created = alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let folder = alice
+        .create_document(workspace, "Shared", KIND_FOLDER, None, 3)
+        .unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, Some(folder), 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, "Hello", 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let before = alice
+        .create_share_link(workspace, folder, ShareLevel::View, None, 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Removing another full device of Alice's certifies her remaining
+    // devices again and replaces the workspace's keys.
+    let mut lost = Engine::open(store()).unwrap();
+    lost.prepare_device(created.account).unwrap();
+    server.sync(&mut lost).unwrap();
+    lost.restore_with_recovery_key(&created.recovery_key, 5)
+        .unwrap();
+    server.sync(&mut lost).unwrap();
+    server.sync(&mut alice).unwrap();
+    let lost_device = lost.devices().unwrap()[0].device;
+    alice
+        .revoke_device(lost_device, Some(&created.recovery_key), 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut alice).unwrap();
+    let after = alice
+        .create_share_link(workspace, folder, ShareLevel::View, None, 7)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Guests of links made before and after read what was written before.
+    for link in [before, after] {
+        let mut guest = join(&mut server, &alice, workspace, link);
+        catch_up(&server, &mut guest);
+        assert_eq!(guest.document_text(plan).unwrap(), "Hello", "{link:?}");
+    }
+}

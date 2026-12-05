@@ -421,3 +421,64 @@ fn deliveries_follow_the_restricted_device_s_latest_certificate() {
     assert!(bot.workspace_key(notes, 0).unwrap().is_some());
     assert!(bot.workspace_key(notes, 1).unwrap().is_some());
 }
+
+#[test]
+fn a_restricted_device_added_after_key_replacements_reads_earlier_documents() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let created = alice.create_account(1).unwrap();
+    let account = created.account;
+    server.sync(&mut alice).unwrap();
+    let notes = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(notes, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice.set_document_text(notes, plan, "Goals", 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    // A manual replacement, then the removal of another full device.
+    alice
+        .change_members(
+            notes,
+            Intent::ReplaceKeys {
+                reason: KeyReplacementReason::Manual,
+            },
+            4,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut lost = engine();
+    lost.prepare_device(account).unwrap();
+    server.sync(&mut lost).unwrap();
+    lost.restore_with_recovery_key(&created.recovery_key, 5)
+        .unwrap();
+    server.sync(&mut lost).unwrap();
+    server.sync(&mut alice).unwrap();
+    let lost_device = lost.devices().unwrap()[0].device;
+    alice
+        .revoke_device(lost_device, Some(&created.recovery_key), 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut alice).unwrap();
+    assert!(alice.workspace(&notes).unwrap().log().current().epoch() >= 2);
+
+    // A device given the whole workspace, and one given only the document.
+    for resource in [None, Some(plan)] {
+        let scope = vec![ScopeEntry {
+            workspace: notes,
+            resource,
+            permissions: Permissions::of(&[Permission::Comment]),
+        }];
+        let mut bot = enroll_restricted(&mut server, &mut alice, account, scope);
+        alice.deliver_scoped_keys(103).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bot).unwrap();
+        bot.receive_scoped_keys(&mut Changes::default()).unwrap();
+        server.sync(&mut bot).unwrap();
+        assert_eq!(
+            bot.document_text(notes, plan).unwrap(),
+            "Goals",
+            "{resource:?}"
+        );
+    }
+}

@@ -218,8 +218,10 @@ are accepted only if:
    state (key hierarchy, section 5.2); and
 4. unless the change is covered by the resource's base snapshot, the principal
    still holds the permission in the latest state the client has verified,
-   and a device signer's certificate is still valid in the latest verified
-   state of its account log.
+   and a device signer's device is not revoked in the latest verified state
+   of its account log. A device that the account certifies again, as it does
+   with its remaining devices when it removes a full device, keeps what it
+   signed under its earlier certificate.
 
 The **base snapshot** of a resource is the snapshot with the greatest referenced
 sequence among the snapshots that satisfy rules 1 to 4 without being covered;

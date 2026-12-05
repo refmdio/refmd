@@ -411,6 +411,10 @@ fn revocation_names_the_current_certificate_and_is_final() {
         "it was valid before"
     );
     assert!(log.valid_certificate(&second_hash).is_some());
+    // The device of both certificates is active, so what it signed under the
+    // earlier one is kept.
+    assert!(log.certified_device_active(&first_hash));
+    assert!(log.certified_device_active(&second_hash));
 
     let revocation = AccountRecordBody::DeviceRevocation(DeviceRevocation {
         device,
@@ -437,6 +441,9 @@ fn revocation_names_the_current_certificate_and_is_final() {
     builder.push(revocation.clone());
     log.apply(&revocation).unwrap();
     assert!(log.valid_certificate(&second_hash).is_none());
+    // Once the device is revoked, neither certificate keeps it active.
+    assert!(!log.certified_device_active(&first_hash));
+    assert!(!log.certified_device_active(&second_hash));
     assert!(
         log.certificate_at(&second_hash, log.sequence() - 1)
             .is_some(),

@@ -449,3 +449,18 @@ fn check_generation(current: Option<u32>, found: u32) -> Result<(), LogError> {
         Err(LogError::WrongGeneration { expected, found })
     }
 }
+
+impl AccountLog {
+    /// Whether the log certified a device with the certificate whose hash is
+    /// `hash`, and that device is not revoked in the latest state, even if a
+    /// later certificate of the same device superseded this one, as removing
+    /// another full device of the account certifies the remaining devices
+    /// again.
+    pub fn certified_device_active(&self, hash: &Hash) -> bool {
+        self.certificates.get(hash).is_some_and(|certified| {
+            self.devices
+                .get(&certified.certificate.device)
+                .is_some_and(|device| !device.revoked())
+        })
+    }
+}
