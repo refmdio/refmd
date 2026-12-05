@@ -12,4 +12,17 @@ defmodule RefmdWeb.PageControllerTest do
     page = conn |> get("/s/AAAAAAAAAAAAAAAAAAAAAA/AQEBAQEBAQEBAQEBAQEBAQ") |> html_response(200)
     assert page =~ ~s(data-rust-ui="gpui")
   end
+
+  test "the web client's pages run only the server's scripts", %{conn: conn} do
+    conn = get(conn, ~p"/")
+    [policy] = get_resp_header(conn, "content-security-policy")
+    assert policy =~ "script-src 'self' 'wasm-unsafe-eval';"
+    assert policy =~ "frame-ancestors 'none'"
+    refute policy =~ "unsafe-inline';" and policy =~ "script-src 'self' 'unsafe-inline'"
+
+    page = html_response(conn, 200)
+    # Every script on the page has a source; none is inline.
+    assert Regex.scan(~r/<script(?![^>]*\bsrc=)[^>]*>/, page) == []
+    refute page =~ "<style"
+  end
 end

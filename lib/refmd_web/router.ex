@@ -26,8 +26,13 @@ defmodule RefmdWeb.Router do
     plug RefmdWeb.Plugs.ApiUser
   end
 
+  # The pages that load the web client.
+  pipeline :client do
+    plug RefmdWeb.Plugs.AppSecurity
+  end
+
   scope "/", RefmdWeb do
-    pipe_through :browser
+    pipe_through [:browser, :client]
 
     get "/", PageController, :home
     # Share links open the web client, which reads the link secret from the
