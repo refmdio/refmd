@@ -350,6 +350,47 @@ impl Client {
         Ok(add_records(&self.engine, &batch)?)
     }
 
+    /// Fetches the stored objects of one resource of a joined workspace, a
+    /// page at a time (sync, section 4.3), and takes them in without moving
+    /// the scope's cursor, so that a document opens before the catch-up
+    /// reaches it.
+    pub async fn fetch_resource(
+        &self,
+        joined: &JoinedScope,
+        resource: Id,
+    ) -> Result<Changes, ClientError> {
+        let Scope::Workspace(workspace) = joined.scope else {
+            return Ok(Changes::default());
+        };
+        let mut changes = Changes::default();
+        let mut after = 0;
+        loop {
+            let request = refmd_protocol::sync::ResourceObjectsRequest { resource, after };
+            let reply = joined
+                .channel
+                .call("resource", Payload::Binary(encode(&request)))
+                .await?;
+            if reply.status != ReplyStatus::Ok {
+                return Err(ClientError::Forbidden);
+            }
+            let Some(batch) =
+                reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+            else {
+                return Err(ClientError::Forbidden);
+            };
+            let last = batch.objects.iter().map(|stored| stored.position).max();
+            changes.extend(
+                self.engine
+                    .borrow_mut()
+                    .take_in_resource(workspace, &batch.objects)?,
+            );
+            match last {
+                Some(last) if !batch.caught_up && last > after => after = last,
+                _ => return Ok(changes),
+            }
+        }
+    }
+
     /// Sends a signed request about a resource, such as `trash`, `restore`,
     /// or `purge`, on a joined workspace. Returns the server's reason if it
     /// refused.

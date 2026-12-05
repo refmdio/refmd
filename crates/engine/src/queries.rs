@@ -242,6 +242,17 @@ impl Engine {
             .collect())
     }
 
+    /// Whether this device holds the collaborative state of a document. A
+    /// document of a workspace the catch-up has not reached yet is fetched
+    /// when it is opened (sync, section 8.2).
+    pub fn holds_document(&self, workspace: Id, resource: Id) -> Result<bool, Error> {
+        Ok(crate::document::is_stored(
+            self.store().connection(),
+            workspace,
+            resource,
+        )?)
+    }
+
     /// Indexes the documents changed since they were last indexed for
     /// search, and returns how many it indexed. Searching does this first.
     pub fn index_documents(&self) -> Result<usize, Error> {

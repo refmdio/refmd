@@ -119,9 +119,13 @@ pub struct WebSession {
     engine: SharedEngine,
     account: Id,
     presence: Rc<WebPresence>,
+    fetch: Fetch,
     wake: mpsc::UnboundedSender<()>,
     stop: mpsc::UnboundedSender<()>,
 }
+
+/// Documents opened before the catch-up reached them, to fetch.
+type Fetch = Rc<std::cell::RefCell<BTreeSet<(Id, Id)>>>;
 
 /// The loop's view of the session.
 struct Context {
@@ -129,6 +133,7 @@ struct Context {
     account: Id,
     events: Rc<dyn Fn(SessionEvent)>,
     presence: Rc<WebPresence>,
+    fetch: Fetch,
 }
 
 /// Signals from the user interface.
@@ -155,11 +160,13 @@ impl WebSession {
         let (wake, wake_receiver) = mpsc::unbounded();
         let (stop, stop_receiver) = mpsc::unbounded();
         let presence = Rc::new(WebPresence::default());
+        let fetch = Fetch::default();
         let context = Context {
             engine: engine.clone(),
             account,
             events,
             presence: presence.clone(),
+            fetch: fetch.clone(),
         };
         spawn_local(run(
             context,
@@ -172,8 +179,24 @@ impl WebSession {
             engine,
             account,
             presence,
+            fetch,
             wake,
             stop,
+        }
+    }
+
+    /// Tells the synchronization loop that a document is open. If this
+    /// browser does not hold it yet because the catch-up has not reached it,
+    /// the loop fetches it, and reports it as changed when it arrives.
+    pub fn open_document(&self, workspace: Id, resource: Id) {
+        let held = self
+            .engine
+            .borrow()
+            .holds_document(workspace, resource)
+            .unwrap_or(true);
+        if !held {
+            self.fetch.borrow_mut().insert((workspace, resource));
+            let _ = self.wake.unbounded_send(());
         }
     }
 
@@ -365,6 +388,7 @@ async fn joined_loop(
             _ = signals.stop.next() => return Ok(Exit::Stopped),
             _ = signals.wake.next() => {
                 flush_all(context, client, &mut joined, &sender).await?;
+                fetch_opened(context, client, &joined).await?;
                 index_after = INDEX_IDLE;
             }
             () = gloo_timers::future::sleep(index_after).fuse() => {
@@ -409,6 +433,31 @@ async fn joined_loop(
             }
         }
     }
+}
+
+/// Fetches the documents opened before the catch-up reached them, one
+/// resource request at a time (sync, section 4.3).
+async fn fetch_opened(
+    context: &Context,
+    client: &Client,
+    joined: &Joined,
+) -> Result<(), SyncError> {
+    let requested: Vec<(Id, Id)> = std::mem::take(&mut *context.fetch.borrow_mut())
+        .into_iter()
+        .collect();
+    for (workspace, resource) in requested {
+        let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
+            continue;
+        };
+        if context.with(|engine| engine.holds_document(workspace, resource))? {
+            continue;
+        }
+        // A failed request is made again when the document is opened again.
+        if let Ok(changes) = client.fetch_resource(channel, resource).await {
+            context.changed(changes);
+        }
+    }
+    Ok(())
 }
 
 /// How long nothing happens before documents are indexed for search, and

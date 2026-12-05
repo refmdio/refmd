@@ -288,6 +288,11 @@ mod shared_backend {
         }
 
         fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
+            // A document the catch-up has not reached yet is fetched; it is
+            // reported as changed when it arrives.
+            if let Some(session) = self.session.borrow().as_ref() {
+                session.open_document(workspace.into(), resource.into());
+            }
             answer(
                 self.engine()
                     .document_text(workspace.into(), resource.into())

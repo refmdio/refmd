@@ -1119,7 +1119,8 @@ async fn edits_and_opening_through_a_server() {
     let alice = setup.participant().await;
     let bob = setup.participant().await;
     let carol = setup.participant().await;
-    let (workspace, alice_scope) = workspace(&alice, &[&bob, &carol]).await;
+    let dave = setup.participant().await;
+    let (workspace, alice_scope) = workspace(&alice, &[&bob, &carol, &dave]).await;
     let (corpus, mut rng) = corpus();
 
     // (d) A 10 KiB document that Bob has open while Alice types into it.
@@ -1212,6 +1213,20 @@ async fn edits_and_opening_through_a_server() {
         size / 1024,
         ms(started.elapsed()),
         ms(caught_up)
+    );
+
+    // Dave opens it as soon as he has joined, before his catch-up reaches it:
+    // his client requests the document's objects.
+    let started = std::time::Instant::now();
+    let dave_scope = dave.client.join(Scope::Workspace(workspace)).await.unwrap();
+    dave.client
+        .fetch_resource(&dave_scope, large)
+        .await
+        .unwrap();
+    assert_eq!(text_len(&dave, workspace, large), size);
+    println!(
+        "open the same document through a resource request right after joining: {:.0} ms",
+        ms(started.elapsed())
     );
 }
 
@@ -1501,14 +1516,21 @@ fn fifty_members_ten_editors_through_a_server() {
         for (index, (commands, _, _)) in members.iter().take(10).enumerate() {
             commands.send(Command::Edit { at, edits, index }).unwrap();
         }
-        // The watcher's cursor counts the edits it has stored and imported,
-        // and is cheap to read, so watching does not slow its engine down.
+        // The update batches the watcher has stored count the edits it has
+        // taken in; other objects, such as snapshots, are interleaved with
+        // them. Counting is cheap, so watching does not slow its engine down.
         let watcher = &engines[10].0;
         let cursor = || {
             watcher
                 .lock()
                 .unwrap()
-                .cursor(Scope::Workspace(workspace))
+                .store()
+                .connection()
+                .query_row(
+                    "SELECT count(*) FROM objects WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = 25",
+                    [workspace.0.to_vec()],
+                    |row| row.get::<_, i64>(0),
+                )
                 .unwrap() as usize
         };
         let start_cursor = cursor();

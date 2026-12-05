@@ -389,6 +389,8 @@ pub struct Session {
     stop: Arc<Notify>,
     events: Option<mpsc::UnboundedReceiver<SessionEvent>>,
     presence: Arc<crate::presence::PresenceHub>,
+    /// Documents opened before the catch-up reached them, to fetch.
+    fetch: Arc<Mutex<std::collections::BTreeSet<(Id, Id)>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -410,7 +412,9 @@ impl Session {
         let stop = Arc::new(Notify::new());
         let (sender, events) = mpsc::unbounded_channel();
         let presence = Arc::new(crate::presence::PresenceHub::default());
+        let fetch = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
         let context = sync::Context {
+            fetch: fetch.clone(),
             presence: presence.clone(),
             engine: engine.clone(),
             server: server.clone(),
@@ -443,8 +447,28 @@ impl Session {
             stop,
             events: Some(events),
             presence,
+            fetch,
             thread: Some(thread),
         })
+    }
+
+    /// Tells the synchronization loop that a document is open. If this device
+    /// does not hold it yet because the catch-up has not reached it, the
+    /// loop fetches it, and reports it as changed when it arrives.
+    pub fn open_document(&self, workspace: Id, resource: Id) {
+        let held = self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|engine| engine.holds_document(workspace, resource).ok())
+            .unwrap_or(true);
+        if held {
+            return;
+        }
+        if let Ok(mut fetch) = self.fetch.lock() {
+            fetch.insert((workspace, resource));
+        }
+        self.wake.notify_one();
     }
 
     /// The presence of the documents open on this device (sync, section 10).

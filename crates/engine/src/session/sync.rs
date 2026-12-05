@@ -51,6 +51,8 @@ pub(super) struct Context {
     pub stop: Arc<Notify>,
     pub events: mpsc::UnboundedSender<SessionEvent>,
     pub presence: Arc<crate::presence::PresenceHub>,
+    /// Documents opened before the catch-up reached them, to fetch.
+    pub fetch: Arc<Mutex<BTreeSet<(Id, Id)>>>,
 }
 
 /// Why a connection ended.
@@ -250,6 +252,7 @@ async fn joined_loop(
             () = &mut presence, if !presence_done => presence_done = true,
             _ = context.wake.notified() => {
                 flush_all(context, client, &mut joined, &sender).await?;
+                fetch_opened(context, client, &joined).await?;
                 index_after = INDEX_IDLE;
             }
             Some((scope, event)) = events.recv() => {
@@ -332,6 +335,35 @@ async fn enroll(
 
 fn connection_error(error: crate::client::ClientError) -> SessionError {
     SessionError::Connection(error.to_string())
+}
+
+/// Fetches the documents opened before the catch-up reached them, one
+/// resource request at a time (sync, section 4.3).
+async fn fetch_opened(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+) -> Result<(), SessionError> {
+    let requested: Vec<(Id, Id)> = {
+        let mut fetch = context
+            .fetch
+            .lock()
+            .map_err(|_| Error::Internal("fetch lock"))?;
+        std::mem::take(&mut *fetch).into_iter().collect()
+    };
+    for (workspace, resource) in requested {
+        let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
+            continue;
+        };
+        if context.engine()?.holds_document(workspace, resource)? {
+            continue;
+        }
+        // A failed request is made again when the document is opened again.
+        if let Ok(changes) = client.fetch_resource(channel, resource).await {
+            context.changed(changes);
+        }
+    }
+    Ok(())
 }
 
 async fn join_workspace(
