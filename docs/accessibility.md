@@ -51,7 +51,7 @@ Windows, and on touch devices. Results marked *not verified* need them.
 
 | Interface | Result |
 | --- | --- |
-| Desktop client | Fails 2.4.3 on one screen: a new device's request to join the account leaves focus on the window. Passes the other criteria evaluated. Read with Orca on Linux; not verified with VoiceOver, NVDA, or Narrator (section 4). |
+| Desktop client | Passes the criteria evaluated. Read with Orca on Linux; not verified with VoiceOver, NVDA, or Narrator (section 4). |
 | Web client | **Does not conform.** The browser receives no accessibility tree: assistive technology finds only a canvas and a text field (section 5). |
 | Server pages | Passes the criteria evaluated (section 6). |
 
@@ -87,7 +87,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 2.3.1 Three Flashes | Pass | Pass | Pass |
 | 2.4.1 Bypass Blocks | Pass: search, Go to Document, focus moves between panes | Fail (5) | Pass: `main` landmark |
 | 2.4.2 Page Titled | Pass: the window names the open document | Pass: the tab names the open document | Pass: each page names its purpose, such as "Sign in — RefMD" |
-| 2.4.3 Focus Order | Fail: on a new device, the screen that asks to join the account leaves focus on the window; elsewhere focus moves to a control when a screen, step, sheet, or dialog changes (4.1) | Pass for the same interface | Pass |
+| 2.4.3 Focus Order | Pass: focus moves to a control when a screen, step, sheet, or dialog changes, including a new device's request to join and the prompt for it (4.1) | Pass for the same interface | Pass |
 | 2.4.4 Link Purpose | Pass | Fail (5) | Pass |
 | 2.4.5 Multiple Ways | Pass: tree, search, Go to Document | Pass | N/A |
 | 2.4.6 Headings and Labels | Pass | Fail (5) | Pass (6) |
@@ -172,7 +172,9 @@ What Orca read:
   then "Full access toggle button pressed". Its emoji are a group named by
   the seven names in order ("Elephant, Trophy, Cake, Moon, Banana, Anchor,
   Hourglass"). Approving closed the prompt and returned focus to the
-  workbench.
+  workbench. A second request, from a device that asked again after
+  another gave up, did not prompt until the first expired; the prompt now
+  shows the newest request at once.
 - Text: each typed character, the line on Up and Down, the character on
   Left, Right, and Home, "blank" at the end of a line, "entire document
   selected" for Select All, the selected text and "selected" for Shift with
@@ -197,13 +199,17 @@ empty status preceded the first notification; buttons that mark a choice
 did not report their state; the window title kept a document's old name;
 and the theme address field was named by its placeholder.
 
+Fixed after the re-check, and checked by tests rather than again with
+Orca: the prompt's emoji, which no key reached and of which only the first
+was a node, are a Tab stop that takes focus when the prompt opens, named
+by the seven names and described by what to do with them, and each emoji
+is named; a new device's screen, on the desktop and the web, has a
+level-one heading, moves focus to its main control as its request
+progresses (the recovery key while it waits, the emoji, asking again),
+and announces its waiting status.
+
 Found and not fixed:
 
-- On the existing device, Orca read the prompt's text but not its emoji,
-  which no key reaches; a reader hears them only by moving through the
-  dialog.
-- On the new device, the screen that asks to join leaves focus on the
-  window, and its title is not a heading (2.4.3).
 - A form field's label is not passed to its input; the client names each
   input itself. This is GPUI Kit's form field.
 - A dialog is named only by a plain-text title. This is GPUI Kit's
