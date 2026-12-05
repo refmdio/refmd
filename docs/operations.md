@@ -137,8 +137,10 @@ under keys that the user's devices or recovery key hold (threat model, C9).
 
 The web client can be installed as an app from the browser, including on
 phones and tablets, through its web app manifest (`/manifest.webmanifest`).
-Its service worker (`/sw.js`) keeps the client's own files, so that the client
-starts without a network connection; it never stores API responses or sign-in
-pages, and documents stay in the client's encrypted storage. A reverse proxy
+Its service worker (`/sw.js`) keeps the client's own files, so that the
+client's page loads without a network connection; it never stores API
+responses or sign-in pages, and documents stay in the client's encrypted
+storage. Opening an account from the browser's storage without a connection
+does not work yet (requirements, section 3). A reverse proxy
 must serve `/sw.js` from the same origin as the client, without rewriting its
 path.
