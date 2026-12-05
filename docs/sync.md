@@ -631,7 +631,7 @@ to after 24 hours. Downloads may redirect to object storage.
 | One object | 8 MiB |
 | One submission | 16 MiB |
 | One attachment chunk | 1 MiB of plaintext |
-| One attachment | 100 MiB, or less if the operator configures it |
+| One attachment | 100 MiB, in at most 100 chunks |
 | Presence messages | 20 per second per connection |
 
 Operators configure storage quotas per workspace and per account. A
