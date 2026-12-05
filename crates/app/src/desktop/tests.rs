@@ -1306,6 +1306,32 @@ fn comments_on_a_document_and_resolves_the_thread(cx: &mut TestAppContext) {
     assert_eq!(threads[0].comments.len(), 2);
     assert_eq!(threads[0].comments[1].text, "1.0");
     assert!(threads[0].resolved);
+
+    // Deleting one's own comment asks first. The resolved thread shows
+    // again to reach it.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-resolved", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("delete-comment", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let deleted = |engine: &Arc<Mutex<Engine>>| {
+        engine.lock().unwrap().comments(workspace, plan).unwrap()[0].comments[1].deleted
+    };
+    assert!(!deleted(&engine));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(deleted(&engine));
     assert!(
         engine
             .lock()

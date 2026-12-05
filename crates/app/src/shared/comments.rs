@@ -3,14 +3,14 @@
 //! comments (key hierarchy, section 6.4). Each client answers [`Comments`]:
 //! the desktop from its engine, the web client from its engine worker.
 
-use crate::shared::theme_parts::{PartName, Themed as _, panel_chain, within};
+use crate::shared::theme_parts::{PartName, Themed as _, alert_part, panel_chain, within};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -205,6 +205,33 @@ impl<B: Comments> CommentsPanel<B> {
     }
 
     /// Shows a change's failure, if any, and reads the threads again.
+    /// Asks before deleting one's own comment, which others see deleted.
+    fn confirm_delete(&mut self, comment: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                alert
+                    .title(tr("comments.delete_title"))
+                    .description(tr("comments.delete_hint"))
+                    .confirm()
+                    .ok_text(tr("comments.delete"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| {
+                            let reply =
+                                this.backend
+                                    .delete_comment(this.workspace, this.resource, comment);
+                            this.finish(reply, cx);
+                        })
+                        .ok();
+                        true
+                    })
+            }),
+        );
+    }
+
     fn finish(&mut self, reply: Reply<()>, cx: &mut Context<Self>) {
         settle(self, cx, reply, |this, result, cx| {
             this.error = result.err().map(Into::into);
@@ -346,6 +373,24 @@ impl<B: Comments> Render for CommentsPanel<B> {
                                                         .text_xs()
                                                         .text_color(muted),
                                                 )
+                                            })
+                                            // One's own comment's command, in
+                                            // its header.
+                                            .when(deletable, |this| {
+                                                this.child(div().flex_1()).child(
+                                                    Button::new((
+                                                        "delete-comment",
+                                                        index * 1000 + position,
+                                                    ))
+                                                    .ghost()
+                                                    .small()
+                                                    .label(tr("common.delete"))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.confirm_delete(id, window, cx)
+                                                        },
+                                                    )),
+                                                )
                                             }),
                                     )
                                     .child(if comment.deleted {
@@ -357,27 +402,6 @@ impl<B: Comments> Render for CommentsPanel<B> {
                                         Label::new(comment.text.clone())
                                             .text_sm()
                                             .into_any_element()
-                                    })
-                                    .when(deletable, |this| {
-                                        this.child(
-                                            h_flex().justify_end().child(
-                                                Button::new((
-                                                    "delete-comment",
-                                                    index * 1000 + position,
-                                                ))
-                                                .ghost()
-                                                .small()
-                                                .label(tr("common.delete"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let reply = this.backend.delete_comment(
-                                                        this.workspace,
-                                                        this.resource,
-                                                        id,
-                                                    );
-                                                    this.finish(reply, cx);
-                                                })),
-                                            ),
-                                        )
                                     })
                             }),
                     )
