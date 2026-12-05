@@ -510,7 +510,6 @@ fn a_device_that_asks_to_join_is_approved_from_a_prompt(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn a_new_request_after_one_given_up_prompts_at_once(cx: &mut TestAppContext) {
     use refmd_engine::Enrolling;
-    use std::time::{Duration, Instant};
 
     init(cx);
     let shared = Shared::new();
@@ -540,14 +539,15 @@ fn a_new_request_after_one_given_up_prompts_at_once(cx: &mut TestAppContext) {
         })
         .unwrap()
     };
+    // Delivers an event and runs what it started. The test executor
+    // advances no timer by itself, so a prompt shown afterwards was shown
+    // on the event itself, without waiting.
     let deliver = |cx: &mut TestAppContext, event| {
-        let started = Instant::now();
         cx.update_window(handle, |_, window, cx| {
             workbench.update(cx, |workbench, cx| workbench.on_event(event, window, cx));
         })
         .unwrap();
         cx.run_until_parked();
-        started.elapsed()
     };
 
     let first = new_device(&shared);
@@ -579,7 +579,7 @@ fn a_new_request_after_one_given_up_prompts_at_once(cx: &mut TestAppContext) {
     drop(first);
     let second = new_device(&shared);
     let (second_emoji, event) = ask_to_join(&shared, &alice, &second);
-    assert!(deliver(cx, event) < Duration::from_secs(1));
+    deliver(cx, event);
     assert_eq!(shown(cx), Some(emoji_label(&second_emoji)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
