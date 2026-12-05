@@ -939,6 +939,81 @@ pub trait ThemedInteractive: Themed + StatefulInteractiveElement {
 
 impl<T: Themed + StatefulInteractiveElement> ThemedInteractive for T {}
 
+/// The colors of protected surfaces (themes section 8): the theme's own,
+/// raised to the minimum contrast, whatever the theme and the user's
+/// settings. Protected surfaces set these themselves, so that a theme stays
+/// free everywhere else.
+pub fn safe_colors(cx: &App) -> gpui_kit::component::ThemeColor {
+    super::contrast::adjusted(&Theme::global(cx).colors, true).0
+}
+
+/// A container for a protected surface: a security warning, a code to
+/// compare, a permission prompt, or a confirmation. It draws its own
+/// background, text, and border in [`safe_colors`], over whatever is behind
+/// it, and takes no rules of the theme; content inside it that sets its own
+/// colors should take them from [`safe_colors`] too, and buttons from
+/// [`safe_button`].
+pub fn protected_surface(overlay: bool, cx: &App) -> Div {
+    let colors = safe_colors(cx);
+    let (background, foreground) = if overlay {
+        (colors.popover, colors.popover_foreground)
+    } else {
+        (colors.background, colors.foreground)
+    };
+    div()
+        .bg(Hsla {
+            a: 1.,
+            ..background
+        })
+        .text_color(foreground)
+        .border_color(colors.border)
+}
+
+/// What a button of a protected surface does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SafeButton {
+    Primary,
+    Danger,
+    Secondary,
+}
+
+/// A button for a protected surface, in [`safe_colors`].
+pub fn safe_button(
+    button: gpui_kit::component::button::Button,
+    kind: SafeButton,
+    cx: &App,
+) -> gpui_kit::component::button::Button {
+    use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants as _};
+    let colors = safe_colors(cx);
+    let (color, foreground, hover, active) = match kind {
+        SafeButton::Primary => (
+            colors.primary,
+            colors.primary_foreground,
+            colors.primary_hover,
+            colors.primary_active,
+        ),
+        SafeButton::Danger => (
+            colors.danger,
+            colors.danger_foreground,
+            colors.danger_hover,
+            colors.danger_active,
+        ),
+        SafeButton::Secondary => (
+            colors.secondary,
+            colors.secondary_foreground,
+            colors.secondary_hover,
+            colors.secondary_active,
+        ),
+    };
+    button.custom(
+        ButtonCustomVariant::new(cx)
+            .color(color)
+            .foreground(foreground)
+            .hover(hover)
+            .active(active),
+    )
+}
+
 /// The background image layer of an area, to be its first child (themes
 /// section 7).
 pub fn area_layer(chain: &[PartName], window: &Window, cx: &App) -> Option<AnyElement> {
@@ -1129,6 +1204,24 @@ mod tests {
                 sidebar.display,
                 Some(super::super::theme_values::Display::None)
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn protected_surfaces_keep_their_contrast_in_any_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            // An illegible theme: text almost the color of the background.
+            let theme = Theme::global_mut(cx);
+            theme.colors.background = gpui_kit::white();
+            theme.colors.foreground = gpui_kit::hsla(0., 0., 0.95, 1.);
+            theme.colors.popover = gpui_kit::white();
+            theme.colors.popover_foreground = gpui_kit::hsla(0., 0., 0.95, 1.);
+            let colors = super::safe_colors(cx);
+            assert!(contrast_ratio(colors.foreground, gpui_kit::white()) >= TEXT);
+            assert!(contrast_ratio(colors.popover_foreground, gpui_kit::white()) >= TEXT);
+            // The theme itself is left as it is.
+            assert!(contrast_ratio(Theme::global(cx).foreground, gpui_kit::white()) < TEXT);
         });
     }
 
