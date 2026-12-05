@@ -488,7 +488,7 @@ impl super::manage::Manage for Fake {
 /// the person confirms it, not when the button is pressed (F-SHARE-4).
 #[gpui_kit::test]
 fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
 
     cx.update(|cx| {
         gpui_kit::init(cx);
