@@ -1652,6 +1652,53 @@ mod tests {
         assert_eq!(foreground(cx), faint);
     }
 
+    /// Every dialog, confirmation, and sheet the client opens takes the
+    /// theme's rules, or is protected (themes sections 4.3 and 8): a new
+    /// overlay opened without one of the wrappers fails this test.
+    #[test]
+    fn every_overlay_is_themed_or_protected() {
+        fn sources(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let mut unwrapped = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for opener in [".open_dialog(", ".open_alert_dialog(", ".open_sheet("] {
+                for (at, _) in text.match_indices(opener) {
+                    let line_start = text[..at].rfind('\n').map_or(0, |start| start + 1);
+                    if text[line_start..at].trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let rest = text[at + opener.len()..].trim_start();
+                    let Some(rest) = rest.strip_prefix("cx,") else {
+                        continue;
+                    };
+                    let builder = rest.trim_start();
+                    let wrapped = ["dialog_part(", "alert_part(", "sheet_part(", "protected_"]
+                        .iter()
+                        .any(|wrapper| builder.starts_with(wrapper));
+                    if !wrapped {
+                        let line = text[..at].matches('\n').count() + 1;
+                        unwrapped.push(format!("{}:{line}", file.display()));
+                    }
+                }
+            }
+        }
+        assert!(unwrapped.is_empty(), "{unwrapped:#?}");
+    }
+
     #[test]
     fn blocks_are_named_by_what_they_hold() {
         use super::super::blocks::split;

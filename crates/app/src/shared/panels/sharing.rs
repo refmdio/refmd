@@ -3,7 +3,9 @@
 //! guest; copying their URLs and revoking them; and publishing a document as
 //! a plaintext web page (F-SHARE-2, F-SHARE-4; sync, sections 8.4 and 9).
 
-use crate::shared::theme_parts::{SafeTone, Themed as _, panel_chain, protected_alert, safe_text};
+use crate::shared::theme_parts::{
+    SafeTone, Themed as _, alert_part, panel_chain, protected_alert, safe_text,
+};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -260,19 +262,22 @@ impl<B: Manage> SharingPanel<B> {
     /// link cannot be restored.
     fn confirm_revoke(&mut self, link: ItemId, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(tr("share.revoke_title"))
-                .description(tr("share.revoke_hint"))
-                .confirm()
-                .ok_text(tr("share.revoke_link"))
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.revoke(link, cx)).ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                alert
+                    .title(tr("share.revoke_title"))
+                    .description(tr("share.revoke_hint"))
+                    .confirm()
+                    .ok_text(tr("share.revoke_link"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.revoke(link, cx)).ok();
+                        true
+                    })
+            }),
+        );
     }
 
     fn revoke(&mut self, link: ItemId, cx: &mut Context<Self>) {
