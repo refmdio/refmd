@@ -583,7 +583,15 @@ fn panel(title: &str, description: &str, cx: &App) -> Div {
 }
 
 impl Render for WebShell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The screens before the notes open are protected with their fields
+        // (themes section 8); the workbench releases them after sign-in, and
+        // a guest view, which is not the workbench, here.
+        match &self.screen {
+            Screen::Workbench(..) => {}
+            Screen::Guest(_) => crate::shared::theme_parts::release_protected_controls(window, cx),
+            _ => crate::shared::theme_parts::protect_controls(cx),
+        }
         // The screens before the notes open offer the choice of language.
         let choose = matches!(
             self.screen,
