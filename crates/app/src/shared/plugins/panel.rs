@@ -460,11 +460,13 @@ impl PluginsPanel {
                 .filter(|capability| !installed.manifest.capabilities.contains(capability))
                 .map(describe_capability)
                 .collect();
-            let mut text = tr_with(
-                "plugins.replaces",
-                &[("version", &installed.manifest.version)],
-            )
-            .to_string();
+            // The same version with another module is another build of it.
+            let key = if installed.manifest.version == manifest.version {
+                "plugins.replaces_build"
+            } else {
+                "plugins.replaces"
+            };
+            let mut text = tr_with(key, &[("version", &installed.manifest.version)]).to_string();
             if !new_capabilities.is_empty() {
                 text.push(' ');
                 text.push_str(&tr_with(
