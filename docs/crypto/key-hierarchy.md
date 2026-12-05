@@ -147,7 +147,9 @@ it with a revocation record. The revoking device then replaces the keys the
 restricted device held: the workspace keys of each workspace its scope names
 whole, and new versions of the resource keys of each resource its scope names
 and the resources beneath it (section 5.4). Full devices deliver scoped keys
-only to restricted devices that are not revoked.
+only to restricted devices that are not revoked, to their valid certificate:
+a device certified again, including by the certificates renewed when a full
+device is revoked, receives every key within its scope again.
 
 Structures signed by a device remain valid if they refer to an account log
 state in which the device was not revoked, and the account's later entries

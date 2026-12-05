@@ -331,3 +331,75 @@ fn changing_a_restricted_device_s_workspaces_deletes_or_delivers() {
             .is_err()
     );
 }
+
+/// Deliveries must name a restricted device's valid certificate. Once the
+/// device is certified again, by another full device or by the
+/// certificates a full device's revocation renews, every full device
+/// delivers again, so that a device which missed a delivery to its old
+/// certificate still receives its keys.
+#[test]
+fn deliveries_follow_the_restricted_device_s_latest_certificate() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let created = alice.create_account(1).unwrap();
+    let account = created.account;
+    server.sync(&mut alice).unwrap();
+    let notes = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let full = |server: &mut LocalServer| {
+        let mut engine = engine();
+        engine.prepare_device(account).unwrap();
+        server.sync(&mut engine).unwrap();
+        engine
+            .restore_with_recovery_key(&created.recovery_key, 4)
+            .unwrap();
+        server.sync(&mut engine).unwrap();
+        server.sync(&mut engine).unwrap();
+        engine
+    };
+    let mut laptop = full(&mut server);
+    let lost = full(&mut server);
+    let lost_id = lost.device_keys_only().unwrap().device;
+    server.sync(&mut alice).unwrap();
+    let entry = ScopeEntry {
+        workspace: notes,
+        resource: None,
+        permissions: Permissions::of(&[Permission::Comment]),
+    };
+    // Alice certifies the device and delivers its keys, which it does not
+    // take yet.
+    let mut bot = enroll_restricted(&mut server, &mut alice, account, vec![entry.clone()]);
+    let device = bot.device_keys_only().unwrap().device;
+    server.sync(&mut laptop).unwrap();
+
+    // The laptop certifies it again: Alice's delivery names the old
+    // certificate, so Alice delivers again too.
+    laptop
+        .change_restricted_scope(device, vec![entry.clone()], 200)
+        .unwrap();
+    server.sync(&mut laptop).unwrap();
+    server.sync(&mut alice).unwrap();
+    assert!(alice.deliver_scoped_keys(201).unwrap());
+    assert!(
+        !alice.deliver_scoped_keys(202).unwrap(),
+        "once per certificate"
+    );
+    server.sync(&mut alice).unwrap();
+
+    // The laptop removes a full device, which certifies the remaining
+    // devices again; the laptop delivers everything again, the replaced
+    // workspace key and the one before it.
+    laptop
+        .revoke_device(lost_id, Some(&created.recovery_key), 300)
+        .unwrap();
+    server.sync(&mut laptop).unwrap();
+    server.sync(&mut laptop).unwrap();
+    assert!(laptop.deliver_scoped_keys(301).unwrap());
+    server.sync(&mut laptop).unwrap();
+    for _ in 0..2 {
+        server.sync(&mut bot).unwrap();
+        bot.receive_scoped_keys(&mut Changes::default()).unwrap();
+    }
+    assert!(bot.workspace_key(notes, 0).unwrap().is_some());
+    assert!(bot.workspace_key(notes, 1).unwrap().is_some());
+}

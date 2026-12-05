@@ -23,9 +23,22 @@ use crate::enrollment::secret;
 use crate::secrets::{self, name};
 use crate::{Changes, Engine, Error, Scope, outbox};
 
-fn delivered_setting(device: Id) -> String {
-    let hex: String = device.0.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("scoped-keys.{hex}")
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What this device delivered to a restricted device's certificate.
+/// Deliveries must name the recipient's valid certificate, so a device
+/// certified again, with another scope or by a full device's revocation,
+/// is delivered everything again under its new certificate.
+fn delivered_setting(device: Id, certificate: Hash) -> String {
+    format!("scoped-keys.{}.{}", hex(&device.0), hex(&certificate.0))
+}
+
+/// The prefix of every record of deliveries to a device, including the
+/// records of earlier versions, which named the device alone.
+fn delivered_prefix(device: Id) -> String {
+    format!("scoped-keys.{}", hex(&device.0))
 }
 
 /// A key item's identity, without the key.
@@ -238,7 +251,6 @@ impl Engine {
         )?;
         // Deliveries name the device's valid certificate, which is now the
         // new one: every key within the new scope is delivered again.
-        self.set_device_setting(&delivered_setting(device), None)?;
         self.deliver_scoped_keys(created)?;
         Ok(())
     }
@@ -330,7 +342,7 @@ impl Engine {
             let DeviceKind::Restricted(scope) = &recipient.kind else {
                 continue;
             };
-            let setting = delivered_setting(recipient.device);
+            let setting = delivered_setting(recipient.device, recipient_certificate);
             let mut delivered: BTreeSet<ItemName> = self
                 .device_setting(&setting)?
                 .map(|bytes| {
@@ -400,6 +412,12 @@ impl Engine {
                     Ok(())
                 })?;
             self.set_device_setting(&setting, Some(&bytes))?;
+            // Records of the device's earlier certificates are no longer
+            // used.
+            self.store().connection().execute(
+                "DELETE FROM settings WHERE (name = ?1 OR name LIKE ?1 || '.%') AND name != ?2",
+                [delivered_prefix(recipient.device), setting.clone()],
+            )?;
             queued = true;
         }
         Ok(queued)
