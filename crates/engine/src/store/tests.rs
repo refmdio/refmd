@@ -294,3 +294,38 @@ fn version_seven_keeps_objects_with_their_encoding_last() {
         .collect();
     assert_eq!(columns.last().map(String::as_str), Some("object"));
 }
+
+/// Stores opened on many threads at once as the first use of SQLite in a
+/// process key their databases only after SQLCipher has initialized. Each
+/// round runs in a new process of this test binary, since initialization
+/// happens once per process.
+#[test]
+fn stores_open_at_once_as_the_first_in_a_process() {
+    const CHILD: &str = "REFMD_STORE_FIRST_OPEN";
+    if std::env::var_os(CHILD).is_some() {
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| Store::open_in_memory(&DatabaseKey::generate().unwrap()))
+            })
+            .collect();
+        for thread in threads {
+            if let Err(error) = thread.join().unwrap() {
+                panic!("a store did not open: {error}");
+            }
+        }
+        return;
+    }
+    let name = "store::tests::stores_open_at_once_as_the_first_in_a_process";
+    for round in 0..20 {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads", "1", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "round {round}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}

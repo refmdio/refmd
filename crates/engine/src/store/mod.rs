@@ -85,12 +85,17 @@ pub struct Store {
     connection: Connection,
 }
 
-/// Makes SQLCipher's settings for the whole process, once, before any
-/// database is keyed: a wrong key is reported as an error rather than
-/// logged, and memory that held keys is locked and wiped when freed. Both
-/// are global to SQLCipher; setting them from each connection as it opened
-/// changed SQLCipher's allocator while other threads were keying their
-/// databases.
+/// Initializes SQLCipher and makes its settings for the whole process,
+/// once, before any store's connection opens: a wrong key is reported as an
+/// error rather than logged, and memory that held keys is locked and wiped
+/// when freed.
+///
+/// SQLite marks itself initialized before it runs SQLCipher's own
+/// initialization, which seeds its random generator, so a second thread that
+/// opened a connection meanwhile found SQLite ready and keyed its database
+/// before SQLCipher was: the key failed with "sqlcipher not initialized".
+/// Every store waits here until the first connection, opened inside this
+/// once, has initialized both.
 fn configure_process() -> Result<(), StoreError> {
     static CONFIGURED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     CONFIGURED
@@ -116,6 +121,7 @@ fn configure_process() -> Result<(), StoreError> {
 impl Store {
     /// Opens or creates the database at `path` with `key`.
     pub fn open(path: &Path, key: &DatabaseKey) -> Result<Self, StoreError> {
+        configure_process()?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -124,6 +130,7 @@ impl Store {
 
     /// Opens an encrypted database that exists only in memory.
     pub fn open_in_memory(key: &DatabaseKey) -> Result<Self, StoreError> {
+        configure_process()?;
         Self::unlock(Connection::open_in_memory()?, key)
     }
 
