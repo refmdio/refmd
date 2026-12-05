@@ -73,7 +73,7 @@ impl<T: Transport> Transfer for WebBackend<T> {
                 .map(|file| {
                     file.bytes()
                         .map(|bytes| (file.path.join("/"), bytes))
-                        .ok_or_else(|| "The engine answered unexpectedly.".to_owned())
+                        .ok_or_else(|| crate::i18n::tr("web.unexpected").to_string())
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             let archive = super::zip::archive(&entries)?;

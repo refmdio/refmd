@@ -20,7 +20,7 @@ pub fn archive(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     const UTF8_NAMES: u16 = 1 << 11;
     let mut out = Vec::new();
     let mut central = Vec::new();
-    let too_large = || "The export is too large for one archive.".to_owned();
+    let too_large = || crate::i18n::tr("transfer.archive_too_large").to_string();
     for (name, bytes) in files {
         let offset = u32::try_from(out.len()).map_err(|_| too_large())?;
         let size = u32::try_from(bytes.len()).map_err(|_| too_large())?;

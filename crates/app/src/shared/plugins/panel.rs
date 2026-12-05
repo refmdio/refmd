@@ -285,11 +285,7 @@ impl PluginsPanel {
                 self.grant(plugin, capability, true, window, cx);
             }
             None => {
-                self.message = Some((
-                    "Enter a server address that starts with https://, such as https://git.example.com."
-                        .into(),
-                    true,
-                ));
+                self.message = Some((tr("plugins.enter_server"), true));
                 cx.notify();
             }
         }

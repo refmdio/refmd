@@ -393,7 +393,7 @@ impl Manage for Backend {
 
     fn publish(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
         let Some(api) = self.api() else {
-            return answer(Err("Sign in to publish.".to_owned()));
+            return answer(Err(crate::i18n::tr("share.sign_in_to_publish").to_string()));
         };
         in_background(move || {
             refmd_engine::session::run_blocking(api.publish(workspace.into(), resource.into()))
@@ -404,7 +404,7 @@ impl Manage for Backend {
 
     fn withdraw_publication(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
         let Some(api) = self.api() else {
-            return answer(Err("Sign in to withdraw.".to_owned()));
+            return answer(Err(crate::i18n::tr("share.sign_in_to_withdraw").to_string()));
         };
         in_background(move || {
             refmd_engine::session::run_blocking(api.withdraw(workspace.into(), resource.into()))
