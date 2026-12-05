@@ -26,6 +26,7 @@ pub mod presence;
 pub mod preview;
 pub mod rendered;
 pub mod shortcuts;
+pub mod sidebar_tree;
 pub mod tabs;
 pub mod tags;
 pub mod text;

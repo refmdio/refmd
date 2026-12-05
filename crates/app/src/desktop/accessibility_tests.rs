@@ -767,3 +767,132 @@ fn the_window_title_follows_a_renamed_document(cx: &mut TestAppContext) {
     let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
     assert_eq!(visual.window_title().as_deref(), Some("Plan — RefMD"));
 }
+
+/// The sidebar's trees are named and work from the keyboard: arrows move,
+/// Right and Left open and close a folder, Enter opens the row (WCAG 2.1.1,
+/// 4.1.2). Focus lands on a control when the workbench opens and after a
+/// dialog closes, rather than on the window (2.4.3).
+#[gpui_kit::test]
+fn the_sidebar_trees_work_from_the_keyboard_and_focus_lands(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (plan, other) = {
+        let mut engine = engine.lock().unwrap();
+        let folder = engine
+            .create_document(workspace, "Projects", KIND_FOLDER, None, 3)
+            .unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, Some(folder), 3)
+            .unwrap();
+        let other = engine
+            .create_document(workspace, "Other", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        (plan, other)
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let keys = |cx: &mut TestAppContext, keys: &[&str]| {
+        for key in keys {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    };
+    let now_focused = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            focused(window)
+        })
+        .unwrap()
+        .unwrap_or_default()
+    };
+    let rows = |cx: &mut TestAppContext| -> Vec<String> {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::TreeItem)
+                .iter()
+                .filter_map(|row| row.label().map(str::to_owned))
+                .collect()
+        })
+        .unwrap()
+    };
+
+    // The trees are named, and focus landed on the documents.
+    let trees: Vec<String> = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::Tree)
+                .iter()
+                .filter_map(|tree| tree.label().map(str::to_owned))
+                .collect()
+        })
+        .unwrap();
+    assert!(trees.contains(&crate::i18n::tr("workbench.workspaces").to_string()));
+    assert!(trees.contains(&crate::i18n::tr("workbench.documents").to_string()));
+    assert!(
+        now_focused(cx).contains("documents-tree"),
+        "{}",
+        now_focused(cx)
+    );
+
+    // Projects, Plan inside it, then Other.
+    assert_eq!(rows(cx), ["Notes", "Projects", "Plan", "Other"]);
+    keys(cx, &["home", "left"]);
+    assert_eq!(rows(cx), ["Notes", "Projects", "Other"], "closed");
+    keys(cx, &["right", "right", "enter"]);
+    let opened = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .editor()
+                .map(|editor| editor.read(cx).resource())
+        })
+    };
+    assert_eq!(opened(cx), Some(plan.into()));
+
+    // Back in the tree, End and Enter open the last document.
+    cx.update_window(handle, |_, window, cx| {
+        let focus = workbench.read(cx).document_tree.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    })
+    .unwrap();
+    keys(cx, &["end", "enter"]);
+    assert_eq!(opened(cx), Some(other.into()));
+
+    // A new workspace from its dialog: focus lands on the workspaces.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| workbench.new_workspace(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Team", cx);
+    })
+    .unwrap();
+    keys(cx, &["enter"]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let root = workbench.read(cx).focus.clone();
+        assert!(window.focused(cx).is_some(), "something has focus");
+        assert!(!root.is_focused(window), "focus is not left on the window");
+    })
+    .unwrap();
+}

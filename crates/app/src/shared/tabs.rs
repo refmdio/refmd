@@ -513,7 +513,7 @@ impl<B: Hooks> Workbench<B> {
     /// Moves keyboard focus into the focused tab's editor.
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.editing.layout.active_tab() else {
-            window.focus(&self.focus, cx);
+            self.land_focus(window, cx);
             return;
         };
         let mode = tab.mode;
@@ -1005,7 +1005,7 @@ impl<B: Hooks> Workbench<B> {
     ) {
         match previous {
             Some(previous) => window.focus(&previous, cx),
-            None => window.focus(&self.focus, cx),
+            None => self.land_focus(window, cx),
         }
     }
 

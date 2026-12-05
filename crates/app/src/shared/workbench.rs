@@ -13,7 +13,7 @@ use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -24,6 +24,7 @@ use refmd_web_api::{KIND_FOLDER, KIND_MARKDOWN};
 use super::backend::{Backend, settle, settle_in};
 use super::editor::DocumentEditor;
 use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
+use super::sidebar_tree::{KeyboardTree, TreeRow, TreeState};
 use super::text::display_title;
 use super::theme_parts::{PartName, Themed as _, area_layer, chain, within};
 use super::theme_style::States;
@@ -250,6 +251,14 @@ pub struct Workbench<B: Hooks> {
     /// In a narrow window, whether the sidebar is shown in place of the
     /// document (WCAG 1.4.10).
     pub sidebar_open: bool,
+    /// Where the keyboard is in the sidebar's trees of workspaces and
+    /// documents.
+    pub workspace_tree: Entity<TreeState>,
+    pub document_tree: Entity<TreeState>,
+    /// Whether focus waits to land on a control once the lists arrive, as
+    /// when the workbench opens after signing in (WCAG 2.4.3).
+    land_pending: bool,
+    lists_loaded: bool,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
 }
@@ -262,10 +271,11 @@ impl<B: Hooks> Workbench<B> {
         let name = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             // Focus that has nowhere to return, as after a dialog opened from
-            // a menu closes, comes back to the workbench, so that its
-            // shortcuts keep working.
+            // a menu closes, lands on a control of the workbench, so that its
+            // shortcuts keep working and a screen reader is not left on the
+            // window (WCAG 2.4.3).
             cx.on_focus_lost(window, |this, window, cx| {
-                window.focus(&this.focus, cx);
+                this.land_focus(window, cx);
             }),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.update_results(cx),
@@ -319,6 +329,10 @@ impl<B: Hooks> Workbench<B> {
             plugins: Default::default(),
             language: None,
             sidebar_open: false,
+            workspace_tree: cx.new(|cx| TreeState::new(cx)),
+            document_tree: cx.new(|cx| TreeState::new(cx)),
+            land_pending: true,
+            lists_loaded: false,
             _events: events,
             subscriptions,
         };
@@ -442,6 +456,7 @@ impl<B: Hooks> Workbench<B> {
                 return;
             };
             this.workspaces = workspaces;
+            this.lists_loaded = true;
             // A role or a device's scope may have changed what may be edited.
             this.sync_editability(cx);
             if this
@@ -746,7 +761,15 @@ impl<B: Hooks> Workbench<B> {
                         Creating::Folder => this.folder = Some(created),
                     }
                     window.close_dialog(cx);
-                    window.focus(&this.focus, cx);
+                    // Focus goes to what was created, in its tree (WCAG
+                    // 2.4.3), rather than to the window.
+                    let tree = match creating {
+                        Creating::Workspace => this.workspace_tree.clone(),
+                        Creating::Folder => this.document_tree.clone(),
+                    };
+                    tree.update(cx, |tree, _| tree.cursor = Some(created));
+                    let focus = tree.read(cx).focus.clone();
+                    window.focus(&focus, cx);
                     this.refresh_lists(cx);
                 }
                 Err(error) => {
@@ -794,17 +817,17 @@ impl<B: Hooks> Workbench<B> {
             .unwrap_or_default()
     }
 
-    /// The document tree beneath `parent`: folders first, then documents.
+    /// The rows of the document tree beneath `parent`, each followed by
+    /// the rows inside it: folders first, then documents.
     fn tree(
         &self,
         parent: Option<ItemId>,
         selected: Option<ItemId>,
-        this: &WeakEntity<Self>,
         depth: usize,
-        cx: &App,
-    ) -> Vec<SidebarMenuItem> {
+        rows: &mut Vec<TreeRow>,
+    ) {
         if depth > 32 {
-            return Vec::new();
+            return;
         }
         let mut entries: Vec<&DocumentItem> = self
             .documents
@@ -812,44 +835,54 @@ impl<B: Hooks> Workbench<B> {
             .filter(|document| document.parent == parent)
             .collect();
         entries.sort_by_key(|document| !document.is_folder());
-        entries
-            .into_iter()
-            .map(|document| {
-                let folder = document.is_folder();
-                let title: SharedString = display_title(&document.title).into();
-                let resource = document.resource;
-                let handle = this.clone();
-                let active = if folder {
-                    self.folder == Some(resource) && selected.is_none()
+        for document in entries {
+            let folder = document.is_folder();
+            let resource = document.resource;
+            let active = if folder {
+                self.folder == Some(resource) && selected.is_none()
+            } else {
+                selected == Some(resource)
+            };
+            let part = PartName::new("tree-item")
+                .attribute("kind", if folder { "folder" } else { "document" })
+                .state(States::SELECTED, active);
+            rows.push(TreeRow {
+                id: resource,
+                parent,
+                title: display_title(&document.title).into(),
+                icon: if folder {
+                    IconName::Folder
                 } else {
-                    selected == Some(resource)
-                };
-                let part = PartName::new("tree-item")
-                    .attribute("kind", if folder { "folder" } else { "document" })
-                    .state(States::SELECTED, active);
-                let mut item = SidebarMenuItem::new(title.clone())
-                    .icon(if folder {
-                        IconName::Folder
-                    } else {
-                        IconName::FileText
-                    })
-                    .accessibility_label(title)
-                    .active(active)
-                    .themed(&within(&chain(&["window", "sidebar", "tree"]), part), cx)
-                    .on_click(move |_, window, cx| {
-                        handle
-                            .update(cx, |this, cx| this.open_document(resource, window, cx))
-                            .ok();
-                    });
-                if folder {
-                    let children = self.tree(Some(resource), selected, this, depth + 1, cx);
-                    if !children.is_empty() {
-                        item = item.children(children).default_open(true);
-                    }
-                }
-                item
-            })
-            .collect()
+                    IconName::FileText
+                },
+                folder,
+                selected: active,
+                theme: Some(within(&chain(&["window", "sidebar", "tree"]), part)),
+                detail: None,
+            });
+            if folder {
+                self.tree(Some(resource), selected, depth + 1, rows);
+            }
+        }
+    }
+
+    /// Puts focus on a control where a person can go on: the open
+    /// document's text, else the tree of documents, else the workspaces,
+    /// else search, so that it is never left on the window alone (WCAG
+    /// 2.4.3).
+    pub fn land_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.land_pending = false;
+        if let Some(editor) = &self.editor {
+            let body = editor.read(cx).body().clone();
+            body.update(cx, |body, cx| body.focus(window, cx));
+        } else if !self.documents.is_empty() && self.workspace.is_some() {
+            window.focus(&self.document_tree.read(cx).focus.clone(), cx);
+        } else if !self.workspaces.is_empty() {
+            window.focus(&self.workspace_tree.read(cx).focus.clone(), cx);
+        } else {
+            self.search
+                .update(cx, |search, cx| search.focus(window, cx));
+        }
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -858,33 +891,22 @@ impl<B: Hooks> Workbench<B> {
             .editor
             .as_ref()
             .map(|editor| editor.read(cx).resource());
-        let workspace_items: Vec<SidebarMenuItem> = self
+        let workspace_rows: Vec<TreeRow> = self
             .workspaces
             .iter()
-            .map(|workspace| {
-                let id = workspace.workspace;
-                let this = this.clone();
-                let name = workspace_name(workspace);
-                let mut item = SidebarMenuItem::new(name.clone())
-                    .icon(IconName::Inbox)
-                    .accessibility_label(name)
-                    .active(self.workspace == Some(id))
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |this, cx| this.select_workspace(id, cx))
-                            .ok();
-                    });
-                if workspace.pending {
-                    item = item.suffix(|_, cx| {
-                        Label::new(tr("workbench.not_synced"))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                    });
-                }
-                item
+            .map(|workspace| TreeRow {
+                id: workspace.workspace,
+                parent: None,
+                title: workspace_name(workspace),
+                icon: IconName::Inbox,
+                folder: false,
+                selected: self.workspace == Some(workspace.workspace),
+                theme: None,
+                detail: workspace.pending.then(|| tr("workbench.not_synced")),
             })
             .collect();
-
-        let tree = self.tree(None, selected_document, &this, 0, cx);
+        let mut tree = Vec::new();
+        self.tree(None, selected_document, 0, &mut tree);
 
         let new_workspace = {
             let this = this.clone();
@@ -981,21 +1003,41 @@ impl<B: Hooks> Workbench<B> {
             .child(
                 SidebarGroup::new(tr("workbench.workspaces"))
                     .suffix(new_workspace)
-                    .child(
-                        SidebarMenu::new()
-                            .children(workspace_items)
-                            .themed(&chain(&["window", "sidebar", "workspace-switcher"]), cx),
-                    ),
+                    .child({
+                        let this = this.clone();
+                        KeyboardTree::new(
+                            "workspaces-tree",
+                            tr("workbench.workspaces"),
+                            &self.workspace_tree,
+                            workspace_rows,
+                            chain(&["window", "sidebar", "workspace-switcher"]),
+                            move |id, _, cx| {
+                                this.update(cx, |this, cx| this.select_workspace(id, cx))
+                                    .ok();
+                            },
+                        )
+                    }),
             );
         if self.workspace.is_some() {
             sidebar = sidebar.child(
                 SidebarGroup::new(tr("workbench.documents"))
                     .suffix(document_actions)
-                    .child(
-                        SidebarMenu::new()
-                            .children(tree)
-                            .themed(&chain(&["window", "sidebar", "tree"]), cx),
-                    ),
+                    .child({
+                        let this = this.clone();
+                        KeyboardTree::new(
+                            "documents-tree",
+                            tr("workbench.documents"),
+                            &self.document_tree,
+                            tree,
+                            chain(&["window", "sidebar", "tree"]),
+                            move |resource, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.open_document(resource, window, cx)
+                                })
+                                .ok();
+                            },
+                        )
+                    }),
             );
         }
         // A theme's image is drawn behind the sidebar (themes section 7).
@@ -1158,24 +1200,23 @@ impl<B: Hooks> Workbench<B> {
             .text_color(cx.theme().muted_foreground)
             .themed(&chain(&["window", "status-bar"]), cx)
             .child(Icon::new(icon).small())
+            // The status is drawn by its live region, which announces its
+            // changes (WCAG 4.1.3) and is its one node, so that a reader
+            // moving through the window meets it once. The element around
+            // it has no role; it names the status for tests.
             .child(
                 div()
                     .id("sync-status")
-                    .role(Role::Status)
                     .aria_label(text.clone())
                     .test_support()
                     .flex_1()
                     .min_w(px(120.))
                     // A long state, such as offline, wraps rather than
                     // hiding its end in a narrow window.
-                    .child(text.clone()),
-            )
-            // Changes of the status are announced (WCAG 4.1.3).
-            .child(
-                gpui_kit::component::live_region::LiveRegion::new("sync-announcement", text)
-                    .absolute()
-                    .size_0()
-                    .overflow_hidden(),
+                    .child(gpui_kit::component::live_region::LiveRegion::new(
+                        "sync-announcement",
+                        text,
+                    )),
             )
             .children(B::status_actions(self, cx))
             .child(self.render_account_menu(cx))
@@ -1258,6 +1299,15 @@ impl<B: Hooks> Focusable for Workbench<B> {
 
 impl<B: Hooks> Render for Workbench<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Once the lists arrive, focus moves from the window to a control
+        // (WCAG 2.4.3), unless something took it meanwhile.
+        if self.land_pending && self.lists_loaded {
+            if self.focus.is_focused(window) {
+                self.land_focus(window, cx);
+            } else {
+                self.land_pending = false;
+            }
+        }
         let language = crate::i18n::current();
         if self.language != Some(language) {
             self.language = Some(language);
@@ -1383,11 +1433,16 @@ pub fn notify(window: &mut Window, message: impl Into<SharedString>, cx: &mut Ap
 
 /// The live region that announces the last notification; each one has its
 /// own node, so that a message shown again is announced again.
-pub fn announcer(cx: &App) -> impl IntoElement {
+pub fn announcer(cx: &App) -> AnyElement {
     let (text, shown) = cx
         .try_global::<Announcement>()
         .map(|last| (last.0.clone(), last.1))
         .unwrap_or_default();
+    // Before the first notification there is nothing to announce, and no
+    // empty status for a reader to meet.
+    if text.is_empty() {
+        return div().into_any_element();
+    }
     gpui_kit::component::live_region::LiveRegion::new(
         ElementId::NamedInteger("announcement".into(), shown),
         text,
@@ -1395,6 +1450,7 @@ pub fn announcer(cx: &App) -> impl IntoElement {
     .absolute()
     .size_0()
     .overflow_hidden()
+    .into_any_element()
 }
 
 /// A row of a list the user picks from, such as search results or members:
