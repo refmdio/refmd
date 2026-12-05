@@ -118,12 +118,8 @@ impl<B: Backend> DocumentEditor<B> {
                 InputEvent::Blur => this.save_now(cx),
                 _ => {}
             }),
-            cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
+            cx.subscribe_in(&title, window, |this, _, event, _, cx| match event {
                 InputEvent::Change => this.schedule_save(cx),
-                InputEvent::PressEnter { .. } => {
-                    this.save_now(cx);
-                    this.body.update(cx, |body, cx| body.focus(window, cx));
-                }
                 InputEvent::Blur => this.save_now(cx),
                 _ => {}
             }),
@@ -505,15 +501,30 @@ impl<B: Backend> Render for DocumentEditor<B> {
             .themed(&chain, cx)
             .when(!self.editable, |this| this.child(read_only_notice(cx)))
             .child(
-                Input::new(&self.title)
-                    .id("document-title")
-                    .readonly(!self.editable)
-                    .appearance(false)
-                    // A target of at least 24 pixels (WCAG 2.5.8).
-                    .py_1()
-                    .text_xl()
-                    .font_semibold()
-                    .aria_label(tr("editor.title")),
+                div()
+                    // Enter in the title goes on to the text, and ends
+                    // there: a single-line field passes Enter on, which the
+                    // browser would turn into a line break in the text that
+                    // has focus by then.
+                    .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                        if action.secondary || this.title.read(cx).is_composing() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        this.save_now(cx);
+                        this.body.update(cx, |body, cx| body.focus(window, cx));
+                    }))
+                    .child(
+                        Input::new(&self.title)
+                            .id("document-title")
+                            .readonly(!self.editable)
+                            .appearance(false)
+                            // A target of at least 24 pixels (WCAG 2.5.8).
+                            .py_1()
+                            .text_xl()
+                            .font_semibold()
+                            .aria_label(tr("editor.title")),
+                    ),
             )
             .child(
                 div()

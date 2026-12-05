@@ -756,6 +756,70 @@ fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
     );
 }
 
+/// Enter in the title goes on to the text without putting a line break in
+/// it: the keystroke ends at the title.
+#[gpui_kit::test]
+fn enter_in_the_title_goes_to_the_text_unchanged(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx)
+    });
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let editor = wb.active_tab().unwrap().editor.clone();
+        let title = editor.read(cx).title_input().clone();
+        title.update(cx, |title, cx| title.focus(window, cx));
+    });
+    let text = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let editor = workbench.read(cx).active_tab().unwrap().editor.clone();
+            editor.read(cx).body().read(cx).value().to_string()
+        })
+    };
+    let before = text(cx);
+    let title_focused = cx
+        .update_window(handle, |_, window, cx| {
+            let editor = workbench.read(cx).active_tab().unwrap().editor.clone();
+            let title = editor.read(cx).title_input().clone();
+            gpui_kit::Focusable::focus_handle(&title, cx).is_focused(window)
+        })
+        .unwrap();
+    assert!(title_focused);
+    // As a browser delivers it: an Enter the page leaves unhandled goes on
+    // as the browser's line break, which the web client dispatches as Enter
+    // again in a later event, to whatever has focus by then.
+    let enter = gpui_kit::Keystroke::parse("enter").unwrap();
+    let unhandled = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .dispatch_event(
+                    gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                        keystroke: enter.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                )
+                .propagate
+        })
+        .unwrap();
+    cx.run_until_parked();
+    if unhandled {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_keystroke(enter, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(handle, |_, window, cx| window.input("x", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(text(cx), format!("x{before}"));
+}
+
 #[test]
 fn only_a_typed_pair_of_brackets_opens_the_picker() {
     use super::doclinks::typed_wiki_open;
