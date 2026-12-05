@@ -410,9 +410,11 @@ async fn start_session(wait: bool) -> Result<Start, String> {
     })
 }
 
-/// Whether the open session's browser is a full device of its account.
+/// Whether the open session's browser is enrolled in its account: a full
+/// device, or one with limited access to some workspaces.
 fn full_device() -> bool {
-    with_engine(|engine| engine.is_full_device()).unwrap_or(false)
+    with_engine(|engine| Ok(engine.is_full_device()? || engine.is_restricted_device()?))
+        .unwrap_or(false)
 }
 
 /// Adds this browser to the signed-in user's account, created on another

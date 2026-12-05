@@ -400,12 +400,19 @@ async fn joined_loop(
         };
     }
     context.status(Status::Online);
-    if !context.with(|engine| engine.is_full_device())? {
+    // A device with limited access is enrolled too, in the workspaces of its
+    // scope; waiting for enrollment would find it enrolled and reconnect
+    // without end.
+    if !context.with(|engine| Ok(engine.is_full_device()? || engine.is_restricted_device()?))? {
         return enroll(context, signals, client, &joined, &mut events).await;
     }
 
+    let scope = context.with(|engine| Ok(engine.scope_workspaces()))?;
     let mut workspaces: BTreeSet<Id> = listed.into_iter().collect();
     workspaces.extend(context.with(|engine| engine.known_workspaces())?);
+    if let Some(scope) = scope {
+        workspaces.retain(|workspace| scope.contains(workspace));
+    }
     for workspace in workspaces {
         join_workspace(context, client, &mut joined, &sender, workspace).await;
     }
