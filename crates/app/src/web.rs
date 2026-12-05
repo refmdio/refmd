@@ -600,7 +600,7 @@ impl Render for WebShell {
                             .rounded(cx.theme().radius)
                             .border_1()
                             .border_color(cx.theme().border)
-                            .font_family("monospace")
+                            .font_family(cx.theme().mono_font_family.clone())
                             .child(
                                 div()
                                     .id("recovery-key")

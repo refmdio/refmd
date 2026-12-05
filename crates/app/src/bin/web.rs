@@ -3,8 +3,12 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
-/// The browser has no font database, so the default UI font is bundled.
+/// The browser has no font database, so the interface's fonts are bundled:
+/// the text face in the two weights the interface uses, and a monospace face
+/// for code, keys, and codes to compare.
 const IBM_PLEX_SANS: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf");
+const IBM_PLEX_SANS_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSans-SemiBold.ttf");
+const IBM_PLEX_MONO: &[u8] = include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf");
 
 // The browser has no bundled icon set: the icons the components and the
 // application use are embedded instead of downloaded from a CDN.
@@ -149,8 +153,12 @@ pub fn start() {
         .with_assets(WebAssets)
         .run_embedded(|cx| {
             cx.text_system()
-                .add_fonts(vec![Cow::Borrowed(IBM_PLEX_SANS)])
-                .expect("failed to load the bundled font");
+                .add_fonts(vec![
+                    Cow::Borrowed(IBM_PLEX_SANS),
+                    Cow::Borrowed(IBM_PLEX_SANS_SEMIBOLD),
+                    Cow::Borrowed(IBM_PLEX_MONO),
+                ])
+                .expect("failed to load the bundled fonts");
             app::open(cx);
         });
 

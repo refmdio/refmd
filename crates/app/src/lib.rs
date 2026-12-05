@@ -165,6 +165,33 @@ pub fn apply_accessible_colors(cx: &mut App) {
 
 /// Keeps the theme's colors accessible when the system's appearance or the
 /// theme changes.
+/// The families of the faces the web client bundles (`bin/web.rs`): the
+/// browser has no font database, so the interface names them instead of the
+/// platform's.
+#[cfg(target_arch = "wasm32")]
+const BUNDLED_SANS: &str = "IBM Plex Sans";
+#[cfg(target_arch = "wasm32")]
+const BUNDLED_MONO: &str = "IBM Plex Mono";
+
+/// Keeps the theme on the bundled faces, also after the theme changes.
+#[cfg(target_arch = "wasm32")]
+fn keep_bundled_fonts(cx: &mut App) {
+    fn apply(cx: &mut App) {
+        use gpui_kit::component::Theme;
+        let theme = Theme::global(cx);
+        // Only when something changes, since changing the theme notifies
+        // those who observe it, this function included.
+        if theme.font_family != BUNDLED_SANS || theme.mono_font_family != BUNDLED_MONO {
+            let theme = Theme::global_mut(cx);
+            theme.font_family = BUNDLED_SANS.into();
+            theme.mono_font_family = BUNDLED_MONO.into();
+        }
+    }
+    apply(cx);
+    cx.observe_global::<gpui_kit::component::Theme>(apply)
+        .detach();
+}
+
 pub fn keep_accessible_colors(cx: &mut App) {
     apply_accessible_colors(cx);
     cx.observe_global::<gpui_kit::component::Theme>(apply_accessible_colors)
@@ -264,6 +291,8 @@ pub fn minimum_window_size() -> Size<Pixels> {
 pub fn open(cx: &mut App) {
     init(cx);
     keep_accessible_colors(cx);
+    #[cfg(target_arch = "wasm32")]
+    keep_bundled_fonts(cx);
     bind_keys(cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

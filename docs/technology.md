@@ -160,7 +160,8 @@ The web client cannot use installed fonts, and fonts for Japanese and other
 large scripts would exceed the initial download (requirement 2.6, and the
 limit in requirements section 2.3). They are loaded on demand:
 
-- The initial download carries a font for Latin text only.
+- The initial download carries fonts for Latin text only: a text face in the
+  two weights the interface uses and a monospace face.
 - Fonts for large scripts, such as Noto Sans JP for Japanese, are split at
   build time into subsets by Unicode range, each of a few tens to a few
   hundred kilobytes, as OpenType files that the server sends compressed. A
@@ -182,7 +183,9 @@ with the client.
 The Japanese font is Noto Sans JP Regular from Noto CJK release Sans2.004
 (the region subset `Sans/SubsetOTF/JP`), under the SIL Open Font License 1.1,
 whose text is served beside the subsets as `/fonts/web/OFL.txt`; the bundled
-Latin font is IBM Plex Sans under the same license. `mix refmd.web_fonts`
+Latin fonts are IBM Plex Sans in regular and semibold weight, for text and
+emphasis, and IBM Plex Mono, for code, keys, and codes to compare, under the
+same license. `mix refmd.web_fonts`
 builds the subsets as part of `mix assets.build` and `mix assets.deploy`: it
 downloads the release's font and license and checks them against their
 SHA-256 hashes, and the `web-fonts` program of the `refmd-web-api` crate
