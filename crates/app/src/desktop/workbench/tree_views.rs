@@ -199,30 +199,48 @@ impl Workbench {
             .iter()
             .filter(|document| document.parent == Some(folder))
             .count();
+        let title = self
+            .documents
+            .iter()
+            .find(|document| document.resource == folder)
+            .map(|document| display_title(&document.title))
+            .unwrap_or_default();
         v_flex()
             .size_full()
             .p_6()
-            .gap_4()
+            .gap_5()
+            // The folder, what it holds, and what to do with it.
             .child(
                 v_flex()
-                    .gap_2()
-                    .child(Label::new(tr("tree.folder_name")))
+                    .gap_1()
                     .child(
-                        Input::new(&self.extra.folder_name)
-                            .id("folder-name")
-                            .aria_label(tr("tree.folder_name")),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                gpui_kit::component::Icon::new(
+                                    gpui_kit::component::IconName::Folder,
+                                )
+                                .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                crate::shared::workbench::section_heading("heading-folder", title)
+                                    .text_xl(),
+                            ),
+                    )
+                    .child(
+                        Label::new(match count {
+                            0 => tr("tree.folder_empty").to_string(),
+                            n => crate::i18n::count("count.items", n),
+                        })
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
                     ),
-            )
-            .child(
-                Label::new(match count {
-                    0 => tr("tree.folder_empty").to_string(),
-                    n => crate::i18n::count("count.items", n),
-                })
-                .text_color(cx.theme().muted_foreground),
             )
             .child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .child(
                         Button::new("folder-new-document")
                             .label(tr("tree.new_document_here"))
@@ -246,10 +264,23 @@ impl Workbench {
                     )
                     .child(
                         Button::new("trash-document")
+                            .ghost()
                             .label(tr("tree.move_to_trash"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 crate::shared::moving::trash_target(this, window, cx)
                             })),
+                    ),
+            )
+            // Renaming, at the width of a name.
+            .child(
+                v_flex()
+                    .gap_1()
+                    .max_w(px(420.))
+                    .child(Label::new(tr("tree.folder_name")).text_sm())
+                    .child(
+                        Input::new(&self.extra.folder_name)
+                            .id("folder-name")
+                            .aria_label(tr("tree.folder_name")),
                     ),
             )
             .into_any_element()
