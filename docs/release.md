@@ -27,7 +27,9 @@ Builds use the locked dependencies and the Rust release pinned in
 | Official plugins | All | WebAssembly modules, also bundled with the clients |
 
 The web client is part of the server image. Desktop packages are made with
-cargo-packager from the executables that Rekindle builds.
+cargo-packager from the desktop executable, configured by
+`crates/app/packager.json`; the release workflow adds the release's version
+and the platform's signing identity to that configuration.
 
 ## 3. Signing
 

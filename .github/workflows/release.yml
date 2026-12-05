@@ -19,10 +19,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x86_64 }
-          - { os: macos-15, name: macos-arm64 }
-          - { os: macos-15-intel, name: macos-x86_64 }
-          - { os: windows-2025, name: windows-x86_64 }
+          - { os: ubuntu-24.04, name: linux-x86_64, formats: "appimage,deb", exe: "" }
+          - { os: macos-15, name: macos-arm64, formats: "app,dmg", exe: "" }
+          - { os: macos-15-intel, name: macos-x86_64, formats: "app,dmg", exe: "" }
+          - { os: windows-2025, name: windows-x86_64, formats: "wix", exe: ".exe" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -44,6 +44,12 @@ jobs:
             libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libxkbcommon-dev libxkbcommon-x11-dev pkg-config libfuse2t64
 
+      - name: Check the version
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "app") | .version')
+          test "v$version" = "$GITHUB_REF_NAME"
+
       - name: Require signing credentials
         shell: bash
         env:
@@ -57,17 +63,29 @@ jobs:
             Windows) test -n "$WINDOWS_CERTIFICATE" ;;
           esac
 
-      - name: Prepare the Windows signing certificate
+      - name: Import the Windows signing certificate
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $path = Join-Path $env:RUNNER_TEMP "signing.pfx"
           [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          "WINDOWS_CERTIFICATE_PATH=$path" >> $env:GITHUB_ENV
+          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $certificate = Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $path
+          "WINDOWS_CERTIFICATE_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
 
-      - name: Build and package
+      - name: Build the client with the official plugins
+        shell: bash
+        run: |
+          (cd plugins && cargo build --release --locked --target wasm32-unknown-unknown)
+          cargo build --release --locked -p app --features desktop --bin desktop
+          mkdir -p target/package-stage
+          cp "target/release/desktop${{ matrix.exe }}" "target/package-stage/refmd-desktop${{ matrix.exe }}"
+
+      - name: Package and sign
         shell: bash
         env:
           # macOS: cargo-packager signs with the hardened runtime and
@@ -79,24 +97,32 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_PATH: ${{ runner.temp }}/apple-api-key.p8
           APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          # linuxdeploy's strip does not know newer section types.
+          NO_STRIP: "1"
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             printf '%s' "$APPLE_API_KEY_CONTENT" > "$APPLE_API_KEY_PATH"
           fi
-          if [ "$RUNNER_OS" = Windows ]; then
-            export REFMD_SIGN_COMMAND='signtool sign /f "$WINDOWS_CERTIFICATE_PATH" /p "$WINDOWS_CERTIFICATE_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256'
-          fi
-          packaging/package.sh "${GITHUB_REF_NAME#v}"
+          # crates/app/packager.json with the release's version and this
+          # platform's signing identity.
+          config=$(jq -c \
+            --arg version "${GITHUB_REF_NAME#v}" \
+            --arg identity "${APPLE_SIGNING_IDENTITY:-}" \
+            --arg thumbprint "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" \
+            '.version = $version
+             | if $identity != "" then .macos["signing-identity"] = $identity else . end
+             | if $thumbprint != "" then .windows["certificate-thumbprint"] = $thumbprint else . end' \
+            crates/app/packager.json)
+          cargo packager --release --config "$config" --formats "${{ matrix.formats }}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
           path: |
-            dist/packages/*.deb
-            dist/packages/*.AppImage
-            dist/packages/*.dmg
-            dist/packages/*.msi
+            target/packages/*.deb
+            target/packages/*.AppImage
+            target/packages/*.dmg
+            target/packages/*.msi
           if-no-files-found: error
 
   cli:
