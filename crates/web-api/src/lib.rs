@@ -131,6 +131,10 @@ pub enum Call {
     TrashedDocuments {
         workspace: String,
     },
+    /// The audit log of a workspace, for members holding `view_audit`.
+    AuditLog {
+        workspace: String,
+    },
 
     // Members and invitations (sync, section 11.3).
     /// The members and roles of a workspace.
@@ -466,6 +470,73 @@ pub struct Hit {
     pub title: String,
 }
 
+/// The audit log of a workspace (requirement F-ACCT-5), newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLog {
+    /// Whether this device may read the log: it is a full device of a member
+    /// holding `view_audit`. Otherwise the log is empty.
+    pub permitted: bool,
+    pub rows: Vec<AuditRow>,
+    /// Reported entries this device cannot open.
+    pub unreadable: u32,
+}
+
+/// An item of an audit log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditRow {
+    /// Milliseconds since the Unix epoch.
+    pub at: u64,
+    pub action: AuditKind,
+    /// The account that acted, or `None` for a guest.
+    pub actor: Option<String>,
+    /// The actor's email address, if this device knows it.
+    pub actor_name: Option<String>,
+    /// The member the action concerns, for changes of members.
+    pub subject: Option<String>,
+    pub subject_name: Option<String>,
+    /// The role a member was given, or the role changed.
+    pub role_name: Option<String>,
+    pub resource: Option<String>,
+    /// The resource's title as this device knows or last knew it.
+    pub title: Option<String>,
+    /// Whether the server verified the item; others are reported by clients.
+    pub verified: bool,
+    /// For reported items: whether the actor held the permission.
+    pub permitted: bool,
+}
+
+/// What an audit log item describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditKind {
+    Created,
+    Moved,
+    Renamed,
+    Trashed,
+    Restored,
+    Purged,
+    Published,
+    Withdrew,
+    RestoredVersion,
+    CreatedWorkspace,
+    AddedMember,
+    ChangedMemberRole,
+    RemovedMember,
+    DefinedRole,
+    ChangedRole,
+    DeletedRole,
+    CreatedShareLink,
+    ChangedShareLink,
+    RevokedShareLink,
+    ReplacedKeys,
+    RecordedAuditKey,
+    ChangedSettings,
+    DeletedWorkspace,
+    AddedDevice,
+    RemovedDevice,
+    ReplacedIdentityKey,
+}
+
 /// The answer to a request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
@@ -500,6 +571,9 @@ pub enum Reply {
         roles: Vec<Role>,
         /// Whether this account may add, change, and remove members.
         can_manage: bool,
+    },
+    AuditLog {
+        log: AuditLog,
     },
     Invited {
         invited: Invited,

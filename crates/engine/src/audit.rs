@@ -835,6 +835,103 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The audit log of a workspace as the clients show it, with the names
+    /// this device knows for accounts and roles.
+    pub fn audit_rows(&self, workspace: Id) -> Result<refmd_web_api::AuditLog, Error> {
+        use refmd_web_api::{AuditKind, AuditRow, encode_id};
+        if !self.can_view_audit(workspace) {
+            return Ok(refmd_web_api::AuditLog::default());
+        }
+        let log = self.audit_log(workspace)?;
+        let roles: BTreeMap<Id, String> = self
+            .roles(workspace)?
+            .into_iter()
+            .map(|(role, name, _)| (role, name))
+            .chain([(Id::OWNER_ROLE, "Owner".to_owned())])
+            .collect();
+        let name = |account: Id| self.member_email(account);
+        let rows = log
+            .items
+            .into_iter()
+            .map(|item| {
+                let (action, subject, role) = match item.action {
+                    AuditAction::Resource(operation) => (
+                        match operation {
+                            AuditOperation::Create => AuditKind::Created,
+                            AuditOperation::Move => AuditKind::Moved,
+                            AuditOperation::Rename => AuditKind::Renamed,
+                            AuditOperation::Trash => AuditKind::Trashed,
+                            AuditOperation::Restore => AuditKind::Restored,
+                            AuditOperation::Purge => AuditKind::Purged,
+                            AuditOperation::Publish => AuditKind::Published,
+                            AuditOperation::Withdraw => AuditKind::Withdrew,
+                            AuditOperation::RestoreVersion => AuditKind::RestoredVersion,
+                        },
+                        None,
+                        None,
+                    ),
+                    AuditAction::CreatedWorkspace => (AuditKind::CreatedWorkspace, None, None),
+                    AuditAction::AddedMember { account, role } => {
+                        (AuditKind::AddedMember, Some(account), Some(role))
+                    }
+                    AuditAction::ChangedMemberRole { account, role } => {
+                        (AuditKind::ChangedMemberRole, Some(account), Some(role))
+                    }
+                    AuditAction::RemovedMember { account } => {
+                        (AuditKind::RemovedMember, Some(account), None)
+                    }
+                    AuditAction::DefinedRole { role } => (AuditKind::DefinedRole, None, Some(role)),
+                    AuditAction::ChangedRole { role } => (AuditKind::ChangedRole, None, Some(role)),
+                    AuditAction::DeletedRole { role } => (AuditKind::DeletedRole, None, Some(role)),
+                    AuditAction::CreatedShareLink { .. } => {
+                        (AuditKind::CreatedShareLink, None, None)
+                    }
+                    AuditAction::ChangedShareLink { .. } => {
+                        (AuditKind::ChangedShareLink, None, None)
+                    }
+                    AuditAction::RevokedShareLink { .. } => {
+                        (AuditKind::RevokedShareLink, None, None)
+                    }
+                    AuditAction::ReplacedKeys { .. } => (AuditKind::ReplacedKeys, None, None),
+                    AuditAction::RecordedAuditKey { .. } => {
+                        (AuditKind::RecordedAuditKey, None, None)
+                    }
+                    AuditAction::ChangedSettings => (AuditKind::ChangedSettings, None, None),
+                    AuditAction::DeletedWorkspace => (AuditKind::DeletedWorkspace, None, None),
+                    AuditAction::AddedDevice => (AuditKind::AddedDevice, None, None),
+                    AuditAction::RemovedDevice => (AuditKind::RemovedDevice, None, None),
+                    AuditAction::ReplacedIdentityKey => {
+                        (AuditKind::ReplacedIdentityKey, None, None)
+                    }
+                };
+                let actor = match item.actor {
+                    AuditActor::Account(account) => Some(account),
+                    AuditActor::Guest { .. } => None,
+                };
+                AuditRow {
+                    at: item.at,
+                    action,
+                    actor: actor.map(|account| encode_id(&account.0)),
+                    actor_name: actor.and_then(name),
+                    subject: subject.map(|account| encode_id(&account.0)),
+                    subject_name: subject.and_then(name),
+                    role_name: role.and_then(|role| roles.get(&role).cloned()),
+                    resource: item.resource.map(|resource| encode_id(&resource.0)),
+                    title: item.title,
+                    verified: item.verified,
+                    permitted: item.permitted,
+                }
+            })
+            .collect();
+        Ok(refmd_web_api::AuditLog {
+            permitted: true,
+            rows,
+            unreadable: log.unreadable as u32,
+        })
+    }
+}
+
 /// Opens an audit entry and checks its operation against the signer's
 /// permissions in the state it refers to.
 fn open_entry(

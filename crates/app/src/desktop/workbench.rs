@@ -256,6 +256,7 @@ impl Hooks for Backend {
                         .ok();
                 })
                 .into_any_element(),
+            crate::shared::audit::audit_button(this),
         ]
     }
 

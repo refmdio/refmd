@@ -482,3 +482,17 @@ mod shared_backend {
         })
     }
 }
+
+/// The audit log of a workspace, from the engine.
+impl crate::shared::audit::Audit for Backend {
+    fn audit_log(
+        &self,
+        workspace: crate::shared::ItemId,
+    ) -> crate::shared::Reply<crate::shared::audit::AuditLog> {
+        let result = self
+            .engine()
+            .audit_rows(Id::from(workspace))
+            .map_err(|error| describe(&error));
+        Box::pin(futures::future::ready(result))
+    }
+}

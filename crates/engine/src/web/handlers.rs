@@ -125,6 +125,10 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             change(|engine| engine.purge_document(workspace, resource))
         }
+        Call::AuditLog { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| engine.audit_rows(workspace)).map(|log| Reply::AuditLog { log })
+        }
         Call::TrashedDocuments { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| engine.trashed_documents(workspace)).map(documents)

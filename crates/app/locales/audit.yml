@@ -1,0 +1,132 @@
+_version: 2
+# The audit log of a workspace. %{title} is a document's title, %{member} a
+# member's address, and %{role} a role's name.
+audit.title:
+  en: "Audit Log"
+  ja: "監査ログ"
+audit.hint:
+  en: "Changes the server verified, such as members and share links, and what members' devices reported doing to documents. Members can leave out what they do, so the log may be incomplete."
+  ja: "メンバーや共有リンクなどサーバーが検証した変更と、メンバーのデバイスが文書に対して行ったと報告した操作です。メンバーは操作を報告しないこともできるため、すべてが記録されているとは限りません。"
+audit.filter:
+  en: "Document"
+  ja: "文書"
+audit.filter_all:
+  en: "All Activity"
+  ja: "すべての操作"
+audit.loading:
+  en: "Loading…"
+  ja: "読み込み中…"
+audit.empty:
+  en: "Nothing has been recorded yet."
+  ja: "まだ何も記録されていません。"
+audit.empty_filtered:
+  en: "Nothing has been recorded about this document."
+  ja: "この文書についての記録はありません。"
+audit.forbidden:
+  en: "Only members whose role lets them view the audit log can see it."
+  ja: "監査ログを閲覧できるロールのメンバーだけが表示できます。"
+audit.reported:
+  en: "Reported"
+  ja: "報告"
+audit.not_permitted:
+  en: "Not permitted"
+  ja: "権限なし"
+audit.guest:
+  en: "A guest"
+  ja: "ゲスト"
+audit.unknown_member:
+  en: "A member"
+  ja: "メンバー"
+audit.unknown_role:
+  en: "a role"
+  ja: "ロール"
+audit.unknown_document:
+  en: "a deleted document"
+  ja: "削除された文書"
+audit.unreadable:
+  en: "%{entries} can't be read on this device: they were written before this account could view the audit log."
+  ja: "%{entries}はこのデバイスでは読めません。このアカウントが監査ログを閲覧できるようになる前に書かれたものです。"
+count.entries.one:
+  en: "%{count} entry"
+  ja: "%{count} 件の記録"
+count.entries.other:
+  en: "%{count} entries"
+  ja: "%{count} 件の記録"
+audit.created:
+  en: "Created “%{title}”"
+  ja: "「%{title}」を作成しました"
+audit.moved:
+  en: "Moved “%{title}”"
+  ja: "「%{title}」を移動しました"
+audit.renamed:
+  en: "Renamed “%{title}”"
+  ja: "「%{title}」の名前を変更しました"
+audit.trashed:
+  en: "Moved “%{title}” to the trash"
+  ja: "「%{title}」をゴミ箱に移動しました"
+audit.restored:
+  en: "Restored “%{title}” from the trash"
+  ja: "「%{title}」をゴミ箱から戻しました"
+audit.purged:
+  en: "Deleted “%{title}” permanently"
+  ja: "「%{title}」を完全に削除しました"
+audit.published:
+  en: "Published “%{title}”"
+  ja: "「%{title}」を公開しました"
+audit.withdrew:
+  en: "Withdrew the publication of “%{title}”"
+  ja: "「%{title}」の公開を取り消しました"
+audit.restored_version:
+  en: "Restored an earlier version of “%{title}”"
+  ja: "「%{title}」の以前の版を復元しました"
+audit.created_workspace:
+  en: "Created the workspace"
+  ja: "ワークスペースを作成しました"
+audit.added_member:
+  en: "Added %{member} as %{role}"
+  ja: "%{member} を %{role} として追加しました"
+audit.changed_member_role:
+  en: "Made %{member} %{role}"
+  ja: "%{member} のロールを %{role} に変更しました"
+audit.removed_member:
+  en: "Removed %{member}"
+  ja: "%{member} を削除しました"
+audit.defined_role:
+  en: "Created the role %{role}"
+  ja: "ロール %{role} を作成しました"
+audit.changed_role:
+  en: "Changed the role %{role}"
+  ja: "ロール %{role} を変更しました"
+audit.deleted_role:
+  en: "Deleted a role"
+  ja: "ロールを削除しました"
+audit.created_share_link:
+  en: "Created a share link to “%{title}”"
+  ja: "「%{title}」の共有リンクを作成しました"
+audit.changed_share_link:
+  en: "Changed a share link"
+  ja: "共有リンクを変更しました"
+audit.revoked_share_link:
+  en: "Revoked a share link"
+  ja: "共有リンクを無効にしました"
+audit.replaced_keys:
+  en: "Replaced the workspace's keys"
+  ja: "ワークスペースの鍵を置き換えました"
+audit.recorded_audit_key:
+  en: "Set a new key for the audit log"
+  ja: "監査ログの新しい鍵を設定しました"
+audit.changed_settings:
+  en: "Changed the workspace's settings"
+  ja: "ワークスペースの設定を変更しました"
+audit.deleted_workspace:
+  en: "Deleted the workspace"
+  ja: "ワークスペースを削除しました"
+audit.added_device:
+  en: "Added a device to their account"
+  ja: "アカウントにデバイスを追加しました"
+audit.removed_device:
+  en: "Removed a device from their account"
+  ja: "アカウントからデバイスを削除しました"
+audit.replaced_identity_key:
+  en: "Replaced their account's identity key"
+  ja: "アカウントの識別鍵を置き換えました"

@@ -2,6 +2,7 @@
 //! and the backend it asks, which the desktop answers from its engine and the
 //! web client from its engine worker.
 
+pub mod audit;
 pub mod backend;
 pub mod blocks;
 pub mod commands;
