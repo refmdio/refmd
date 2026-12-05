@@ -263,7 +263,7 @@ web.other_tab_hint: "このブラウザでノートを開けるのは一度に 1
 web.use_here: "このタブで使う"
 web.failed_title: "問題が発生しました"
 web.try_again: "再試行"
-web.recovery_failed: "このリカバリーキーではアカウントを復元できません: %{error}。"
+web.recovery_failed: "アカウントを復元できませんでした。%{error}"
 web.compare_hint: "ほかのデバイスに同じコードが表示されていることを確認し、そのデバイスでこのブラウザを承認してください。"
 web.added: "このブラウザが追加されました。ノートを開いています…"
 web.enroll_offline: "このブラウザはオフラインです。接続が戻ると続行します。"

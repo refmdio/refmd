@@ -89,8 +89,14 @@ impl EnrollView {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.restoring = false;
-                if let Err(error) = result {
-                    this.error = Some(tr_with("web.recovery_failed", &[("error", &error)]));
+                match result {
+                    Err(error) if error == refmd_web_api::WRONG_RECOVERY_KEY => {
+                        this.error = Some(tr("account.wrong_recovery_key"));
+                    }
+                    Err(error) => {
+                        this.error = Some(tr_with("web.recovery_failed", &[("error", &error)]));
+                    }
+                    Ok(_) => {}
                 }
                 cx.notify();
             })

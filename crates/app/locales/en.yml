@@ -265,7 +265,7 @@ web.other_tab_hint: "Notes can be open in one tab of this browser at a time. Use
 web.use_here: "Use here"
 web.failed_title: "Something went wrong"
 web.try_again: "Try again"
-web.recovery_failed: "This recovery key doesn't restore your account: %{error}."
+web.recovery_failed: "Couldn't restore your account. %{error}"
 web.compare_hint: "Check that your other device shows this code, then approve this browser there."
 web.added: "This browser is added. Opening your notes…"
 web.enroll_offline: "This browser is offline. It continues when the connection returns."

@@ -294,7 +294,18 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             change(|engine| engine.set_identity_verified(account, verified))
         }
         Call::RestoreWithRecoveryKey { key } => {
-            change(|engine| engine.restore_with_recovery_key(&key, now()))
+            let restored =
+                with_engine(
+                    |engine| match engine.restore_with_recovery_key(&key, now()) {
+                        Err(crate::Error::Refused("recovery key")) => Ok(false),
+                        other => other.map(|()| true),
+                    },
+                )?;
+            if !restored {
+                return Err(super::messages::WRONG_RECOVERY_KEY.to_owned());
+            }
+            changed();
+            Ok(Reply::Done)
         }
         Call::Devices => with_engine(|engine| {
             Ok(Reply::Devices {

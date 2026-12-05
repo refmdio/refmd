@@ -22,6 +22,10 @@ pub fn decode_id(text: &str) -> Option<[u8; 16]> {
 }
 
 /// Encodes bytes in unpadded base64url, as the server's JSON carries them.
+/// The error of a recovery key that does not open the account's backup, or
+/// is not a recovery key at all.
+pub const WRONG_RECOVERY_KEY: &str = "wrong recovery key";
+
 pub fn encode_bytes(bytes: &[u8]) -> String {
     Base64UrlUnpadded::encode_string(bytes)
 }
