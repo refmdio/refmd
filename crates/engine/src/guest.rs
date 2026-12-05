@@ -200,14 +200,20 @@ impl GuestEngine {
                 records.entry(record.tbs.account).or_default().push(record);
             }
         }
-        for (account, records) in records {
-            if let Ok(log) = AccountLog::verify(&records) {
-                self.accounts.insert(account, log);
+        let accepted = self.objects_with_status(Status::Accepted, None)?;
+        // The records and objects were verified before they were stored, and
+        // the encrypted store authenticates them, so their signatures are not
+        // verified again; every other check is.
+        refmd_protocol::wire::ops::replay_verified(|| {
+            for (account, records) in records {
+                if let Ok(log) = AccountLog::verify(&records) {
+                    self.accounts.insert(account, log);
+                }
             }
-        }
-        for (_, object) in self.objects_with_status(Status::Accepted, None)? {
-            self.admit(&object);
-        }
+            for (_, object) in &accepted {
+                self.admit(object);
+            }
+        });
         self.receive_keys()?;
         Ok(())
     }
