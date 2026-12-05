@@ -141,6 +141,31 @@ impl crate::web_backend::Transport for Bridge {
     }
 }
 
+/// Registers the service worker that lets the web client start offline
+/// (`/sw.js`). Development builds, whose files the development server
+/// rebuilds, run without it.
+pub fn register_service_worker() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let navigator = window.navigator();
+    if !js_sys::Reflect::has(&navigator, &JsValue::from_str("serviceWorker")).unwrap_or(false) {
+        return;
+    }
+    let options = web_sys::RegistrationOptions::new();
+    options.set_scope("/");
+    let registration = navigator
+        .service_worker()
+        .register_with_options("/sw.js", &options);
+    // A browser that refuses it runs the client without offline start.
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = wasm_bindgen_futures::JsFuture::from(registration).await;
+    });
+}
+
 /// The URL of the page if it is a share link, `/s/{workspace}/{link}` with
 /// the secret in its fragment. The fragment is then dropped from the address
 /// bar and the history, so that the secret is not shown or kept there; a

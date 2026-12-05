@@ -84,6 +84,7 @@ impl WebShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         apply_language();
         fonts::install(cx);
+        bridge::register_service_worker();
         let mut shell = Self {
             bridge: None,
             screen: Screen::Starting,
