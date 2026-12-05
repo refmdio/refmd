@@ -101,6 +101,7 @@ impl Worker {
                     id: id.clone(),
                     name: Some(name),
                     pending: true,
+                    can_edit: true,
                 });
                 Answer::Created { id }
             }
@@ -569,6 +570,7 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
             id: workspace.clone(),
             name: Some("Notes".into()),
             pending: false,
+            can_edit: true,
         });
         state.documents.insert(
             workspace.clone(),
@@ -688,6 +690,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             id: workspace.clone(),
             name: Some("Team".into()),
             pending: false,
+            can_edit: true,
         });
         state.documents.insert(
             workspace.clone(),
@@ -1168,6 +1171,7 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
             id: workspace.clone(),
             name: Some("Team".into()),
             pending: false,
+            can_edit: true,
         });
         state.documents.insert(
             workspace.clone(),

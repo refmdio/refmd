@@ -1,17 +1,21 @@
 //! The Markdown source editor of one document: local edits are saved after a
 //! short pause in typing, and changes from others are merged into the text
-//! without moving the caret, waiting while an input method composes.
+//! without moving the caret, waiting while an input method composes. Where
+//! this device may not change the document, as for a viewer or a device with
+//! limited access, the title and text are read only, with a notice.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use futures::FutureExt as _;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
     Enter, IndentInline, Input, InputEvent, InputState, OutdentInline, Position, Textarea,
     TextareaState,
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::backend::{Backend, settle, settle_in};
@@ -53,6 +57,8 @@ pub struct DocumentEditor<B: Backend> {
     /// The document is being fetched, because this device did not hold it
     /// yet; nothing can be typed until it arrives.
     pending: bool,
+    /// Whether this device may change the document.
+    editable: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -134,6 +140,7 @@ impl<B: Backend> DocumentEditor<B> {
             remote_waiting: false,
             caret_after_merge: None,
             pending,
+            editable: true,
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -150,6 +157,20 @@ impl<B: Backend> DocumentEditor<B> {
 
     pub fn resource(&self) -> ItemId {
         self.resource
+    }
+
+    /// Whether this device may change the document.
+    pub fn editable(&self) -> bool {
+        self.editable
+    }
+
+    /// Makes the document read only, or editable again, as this device's
+    /// permissions in its workspace change.
+    pub fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
+        if self.editable != editable {
+            self.editable = editable;
+            cx.notify();
+        }
     }
 
     pub fn title_input(&self) -> &Entity<InputState> {
@@ -175,6 +196,9 @@ impl<B: Backend> DocumentEditor<B> {
 
     /// Inserts text at the caret, as a change of the document.
     pub fn insert_at_cursor(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
         let current = self.body.read(cx).value().to_string();
         let mut cursor = self.body.read(cx).cursor().min(current.len());
         while !current.is_char_boundary(cursor) {
@@ -198,6 +222,9 @@ impl<B: Backend> DocumentEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.editable {
+            return;
+        }
         if !link.starts_with('!') {
             self.insert_at_cursor(link, window, cx);
             return;
@@ -219,6 +246,9 @@ impl<B: Backend> DocumentEditor<B> {
     /// Continues, ends, indents, or outdents the Markdown list item or quote
     /// at the caret, for Enter, Tab, and Shift+Tab (`shared::lists`).
     fn list_key(&mut self, key: ListKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editable {
+            return false;
+        }
         let handled = super::lists::apply(&self.body, key, window, cx);
         if handled {
             self.schedule_save(cx);
@@ -229,7 +259,7 @@ impl<B: Backend> DocumentEditor<B> {
     /// Replaces the text, as an edit of the document, and saves it after a
     /// pause; rendered editing writes its changes this way.
     pub fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.body.read(cx).value() == text.as_str() {
+        if !self.editable || self.body.read(cx).value() == text.as_str() {
             return;
         }
         self.body
@@ -270,6 +300,9 @@ impl<B: Backend> DocumentEditor<B> {
     /// Saves the title and text now if they changed.
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
         self.save = None;
+        if !self.editable {
+            return;
+        }
         let text = self.body.read(cx).value().to_string();
         let title = self.title.read(cx).value().trim().to_owned();
         if text != self.synced_text {
@@ -409,6 +442,20 @@ fn as_paragraph(text: &str, at: usize, block: &str) -> (String, usize) {
     (format!("{before}{lead}{block}{trail}{after}"), next)
 }
 
+/// The notice above a document this device may read but not change.
+pub fn read_only_notice(cx: &App) -> AnyElement {
+    let notice = tr("editor.read_only");
+    div()
+        .id("read-only-notice")
+        .role(Role::Status)
+        .aria_label(notice.clone())
+        .test_support()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(notice)
+        .into_any_element()
+}
+
 fn position(text: &str, offset: usize) -> Position {
     let (line, column) = line_and_column(text, offset);
     Position::new(line, column)
@@ -460,9 +507,11 @@ impl<B: Backend> Render for DocumentEditor<B> {
             .pt_4()
             .pb_2()
             .themed(&chain, cx)
+            .when(!self.editable, |this| this.child(read_only_notice(cx)))
             .child(
                 Input::new(&self.title)
                     .id("document-title")
+                    .readonly(!self.editable)
                     .appearance(false)
                     // A target of at least 24 pixels (WCAG 2.5.8).
                     .py_1()
@@ -480,6 +529,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     .child(
                         Textarea::new(&self.body)
                             .accessibility_id("document-body")
+                            .readonly(!self.editable)
                             .h_full()
                             .appearance(false)
                             .themed_text(&chain, cx)

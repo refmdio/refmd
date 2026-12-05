@@ -227,8 +227,12 @@ pub fn document_commands<T: Transport>(
 
 /// The document menu's commands on the web, as on the desktop: the
 /// document's tags and links, attaching a file, its history, moving it, and
-/// moving it to the trash.
-pub fn document_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu) -> PopupMenu {
+/// moving it to the trash; only its history where it may not be changed.
+pub fn document_menu<T: Transport>(
+    this: &WeakEntity<Bench<T>>,
+    menu: PopupMenu,
+    editable: bool,
+) -> PopupMenu {
     let item = |label: SharedString,
                 action: fn(&mut Bench<T>, &mut Window, &mut Context<Bench<T>>)| {
         let this = this.clone();
@@ -236,6 +240,9 @@ pub fn document_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu)
             this.update(cx, |this, cx| action(this, window, cx)).ok();
         })
     };
+    if !editable {
+        return menu.item(item(tr("history.menu"), open_history));
+    }
     menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
         .item(item(tr("tree.attach_menu"), attach_file))
         .item(item(tr("history.menu"), open_history))

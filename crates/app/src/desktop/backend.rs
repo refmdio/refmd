@@ -280,6 +280,7 @@ mod shared_backend {
                         workspace: item(summary.workspace),
                         name: summary.name,
                         pending: summary.pending,
+                        can_edit: summary.can_edit,
                     })
                     .collect()
             }))

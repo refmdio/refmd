@@ -40,6 +40,7 @@ impl Backend for Fake {
             workspace: WORKSPACE,
             name: Some("Team".into()),
             pending: false,
+            can_edit: true,
         }]))
     }
     fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

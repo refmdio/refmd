@@ -224,6 +224,23 @@ impl<B: Hooks> Workbench<B> {
         self.layout_changed(cx);
     }
 
+    /// Makes open documents read only, or editable again, as this device's
+    /// permissions in their workspaces now say.
+    pub(crate) fn sync_editability(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<TabKey> = self.editing.open.keys().copied().collect();
+        for key in keys {
+            let editable = self.can_edit_in(key.1);
+            let Some(open) = self.editing.open.get(&key) else {
+                continue;
+            };
+            let (editor, rendered) = (open.editor.clone(), open.rendered.clone());
+            editor.update(cx, |editor, cx| editor.set_editable(editable, cx));
+            if let Some(rendered) = rendered {
+                rendered.update(cx, |_, cx| cx.notify());
+            }
+        }
+    }
+
     /// Creates the editors of a tab that has none yet.
     fn ensure_tab(&mut self, pane: PaneId, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         let key = (pane, tab.workspace, tab.resource);
@@ -234,8 +251,13 @@ impl<B: Hooks> Workbench<B> {
             let backend = self.backend.clone();
             let (workspace, resource) = tab.document();
             let title = tab.title.clone();
-            let editor =
-                cx.new(|cx| DocumentEditor::new(backend, workspace, resource, &title, window, cx));
+            let editable = self.can_edit_in(workspace);
+            let editor = cx.new(|cx| {
+                let mut editor =
+                    DocumentEditor::new(backend, workspace, resource, &title, window, cx);
+                editor.set_editable(editable, cx);
+                editor
+            });
             let body = editor.read(cx).body().clone();
             let kind = self
                 .kind_of_tab(tab.document())

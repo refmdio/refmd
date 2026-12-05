@@ -735,6 +735,8 @@ pub struct Workspace {
     pub name: Option<String>,
     /// The workspace waits to be stored by the server.
     pub pending: bool,
+    /// Whether this browser may change its documents.
+    pub can_edit: bool,
 }
 
 /// A document or folder for display.

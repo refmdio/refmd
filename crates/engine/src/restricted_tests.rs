@@ -235,6 +235,18 @@ fn a_restricted_device_works_only_in_its_scope() {
     assert!(bot.works_in(notes));
     assert!(!bot.works_in(private));
     assert!(alice.works_in(notes) && alice.works_in(private));
+    // Without editing in its scope, its workspace is read only there, and
+    // not for the full device.
+    let editable = |engine: &crate::Engine, workspace| {
+        engine
+            .workspaces()
+            .unwrap()
+            .into_iter()
+            .find(|summary| summary.workspace == workspace)
+            .map(|summary| summary.can_edit)
+    };
+    assert_eq!(editable(&bot, notes), Some(false));
+    assert_eq!(editable(&alice, notes), Some(true));
 }
 
 /// A full device changes a restricted device's workspaces by certifying it

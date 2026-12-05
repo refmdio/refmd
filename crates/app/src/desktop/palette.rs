@@ -20,7 +20,7 @@ fn command(
 
 /// The commands the palette offers now: those of the open document only
 /// while one is open, and of the workspace only while one is selected.
-pub fn commands(workbench: &Workbench, _: &App) -> Vec<ClientCommand<Backend>> {
+pub fn commands(workbench: &Workbench, cx: &App) -> Vec<ClientCommand<Backend>> {
     let mut commands = Vec::new();
     if workbench.editor.is_some() {
         commands.extend([
@@ -30,12 +30,17 @@ pub fn commands(workbench: &Workbench, _: &App) -> Vec<ClientCommand<Backend>> {
             command(tr("comments.title"), |this, window, cx| {
                 this.toggle_comments(window, cx)
             }),
+            command(tr("history.menu"), |this, window, cx| {
+                this.open_history(window, cx)
+            }),
+        ]);
+    }
+    // Changing the open document, only where it may be changed.
+    if workbench.editor.is_some() && workbench.can_edit_open(cx) {
+        commands.extend([
             command(tr("tags.menu"), crate::shared::tags::open_details),
             command(tr("tree.attach_menu"), |this, window, cx| {
                 this.attach_file(window, cx)
-            }),
-            command(tr("history.menu"), |this, window, cx| {
-                this.open_history(window, cx)
             }),
             command(
                 tr("tree.move_menu"),

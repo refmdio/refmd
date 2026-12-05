@@ -146,6 +146,7 @@ impl Backend for Fake {
             workspace: id,
             name: Some(name),
             pending: false,
+            can_edit: true,
         });
         later(Ok(id))
     }
@@ -407,6 +408,7 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
             workspace,
             name: Some("Team".into()),
             pending: false,
+            can_edit: true,
         });
         state.documents.insert(
             workspace,
@@ -531,4 +533,120 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
         cx.read(|cx| panel.read(cx).published().map(str::to_owned)),
         Some("https://refmd.test/p/plan".to_owned())
     );
+}
+
+#[gpui_kit::test]
+fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let (backend, _events) = Fake::new();
+    let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
+    {
+        let mut state = backend.state.borrow_mut();
+        state.workspaces.push(WorkspaceItem {
+            workspace,
+            name: Some("Team".into()),
+            pending: false,
+            can_edit: false,
+        });
+        state.documents.insert(
+            workspace,
+            vec![DocumentItem {
+                resource: document,
+                title: "Plan".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            }],
+        );
+        state.texts.insert((workspace, document), "Hello".into());
+    }
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(document, window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // The document says it is read only, and no document is created here.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("read-only-notice").visible());
+        assert!(window.try_find("new-document").is_none());
+        window.click("document-title", cx);
+        window.input("Renamed", cx);
+        let body = workbench
+            .read(cx)
+            .editor
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .body()
+            .clone();
+        body.update(cx, |body, cx| body.focus(window, cx));
+        window.input(" more", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(super::editor::SAVE_DELAY * 4);
+    cx.run_until_parked();
+    let editor = cx.read(|cx| workbench.read(cx).editor.clone().unwrap());
+    cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert!(!editor.editable());
+        assert_eq!(editor.body().read(cx).value().as_ref(), "Hello");
+        assert_eq!(editor.title_input().read(cx).value().as_ref(), "Plan");
+        assert!(!workbench.read(cx).can_edit_open(cx));
+    });
+    assert_eq!(
+        backend
+            .state
+            .borrow()
+            .texts
+            .get(&(workspace, document))
+            .map(String::as_str),
+        Some("Hello"),
+        "nothing was saved"
+    );
+
+    // Rendered editing shows the document without opening its blocks.
+    let (rendered_window, rendered) = cx.update(|cx| {
+        let (backend, editor) = (backend.clone(), editor.clone());
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| super::rendered::RenderedEditor::new(backend, editor, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(rendered_window, |_, window, cx| {
+        rendered.update(cx, |rendered, cx| rendered.edit_block(0, true, window, cx));
+        window.render_frame(cx);
+        assert!(window.find("read-only-notice").visible());
+        assert!(window.try_find("rendered-source").is_none());
+    })
+    .unwrap();
+
+    // Given the right to edit, the document can be changed again.
+    backend.state.borrow_mut().workspaces[0].can_edit = true;
+    cx.update(|cx| workbench.update(cx, |workbench, cx| workbench.refresh_lists(cx)));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| editor.read(cx).editable()));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("read-only-notice").is_none());
+        assert!(window.find("new-document").visible());
+    })
+    .unwrap();
 }

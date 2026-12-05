@@ -295,6 +295,7 @@ impl<T: Transport> Backend for WebBackend<T> {
                             workspace: ItemId::decode(&workspace.id)?,
                             name: workspace.name,
                             pending: workspace.pending,
+                            can_edit: workspace.can_edit,
                         })
                     })
                     .collect(),
@@ -1067,9 +1068,12 @@ impl<T: Transport> Hooks for WebBackend<T> {
         this: &gpui_kit::WeakEntity<Workbench<Self>>,
         menu: gpui_kit::component::menu::PopupMenu,
         _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
+        cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
     ) -> gpui_kit::component::menu::PopupMenu {
-        panels::document_menu(this, menu)
+        let editable = this
+            .upgrade()
+            .is_none_or(|workbench| workbench.read(cx).can_edit_open(cx));
+        panels::document_menu(this, menu, editable)
     }
 
     fn place_view(

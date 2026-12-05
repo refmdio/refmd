@@ -303,6 +303,7 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                     id: encode_id(&guest.workspace()),
                     name: None,
                     pending: false,
+                    can_edit: guest.level() == refmd_protocol::authorization::ShareLevel::Edit,
                 }],
             })
         }),

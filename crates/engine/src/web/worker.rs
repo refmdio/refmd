@@ -204,6 +204,7 @@ async fn answer(call: Call) -> Result<Reply, String> {
                         id: encode_id(&workspace.workspace),
                         name: workspace.name,
                         pending: workspace.pending,
+                        can_edit: workspace.can_edit,
                     })
                     .collect(),
             })

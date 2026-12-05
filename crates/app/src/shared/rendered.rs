@@ -177,6 +177,10 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A document this device may not change is only read here.
+        if !self.editor.read(cx).editable() {
+            return;
+        }
         let source = self.text[range.clone()].to_owned();
         self.active = Some(range);
         let caret = if at_end { source.len() } else { 0 };
@@ -475,6 +479,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         self.views
             .retain(|source, _| sources.contains(source.as_str()));
         let empty = self.blocks.is_empty() && active.is_none();
+        let editable = self.editor.read(cx).editable();
         div()
             .id("rendered-editor")
             .key_context("RenderedEditor")
@@ -488,6 +493,9 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .py_4()
                     .gap_2()
                     .themed(&content_chain("rendered"), cx)
+                    .when(!editable, |this| {
+                        this.child(super::editor::read_only_notice(cx))
+                    })
                     .children(children)
                     .when(empty, |this| {
                         this.child(
@@ -519,6 +527,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .child(
                 Textarea::new(&self.input)
                     .accessibility_id("rendered-source")
+                    .readonly(!self.editor.read(cx).editable())
                     .appearance(false)
                     .aria_label(tr("rendered.block_source")),
             )
@@ -545,6 +554,9 @@ impl<B: Hooks> RenderedEditor<B> {
     /// Continues, ends, indents, or outdents the Markdown list item or quote
     /// at the caret of the block being edited (`shared::lists`).
     fn list_key(&mut self, key: ListKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editor.read(cx).editable() {
+            return false;
+        }
         let handled = super::lists::apply(&self.input, key, window, cx);
         if handled {
             self.input_changed(window, cx);

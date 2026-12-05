@@ -109,6 +109,7 @@ impl Backend for Memory {
             workspace: WORKSPACE,
             name: Some("Notes".into()),
             pending: false,
+            can_edit: true,
         }])
     }
 

@@ -36,6 +36,7 @@ impl Transport for Memory {
                     id: encode_id(&[1; 16]),
                     name: Some("Notes".into()),
                     pending: false,
+                    can_edit: true,
                 }],
             }),
             Call::Documents { .. } => Ok(Answer::Documents {

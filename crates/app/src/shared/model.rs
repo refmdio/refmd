@@ -22,6 +22,9 @@ pub struct WorkspaceItem {
     pub name: Option<String>,
     /// Created on this device and not yet stored by the server.
     pub pending: bool,
+    /// Whether this device may change its documents; otherwise they are
+    /// read only here.
+    pub can_edit: bool,
 }
 
 /// A document or folder.

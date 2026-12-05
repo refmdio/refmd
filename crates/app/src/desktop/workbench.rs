@@ -205,9 +205,12 @@ impl Hooks for Backend {
         this: &WeakEntity<Workbench>,
         menu: PopupMenu,
         _: &mut Window,
-        _: &mut Context<PopupMenu>,
+        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        Workbench::document_menu(this, menu)
+        let editable = this
+            .upgrade()
+            .is_none_or(|workbench| workbench.read(cx).can_edit_open(cx));
+        Workbench::document_menu(this, menu, editable)
     }
 
     /// Saves a file a plugin exported where the user chooses.

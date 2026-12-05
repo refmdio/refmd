@@ -337,6 +337,22 @@ impl<B: Hooks> Workbench<B> {
         &self.backend
     }
 
+    /// Whether this device may change the documents of `workspace`; a
+    /// workspace not listed yet counts as editable until the list arrives.
+    pub fn can_edit_in(&self, workspace: ItemId) -> bool {
+        self.workspaces
+            .iter()
+            .find(|item| item.workspace == workspace)
+            .is_none_or(|item| item.can_edit)
+    }
+
+    /// Whether the open document may be changed on this device.
+    pub fn can_edit_open(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_none_or(|editor| editor.read(cx).editable())
+    }
+
     pub fn workspaces(&self) -> &[WorkspaceItem] {
         &self.workspaces
     }
@@ -426,6 +442,8 @@ impl<B: Hooks> Workbench<B> {
                 return;
             };
             this.workspaces = workspaces;
+            // A role or a device's scope may have changed what may be edited.
+            this.sync_editability(cx);
             if this
                 .workspace
                 .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected))
@@ -580,6 +598,10 @@ impl<B: Hooks> Workbench<B> {
             crate::shared::workbench::notify(window, tr("workbench.create_workspace_first"), cx);
             return;
         };
+        if !self.can_edit_in(workspace) {
+            crate::shared::workbench::notify(window, tr("workbench.read_only_workspace"), cx);
+            return;
+        }
         let reply = self.backend.create_document(
             workspace,
             String::new(),
@@ -610,8 +632,12 @@ impl<B: Hooks> Workbench<B> {
     }
 
     pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.is_none() {
+        let Some(workspace) = self.workspace else {
             crate::shared::workbench::notify(window, tr("workbench.create_workspace_first"), cx);
+            return;
+        };
+        if !self.can_edit_in(workspace) {
+            crate::shared::workbench::notify(window, tr("workbench.read_only_workspace"), cx);
             return;
         }
         self.ask_name(Creating::Folder, window, cx);
@@ -878,25 +904,35 @@ impl<B: Hooks> Workbench<B> {
         };
         // The frequent command stays visible; the others for the workspace
         // are in its menu.
+        let editable = self
+            .workspace
+            .is_none_or(|workspace| self.can_edit_in(workspace));
         let document_actions = {
             let this = this.clone();
             move |_: &mut Window, _: &mut App| {
                 let (menu, document) = (this.clone(), this.clone());
                 h_flex()
                     .gap_1()
-                    .child(
-                        Button::new("new-document")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Plus)
-                            .tooltip_with_action(tr("workbench.new_document"), &NewDocument, None)
-                            .accessibility_label(tr("workbench.new_document"))
-                            .on_click(move |_, window, cx| {
-                                document
-                                    .update(cx, |this, cx| this.new_document(window, cx))
-                                    .ok();
-                            }),
-                    )
+                    // Where documents can't be changed, none are created.
+                    .when(editable, |this| {
+                        this.child(
+                            Button::new("new-document")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Plus)
+                                .tooltip_with_action(
+                                    tr("workbench.new_document"),
+                                    &NewDocument,
+                                    None,
+                                )
+                                .accessibility_label(tr("workbench.new_document"))
+                                .on_click(move |_, window, cx| {
+                                    document
+                                        .update(cx, |this, cx| this.new_document(window, cx))
+                                        .ok();
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("workspace-menu")
                             .ghost()
@@ -906,15 +942,21 @@ impl<B: Hooks> Workbench<B> {
                             .accessibility_label(tr("workbench.workspace_menu"))
                             .dropdown_menu(move |popup, window, cx| {
                                 let folder = menu.clone();
-                                let popup = popup.item(
-                                    PopupMenuItem::new(tr("workbench.new_folder")).on_click(
-                                        move |_, window, cx| {
-                                            folder
-                                                .update(cx, |this, cx| this.new_folder(window, cx))
-                                                .ok();
-                                        },
-                                    ),
-                                );
+                                let popup = if editable {
+                                    popup.item(
+                                        PopupMenuItem::new(tr("workbench.new_folder")).on_click(
+                                            move |_, window, cx| {
+                                                folder
+                                                    .update(cx, |this, cx| {
+                                                        this.new_folder(window, cx)
+                                                    })
+                                                    .ok();
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    popup
+                                };
                                 B::workspace_menu(&menu, popup, window, cx)
                             }),
                     )

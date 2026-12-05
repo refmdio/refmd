@@ -19,6 +19,9 @@ pub struct WorkspaceSummary {
     pub name: Option<String>,
     /// Created on this device and not yet stored by the server.
     pub pending: bool,
+    /// Whether this device may change its documents: the member's role and,
+    /// for a device with limited access, its scope allow editing.
+    pub can_edit: bool,
 }
 
 /// A document or folder of a workspace.
@@ -66,6 +69,9 @@ impl Engine {
                 workspace,
                 name: self.workspace_name(workspace),
                 pending: false,
+                can_edit: self.permissions(workspace).is_some_and(|permissions| {
+                    permissions.contains(refmd_protocol::authorization::Permission::Edit)
+                }),
             })
             .collect();
         for (workspace, name) in self.pending_workspaces()? {
@@ -74,6 +80,7 @@ impl Engine {
                     workspace,
                     name,
                     pending: true,
+                    can_edit: true,
                 });
             }
         }

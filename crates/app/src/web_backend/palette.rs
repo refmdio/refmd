@@ -23,15 +23,20 @@ fn command<T: Transport>(
 /// The commands the palette offers now: those of the open document only
 /// while one is open, of the workspace only while one is selected, and those
 /// that need something of the client only when it has it.
-pub fn commands<T: Transport>(workbench: &Bench<T>, _: &App) -> Vec<ClientCommand<WebBackend<T>>> {
+pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientCommand<WebBackend<T>>> {
     let mut commands = Vec::new();
     if workbench.editor.is_some() {
         commands.extend([
             command(tr("tree.share"), panels::open_sharing),
             command(tr("comments.title"), panels::toggle_comments),
+            command(tr("history.menu"), panels::open_history),
+        ]);
+    }
+    // Changing the open document, only where it may be changed.
+    if workbench.editor.is_some() && workbench.can_edit_open(cx) {
+        commands.extend([
             command(tr("tags.menu"), crate::shared::tags::open_details),
             command(tr("tree.attach_menu"), panels::attach_file),
-            command(tr("history.menu"), panels::open_history),
             command(
                 tr("tree.move_menu"),
                 crate::shared::moving::choose_move_target,

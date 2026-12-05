@@ -168,8 +168,13 @@ impl Workbench {
     }
 
     /// The document menu's commands: its tags and links, attaching a file,
-    /// its history, moving it, and moving it to the trash.
-    pub(super) fn document_menu(this: &WeakEntity<Self>, menu: PopupMenu) -> PopupMenu {
+    /// its history, moving it, and moving it to the trash; only its history
+    /// where it may not be changed.
+    pub(super) fn document_menu(
+        this: &WeakEntity<Self>,
+        menu: PopupMenu,
+        editable: bool,
+    ) -> PopupMenu {
         let item =
             |label: SharedString, run: fn(&mut Workbench, &mut Window, &mut Context<Workbench>)| {
                 let this = this.clone();
@@ -177,13 +182,17 @@ impl Workbench {
                     this.update(cx, |this, cx| run(this, window, cx)).ok();
                 })
             };
+        let history = item(tr("history.menu"), |this, window, cx| {
+            this.open_history(window, cx)
+        });
+        if !editable {
+            return menu.item(history);
+        }
         menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
             .item(item(tr("tree.attach_menu"), |this, window, cx| {
                 this.attach_file(window, cx)
             }))
-            .item(item(tr("history.menu"), |this, window, cx| {
-                this.open_history(window, cx)
-            }))
+            .item(history)
             .separator()
             .item(item(tr("tree.move_menu"), |this, window, cx| {
                 crate::shared::moving::choose_move_target(this, window, cx)
