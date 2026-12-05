@@ -688,6 +688,11 @@ impl Stylesheet {
         &self.report
     }
 
+    /// Whether a rule styles parts named `name`.
+    pub fn styles(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }

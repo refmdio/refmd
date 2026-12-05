@@ -16,6 +16,7 @@ use gpui_kit::*;
 use super::backend::{Backend, settle, settle_in};
 use super::model::ItemId;
 use super::text::{line_and_column, map_offset};
+use super::theme_parts::{Themed as _, ThemedText as _, editor_chain};
 use crate::i18n::tr;
 
 /// How long typing pauses before the edits are saved and sent.
@@ -375,6 +376,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         .child(tr("editor.loading")),
                 );
         }
+        let chain = editor_chain("source");
         v_flex()
             .id("document-editor")
             .track_focus(&self.focus)
@@ -384,6 +386,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
             .px_6()
             .pt_4()
             .pb_2()
+            .themed(&chain, cx)
             .child(
                 Input::new(&self.title)
                     .id("document-title")
@@ -406,6 +409,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             .accessibility_id("document-body")
                             .h_full()
                             .appearance(false)
+                            .themed_text(&chain, cx)
                             .aria_label(tr("editor.text")),
                     ),
             )

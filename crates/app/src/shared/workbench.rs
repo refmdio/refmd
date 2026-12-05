@@ -24,6 +24,8 @@ use super::backend::{Backend, settle, settle_in};
 use super::editor::DocumentEditor;
 use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
 use super::text::display_title;
+use super::theme_parts::{PartName, Themed as _, area_layer, chain, within};
+use super::theme_style::States;
 use crate::i18n::{tr, tr_with};
 use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
 
@@ -756,6 +758,7 @@ impl<B: Hooks> Workbench<B> {
         selected: Option<ItemId>,
         this: &WeakEntity<Self>,
         depth: usize,
+        cx: &App,
     ) -> Vec<SidebarMenuItem> {
         if depth > 32 {
             return Vec::new();
@@ -773,6 +776,14 @@ impl<B: Hooks> Workbench<B> {
                 let title: SharedString = display_title(&document.title).into();
                 let resource = document.resource;
                 let handle = this.clone();
+                let active = if folder {
+                    self.folder == Some(resource) && selected.is_none()
+                } else {
+                    selected == Some(resource)
+                };
+                let part = PartName::new("tree-item")
+                    .attribute("kind", if folder { "folder" } else { "document" })
+                    .state(States::SELECTED, active);
                 let mut item = SidebarMenuItem::new(title.clone())
                     .icon(if folder {
                         IconName::Folder
@@ -780,18 +791,15 @@ impl<B: Hooks> Workbench<B> {
                         IconName::FileText
                     })
                     .accessibility_label(title)
-                    .active(if folder {
-                        self.folder == Some(resource) && selected.is_none()
-                    } else {
-                        selected == Some(resource)
-                    })
+                    .active(active)
+                    .themed(&within(&chain(&["window", "sidebar", "tree"]), part), cx)
                     .on_click(move |_, window, cx| {
                         handle
                             .update(cx, |this, cx| this.open_document(resource, window, cx))
                             .ok();
                     });
                 if folder {
-                    let children = self.tree(Some(resource), selected, this, depth + 1);
+                    let children = self.tree(Some(resource), selected, this, depth + 1, cx);
                     if !children.is_empty() {
                         item = item.children(children).default_open(true);
                     }
@@ -801,7 +809,7 @@ impl<B: Hooks> Workbench<B> {
             .collect()
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let selected_document = self
             .editor
@@ -833,7 +841,7 @@ impl<B: Hooks> Workbench<B> {
             })
             .collect();
 
-        let tree = self.tree(None, selected_document, &this, 0);
+        let tree = self.tree(None, selected_document, &this, 0, cx);
 
         let new_workspace = {
             let this = this.clone();
@@ -897,29 +905,51 @@ impl<B: Hooks> Workbench<B> {
         };
 
         let mut sidebar = Sidebar::new("sidebar")
+            .themed(&chain(&["window", "sidebar"]), cx)
             .header(
-                div().w_full().child(
-                    Input::new(&self.search)
-                        .id("search")
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small())
-                        .aria_label(tr("workbench.search")),
-                ),
+                div()
+                    .w_full()
+                    .themed(&chain(&["window", "sidebar", "sidebar-header"]), cx)
+                    .child(
+                        Input::new(&self.search)
+                            .id("search")
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).small())
+                            .aria_label(tr("workbench.search")),
+                    ),
             )
             .child(
                 SidebarGroup::new(tr("workbench.workspaces"))
                     .suffix(new_workspace)
-                    .child(SidebarMenu::new().children(workspace_items)),
+                    .child(
+                        SidebarMenu::new()
+                            .children(workspace_items)
+                            .themed(&chain(&["window", "sidebar", "workspace-switcher"]), cx),
+                    ),
             );
         if self.workspace.is_some() {
             sidebar = sidebar.child(
                 SidebarGroup::new(tr("workbench.documents"))
                     .suffix(document_actions)
-                    .child(SidebarMenu::new().children(tree)),
+                    .child(
+                        SidebarMenu::new()
+                            .children(tree)
+                            .themed(&chain(&["window", "sidebar", "tree"]), cx),
+                    ),
             );
         }
-        sidebar
+        // A theme's image is drawn behind the sidebar (themes section 7).
+        match area_layer(&chain(&["window", "sidebar"]), window, cx) {
+            Some(layer) => div()
+                .relative()
+                .h_full()
+                .flex_none()
+                .child(layer)
+                .child(sidebar)
+                .into_any_element(),
+            None => sidebar.into_any_element(),
+        }
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1067,6 +1097,7 @@ impl<B: Hooks> Workbench<B> {
             // The same size as the labels of the buttons beside it.
             .text_sm()
             .text_color(cx.theme().muted_foreground)
+            .themed(&chain(&["window", "status-bar"]), cx)
             .child(Icon::new(icon).small())
             .child(
                 div()
@@ -1202,10 +1233,13 @@ impl<B: Hooks> Render for Workbench<B> {
             .child(self.render_status(cx));
         let element = B::actions(element, cx)
             .size_full()
+            .relative()
             .bg(cx.theme().background)
-            .text_color(cx.theme().foreground);
+            .text_color(cx.theme().foreground)
+            .themed(&chain(&["window"]), cx)
+            .children(area_layer(&chain(&["window"]), window, cx));
         if !narrow {
-            return element.child(self.render_sidebar(cx)).child(main);
+            return element.child(self.render_sidebar(window, cx)).child(main);
         }
         let open = self.sidebar_open;
         element.child(
@@ -1242,7 +1276,7 @@ impl<B: Hooks> Render for Workbench<B> {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(self.render_sidebar(cx))
+                        .child(self.render_sidebar(window, cx))
                         .into_any_element()
                 } else {
                     div()

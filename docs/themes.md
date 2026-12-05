@@ -95,7 +95,11 @@ interface (section 4.3) or of documents (section 5):
 | `a, b` | either selector |
 
 The states are `:hover`, `:active`, `:focus`, `:focus-visible`,
-`:selected`, `:disabled`, and `:checked`, where a part has them. The editor
+`:selected`, `:disabled`, and `:checked`, where a part has them: a tree item
+or a tab is `:selected` when it is the open one, and a pane is `:focus` when
+it has the focus. Components of the client, such as tree items, tabs, and
+buttons, show hover and press with the design tokens; `:hover` and
+`:active` rules apply to parts the client draws itself. The editor
 and its contents also match `[mode="source"]`, `[mode="rendered"]`, or
 `[mode="preview"]`. Specificity and order decide between rules as in CSS. The
 universal selector, sibling combinators, and other pseudo-classes and
@@ -196,6 +200,16 @@ preview:
 | `rule` | Horizontal rules |
 | `image` | Images |
 | `diagram`, `formula` | Blocks rendered by plugins, such as Mermaid and mathematics |
+
+In rendered editing, each block of the document is its own part, so every
+property applies to it. The preview shows the document as one view, so that
+a selection can cross blocks; there, `content`, `code-block`, `code`,
+`blockquote`, `table`, `table-header`, `table-cell`, `image`, `diagram`, and
+`formula` take every property, and `heading` takes `font-size` per level. In
+both, `link`, `list-item`, and `task`, which the Markdown view draws inside
+lines, follow the design tokens for now: the theme's details list rules for
+them as not applied yet, and so do rules for `presence-caret` and
+`presence-selection`, which are drawn in each person's color.
 
 Syntax highlighting inside code blocks follows the `highlight` tokens
 (section 3). Source mode shows the Markdown text and is styled through

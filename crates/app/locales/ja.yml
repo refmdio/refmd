@@ -672,3 +672,4 @@ theme.invalid.image: "このテーマには、壊れている、動画である�
 theme.settings: "テーマの設定"
 theme.reset_settings: "初期設定に戻す"
 theme.font_failed: "フォント %{file} を使えませんでした。"
+theme.not_applied_yet: "次の部品への指定は、まだ反映されません：%{names}"

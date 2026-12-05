@@ -492,6 +492,14 @@ impl AppearancePanel {
         let package = Appearance::loaded(cx).filter(|package| package.manifest.id == theme.id);
         let adjustments = ContrastReport::adjustments(cx).to_vec();
         let report = Appearance::stylesheet(cx).map(|stylesheet| stylesheet.report().clone());
+        let not_applied: Vec<&str> = Appearance::stylesheet(cx)
+            .map(|stylesheet| {
+                super::theme_parts::NOT_APPLIED_YET
+                    .into_iter()
+                    .filter(|name| stylesheet.styles(name))
+                    .collect()
+            })
+            .unwrap_or_default();
         let newer = package
             .as_ref()
             .is_some_and(|package| package.manifest.names > NAMES_VERSION);
@@ -532,6 +540,16 @@ impl AppearancePanel {
                     .text_sm()
                     .text_color(muted)
             }))
+            .when(!not_applied.is_empty(), |this| {
+                this.child(
+                    Label::new(tr_with(
+                        "theme.not_applied_yet",
+                        &[("names", &not_applied.join(", "))],
+                    ))
+                    .text_sm()
+                    .text_color(muted),
+                )
+            })
             .when(newer, |this| {
                 this.child(
                     Label::new(tr("theme.newer_names"))

@@ -674,3 +674,4 @@ theme.invalid.image: "This theme contains an image that is damaged, animated, or
 theme.settings: "Theme Settings"
 theme.reset_settings: "Reset to Defaults"
 theme.font_failed: "RefMD could not use the font %{file}."
+theme.not_applied_yet: "Rules for these parts are not applied yet: %{names}"

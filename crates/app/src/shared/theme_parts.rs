@@ -48,6 +48,19 @@ impl PartName {
 /// A chain of parts, from the window down to the part drawn.
 pub type Chain = Vec<PartName>;
 
+/// A chain of parts without states or attributes, such as
+/// `chain(&["window", "status-bar"])`.
+pub fn chain(names: &[&'static str]) -> Chain {
+    names.iter().map(|name| PartName::new(name)).collect()
+}
+
+/// `parent` followed by `part`.
+pub fn within(parent: &[PartName], part: PartName) -> Chain {
+    let mut chain = parent.to_vec();
+    chain.push(part);
+    chain
+}
+
 /// The computed styles of chains, and the colors adjusted in them.
 #[derive(Default)]
 struct StyleCache {
@@ -361,12 +374,191 @@ pub trait Themed: Styled + Sized {
         let style = style_of(chain, cx);
         if !style.is_empty() {
             refine(self.style(), &style, cx);
+            // An area with an image shows it through its own background.
+            if let Some(Background::Image { path, .. }) = &style.background
+                && chain
+                    .last()
+                    .is_some_and(|part| super::theme_render::IMAGE_AREAS.contains(&part.name))
+                && Appearance::image(path, cx).is_some()
+            {
+                self.style().background = Some(gpui_kit::transparent_black().into());
+            }
         }
         self
     }
 }
 
 impl<T: Styled> Themed for T {}
+
+/// Writes only the text properties of `style`: for an element inside a part
+/// that the part's own element already styles.
+fn refine_text(target: &mut StyleRefinement, style: &PartStyle, cx: &App) {
+    let text_only = PartStyle {
+        color: style.color,
+        font_family: style.font_family.clone(),
+        font_size: style.font_size,
+        font_weight: style.font_weight,
+        italic: style.italic,
+        line_height: style.line_height,
+        text_decoration: style.text_decoration,
+        ..PartStyle::default()
+    };
+    refine(target, &text_only, cx);
+}
+
+/// Theme text styles for text inputs inside a part, such as the source
+/// editor's text.
+pub trait ThemedText: Styled + Sized {
+    fn themed_text(mut self, chain: &[PartName], cx: &App) -> Self {
+        let style = style_of(chain, cx);
+        if !style.is_empty() {
+            refine_text(self.style(), &style, cx);
+        }
+        self
+    }
+}
+
+impl<T: Styled> ThemedText for T {}
+
+/// The parts that rules can name but the client does not style yet: links,
+/// list items, and tasks are drawn inline by the Markdown view, and other
+/// editors' carets and selections are drawn as decorations of the text, in
+/// each person's color (themes sections 4.3 and 5).
+pub const NOT_APPLIED_YET: [&str; 5] = [
+    "link",
+    "list-item",
+    "task",
+    "presence-caret",
+    "presence-selection",
+];
+
+/// The chain of an editor in a mode, as `editor[mode="…"]` in a pane.
+pub fn editor_chain(mode: &'static str) -> Chain {
+    vec![
+        PartName::new("window"),
+        PartName::new("pane"),
+        PartName::new("editor").attribute("mode", mode),
+    ]
+}
+
+/// The chain of a document's content in an editor mode.
+pub fn content_chain(mode: &'static str) -> Chain {
+    within(&editor_chain(mode), PartName::new("content"))
+}
+
+/// The part of a block of a document, by what it holds.
+pub fn block_part(block: &super::blocks::Block, source: &str, plugin: bool) -> PartName {
+    use super::blocks::BlockKind;
+    match &block.kind {
+        BlockKind::Heading => {
+            let level = source
+                .trim_start()
+                .chars()
+                .take_while(|c| *c == '#')
+                .count()
+                .clamp(1, 6);
+            PartName::new("heading").attribute("level", level.to_string())
+        }
+        BlockKind::Paragraph => {
+            let trimmed = source.trim();
+            let image =
+                trimmed.starts_with("![") && trimmed.ends_with(')') && !trimmed.contains('\n');
+            PartName::new(if image { "image" } else { "paragraph" })
+        }
+        BlockKind::List => PartName::new("list"),
+        BlockKind::Quote => PartName::new("blockquote"),
+        BlockKind::Table => PartName::new("table"),
+        BlockKind::Rule => PartName::new("rule"),
+        BlockKind::Code { language } if plugin => {
+            let formula = matches!(
+                language.to_ascii_lowercase().as_str(),
+                "math" | "latex" | "tex" | "katex"
+            );
+            PartName::new(if formula { "formula" } else { "diagram" })
+        }
+        BlockKind::Code { .. } => PartName::new("code-block"),
+    }
+}
+
+/// The Markdown view with the styles rules give the parts it draws inside a
+/// document (themes section 5): heading sizes, code blocks, inline code,
+/// block quotes, and tables. `content` is the chain down to the document's
+/// `content` part.
+pub fn text_view(
+    view: gpui_kit::component::text::TextView,
+    content: &[PartName],
+    cx: &App,
+) -> gpui_kit::component::text::TextView {
+    use gpui_kit::component::text::TextViewStyle;
+    if Appearance::stylesheet(cx).is_none_or(|stylesheet| stylesheet.is_empty()) {
+        return view;
+    }
+    let part = |name: &'static str| style_of(&within(content, PartName::new(name)), cx);
+    let refinement = |style: &PartStyle| {
+        let mut refinement = StyleRefinement::default();
+        refine(&mut refinement, style, cx);
+        refinement
+    };
+    let zoom = f32::from(Theme::global(cx).font_size) / 16.;
+    let headings: Vec<Option<f32>> = (1..=6)
+        .map(|level| {
+            style_of(
+                &within(
+                    content,
+                    PartName::new("heading").attribute("level", level.to_string()),
+                ),
+                cx,
+            )
+            .font_size
+            .map(|size| size * zoom)
+        })
+        .collect();
+    let mut style = TextViewStyle::default();
+    if headings.iter().any(Option::is_some) {
+        // Levels without a rule keep the view's proportions to the body text.
+        let body = f32::from(Theme::global(cx).font_size);
+        style = style.heading_font_size(move |level, _| {
+            let default = match level {
+                1 => 2.,
+                2 => 1.5,
+                3 => 1.25,
+                4 => 1.125,
+                _ => 1.,
+            } * body;
+            px(headings
+                .get(usize::from(level.saturating_sub(1)))
+                .copied()
+                .flatten()
+                .unwrap_or(default))
+        });
+    }
+    let code_block = part("code-block");
+    if !code_block.is_empty() {
+        style = style.code_block(refinement(&code_block));
+    }
+    let table = part("table");
+    if !table.is_empty() {
+        style = style.table(refinement(&table));
+    }
+    let head = part("table-header");
+    if !head.is_empty() {
+        style = style.table_head(refinement(&head));
+    }
+    let cell = part("table-cell");
+    if !cell.is_empty() {
+        style.table_cell = refinement(&cell);
+    }
+    let mut view = view.style(style);
+    let quote = part("blockquote");
+    if !quote.is_empty() {
+        view = view.blockquote_style(refinement(&quote));
+    }
+    let code = part("code");
+    if !code.is_empty() {
+        view = view.inline_code_style(refinement(&code));
+    }
+    view
+}
 
 /// Theme styles for interactive elements: also their `:hover` and `:active`
 /// rules, which GPUI applies while the pointer is over or pressing them.
@@ -509,6 +701,46 @@ mod tests {
             assert!(contrast_ratio(status.color.unwrap(), window) >= TEXT);
             assert_eq!(adjustments(cx).len(), 2);
         });
+    }
+
+    #[test]
+    fn blocks_are_named_by_what_they_hold() {
+        use super::super::blocks::split;
+        use super::block_part;
+        let text = "# Title\n\n### Third\n\nText.\n\n- one\n- two\n\n> quoted\n\n---\n\n| a |\n|---|\n| 1 |\n\n```rust\nfn main() {}\n```\n\n```mermaid\ngraph TD\n```\n\n```math\nx\n```\n\n![alt](refmd://attachment)\n";
+        let blocks = split(text);
+        let names: Vec<(String, Option<String>)> = blocks
+            .iter()
+            .map(|block| {
+                let source = &text[block.range.clone()];
+                let plugin = source.starts_with("```mermaid") || source.starts_with("```math");
+                let part = block_part(block, source, plugin);
+                let level = part
+                    .attributes
+                    .iter()
+                    .find(|(name, _)| *name == "level")
+                    .map(|(_, value)| value.to_string());
+                (part.name.to_owned(), level)
+            })
+            .collect();
+        let expected = [
+            ("heading", Some("1")),
+            ("heading", Some("3")),
+            ("paragraph", None),
+            ("list", None),
+            ("blockquote", None),
+            ("rule", None),
+            ("table", None),
+            ("code-block", None),
+            ("diagram", None),
+            ("formula", None),
+            ("image", None),
+        ];
+        let expected: Vec<(String, Option<String>)> = expected
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.map(str::to_owned)))
+            .collect();
+        assert_eq!(names, expected);
     }
 
     #[gpui_kit::test]

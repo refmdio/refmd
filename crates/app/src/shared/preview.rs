@@ -15,6 +15,7 @@ use gpui_kit::*;
 use refmd_plugins::sanitize::sanitize_svg;
 
 use super::model::ItemId;
+use super::theme_parts::{PartName, Themed as _, content_chain, within};
 use crate::i18n::{tr, tr_with};
 
 /// The width that diagrams are rendered for.
@@ -267,125 +268,141 @@ impl Render for Preview {
         let parser = self.renderer.clone();
         let images = self.images.clone();
         let dark = cx.theme().mode.is_dark();
-        let view =
-            crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone()))
-                .selectable(true)
-                .markdown_block_parser(move |node, _| match node {
-                    markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice()
-                    {
-                        [markdown_ast::Node::Image(image)] => {
-                            let attachment = attachment_of(&image.url)?;
-                            Some(
-                                MarkdownNode::new(
-                                    IMAGE_NODE,
-                                    EmbeddedImage {
-                                        attachment,
-                                        alt: image.alt.clone(),
-                                    },
-                                )
-                                .text(image.alt.clone())
-                                .accessibility_label(
-                                    if image.alt.is_empty() {
-                                        tr("preview.attached_image").to_string()
-                                    } else {
-                                        image.alt.clone()
-                                    },
-                                ),
-                            )
-                        }
-                        _ => None,
-                    },
-                    markdown_ast::Node::Code(code) => {
-                        let language = code.lang.as_deref()?.to_ascii_lowercase();
-                        if !parser.renders(&language) {
-                            return None;
-                        }
-                        Some(
-                            MarkdownNode::new(
-                                NODE,
-                                Block {
-                                    language: language.clone(),
-                                    source: code.value.clone(),
-                                },
-                            )
-                            .text(code.value.clone())
-                            .accessibility_label(format!("{language} diagram")),
+        let view = super::theme_parts::text_view(
+            crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone())),
+            &content_chain("preview"),
+            cx,
+        )
+        .selectable(true)
+        .markdown_block_parser(move |node, _| match node {
+            markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
+                [markdown_ast::Node::Image(image)] => {
+                    let attachment = attachment_of(&image.url)?;
+                    Some(
+                        MarkdownNode::new(
+                            IMAGE_NODE,
+                            EmbeddedImage {
+                                attachment,
+                                alt: image.alt.clone(),
+                            },
                         )
-                    }
-                    _ => None,
-                })
-                .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
-                    let Some(embedded) = node.data::<EmbeddedImage>() else {
-                        return div().into_any_element();
-                    };
-                    let muted = cx.theme().muted_foreground;
-                    match images
-                        .as_ref()
-                        .map(|images| images.get(embedded.attachment))
-                    {
-                        Some(Rendered::Image(image, width, height)) if width > 0. => {
-                            img(image).w(px(width)).h(px(height)).into_any_element()
-                        }
-                        Some(Rendered::Image(image, _, _)) => {
-                            img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
-                        }
-                        Some(Rendered::Pending) => {
-                            Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
-                                .text_sm()
-                                .text_color(muted)
-                                .into_any_element()
-                        }
-                        Some(Rendered::Failed(error)) => Label::new(tr_with(
-                            "preview.show_failed",
-                            &[("name", &embedded.alt), ("error", &error.to_string())],
+                        .text(image.alt.clone())
+                        .accessibility_label(if image.alt.is_empty() {
+                            tr("preview.attached_image").to_string()
+                        } else {
+                            image.alt.clone()
+                        }),
+                    )
+                }
+                _ => None,
+            },
+            markdown_ast::Node::Code(code) => {
+                let language = code.lang.as_deref()?.to_ascii_lowercase();
+                if !parser.renders(&language) {
+                    return None;
+                }
+                Some(
+                    MarkdownNode::new(
+                        NODE,
+                        Block {
+                            language: language.clone(),
+                            source: code.value.clone(),
+                        },
+                    )
+                    .text(code.value.clone())
+                    .accessibility_label(format!("{language} diagram")),
+                )
+            }
+            _ => None,
+        })
+        .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
+            let Some(embedded) = node.data::<EmbeddedImage>() else {
+                return div().into_any_element();
+            };
+            let muted = cx.theme().muted_foreground;
+            let part = within(&content_chain("preview"), PartName::new("image"));
+            let image = match images
+                .as_ref()
+                .map(|images| images.get(embedded.attachment))
+            {
+                Some(Rendered::Image(image, width, height)) if width > 0. => {
+                    img(image).w(px(width)).h(px(height)).into_any_element()
+                }
+                Some(Rendered::Image(image, _, _)) => {
+                    img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
+                }
+                Some(Rendered::Pending) => {
+                    Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
+                        .text_sm()
+                        .text_color(muted)
+                        .into_any_element()
+                }
+                Some(Rendered::Failed(error)) => Label::new(tr_with(
+                    "preview.show_failed",
+                    &[("name", &embedded.alt), ("error", &error.to_string())],
+                ))
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .into_any_element(),
+                None => div().into_any_element(),
+            };
+            div().themed(&part, cx).child(image).into_any_element()
+        })
+        .markdown_block_renderer(NODE, move |node, _, cx| {
+            let Some(block) = node.data::<Block>() else {
+                return div().into_any_element();
+            };
+            let formula = matches!(block.language.as_str(), "math" | "latex" | "tex" | "katex");
+            let part = within(
+                &content_chain("preview"),
+                PartName::new(if formula { "formula" } else { "diagram" }),
+            );
+            let drawn = match renderer.get(&block.language, &block.source, dark) {
+                Rendered::Image(image, width, height) => {
+                    img(image).w(px(width)).h(px(height)).into_any_element()
+                }
+                Rendered::Pending => Label::new(tr("preview.rendering"))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .into_any_element(),
+                Rendered::Failed(error) => v_flex()
+                    .p_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .gap_1()
+                    .child(
+                        Label::new(tr_with(
+                            "preview.render_failed",
+                            &[("language", &block.language)],
                         ))
                         .text_sm()
-                        .text_color(cx.theme().danger)
-                        .into_any_element(),
-                        None => div().into_any_element(),
-                    }
-                })
-                .markdown_block_renderer(NODE, move |node, _, cx| {
-                    let Some(block) = node.data::<Block>() else {
-                        return div().into_any_element();
-                    };
-                    match renderer.get(&block.language, &block.source, dark) {
-                        Rendered::Image(image, width, height) => {
-                            img(image).w(px(width)).h(px(height)).into_any_element()
-                        }
-                        Rendered::Pending => Label::new(tr("preview.rendering"))
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .into_any_element(),
-                        Rendered::Failed(error) => v_flex()
-                            .p_2()
-                            .rounded(cx.theme().radius)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .gap_1()
-                            .child(
-                                Label::new(tr_with(
-                                    "preview.render_failed",
-                                    &[("language", &block.language)],
-                                ))
-                                .text_sm()
-                                .text_color(cx.theme().danger),
-                            )
-                            .child(
-                                Label::new(error)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                            .into_any_element(),
-                    }
-                });
+                        .text_color(cx.theme().danger),
+                    )
+                    .child(
+                        Label::new(error)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .into_any_element(),
+            };
+            div().themed(&part, cx).child(drawn).into_any_element()
+        });
+        // One view for the whole document, so that a selection can cross
+        // blocks; rules reach the parts the Markdown view offers places for
+        // (themes section 5).
         let element = div()
             .id("preview")
             .size_full()
             .overflow_y_scroll()
-            .px_6()
-            .py_4()
-            .child(view);
+            .themed(&super::theme_parts::editor_chain("preview"), cx)
+            .child(
+                div()
+                    .px_6()
+                    .py_4()
+                    .themed(&content_chain("preview"), cx)
+                    .child(view),
+            );
         self.poll(cx);
         element
     }

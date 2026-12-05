@@ -31,6 +31,8 @@ use super::presence::{self, HEARTBEAT_SECONDS, Peers};
 use super::rendered::RenderedEditor;
 use super::shortcuts::ShortcutsView;
 use super::text::display_title;
+use super::theme_parts::{PartName, Themed as _, chain, within};
+use super::theme_style::States;
 use super::workbench::{Hooks, Place, Workbench};
 use crate::i18n::{tr, tr_with};
 
@@ -777,41 +779,46 @@ impl<B: Hooks> Workbench<B> {
             let cancel_this = this.clone();
             let (previous, cancel_previous) = (previous.clone(), previous.clone());
             let confirmed = found.clone();
-            dialog.title(tr("tabs.commands")).w(px(520.)).child(
-                Palette::new(&state)
-                    .placeholder(tr("tabs.type_command"))
-                    .filterable(false)
-                    .items(items)
-                    .on_query(|_, window, _| window.refresh())
-                    .on_confirm(move |path, window, cx| {
-                        let Some((_, entry)) = confirmed.get(path.row).cloned() else {
-                            return;
-                        };
-                        window.close_dialog(cx);
-                        confirm_this
-                            .update(cx, |this, cx| {
-                                this.return_focus(previous.clone(), window, cx);
-                                match entry {
-                                    Entry::Command(command) => {
-                                        this.run_command(command, window, cx)
+            dialog
+                .title(tr("tabs.commands"))
+                .w(px(520.))
+                .themed(&chain(&["window", "dialog"]), cx)
+                .child(
+                    Palette::new(&state)
+                        .themed(&chain(&["window", "dialog", "command-palette"]), cx)
+                        .placeholder(tr("tabs.type_command"))
+                        .filterable(false)
+                        .items(items)
+                        .on_query(|_, window, _| window.refresh())
+                        .on_confirm(move |path, window, cx| {
+                            let Some((_, entry)) = confirmed.get(path.row).cloned() else {
+                                return;
+                            };
+                            window.close_dialog(cx);
+                            confirm_this
+                                .update(cx, |this, cx| {
+                                    this.return_focus(previous.clone(), window, cx);
+                                    match entry {
+                                        Entry::Command(command) => {
+                                            this.run_command(command, window, cx)
+                                        }
+                                        Entry::Plugin(action) => {
+                                            this.run_plugin_action(action, window, cx)
+                                        }
+                                        Entry::Client(run) => run(this, window, cx),
                                     }
-                                    Entry::Plugin(action) => {
-                                        this.run_plugin_action(action, window, cx)
-                                    }
-                                    Entry::Client(run) => run(this, window, cx),
-                                }
-                            })
-                            .ok();
-                    })
-                    .on_cancel(move |window, cx| {
-                        window.close_dialog(cx);
-                        cancel_this
-                            .update(cx, |this, cx| {
-                                this.return_focus(cancel_previous.clone(), window, cx)
-                            })
-                            .ok();
-                    }),
-            )
+                                })
+                                .ok();
+                        })
+                        .on_cancel(move |window, cx| {
+                            window.close_dialog(cx);
+                            cancel_this
+                                .update(cx, |this, cx| {
+                                    this.return_focus(cancel_previous.clone(), window, cx)
+                                })
+                                .ok();
+                        }),
+                )
         });
     }
 
@@ -1331,10 +1338,18 @@ impl<B: Hooks> Workbench<B> {
             .active_tab()
             .and_then(|tab| self.editing.open.get(&(id, tab.workspace, tab.resource)))
             .is_some_and(|open| open.kind.is_some());
+        let pane_chain = vec![
+            PartName::new("window"),
+            PartName::new("pane").state(States::FOCUS, focused),
+        ];
+        let header_chain = within(&pane_chain, PartName::new("pane-header"));
+        let bar_chain = within(&header_chain, PartName::new("tab-bar"));
         let tabs = pane.tabs.iter().enumerate().map(|(index, tab)| {
             let title = self.tab_title(tab);
             let label: SharedString = title.clone().into();
+            let part = PartName::new("tab").state(States::SELECTED, index == pane.active);
             TabItem::new()
+                .themed(&within(&bar_chain, part), cx)
                 .label(label.clone())
                 .aria_label(label.clone())
                 .suffix(
@@ -1371,6 +1386,7 @@ impl<B: Hooks> Workbench<B> {
             .underline()
             .pl_2()
             .selected_index(pane.active)
+            .themed(&bar_chain, cx)
             .children(tabs)
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
                 this.activate_tab(id, *index, window, cx)
@@ -1411,6 +1427,7 @@ impl<B: Hooks> Workbench<B> {
             // The tab bar draws its own baseline; the controls continue it,
             // so that the header reads as one bar, also when they wrap.
             .items_end()
+            .themed(&header_chain, cx)
             .child(div().flex_1().min_w(px(160.)).child(tab_bar))
             .child(
                 h_flex()
@@ -1475,6 +1492,7 @@ impl<B: Hooks> Workbench<B> {
                     transparent_black()
                 })
             })
+            .themed(&pane_chain, cx)
             .on_any_mouse_down(
                 cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
             )

@@ -23,6 +23,7 @@ use super::blocks::{Block, block_at, split};
 use super::editor::DocumentEditor;
 use super::presence::{self, Caret};
 use super::text::{line_and_column, map_offset};
+use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
 use super::workbench::Hooks;
 use crate::i18n::tr;
 
@@ -353,12 +354,18 @@ impl<B: Hooks> RenderedEditor<B> {
                 created
             }
         };
+        let part = block_part(block, &source, view.is_some());
+        let content_parts = content_chain("rendered");
         let content = match view {
             Some(view) => view.into_any_element(),
-            None => super::links::guard(TextView::markdown(
-                ElementId::NamedInteger("rendered-text".into(), index as u64),
-                source.clone(),
-            ))
+            None => theme_parts::text_view(
+                super::links::guard(TextView::markdown(
+                    ElementId::NamedInteger("rendered-text".into(), index as u64),
+                    source.clone(),
+                )),
+                &content_parts,
+                cx,
+            )
             .into_any_element(),
         };
         let border = here
@@ -382,7 +389,13 @@ impl<B: Hooks> RenderedEditor<B> {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.edit_block(index, true, window, cx)),
             )
-            .child(div().flex_1().min_w_0().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .themed(&within(&content_parts, part), cx)
+                    .child(content),
+            )
             .when(!here.is_empty(), |row| {
                 row.child(v_flex().children(here.iter().map(|caret| {
                     Label::new(caret.name.clone())
@@ -465,11 +478,13 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
+            .themed(&editor_chain("rendered"), cx)
             .child(
                 v_flex()
                     .px_6()
                     .py_4()
                     .gap_2()
+                    .themed(&content_chain("rendered"), cx)
                     .children(children)
                     .when(empty, |this| {
                         this.child(
