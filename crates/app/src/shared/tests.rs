@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
@@ -55,6 +56,8 @@ struct State {
     pending: std::collections::BTreeSet<(ItemId, ItemId)>,
     /// Changed documents that wait to be indexed for search.
     unindexed: u64,
+    /// The publication the server reports for any document.
+    publication: Option<super::manage::PublicationState>,
     next: u8,
 }
 
@@ -467,8 +470,9 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
 }
 
 thread_local! {
-    /// The documents the fake backend was asked to publish.
-    static PUBLISHED: RefCell<Vec<ItemId>> = const { RefCell::new(Vec::new()) };
+    /// The documents the fake backend was asked to publish, with what.
+    static PUBLISHED: RefCell<Vec<(ItemId, super::manage::Publish)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 impl super::manage::Manage for Fake {
@@ -480,14 +484,58 @@ impl super::manage::Manage for Fake {
         later(Ok(true))
     }
 
-    fn publish(&self, _: ItemId, resource: ItemId) -> Reply<String> {
-        PUBLISHED.with_borrow_mut(|published| published.push(resource));
+    fn publication_draft(&self, _: ItemId, _: ItemId) -> Reply<super::manage::PublicationDraft> {
+        later(Ok(super::manage::PublicationDraft {
+            title: "Plan".to_owned(),
+            markdown: "# Plan\n\n```mermaid\ngraph TD\n```\n\n```math\nbad\n```\n".to_owned(),
+        }))
+    }
+
+    fn publish(
+        &self,
+        _: ItemId,
+        resource: ItemId,
+        publish: super::manage::Publish,
+    ) -> Reply<String> {
+        PUBLISHED.with_borrow_mut(|published| published.push((resource, publish)));
         later(Ok("https://refmd.test/p/plan".to_owned()))
+    }
+
+    fn publication(&self, _: ItemId, _: ItemId) -> Reply<Option<super::manage::PublicationState>> {
+        later(Ok(self.state.borrow().publication.clone()))
+    }
+}
+
+/// Draws `mermaid` blocks as a small SVG and fails on `math`.
+struct FakeRenderer;
+
+impl super::preview::BlockRenderer for FakeRenderer {
+    fn renders(&self, language: &str) -> bool {
+        matches!(language, "mermaid" | "math")
+    }
+    fn get(&self, language: &str, _source: &str, theme: &str) -> super::preview::Rendered {
+        // Publications are drawn in the light theme of published pages.
+        assert!(theme.contains("\"light\""));
+        match language {
+            "mermaid" => super::preview::Rendered::from_svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0969da"/></svg>"##,
+            ),
+            _ => super::preview::Rendered::Failed("the formula doesn't parse".to_owned()),
+        }
+    }
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn busy(&self) -> bool {
+        false
     }
 }
 
 /// Publishing stores the document as plaintext, so it happens only when
-/// the person confirms it, not when the button is pressed (F-SHARE-4).
+/// the person confirms it, not when the button is pressed (F-SHARE-4). The
+/// published text carries the diagrams the client draws as images, and
+/// says which blocks stayed as code; search engines may list the page only
+/// if the person allows it.
 #[gpui_kit::test]
 fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
@@ -498,14 +546,20 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
     });
     let (backend, _events) = Fake::new();
     let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
-    let (handle, panel) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |_, cx| {
-            cx.new(|cx| super::panels::sharing::SharingPanel::new(backend, workspace, document, cx))
+    let open = |cx: &mut TestAppContext, backend: Rc<Fake>| {
+        cx.update(|cx| {
+            gpui_kit::open_window(window_options(), cx, |_, cx| {
+                cx.new(|cx| {
+                    super::panels::sharing::SharingPanel::new(backend, workspace, document, cx)
+                        .with_renderer(Some(Arc::new(FakeRenderer)))
+                })
+            })
+            .expect("open test window")
         })
-        .expect("open test window")
-    });
+    };
+    let (handle, panel) = open(cx, backend.clone());
     cx.run_until_parked();
-    let press = |cx: &mut TestAppContext, id: &'static str| {
+    let press = |cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, id: &'static str| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click(id, cx);
@@ -515,9 +569,9 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
     };
 
     // Pressing Publish asks; cancelling publishes nothing.
-    press(cx, "publish-document");
+    press(cx, handle, "publish-document");
     assert!(PUBLISHED.with_borrow(Vec::is_empty));
-    press(cx, "cancel");
+    press(cx, handle, "cancel");
     assert!(PUBLISHED.with_borrow(Vec::is_empty));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -525,14 +579,59 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // Confirming publishes the document, once.
-    press(cx, "publish-document");
-    press(cx, "ok");
-    assert_eq!(PUBLISHED.with_borrow(Clone::clone), vec![document]);
-    assert_eq!(
-        cx.read(|cx| panel.read(cx).published().map(str::to_owned)),
-        Some("https://refmd.test/p/plan".to_owned())
+    // Confirming publishes the document, once: the diagram as a PNG image,
+    // the formula that couldn't be drawn as code, and not listed.
+    press(cx, handle, "publish-document");
+    press(cx, handle, "ok");
+    let published = PUBLISHED.with_borrow(Clone::clone);
+    assert_eq!(published.len(), 1);
+    let (resource, publish) = &published[0];
+    assert_eq!(*resource, document);
+    assert_eq!(publish.title, "Plan");
+    assert!(
+        publish
+            .markdown
+            .starts_with("# Plan\n\n![mermaid: graph TD](data:image/png;base64,iVBORw0K"),
+        "{}",
+        &publish.markdown[..60]
     );
+    assert!(publish.markdown.ends_with("```math\nbad\n```\n"));
+    assert!(!publish.listed);
+    assert_eq!(publish.language, "en");
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert_eq!(panel.published(), Some("https://refmd.test/p/plan"));
+        let message = panel.message().unwrap();
+        assert!(message.starts_with("Published as a plaintext web page."));
+        assert!(
+            message.ends_with("couldn't be drawn: math on line 7."),
+            "{message}"
+        );
+    });
+
+    // Reopened, the panel shows the publication as the server reports it;
+    // the choice about search engines is what the next publication sends.
+    backend.state.borrow_mut().publication = Some(super::manage::PublicationState {
+        url: "https://refmd.test/p/plan".to_owned(),
+        listed: true,
+    });
+    let (handle, panel) = open(cx, backend.clone());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(panel.read(cx).listed());
+        assert_eq!(
+            panel.read(cx).published(),
+            Some("https://refmd.test/p/plan")
+        );
+    });
+    press(cx, handle, "publish-listed");
+    assert!(!cx.read(|cx| panel.read(cx).listed()));
+    press(cx, handle, "publish-listed");
+    press(cx, handle, "publish-document");
+    press(cx, handle, "ok");
+    let published = PUBLISHED.with_borrow(Clone::clone);
+    assert_eq!(published.len(), 2);
+    assert!(published[1].1.listed);
 }
 
 #[gpui_kit::test]

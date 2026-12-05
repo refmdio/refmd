@@ -93,7 +93,7 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd search QUERY [-w WORKSPACE]` | Searches titles, text, and tags on this device and prints the paths of matching documents. `#TAG` finds the documents with that tag. |
 | `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
 | `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file or a directory into a workspace or folder (section 6). |
-| `refmd publish PATH [--withdraw]` | Publishes a document as a public web page, or withdraws it. |
+| `refmd publish PATH [--allow-search-engines] [--withdraw]` | Publishes a document as a public web page, or withdraws it. The page asks search engines not to list it unless `--allow-search-engines` is given. |
 | `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline] [--allow-shared] [--full-device]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). Runs only on a device with limited access unless `--full-device` is given. |
 
 `refmd help COMMAND` describes each command's options.
@@ -214,6 +214,7 @@ unless `--overwrite` is given; folders with the same title are merged.
 - `refmd import` reads only the files within the source directory, as
   described in section 6.
 - `refmd publish` uploads the document's text to the server as plaintext, which
-  anyone can then read.
+  anyone can then read. It runs no renderer plugins, so diagrams and formulas
+  are published as code; the desktop and web clients publish them as images.
 - `refmd logout` deletes the device's database and key. Changes not yet sent
   are lost.

@@ -452,13 +452,68 @@ impl Manage for Backend {
             && self.has_permission(workspace, Permission::Publish)))
     }
 
-    fn publish(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
+    fn publication_draft(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+    ) -> Reply<crate::shared::manage::PublicationDraft> {
+        answer(
+            self.engine()
+                .publication_draft(workspace.into(), resource.into())
+                .map(|draft| crate::shared::manage::PublicationDraft {
+                    title: draft.title,
+                    markdown: draft.markdown,
+                })
+                .map_err(|error| error.to_string()),
+        )
+    }
+
+    fn publish(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        publish: crate::shared::manage::Publish,
+    ) -> Reply<String> {
         let Some(api) = self.api() else {
             return answer(Err(crate::i18n::tr("share.sign_in_to_publish").to_string()));
         };
         in_background(move || {
-            refmd_engine::session::run_blocking(api.publish(workspace.into(), resource.into()))
+            let text = refmd_engine::publication::PublicationDraft {
+                title: publish.title,
+                markdown: publish.markdown,
+            };
+            let options = refmd_engine::session::api::PublishOptions {
+                listed: publish.listed,
+                language: Some(publish.language).filter(|tag| !tag.is_empty()),
+            };
+            refmd_engine::session::run_blocking(api.publish_text(
+                workspace.into(),
+                resource.into(),
+                &text,
+                &options,
+            ))
+            .and_then(|result| result)
+            .map_err(|error| error.to_string())
+        })
+    }
+
+    fn publication(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+    ) -> Reply<Option<crate::shared::manage::PublicationState>> {
+        let Some(api) = self.api() else {
+            return answer(Ok(None));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.publication(workspace.into(), resource.into()))
                 .and_then(|result| result)
+                .map(|state| {
+                    state.map(|state| crate::shared::manage::PublicationState {
+                        url: state.url,
+                        listed: state.listed,
+                    })
+                })
                 .map_err(|error| error.to_string())
         })
     }

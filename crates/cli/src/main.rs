@@ -238,6 +238,10 @@ enum Command {
         /// Withdraws the publication instead.
         #[arg(long)]
         withdraw: bool,
+        /// Allows search engines to list the page; otherwise it asks them
+        /// not to.
+        #[arg(long, conflicts_with = "withdraw")]
+        allow_search_engines: bool,
     },
 }
 
@@ -683,7 +687,11 @@ fn run(cli: Cli) -> Result<Report, CliError> {
         } => change(&context, &options, |remote| {
             commands::import(remote, &source, &path, overwrite)
         }),
-        Command::Publish { path, withdraw } => publish(&context, &path, withdraw),
+        Command::Publish {
+            path,
+            withdraw,
+            allow_search_engines,
+        } => publish(&context, &path, withdraw, allow_search_engines),
         Command::Mcp {
             read_only,
             workspaces,
@@ -1213,7 +1221,12 @@ fn mcp_device_allowed(restricted: bool, full: bool, full_device: bool) -> Result
 /// `publish`: uploads the document's Markdown text to the server, which
 /// serves it as a public page, with a request this device signs (sync,
 /// section 8.4).
-fn publish(context: &Context, target: &str, withdraw: bool) -> Result<Report, CliError> {
+fn publish(
+    context: &Context,
+    target: &str,
+    withdraw: bool,
+    allow_search_engines: bool,
+) -> Result<Report, CliError> {
     let mut online = context.open_online(&context.profile()?)?;
     let mut warnings = online.sync()?;
     let (workspace, item) = {
@@ -1232,8 +1245,16 @@ fn publish(context: &Context, target: &str, withdraw: bool) -> Result<Report, Cl
             ..Report::default()
         }
     } else {
-        let url =
-            run_blocking(api.publish(workspace, item.resource))?.map_err(publication_error)?;
+        // Diagrams stay as code: the command line runs no renderer plugins.
+        let draft = api
+            .publication_draft(workspace, item.resource)
+            .map_err(publication_error)?;
+        let options = refmd_engine::session::api::PublishOptions {
+            listed: allow_search_engines,
+            language: None,
+        };
+        let url = run_blocking(api.publish_text(workspace, item.resource, &draft, &options))?
+            .map_err(publication_error)?;
         Report {
             text: format!("Published {target} as plaintext at {url}"),
             json: json!({ "url": url }),

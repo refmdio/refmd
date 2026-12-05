@@ -739,13 +739,56 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    fn publish(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
-        let call = Call::Publish {
+    fn publication_draft(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+    ) -> Reply<crate::shared::manage::PublicationDraft> {
+        let call = Call::PublicationDraft {
             workspace: workspace.encode(),
             resource: resource.encode(),
         };
         self.ask(call, |answer| match answer {
+            Answer::PublicationDraft { title, markdown } => {
+                Some(crate::shared::manage::PublicationDraft { title, markdown })
+            }
+            _ => None,
+        })
+    }
+
+    fn publish(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        publish: crate::shared::manage::Publish,
+    ) -> Reply<String> {
+        let call = Call::Publish {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+            title: Some(publish.title),
+            markdown: Some(publish.markdown),
+            listed: publish.listed,
+            language: Some(publish.language).filter(|tag| !tag.is_empty()),
+        };
+        self.ask(call, |answer| match answer {
             Answer::Url { url } => url,
+            _ => None,
+        })
+    }
+
+    fn publication(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+    ) -> Reply<Option<crate::shared::manage::PublicationState>> {
+        let call = Call::PublicationStatus {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Publication { url, listed } => {
+                Some(url.map(|url| crate::shared::manage::PublicationState { url, listed }))
+            }
             _ => None,
         })
     }

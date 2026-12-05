@@ -55,6 +55,33 @@ fn timestamp() -> u64 {
 }
 
 /// The error of a refused publication request, with the server's reason.
+/// How a document is published.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishOptions {
+    /// Whether search engines may list the page.
+    pub listed: bool,
+    /// The publisher's interface language, as a BCP 47 tag, which the page
+    /// states.
+    pub language: Option<String>,
+}
+
+/// A document's publication as the server reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicationState {
+    pub url: String,
+    pub listed: bool,
+}
+
+impl PublicationState {
+    /// Reads `{"url", "listed"}`.
+    pub fn from_json(json: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            url: json["url"].as_str()?.to_owned(),
+            listed: json["listed"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
 fn publication_error(response: &http::Response) -> SessionError {
     let reason = response
         .json()
@@ -161,17 +188,47 @@ impl Api {
         }
     }
 
-    /// Publishes a document as a web page and returns its address.
-    pub async fn publish(&self, workspace: Id, resource: Id) -> Result<String, SessionError> {
-        let publication = self
+    /// The draft of a document's publication, for the client to finish.
+    pub fn publication_draft(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<crate::publication::PublicationDraft, SessionError> {
+        Ok(self
             .engine
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
-            .prepare_publication(workspace, resource, timestamp())?;
+            .publication_draft(workspace, resource)?)
+    }
+
+    /// Publishes a document as it is, without listing it for search engines,
+    /// and returns its address.
+    pub async fn publish(&self, workspace: Id, resource: Id) -> Result<String, SessionError> {
+        let draft = self.publication_draft(workspace, resource)?;
+        self.publish_text(workspace, resource, &draft, &PublishOptions::default())
+            .await
+    }
+
+    /// Publishes the finished text of a document as a web page, signing its
+    /// hash, and returns its address.
+    pub async fn publish_text(
+        &self,
+        workspace: Id,
+        resource: Id,
+        publication: &crate::publication::PublicationDraft,
+        options: &PublishOptions,
+    ) -> Result<String, SessionError> {
+        let request = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .sign_publication(workspace, resource, &publication.markdown, timestamp())?;
         let body = serde_json::json!({
-            "request": Base64::encode_string(&refmd_protocol::wire::encode(&publication.request)),
+            "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
             "title": publication.title,
             "markdown": publication.markdown,
+            "listed": options.listed,
+            "language": options.language,
         });
         let response = self
             .request("POST", "/api/publications", Some(&body))
@@ -188,6 +245,29 @@ impl Api {
             .json()
             .and_then(|json| json["url"].as_str().map(str::to_owned))
             .ok_or(SessionError::Auth(AuthError::Server(response.status)))
+    }
+
+    /// The publication of a document, if it is published: its address and
+    /// whether search engines may list it.
+    pub async fn publication(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<Option<PublicationState>, SessionError> {
+        let body = serde_json::json!({
+            "workspace": encode_id(&workspace),
+            "resource": encode_id(&resource),
+        });
+        let response = self
+            .request("POST", "/api/publications/status", Some(&body))
+            .await?;
+        match response.status {
+            200 => Ok(response
+                .json()
+                .and_then(|json| PublicationState::from_json(&json))),
+            404 => Ok(None),
+            _ => Err(publication_error(&response)),
+        }
     }
 
     /// Withdraws a document's publication.

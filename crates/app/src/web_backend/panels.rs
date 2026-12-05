@@ -113,7 +113,10 @@ pub fn open_sharing<T: Transport>(
         .map(|document| crate::shared::text::display_title(&document.title))
         .unwrap_or_default();
     let backend = this.backend.clone();
-    let panel = cx.new(|cx| SharingPanel::new(backend, workspace, resource, cx));
+    // Publications carry the diagrams the plugins draw, as images.
+    let renderer = backend.renderer.borrow().clone();
+    let panel =
+        cx.new(|cx| SharingPanel::new(backend, workspace, resource, cx).with_renderer(renderer));
     this.extra.sharing = Some(panel.clone());
     let title = tr_with("tree.share_title", &[("name", &title)]);
     window.open_sheet(

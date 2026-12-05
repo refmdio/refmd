@@ -2,6 +2,8 @@ defmodule Refmd.Sync.Publication do
   @moduledoc """
   A document published as a public web page (`docs/sync.md`, section 8.4).
   Publication stores the document's plaintext by design (threat model, N10).
+  `listed` says whether search engines may list the page, and `language` is
+  the publisher's interface language, which the page states.
   """
 
   use Ash.Resource,
@@ -19,10 +21,10 @@ defmodule Refmd.Sync.Publication do
 
     create :publish do
       primary? true
-      accept [:slug, :workspace, :resource, :title, :html]
+      accept [:slug, :workspace, :resource, :title, :html, :listed, :language]
       upsert? true
       upsert_identity :unique_resource
-      upsert_fields [:title, :html, :updated_at]
+      upsert_fields [:title, :html, :listed, :language, :updated_at]
     end
   end
 
@@ -33,6 +35,8 @@ defmodule Refmd.Sync.Publication do
     attribute :resource, :binary, allow_nil?: false, public?: true
     attribute :title, :string, allow_nil?: false, public?: true
     attribute :html, :string, allow_nil?: false, public?: true
+    attribute :listed, :boolean, allow_nil?: false, default: false, public?: true
+    attribute :language, :string, public?: true
     create_timestamp :inserted_at
     update_timestamp :updated_at
   end

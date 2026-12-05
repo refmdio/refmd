@@ -436,22 +436,49 @@ Publication is an explicit upload of a document's Markdown text as plaintext
 over HTTPS, by a member holding `publish`:
 
 ```
-POST /api/publications            { "request", "title", "markdown" } -> { "slug", "url" }
-POST /api/publications/withdraw   { "request" }                      -> 204
+POST /api/publications          { "request", "title", "markdown", "listed", "language" } -> { "slug", "url" }
+POST /api/publications/withdraw { "request" }                                            -> 204
+POST /api/publications/status   { "workspace", "resource" }                              -> { "url", "listed" }
 ```
 
 `request` is a base64-encoded `ServerRequest` for `publish`, whose `content`
 is the SHA-384 hash of the Markdown's UTF-8 bytes, or for `withdraw`; it names
 the workspace and resource and must be signed by a device holding `publish`.
+`listed` (default `false`) says whether search engines may list the page, and
+`language`, optional, is the publisher's interface language as a BCP 47 tag;
+the server keeps it only if it is well formed (a primary language of two or
+three letters, then subtags of up to eight letters or digits, at most 35
+characters). Both are stored with the publication and replaced when the
+document is published again.
 
-Embedded images are included in the Markdown as `data:` URLs. The server
-renders the Markdown with the core, without raw HTML, and serves the result at
-`/p/{slug}` without scripts, under a content security policy that allows no
-script, and from a separate origin when the operator configures one.
-Republishing a document keeps its address, and withdrawing a publication or
-purging its resource deletes it. When the operator configures a separate
-origin, pages are served only from it. Rendered pages larger than 8 MiB are
-refused.
+The client finishes the Markdown before signing it. Attached images are
+included as `data:` URLs. Fenced code blocks that the client's renderer
+plugins draw, such as diagrams and formulas, are drawn in a light theme and
+replaced by PNG images, `![{language}: {first line}](data:image/png;base64,...)`,
+at twice their size, at most 1,472 pixels wide and 16 megapixels; SVG images,
+such as attached SVG files, are converted to PNG the same way, because the
+server's renderer keeps only PNG, GIF, JPEG, and WebP `data:` images. A block
+that cannot be drawn, or whose image would bring the Markdown beyond 4 MiB,
+stays as code, and the client tells the user which blocks did. Clients
+without renderer plugins, such as the command-line client, publish blocks as
+code.
+
+The server renders the Markdown with the core, without raw HTML, and serves
+the result at `/p/{slug}` without scripts, under a content security policy
+that allows no script and only `data:` and HTTPS images, and from a separate
+origin when the operator configures one. The page states the publication's
+language in `<html lang>`, or `und` without one. Unless the publication is
+listed, the page asks search engines not to list it or follow its links,
+with an `X-Robots-Tag: noindex, nofollow` header and a matching `robots` meta
+element. Republishing a document keeps its address, and withdrawing a
+publication or purging its resource deletes it. When the operator configures
+a separate origin, pages are served only from it. Markdown larger than 4 MiB
+and rendered pages larger than 8 MiB are refused.
+
+`status` answers members of the workspace with the publication's address and
+`listed`, and answers 404 both when the resource is not published and when
+the caller is not a member, so that others learn nothing. Identifiers are
+base64url without padding.
 
 ### 8.5 Document contents
 

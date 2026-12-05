@@ -204,6 +204,17 @@ impl Worker {
                     refmd_web_api::Invited::Pending
                 },
             },
+            Call::PublicationDraft { .. } => Answer::PublicationDraft {
+                title: "Plan".to_owned(),
+                markdown: "# Plan".to_owned(),
+            },
+            Call::Publish { .. } => Answer::Url {
+                url: Some("https://refmd.example/p/plan".to_owned()),
+            },
+            Call::PublicationStatus { .. } => Answer::Publication {
+                url: Some("https://refmd.example/p/plan".to_owned()),
+                listed: true,
+            },
             Call::SetIdentityVerified { .. }
             | Call::CancelInvitation { .. }
             | Call::RestoreDocument { .. }
@@ -1412,5 +1423,49 @@ fn attachments_come_from_the_worker_and_leave_as_downloads_or_tabs() {
             ("save", "report.pdf".to_owned(), 3),
             ("open", "report.pdf".to_owned(), 3)
         ]
+    );
+}
+
+/// Publishing sends the finished text with the choice about search engines
+/// and the interface language; the publication's state comes back from the
+/// worker as the server reports it.
+#[test]
+fn publications_carry_their_text_listing_and_language() {
+    use crate::shared::manage::{Manage as _, PublicationState, Publish};
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
+    let draft =
+        futures::executor::block_on(backend.publication_draft(workspace, document)).unwrap();
+    assert_eq!(draft.markdown, "# Plan");
+    let url = futures::executor::block_on(backend.publish(
+        workspace,
+        document,
+        Publish {
+            title: draft.title,
+            markdown: "# Plan\n\n![mermaid: graph TD](data:image/png;base64,AAAA)".to_owned(),
+            listed: true,
+            language: "ja".to_owned(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(url, "https://refmd.example/p/plan");
+    assert!(worker.0.borrow().requests.iter().any(|call| matches!(
+        call,
+        Call::Publish {
+            title: Some(title),
+            markdown: Some(markdown),
+            listed: true,
+            language: Some(language),
+            ..
+        } if title == "Plan" && markdown.ends_with("base64,AAAA)") && language == "ja"
+    )));
+    assert_eq!(
+        futures::executor::block_on(backend.publication(workspace, document)).unwrap(),
+        Some(PublicationState {
+            url: "https://refmd.example/p/plan".to_owned(),
+            listed: true,
+        })
     );
 }

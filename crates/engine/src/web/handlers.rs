@@ -801,10 +801,40 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 Ok(Reply::Allowed { allowed })
             })
         }
+        Call::PublicationDraft {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| {
+                let draft = engine.publication_draft(workspace, resource)?;
+                Ok(Reply::PublicationDraft {
+                    title: draft.title,
+                    markdown: draft.markdown,
+                })
+            })
+        }
         Call::Publish {
             workspace,
             resource,
-        } => publish(id(&workspace)?, id(&resource)?).await,
+            title,
+            markdown,
+            listed,
+            language,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            let draft = match (title, markdown) {
+                (Some(title), Some(markdown)) => {
+                    crate::publication::PublicationDraft { title, markdown }
+                }
+                _ => with_engine(|engine| engine.publication_draft(workspace, resource))?,
+            };
+            publish(workspace, resource, draft, listed, language).await
+        }
+        Call::PublicationStatus {
+            workspace,
+            resource,
+        } => publication_status(id(&workspace)?, id(&resource)?).await,
         Call::WithdrawPublication {
             workspace,
             resource,
@@ -881,14 +911,24 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
     }
 }
 
-/// Publishes a document as a plaintext web page, through a request signed
-/// for the server, and answers its address.
-async fn publish(workspace: Id, resource: Id) -> Result<Reply, String> {
-    let publication = with_engine(|engine| engine.prepare_publication(workspace, resource, now()))?;
+/// Publishes a document's finished text as a plaintext web page, through a
+/// request signed for the server over that text, and answers its address.
+async fn publish(
+    workspace: Id,
+    resource: Id,
+    publication: crate::publication::PublicationDraft,
+    listed: bool,
+    language: Option<String>,
+) -> Result<Reply, String> {
+    let request = with_engine(|engine| {
+        engine.sign_publication(workspace, resource, &publication.markdown, now())
+    })?;
     let body = serde_json::json!({
-        "request": Base64::encode_string(&refmd_protocol::wire::encode(&publication.request)),
+        "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
         "title": publication.title,
         "markdown": publication.markdown,
+        "listed": listed,
+        "language": language,
     })
     .to_string();
     let reply = http::request(
@@ -915,6 +955,37 @@ async fn publish(workspace: Id, resource: Id) -> Result<Reply, String> {
     })?;
     changed();
     Ok(Reply::Url { url: Some(url) })
+}
+
+/// The address of a document's publication and whether search engines may
+/// list it, as the server reports them to members.
+async fn publication_status(workspace: Id, resource: Id) -> Result<Reply, String> {
+    let body = serde_json::json!({
+        "workspace": encode_id(&workspace),
+        "resource": encode_id(&resource),
+    })
+    .to_string();
+    let reply = http::request(
+        "POST",
+        "/api/publications/status",
+        Some(("application/json", body.as_bytes())),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    match reply.status {
+        200 => {
+            let json = reply.json().ok_or("the server answered unexpectedly")?;
+            Ok(Reply::Publication {
+                url: json["url"].as_str().map(str::to_owned),
+                listed: json["listed"].as_bool().unwrap_or(false),
+            })
+        }
+        404 => Ok(Reply::Publication {
+            url: None,
+            listed: false,
+        }),
+        _ => Err(publication_error(&reply)),
+    }
 }
 
 /// Withdraws a document's publication.

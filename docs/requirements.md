@@ -64,7 +64,8 @@ product does and the qualities it must have.
   comment on documents. Comments are encrypted like content.
 - **F-SHARE-4** Members with the corresponding permission can publish a document
   as a public web page. Publication stores the document as plaintext and is an
-  explicit action.
+  explicit action. Published pages show diagrams and formulas as images, and
+  ask search engines not to list them unless the publisher allows it.
 - **F-SHARE-5** Users receive notifications about mentions, shares, and security
   events, such as a new device or a changed identity key. Notification content
   is encrypted, except where it describes server-visible events.

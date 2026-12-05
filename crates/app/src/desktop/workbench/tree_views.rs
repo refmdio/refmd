@@ -94,7 +94,12 @@ impl Workbench {
             return;
         };
         let backend = self.backend.clone();
-        let panel = cx.new(|cx| SharingPanel::new(backend, workspace, target, cx));
+        // Publications carry the diagrams the plugins draw, as images.
+        let panel = cx.new(|cx| {
+            let renderer: std::sync::Arc<dyn crate::shared::preview::BlockRenderer> =
+                std::sync::Arc::new(crate::desktop::preview::Renderers::global(cx));
+            SharingPanel::new(backend, workspace, target, cx).with_renderer(Some(renderer))
+        });
         self.extra.share = Some(panel.clone());
         let name = self
             .documents

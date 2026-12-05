@@ -359,8 +359,31 @@ pub enum Call {
         workspace: String,
         resource: String,
     },
-    /// Answered with [`Reply::Url`].
+    /// The title and Markdown of a document to publish, with attached
+    /// images inlined; answered with [`Reply::PublicationDraft`].
+    PublicationDraft {
+        workspace: String,
+        resource: String,
+    },
+    /// Publishes `markdown` under `title`, or the document as it is when
+    /// they are absent; answered with [`Reply::Url`].
     Publish {
+        workspace: String,
+        resource: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        markdown: Option<String>,
+        /// Whether search engines may list the page.
+        #[serde(default)]
+        listed: bool,
+        /// The publisher's interface language, as a BCP 47 tag.
+        #[serde(default)]
+        language: Option<String>,
+    },
+    /// The document's publication, if any; answered with
+    /// [`Reply::Publication`].
+    PublicationStatus {
         workspace: String,
         resource: String,
     },
@@ -1017,6 +1040,17 @@ pub enum Reply {
     },
     Url {
         url: Option<String>,
+    },
+    PublicationDraft {
+        title: String,
+        markdown: String,
+    },
+    /// A publication's address and whether search engines may list it, or
+    /// no address when the document isn't published.
+    Publication {
+        url: Option<String>,
+        #[serde(default)]
+        listed: bool,
     },
     Guest {
         guest: Guest,

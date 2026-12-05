@@ -25,8 +25,14 @@ defmodule RefmdWeb.PublicationControllerTest do
     Application.put_env(:refmd, :clock, requests["created"])
     on_exit(fn -> Application.delete_env(:refmd, :clock) end)
 
+    encode = &(&1 |> Base.decode64!() |> Base.url_encode64(padding: false))
+
     %{
       requests: requests,
+      status: %{
+        "workspace" => encode.(scenario["workspace"]),
+        "resource" => encode.(scenario["resource"])
+      },
       owner: Refmd.AccountsFixtures.bound_user_fixture(owner),
       member: Refmd.AccountsFixtures.bound_user_fixture(Base.decode64!(scenario["member"]))
     }
@@ -37,7 +43,7 @@ defmodule RefmdWeb.PublicationControllerTest do
   end
 
   test "documents are published and withdrawn under signed requests", context do
-    %{owner: owner, member: member, requests: requests} = context
+    %{owner: owner, member: member, requests: requests, status: status} = context
     markdown = Base.decode64!(requests["markdown"])
 
     params = %{
@@ -57,8 +63,13 @@ defmodule RefmdWeb.PublicationControllerTest do
            |> post("/api/publications", %{params | "markdown" => "# Other\n"})
            |> json_response(400)
 
+    # Not published yet: members and others alike get 404 for its status.
+    assert authed(member) |> post("/api/publications/status", status) |> json_response(404)
+
     %{"slug" => slug, "url" => url} =
-      authed(owner) |> post("/api/publications", params) |> json_response(200)
+      authed(owner)
+      |> post("/api/publications", Map.merge(params, %{"listed" => true, "language" => "ja"}))
+      |> json_response(200)
 
     assert String.ends_with?(url, "/p/" <> slug)
 
@@ -66,12 +77,51 @@ defmodule RefmdWeb.PublicationControllerTest do
     assert page.status == 200
     assert page.resp_body =~ "<h1>Published</h1>"
     assert page.resp_body =~ "Notes &lt;b&gt;"
+    assert page.resp_body =~ ~s(<html lang="ja">)
     assert [csp] = Plug.Conn.get_resp_header(page, "content-security-policy")
     assert csp =~ "default-src 'none'"
+    assert csp =~ "img-src data: https:"
+
+    # The publisher allowed search engines to list it.
+    assert Plug.Conn.get_resp_header(page, "x-robots-tag") == []
+    refute page.resp_body =~ ~s(name="robots")
+
+    # Members of the workspace see the publication; others get 404, as for
+    # documents that aren't published.
+    assert %{"url" => ^url, "listed" => true} =
+             authed(member) |> post("/api/publications/status", status) |> json_response(200)
+
+    stranger = Refmd.AccountsFixtures.bound_user_fixture(:crypto.strong_rand_bytes(16))
+    assert authed(stranger) |> post("/api/publications/status", status) |> json_response(404)
+
+    assert authed(member)
+           |> post("/api/publications/status", %{
+             status
+             | "resource" => Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+           })
+           |> json_response(404)
 
     # A request is accepted once.
     assert %{"error" => "replayed"} =
              authed(owner) |> post("/api/publications", params) |> json_response(403)
+
+    # Republishing (here the same signed text, once its replay record is
+    # gone) keeps the address and replaces the choices: not listed by
+    # default, and without a well-formed language, "und".
+    Refmd.Repo.delete_all("server_requests")
+
+    assert %{"slug" => ^slug} =
+             authed(owner)
+             |> post("/api/publications", Map.put(params, "language", "<script>"))
+             |> json_response(200)
+
+    page = build_conn() |> get("/p/" <> slug)
+    assert Plug.Conn.get_resp_header(page, "x-robots-tag") == ["noindex, nofollow"]
+    assert page.resp_body =~ ~s(<meta name="robots" content="noindex, nofollow">)
+    assert page.resp_body =~ ~s(<html lang="und">)
+
+    assert %{"listed" => false} =
+             authed(member) |> post("/api/publications/status", status) |> json_response(200)
 
     # With a separate origin configured, pages are served only there.
     Application.put_env(:refmd, :publication_url, "https://pages.example.com")
@@ -95,5 +145,16 @@ defmodule RefmdWeb.PublicationControllerTest do
     assert missing.status == 404
     assert missing.resp_body =~ ~r/<html lang="[a-z]+">/
     assert missing.resp_body =~ "This page is not published."
+  end
+
+  test "published Markdown keeps PNG images and drops SVG ones" do
+    # Clients therefore draw diagrams and SVG images as PNG before publishing.
+    html =
+      Refmd.Protocol.render_markdown(
+        "![mermaid: graph TD](data:image/png;base64,iVBORw0KGgo=)\n\n![x](data:image/svg+xml;base64,PHN2Zy8+)"
+      )
+
+    assert html =~ ~s(<img src="data:image/png;base64,iVBORw0KGgo=" alt="mermaid: graph TD")
+    refute html =~ "image/svg+xml"
   end
 end

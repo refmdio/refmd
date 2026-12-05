@@ -117,6 +117,34 @@ pub struct PendingInvitationItem {
     pub accepted: bool,
 }
 
+/// The text of a document to publish, before the client finishes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublicationDraft {
+    pub title: String,
+    /// Markdown with attached images inlined as `data:` URLs.
+    pub markdown: String,
+}
+
+/// What to publish, and how.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Publish {
+    pub title: String,
+    /// The finished Markdown, whose hash the request binds.
+    pub markdown: String,
+    /// Whether search engines may list the page.
+    pub listed: bool,
+    /// The publisher's interface language, as a BCP 47 tag.
+    pub language: String,
+}
+
+/// A document's publication: its address and whether search engines may
+/// list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicationState {
+    pub url: String,
+    pub listed: bool,
+}
+
 /// An active share link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkItem {
@@ -271,9 +299,22 @@ pub trait Manage: Backend {
     fn can_publish(&self, _workspace: ItemId, _resource: ItemId) -> Reply<bool> {
         Box::pin(futures::future::ready(Ok(false)))
     }
-    /// Publishes the document's text without encryption; answers its address.
-    fn publish(&self, _workspace: ItemId, _resource: ItemId) -> Reply<String> {
+    /// The title and Markdown of the document to publish, with attached
+    /// images inlined, for the client to finish.
+    fn publication_draft(&self, _workspace: ItemId, _resource: ItemId) -> Reply<PublicationDraft> {
         unsupported()
+    }
+    /// Publishes finished text without encryption; answers its address.
+    fn publish(&self, _workspace: ItemId, _resource: ItemId, _: Publish) -> Reply<String> {
+        unsupported()
+    }
+    /// The document's publication, if it is published.
+    fn publication(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+    ) -> Reply<Option<PublicationState>> {
+        Box::pin(futures::future::ready(Ok(None)))
     }
     fn withdraw_publication(&self, _workspace: ItemId, _resource: ItemId) -> Reply<()> {
         unsupported()

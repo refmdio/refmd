@@ -9,10 +9,12 @@ defmodule RefmdWeb.PublicationController do
 
   alias Refmd.Sync.Publications
 
-  def publish(conn, %{"request" => request, "title" => title, "markdown" => markdown})
+  def publish(conn, %{"request" => request, "title" => title, "markdown" => markdown} = params)
       when is_binary(request) and is_binary(title) and is_binary(markdown) do
+    options = [listed: params["listed"] == true, language: params["language"]]
+
     with {:ok, request} <- Base.decode64(request),
-         {:ok, slug} <- Publications.publish(request, title, markdown) do
+         {:ok, slug} <- Publications.publish(request, title, markdown, options) do
       json(conn, %{slug: slug, url: public_url(slug)})
     else
       error -> failure(conn, error)
@@ -20,6 +22,26 @@ defmodule RefmdWeb.PublicationController do
   end
 
   def publish(conn, _params), do: failure(conn, :invalid)
+
+  @doc """
+  The address of a resource's publication and whether search engines may
+  list it, for members of its workspace; 404 otherwise.
+  """
+  def status(conn, %{"workspace" => workspace, "resource" => resource})
+      when is_binary(workspace) and is_binary(resource) do
+    account = conn.assigns.current_user.account_id
+
+    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(workspace, padding: false),
+         {:ok, <<_::128>> = resource} <- Base.url_decode64(resource, padding: false),
+         {:ok, publication} <- Publications.status(workspace, resource, account) do
+      json(conn, %{url: public_url(publication.slug), listed: publication.listed})
+    else
+      {:error, :not_found} -> failure(conn, {:error, :not_found})
+      _ -> failure(conn, :invalid)
+    end
+  end
+
+  def status(conn, _params), do: failure(conn, :invalid)
 
   def withdraw(conn, %{"request" => request}) when is_binary(request) do
     with {:ok, request} <- Base.decode64(request),
@@ -42,6 +64,7 @@ defmodule RefmdWeb.PublicationController do
       )
       |> put_resp_header("x-content-type-options", "nosniff")
       |> put_resp_header("referrer-policy", "no-referrer")
+      |> robots(publication)
       |> put_resp_content_type("text/html")
       |> send_resp(200, page(publication))
     else
@@ -86,20 +109,32 @@ defmodule RefmdWeb.PublicationController do
     end
   end
 
+  # Search engines are asked not to list a page unless its publisher allowed
+  # it.
+  defp robots(conn, %{listed: true}), do: conn
+  defp robots(conn, _publication), do: put_resp_header(conn, "x-robots-tag", "noindex, nofollow")
+
   defp page(publication) do
-    title = Phoenix.HTML.html_escape(publication.title) |> Phoenix.HTML.safe_to_string()
+    escape = &(&1 |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string())
+    title = escape.(publication.title)
+    language = escape.(Publications.language(publication.language) || "und")
+
+    robots =
+      if publication.listed,
+        do: "",
+        else: ~s(<meta name="robots" content="noindex, nofollow">\n)
 
     """
     <!doctype html>
-    <html lang="und">
+    <html lang="#{language}">
     <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>#{title}</title>
+    #{robots}<title>#{title}</title>
     <style>
     body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.6 system-ui, sans-serif; color: #1f2328; }
     pre, code { font-family: ui-monospace, monospace; } pre { overflow-x: auto; padding: 1rem; background: #f6f8fa; }
-    img { max-width: 100%; } table { border-collapse: collapse; } td, th { border: 1px solid #d0d7de; padding: .3rem .6rem; }
+    img { max-width: 100%; height: auto; } table { border-collapse: collapse; } td, th { border: 1px solid #d0d7de; padding: .3rem .6rem; }
     @media (prefers-color-scheme: dark) { body { background: #0d1117; color: #e6edf3; } pre { background: #161b22; } }
     </style>
     </head>

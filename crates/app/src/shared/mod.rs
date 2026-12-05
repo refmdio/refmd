@@ -26,6 +26,7 @@ pub mod panels;
 pub mod plugins;
 pub mod presence;
 pub mod preview;
+pub mod publish;
 pub mod rendered;
 pub mod shortcuts;
 pub mod sidebar_tree;

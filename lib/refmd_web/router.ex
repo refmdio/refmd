@@ -92,6 +92,7 @@ defmodule RefmdWeb.Router do
 
     post "/publications", PublicationController, :publish
     post "/publications/withdraw", PublicationController, :withdraw
+    post "/publications/status", PublicationController, :status
 
     put "/workspaces/:workspace/attachments/:attachment/chunks/:index",
         AttachmentController,

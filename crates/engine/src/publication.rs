@@ -1,12 +1,25 @@
 //! Publishing documents as plaintext web pages (sync, section 8.4): the
 //! Markdown text, with attached images included as `data:` URLs, and a
 //! request signed by this device that binds the text's hash.
+//!
+//! A client first takes a [`PublicationDraft`], may replace parts of its text
+//! (such as diagrams drawn as images), and then signs the final text with
+//! [`Engine::sign_publication`], so that the request binds exactly what is
+//! published.
 
 use base64ct::{Base64, Encoding};
 use refmd_protocol::sync::{ServerOperation, ServerRequest, publication_hash};
 use refmd_protocol::wire::{Id, Timestamp};
 
 use crate::{Engine, Error};
+
+/// The text of a document to publish, before the client finishes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicationDraft {
+    pub title: String,
+    /// The Markdown text with attached images inlined as `data:` URLs.
+    pub markdown: String,
+}
 
 /// A publication ready to send.
 pub struct Publication {
@@ -16,20 +29,25 @@ pub struct Publication {
 }
 
 impl Engine {
-    /// Prepares the publication of a document: its title, its Markdown with
-    /// attached images inlined, and the signed `publish` request.
-    pub fn prepare_publication(
-        &self,
-        workspace: Id,
-        resource: Id,
-        created: Timestamp,
-    ) -> Result<Publication, Error> {
+    fn may_publish(&self, workspace: Id) -> Result<(), Error> {
         let permitted = self.permissions(workspace).is_some_and(|permissions| {
             permissions.contains(refmd_protocol::authorization::Permission::Publish)
         });
-        if !permitted {
-            return Err(Error::Refused("forbidden"));
+        if permitted {
+            Ok(())
+        } else {
+            Err(Error::Refused("forbidden"))
         }
+    }
+
+    /// The draft of a document's publication: its title and its Markdown with
+    /// attached images inlined.
+    pub fn publication_draft(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<PublicationDraft, Error> {
+        self.may_publish(workspace)?;
         let title = self
             .all_documents(workspace)?
             .into_iter()
@@ -43,16 +61,40 @@ impl Engine {
                 .flatten()
                 .map(|data| data.to_vec())
         });
-        let request = self.sign_server_request(
+        Ok(PublicationDraft { title, markdown })
+    }
+
+    /// The signed `publish` request for the final Markdown of a document's
+    /// publication, binding its hash.
+    pub fn sign_publication(
+        &self,
+        workspace: Id,
+        resource: Id,
+        markdown: &str,
+        created: Timestamp,
+    ) -> Result<ServerRequest, Error> {
+        self.may_publish(workspace)?;
+        self.sign_server_request(
             workspace,
             resource,
             ServerOperation::Publish,
             Some(publication_hash(markdown.as_bytes())),
             created,
-        )?;
+        )
+    }
+
+    /// Prepares the publication of a document as it is: its draft, signed.
+    pub fn prepare_publication(
+        &self,
+        workspace: Id,
+        resource: Id,
+        created: Timestamp,
+    ) -> Result<Publication, Error> {
+        let draft = self.publication_draft(workspace, resource)?;
+        let request = self.sign_publication(workspace, resource, &draft.markdown, created)?;
         Ok(Publication {
-            title,
-            markdown,
+            title: draft.title,
+            markdown: draft.markdown,
             request,
         })
     }
@@ -165,5 +207,19 @@ mod tests {
         assert_eq!(publication.request.tbs.content, publication_hash(b"# Plan"));
         let withdraw = alice.withdraw_request(workspace, plan, 5).unwrap();
         assert_eq!(withdraw.tbs.operation, ServerOperation::Withdraw);
+
+        // A client that finishes the draft, such as by drawing diagrams as
+        // images, signs the text it sends, not the draft.
+        let draft = alice.publication_draft(workspace, plan).unwrap();
+        assert_eq!(draft.markdown, "# Plan");
+        let finished = "# Plan\n\n![graph TD](data:image/png;base64,AAAA)";
+        let request = alice
+            .sign_publication(workspace, plan, finished, 6)
+            .unwrap();
+        assert_eq!(request.tbs.content, publication_hash(finished.as_bytes()));
+        assert_ne!(
+            request.tbs.content,
+            publication_hash(draft.markdown.as_bytes())
+        );
     }
 }

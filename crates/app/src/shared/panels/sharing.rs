@@ -1,15 +1,19 @@
 //! Sharing a document or folder by link: creating links with a permission
 //! level, an expiry, and a guest limit, or as an invitation for one named
 //! guest; copying their URLs and revoking them; and publishing a document as
-//! a plaintext web page (F-SHARE-2, F-SHARE-4; sync, sections 8.4 and 9).
+//! a plaintext web page, with its diagrams drawn as images, listed by search
+//! engines only if the person publishing allows it (F-SHARE-2, F-SHARE-4;
+//! sync, sections 8.4 and 9).
 
 use crate::shared::theme_parts::{
     SafeTone, Themed as _, alert_part, panel_chain, protected_alert, safe_text,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
@@ -20,7 +24,7 @@ use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{LinkItem, LinkSettings, Manage, ShareLevel};
+use crate::shared::manage::{LinkItem, LinkSettings, Manage, Publish, ShareLevel};
 use crate::shared::model::ItemId;
 
 const LEVELS: [(ShareLevel, &str); 3] = [
@@ -55,9 +59,15 @@ pub struct SharingPanel<B: Manage> {
     message: Option<(SharedString, bool)>,
     /// Whether this account may publish the document.
     can_publish: bool,
-    /// The address of the publication made from this panel.
+    /// The address of the document's publication, if it is published.
     published: Option<String>,
+    /// Whether search engines may list the publication: as the server
+    /// reports it, or as chosen for the next publication.
+    listed: bool,
     publishing: bool,
+    /// The renderer of the client's plugins, which draws diagrams and
+    /// formulas as images for the publication.
+    renderer: Option<Arc<dyn crate::shared::preview::BlockRenderer>>,
 }
 
 impl<B: Manage> SharingPanel<B> {
@@ -80,10 +90,32 @@ impl<B: Manage> SharingPanel<B> {
             message: None,
             can_publish: false,
             published: None,
+            listed: false,
             publishing: false,
+            renderer: None,
         };
         panel.refresh(cx);
         panel
+    }
+
+    /// Draws diagrams and formulas with `renderer` when publishing.
+    pub fn with_renderer(
+        mut self,
+        renderer: Option<Arc<dyn crate::shared::preview::BlockRenderer>>,
+    ) -> Self {
+        self.renderer = renderer;
+        self
+    }
+
+    /// Whether the next publication allows search engines to list it.
+    pub fn listed(&self) -> bool {
+        self.listed
+    }
+
+    /// Allows or forbids search engines to list the next publication.
+    pub fn set_listed(&mut self, listed: bool, cx: &mut Context<Self>) {
+        self.listed = listed;
+        cx.notify();
     }
 
     pub fn resource(&self) -> ItemId {
@@ -121,6 +153,16 @@ impl<B: Manage> SharingPanel<B> {
             this.can_publish = result.unwrap_or(false);
             cx.notify();
         });
+        let reply = self.backend.publication(self.workspace, self.resource);
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(state) = result
+                && !this.publishing
+            {
+                this.listed = state.as_ref().is_some_and(|state| state.listed);
+                this.published = state.map(|state| state.url);
+            }
+            cx.notify();
+        });
     }
 
     /// Publishes the document as a plaintext web page, or withdraws it.
@@ -142,20 +184,81 @@ impl<B: Manage> SharingPanel<B> {
                 cx.notify();
             });
         } else {
-            let reply = self.backend.publish(workspace, resource);
-            settle(self, cx, reply, |this, result, cx| {
-                this.publishing = false;
-                match result {
-                    Ok(url) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                        this.message = Some((tr("share.published"), false));
-                        this.published = Some(url);
+            // The draft is finished first, with diagrams drawn as images,
+            // and the finished text is what the request signs.
+            let draft = self.backend.publication_draft(workspace, resource);
+            let backend = self.backend.clone();
+            let renderer = self.renderer.clone();
+            let listed = self.listed;
+            let language = crate::i18n::current().tag().to_owned();
+            cx.spawn(async move |this, cx| {
+                let draft = match draft.await {
+                    Ok(draft) => draft,
+                    Err(error) => {
+                        this.update(cx, |this, cx| this.published_with(Err(error), &[], cx))
+                            .ok();
+                        return;
                     }
-                    Err(error) => this.message = Some((error.into(), true)),
-                }
-                cx.notify();
-            });
+                };
+                let finished = crate::shared::publish::prepare(draft.markdown, renderer, cx).await;
+                let result = backend
+                    .publish(
+                        workspace,
+                        resource,
+                        Publish {
+                            title: draft.title,
+                            markdown: finished.markdown,
+                            listed,
+                            language,
+                        },
+                    )
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.published_with(result, &finished.kept, cx)
+                })
+                .ok();
+            })
+            .detach();
         }
+    }
+
+    /// Shows the outcome of a publication, naming the blocks that stayed as
+    /// code.
+    fn published_with(
+        &mut self,
+        result: Result<String, String>,
+        kept: &[crate::shared::publish::KeptBlock],
+        cx: &mut Context<Self>,
+    ) {
+        self.publishing = false;
+        match result {
+            Ok(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                let mut message = tr("share.published").to_string();
+                if !kept.is_empty() {
+                    let blocks = kept
+                        .iter()
+                        .map(|block| {
+                            tr_with(
+                                "share.block_on_line",
+                                &[
+                                    ("language", &block.language),
+                                    ("line", &block.line.to_string()),
+                                ],
+                            )
+                            .to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(&tr("share.list_separator"));
+                    message.push(' ');
+                    message.push_str(&tr_with("share.kept_as_code", &[("blocks", &blocks)]));
+                }
+                self.message = Some((message.into(), false));
+                self.published = Some(url);
+            }
+            Err(error) => self.message = Some((error.into(), true)),
+        }
+        cx.notify();
     }
 
     /// Chooses how long a new link opens, by its index in the choices.
@@ -495,6 +598,20 @@ impl<B: Manage> Render for SharingPanel<B> {
                         .when_some(self.published.clone(), |this, url| {
                             this.child(Label::new(url).text_sm())
                         })
+                        .child(
+                            Checkbox::new("publish-listed")
+                                .label(tr("share.allow_search_engines"))
+                                .checked(self.listed)
+                                .disabled(self.publishing)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.set_listed(*checked, cx)
+                                })),
+                        )
+                        .child(
+                            Label::new(tr("share.search_engines_hint"))
+                                .text_sm()
+                                .text_color(muted),
+                        )
                         .child(
                             h_flex()
                                 .justify_end()
