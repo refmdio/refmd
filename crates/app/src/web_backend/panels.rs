@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use super::{Transport, WebBackend};
 use crate::i18n::{tr, tr_with};
-use crate::shared::panels::devices::DevicesPanel;
+use crate::shared::panels::devices::{AccountEvent, AccountPanel};
 use crate::shared::panels::members::{MembersEvent, MembersPanel};
 use crate::shared::panels::sharing::SharingPanel;
 use crate::shared::panels::trash::{TrashEvent, TrashView};
@@ -17,7 +17,7 @@ use crate::shared::workbench::{Place, Workbench, workspace_name};
 pub struct WebPanels<T: Transport> {
     pub members: Option<Entity<MembersPanel<WebBackend<T>>>>,
     pub sharing: Option<Entity<SharingPanel<WebBackend<T>>>>,
-    pub devices: Option<Entity<DevicesPanel<WebBackend<T>>>>,
+    pub devices: Option<Entity<AccountPanel<WebBackend<T>>>>,
     pub trash: Option<Entity<TrashView<WebBackend<T>>>>,
 }
 
@@ -105,7 +105,13 @@ pub fn open_devices<T: Transport>(
     cx: &mut Context<Bench<T>>,
 ) {
     let backend = this.backend.clone();
-    let panel = cx.new(|cx| DevicesPanel::new(backend, cx));
+    let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
+    let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
+        let AccountEvent::SignedOutEverywhere = event;
+        window.close_sheet(cx);
+        cx.emit(crate::shared::workbench::WorkbenchEvent::SignInAgain);
+    });
+    this.subscriptions.push(subscription);
     this.extra.devices = Some(panel.clone());
     let title = tr_with(
         "account.sheet_title",

@@ -27,6 +27,7 @@ pub struct TrashView<B: Manage> {
     backend: Rc<B>,
     workspace: ItemId,
     items: Vec<DocumentItem>,
+    can_purge: bool,
     message: Option<(SharedString, bool)>,
 }
 
@@ -38,6 +39,7 @@ impl<B: Manage> TrashView<B> {
             backend,
             workspace,
             items: Vec::new(),
+            can_purge: false,
             message: None,
         };
         view.refresh(cx);
@@ -59,6 +61,11 @@ impl<B: Manage> TrashView<B> {
                 Ok(items) => this.items = items,
                 Err(error) => this.message = Some((error.into(), true)),
             }
+            cx.notify();
+        });
+        let reply = self.backend.can_purge(self.workspace);
+        settle(self, cx, reply, |this, result, cx| {
+            this.can_purge = result.unwrap_or(false);
             cx.notify();
         });
     }
@@ -109,7 +116,7 @@ impl<B: Manage> Render for TrashView<B> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         v_flex()
-            .id("trash-view")
+            .id("trash")
             .test_support()
             .size_full()
             .p_6()
@@ -117,7 +124,7 @@ impl<B: Manage> Render for TrashView<B> {
             .overflow_y_scroll()
             .child(
                 Label::new(tr("tree.trash"))
-                    .text_xl()
+                    .text_lg()
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
@@ -141,22 +148,24 @@ impl<B: Manage> Render for TrashView<B> {
                     }))
                     .child(div().flex_1().child(display_title(&item.title)))
                     .child(
-                        Button::new(("restore", index))
+                        Button::new(("restore-document", index))
                             .small()
                             .label(tr("tree.restore"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.restore(resource, cx)),
                             ),
                     )
-                    .child(
-                        Button::new(("purge", index))
-                            .small()
-                            .danger()
-                            .label(tr("tree.purge"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_purge(target.clone(), window, cx)
-                            })),
-                    )
+                    .when(self.can_purge, |this| {
+                        this.child(
+                            Button::new(("purge-document", index))
+                                .small()
+                                .ghost()
+                                .label(tr("tree.purge"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_purge(target.clone(), window, cx)
+                                })),
+                        )
+                    })
             }))
             .when_some(self.message.clone(), |this, (message, error)| {
                 this.child(

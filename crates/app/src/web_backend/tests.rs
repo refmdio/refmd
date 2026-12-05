@@ -575,7 +575,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     assert_eq!(trashed, 1);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click(("restore", 0usize), cx);
+        window.click(("restore-document", 0usize), cx);
     })
     .unwrap();
     cx.run_until_parked();

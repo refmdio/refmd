@@ -1,14 +1,14 @@
 //! The views of the document tree beyond the editor: a selected folder, the
 //! trash, and choosing where to move a document or folder.
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use refmd_engine::Id;
 use refmd_engine::document::KIND_FOLDER;
-use refmd_engine::{Id, Permission};
 
 use super::Workbench;
 use crate::shared::ItemId;
@@ -17,9 +17,11 @@ use crate::shared::workbench::Place;
 fn display_title(title: &str) -> SharedString {
     crate::shared::text::display_title(title).into()
 }
+use crate::desktop::backend::Backend;
 use crate::desktop::backend::{describe, now};
-use crate::desktop::share::SharePanel;
 use crate::i18n::{tr, tr_with};
+use crate::shared::panels::sharing::SharingPanel;
+use crate::shared::panels::trash::{TrashEvent, TrashView};
 
 impl Workbench {
     /// Shows a folder: its name, and moving or trashing it.
@@ -42,9 +44,20 @@ impl Workbench {
 
     /// Shows the documents and folders in the trash.
     pub fn show_trash(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
         self.save_editor(cx);
         self.editor = None;
         self.place = Place::Trash;
+        let backend = self.backend.clone();
+        let view = cx.new(|cx| TrashView::new(backend, workspace, cx));
+        let subscription = cx.subscribe(&view, |this, _, event, cx| {
+            let TrashEvent::Changed = event;
+            this.refresh_lists(cx);
+        });
+        self.subscriptions.push(subscription);
+        self.extra.trash = Some(view);
         self.refresh_lists(cx);
     }
 
@@ -103,8 +116,7 @@ impl Workbench {
             return;
         };
         let backend = self.backend.clone();
-        let panel =
-            cx.new(|cx| SharePanel::new(backend, Id::from(workspace), Id::from(target), cx));
+        let panel = cx.new(|cx| SharingPanel::new(backend, workspace, target, cx));
         self.extra.share = Some(panel.clone());
         let name = self
             .documents
@@ -121,7 +133,7 @@ impl Workbench {
     }
 
     /// The share panel, once opened.
-    pub fn share_panel(&self) -> Option<&Entity<SharePanel>> {
+    pub fn share_panel(&self) -> Option<&Entity<SharingPanel<Backend>>> {
         self.extra.share.as_ref()
     }
 
@@ -213,50 +225,6 @@ impl Workbench {
         );
         window.close_dialog(cx);
         self.finish(result, window, cx);
-    }
-
-    fn restore(&mut self, resource: ItemId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = self.workspace else {
-            return;
-        };
-        let result =
-            self.backend
-                .engine()
-                .restore_document(Id::from(workspace), Id::from(resource), now());
-        self.finish(result, window, cx);
-    }
-
-    fn confirm_purge(
-        &mut self,
-        resource: ItemId,
-        name: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(tr_with("tree.purge_title", &[("name", &name)]))
-                .description(tr("tree.purge_hint"))
-                .confirm()
-                .ok_text(tr("tree.purge"))
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        let Some(workspace) = this.workspace else {
-                            return;
-                        };
-                        let result = this
-                            .backend
-                            .engine()
-                            .purge_document(Id::from(workspace), Id::from(resource));
-                        this.finish(result, window, cx);
-                    })
-                    .ok();
-                    true
-                })
-        });
     }
 
     /// Sends a successful change and refreshes, or reports the failure.
@@ -439,78 +407,6 @@ impl Workbench {
                             ),
                     ),
             )
-            .into_any_element()
-    }
-
-    pub(super) fn render_trash(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(workspace) = self.workspace else {
-            return div().into_any_element();
-        };
-        let (trashed, can_purge) = {
-            let engine = self.backend.engine();
-            (
-                engine
-                    .trashed_documents(Id::from(workspace))
-                    .unwrap_or_default(),
-                engine
-                    .permissions(Id::from(workspace))
-                    .is_some_and(|permissions| permissions.contains(Permission::Purge)),
-            )
-        };
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .id("trash")
-            .size_full()
-            .p_6()
-            .gap_2()
-            .overflow_y_scroll()
-            .child(
-                Label::new(tr("tree.trash"))
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                Label::new(tr("tree.trash_hint"))
-                    .text_sm()
-                    .text_color(muted),
-            )
-            .when(trashed.is_empty(), |this| {
-                this.child(Label::new(tr("tree.trash_empty")).text_color(muted))
-            })
-            .children(trashed.into_iter().enumerate().map(|(index, document)| {
-                let resource = document.resource;
-                let name = display_title(&document.title);
-                let purge_name = name.clone();
-                h_flex()
-                    .id(("trashed", index))
-                    .gap_2()
-                    .py_1()
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(
-                        Button::new(("restore-document", index))
-                            .small()
-                            .label(tr("tree.restore"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.restore(ItemId::from(resource), window, cx)
-                            })),
-                    )
-                    .when(can_purge, |this| {
-                        this.child(
-                            Button::new(("purge-document", index))
-                                .small()
-                                .ghost()
-                                .label(tr("tree.purge"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_purge(
-                                        ItemId::from(resource),
-                                        purge_name.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        )
-                    })
-            }))
             .into_any_element()
     }
 }

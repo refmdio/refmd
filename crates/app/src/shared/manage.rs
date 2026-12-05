@@ -241,12 +241,18 @@ pub trait Manage: Backend {
     fn adding_device_progress(&self) -> Reply<AddingDevice> {
         unsupported()
     }
-    fn approve_device(&self) -> Reply<()> {
+    /// Approves the device whose code the user compared, `code`.
+    fn approve_device(&self, _code: String) -> Reply<()> {
         unsupported()
     }
     /// Approves the device for only these workspaces, to comment and, if
     /// `edit`, to change documents.
-    fn approve_limited_device(&self, _workspaces: Vec<ItemId>, _edit: bool) -> Reply<()> {
+    fn approve_limited_device(
+        &self,
+        _workspaces: Vec<ItemId>,
+        _edit: bool,
+        _code: String,
+    ) -> Reply<()> {
         unsupported()
     }
     /// Removes a device of the account. A full device needs the recovery
@@ -268,6 +274,10 @@ pub trait Manage: Backend {
     /// The documents and folders in the trash.
     fn trashed(&self, _workspace: ItemId) -> Reply<Vec<DocumentItem>> {
         unsupported()
+    }
+    /// Whether this account may delete documents in the trash permanently.
+    fn can_purge(&self, _workspace: ItemId) -> Reply<bool> {
+        Box::pin(futures::future::ready(Ok(false)))
     }
     /// Deletes a document in the trash for every member.
     fn purge(&self, _workspace: ItemId, _resource: ItemId) -> Reply<()> {

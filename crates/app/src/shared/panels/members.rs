@@ -1,20 +1,26 @@
-//! The members of a workspace: inviting by email, confirming an account's
-//! identity by its safety number before adding it, changing roles, removing
-//! members, and leaving (sync, section 11.3).
+//! The members of a workspace: inviting by email address, confirming an
+//! account's identity by its safety number before adding it, changing roles,
+//! removing members, leaving, and the workspace's settings (sync, section
+//! 11.3).
 
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{InvitationItem, Invited, Manage, MemberItem, Members};
+use crate::shared::manage::{
+    InvitationItem, Invited, Manage, MemberItem, Retention, RoleItem, WorkspaceSettings,
+};
 use crate::shared::model::ItemId;
 
 pub enum MembersEvent {
@@ -22,7 +28,8 @@ pub enum MembersEvent {
     Left,
 }
 
-/// An account waiting for the user to compare its safety number.
+/// An account found for an invited address, waiting for the user to
+/// compare its safety number.
 #[derive(Clone)]
 struct Confirming {
     email: String,
@@ -34,13 +41,25 @@ struct Confirming {
 pub struct MembersPanel<B: Manage> {
     backend: Rc<B>,
     workspace: ItemId,
-    members: Members,
-    accepted: Vec<InvitationItem>,
+    members: Vec<MemberItem>,
+    /// Assignable roles, from most to least access.
+    roles: Vec<RoleItem>,
+    can_manage: bool,
+    can_configure: bool,
     selected: Option<ItemId>,
     email: Entity<InputState>,
-    invite_role: Option<ItemId>,
-    confirming: Option<Confirming>,
+    settings_name: Entity<InputState>,
+    trash_days: Entity<InputState>,
+    history_days: Entity<InputState>,
+    retention: Retention,
+    /// What the client adds below the settings, such as the plugins the
+    /// workspace recommends.
+    extra: Option<AnyView>,
+    invite_role: usize,
     message: Option<(SharedString, bool)>,
+    confirming: Option<Confirming>,
+    /// Invited addresses that created accounts, waiting for confirmation.
+    accepted: Vec<InvitationItem>,
     busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -54,28 +73,45 @@ impl<B: Manage> MembersPanel<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let email =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("members.email_address")));
-        let subscriptions = vec![cx.subscribe_in(&email, window, |this, _, event, _, cx| {
+        let email = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.com"));
+        let settings_name = cx.new(|cx| InputState::new(window, cx));
+        let trash_days = cx.new(|cx| InputState::new(window, cx));
+        let history_days = cx.new(|cx| InputState::new(window, cx));
+        let subscription = cx.subscribe_in(&email, window, |this, _, event, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.invite(cx);
             }
-        })];
+        });
         let mut panel = Self {
             backend,
             workspace,
-            members: Members::default(),
-            accepted: Vec::new(),
+            members: Vec::new(),
+            roles: Vec::new(),
+            can_manage: false,
+            can_configure: false,
             selected: None,
             email,
-            invite_role: None,
-            confirming: None,
+            settings_name,
+            trash_days,
+            history_days,
+            retention: Retention::default(),
+            extra: None,
+            invite_role: 0,
             message: None,
+            confirming: None,
+            accepted: Vec::new(),
             busy: false,
-            _subscriptions: subscriptions,
+            _subscriptions: vec![subscription],
         };
         panel.refresh(cx);
+        panel.load_settings(window, cx);
         panel
+    }
+
+    /// Shows `view` below the workspace's settings.
+    pub fn set_extra(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.extra = Some(view);
+        cx.notify();
     }
 
     pub fn workspace(&self) -> ItemId {
@@ -83,30 +119,55 @@ impl<B: Manage> MembersPanel<B> {
     }
 
     pub fn members(&self) -> &[MemberItem] {
-        &self.members.members
+        &self.members
+    }
+
+    /// The account waiting for identity confirmation, if any.
+    pub fn confirming(&self) -> Option<ItemId> {
+        self.confirming
+            .as_ref()
+            .map(|confirming| confirming.account)
+    }
+
+    pub fn accepted(&self) -> &[InvitationItem] {
+        &self.accepted
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(message, _)| message.as_ref())
     }
 
     /// Reads the members, roles, and accepted invitations again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let reply = self.backend.members(self.workspace);
         settle(self, cx, reply, |this, result, cx| {
-            match result {
-                Ok(members) => {
-                    // Invitations default to the Editor role.
-                    if this
-                        .invite_role
-                        .is_none_or(|role| !members.roles.iter().any(|r| r.role == role))
-                    {
-                        this.invite_role = members
-                            .roles
-                            .iter()
-                            .find(|role| role.name == "Editor")
-                            .or_else(|| members.roles.first())
-                            .map(|role| role.role);
-                    }
-                    this.members = members;
-                }
-                Err(error) => this.message = Some((error.into(), true)),
+            let Ok(members) = result else {
+                return;
+            };
+            let mut roles = members.roles;
+            // The usual order, from most to least access.
+            let rank = |name: &str| match name {
+                "Admin" => 0,
+                "Editor" => 1,
+                "Viewer" => 2,
+                _ => 3,
+            };
+            roles.sort_by(|a, b| rank(&a.name).cmp(&rank(&b.name)).then(a.name.cmp(&b.name)));
+            if this.roles.is_empty() {
+                this.invite_role = roles
+                    .iter()
+                    .position(|role| role.name == "Editor")
+                    .unwrap_or(0);
+            }
+            this.roles = roles;
+            this.members = members.members;
+            this.can_manage = members.can_manage;
+            this.can_configure = members.can_configure;
+            if this
+                .selected
+                .is_some_and(|selected| !this.members.iter().any(|m| m.account == selected))
+            {
+                this.selected = None;
             }
             cx.notify();
         });
@@ -122,6 +183,31 @@ impl<B: Manage> MembersPanel<B> {
         });
     }
 
+    /// Fills the settings fields with the workspace's settings.
+    fn load_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.retention();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(retention) = result {
+                this.retention = retention;
+                cx.notify();
+            }
+        });
+        let reply = self.backend.workspace_settings(self.workspace);
+        crate::shared::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
+            let Ok(Some(settings)) = result else {
+                return;
+            };
+            this.settings_name
+                .update(cx, |input, cx| input.set_value(settings.name, window, cx));
+            this.trash_days.update(cx, |input, cx| {
+                input.set_value(settings.trash_days.to_string(), window, cx)
+            });
+            this.history_days.update(cx, |input, cx| {
+                input.set_value(settings.history_days.to_string(), window, cx)
+            });
+        });
+    }
+
     fn display_name(&self, member: &MemberItem) -> String {
         if member.you {
             return tr("common.you").to_string();
@@ -129,20 +215,20 @@ impl<B: Manage> MembersPanel<B> {
         member.email.clone().unwrap_or_else(|| {
             let short: String = member.account.0[..3]
                 .iter()
-                .map(|byte| format!("{byte:02x}"))
+                .map(|byte| format!("{byte:02X}"))
                 .collect();
             tr_with("common.account_named", &[("short", &short)]).to_string()
         })
     }
 
     fn invite(&mut self, cx: &mut Context<Self>) {
-        let email = self.email.read(cx).value().trim().to_owned();
-        if email.is_empty() {
+        let email = self.email.read(cx).value().trim().to_lowercase();
+        if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
             self.message = Some((tr("members.enter_email"), true));
             cx.notify();
             return;
         }
-        let Some(role) = self.invite_role else {
+        let Some(role) = self.roles.get(self.invite_role).map(|role| role.role) else {
             return;
         };
         self.busy = true;
@@ -156,16 +242,24 @@ impl<B: Manage> MembersPanel<B> {
                     account,
                     safety_number,
                 }) => {
-                    // The server says which account the address belongs to;
-                    // the user confirms its identity before it is added.
-                    this.confirming = Some(Confirming {
-                        email,
-                        account,
-                        role,
-                        safety_number,
-                    });
-                    cx.notify();
-                    return;
+                    if this.members.iter().any(|member| member.account == account) {
+                        (
+                            tr_with("members.already_member", &[("email", &email)]),
+                            false,
+                        )
+                    } else {
+                        // The server says which account the address belongs
+                        // to; the user confirms its identity before it is
+                        // added.
+                        this.confirming = Some(Confirming {
+                            email,
+                            account,
+                            role,
+                            safety_number,
+                        });
+                        this.refresh(cx);
+                        return;
+                    }
                 }
                 Ok(Invited::AlreadyMember) => (
                     tr_with("members.already_member", &[("email", &email)]),
@@ -180,22 +274,23 @@ impl<B: Manage> MembersPanel<B> {
                     true,
                 ),
             });
-            cx.notify();
+            this.refresh(cx);
         });
     }
 
-    /// Adds the account waiting for confirmation.
+    /// Adds the account waiting for confirmation, after the user compared
+    /// the safety number.
     fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(confirming) = self.confirming.take() else {
             return;
         };
+        let email = confirming.email.clone();
         let reply = self.backend.add_member(
             self.workspace,
             confirming.account,
             confirming.role,
-            confirming.email.clone(),
+            confirming.email,
         );
-        let email = confirming.email;
         settle(self, cx, reply, move |this, result, cx| {
             this.message = Some(match result {
                 Ok(()) => (tr_with("members.added", &[("email", &email)]), false),
@@ -218,66 +313,8 @@ impl<B: Manage> MembersPanel<B> {
         });
     }
 
-    fn change_role(&mut self, account: ItemId, role: ItemId, cx: &mut Context<Self>) {
-        let reply = self
-            .backend
-            .change_member_role(self.workspace, account, role);
-        settle(self, cx, reply, |this, result, cx| {
-            if let Err(error) = result {
-                this.message = Some((error.into(), true));
-            }
-            this.refresh(cx);
-        });
-    }
-
-    fn confirm_remove(&mut self, member: MemberItem, window: &mut Window, cx: &mut Context<Self>) {
-        let (title, description, action) = if member.you {
-            (
-                tr("members.leave_title"),
-                tr("members.leave_hint"),
-                tr("members.leave"),
-            )
-        } else {
-            let name = self.display_name(&member);
-            (
-                tr_with("members.remove_title", &[("name", &name)]),
-                tr("members.remove_hint"),
-                tr("members.remove_from"),
-            )
-        };
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let member = member.clone();
-            alert
-                .title(title.clone())
-                .description(description.clone())
-                .confirm()
-                .ok_text(action.clone())
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let member = member.clone();
-                    this.update(cx, |this, cx| this.remove(member, cx)).ok();
-                    true
-                })
-        });
-    }
-
-    fn remove(&mut self, member: MemberItem, cx: &mut Context<Self>) {
-        let reply = self.backend.remove_member(self.workspace, member.account);
-        settle(self, cx, reply, move |this, result, cx| match result {
-            Ok(()) if member.you => cx.emit(MembersEvent::Left),
-            Ok(()) => {
-                this.selected = None;
-                this.refresh(cx);
-            }
-            Err(error) => {
-                this.message = Some((error.into(), true));
-                cx.notify();
-            }
-        });
-    }
-
+    /// The identity check of an account: its safety number and what to do
+    /// with it.
     fn render_identity(&self, email: &str, safety_number: Option<&str>, cx: &App) -> AnyElement {
         let code = safety_number
             .map(str::to_owned)
@@ -301,10 +338,185 @@ impl<B: Manage> MembersPanel<B> {
             .into_any_element()
     }
 
+    /// Saves the workspace's name and retention periods.
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let number = |input: &Entity<InputState>, cx: &App| {
+            input.read(cx).value().trim().parse::<u32>().ok()
+        };
+        let retention = self.retention;
+        let (Some(trash), Some(history)) =
+            (number(&self.trash_days, cx), number(&self.history_days, cx))
+        else {
+            self.message = Some((tr("members.enter_retention"), true));
+            cx.notify();
+            return;
+        };
+        if !retention.trash_days.contains(trash) || !retention.history_days.contains(history) {
+            self.message = Some((
+                tr_with(
+                    "members.retention_limits",
+                    &[
+                        ("trash_min", &retention.trash_days.min.to_string()),
+                        ("trash_max", &retention.trash_days.max.to_string()),
+                        ("history_min", &retention.history_days.min.to_string()),
+                        ("history_max", &retention.history_days.max.to_string()),
+                    ],
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let settings = WorkspaceSettings {
+            name: self.settings_name.read(cx).value().trim().to_owned(),
+            trash_days: trash,
+            history_days: history,
+        };
+        let reply = self
+            .backend
+            .save_workspace_settings(self.workspace, settings);
+        settle(self, cx, reply, |this, result, cx| {
+            this.message = Some(match result {
+                Ok(()) => (tr("members.settings_saved"), false),
+                Err(error) => (error.into(), true),
+            });
+            this.refresh(cx);
+        });
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let retention = self.retention;
+        let field =
+            |label: SharedString, hint: String, input: &Entity<InputState>, id: &'static str| {
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(label.clone()).text_sm())
+                    .child(Input::new(input).id(id).aria_label(label))
+                    .child(
+                        Label::new(hint)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+            };
+        v_flex()
+            .gap_2()
+            .child(Label::new(tr("members.settings")).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(tr("members.name")).text_sm())
+                    .child(
+                        Input::new(&self.settings_name)
+                            .id("workspace-name")
+                            .aria_label(tr("members.name")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(field(
+                        tr("members.trash_days"),
+                        tr_with(
+                            "members.day_range",
+                            &[
+                                ("min", &retention.trash_days.min.to_string()),
+                                ("max", &retention.trash_days.max.to_string()),
+                            ],
+                        )
+                        .to_string(),
+                        &self.trash_days,
+                        "trash-days",
+                    ))
+                    .child(field(
+                        tr("members.history_days"),
+                        tr_with(
+                            "members.day_range",
+                            &[
+                                ("min", &retention.history_days.min.to_string()),
+                                ("max", &retention.history_days.max.to_string()),
+                            ],
+                        )
+                        .to_string(),
+                        &self.history_days,
+                        "history-days",
+                    )),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("save-settings")
+                        .label(tr("members.save_settings"))
+                        .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                ),
+            )
+            .children(self.extra.clone())
+            .into_any_element()
+    }
+
+    fn change_role(&mut self, account: ItemId, role: ItemId, cx: &mut Context<Self>) {
+        let reply = self
+            .backend
+            .change_member_role(self.workspace, account, role);
+        settle(self, cx, reply, |this, result, cx| {
+            this.message = result.err().map(|error| (error.into(), true));
+            this.refresh(cx);
+        });
+    }
+
+    fn remove(&mut self, member: MemberItem, cx: &mut Context<Self>) {
+        let reply = self.backend.remove_member(self.workspace, member.account);
+        settle(self, cx, reply, move |this, result, cx| match result {
+            Ok(()) if member.you => cx.emit(MembersEvent::Left),
+            Ok(()) => {
+                this.message = None;
+                this.refresh(cx);
+            }
+            Err(error) => {
+                this.message = Some((error.into(), true));
+                this.refresh(cx);
+            }
+        });
+    }
+
+    fn confirm_remove(&mut self, member: MemberItem, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.display_name(&member);
+        let this = cx.entity().downgrade();
+        let leaving = member.you;
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let member = member.clone();
+            let (title, description, action) = if leaving {
+                (
+                    tr("members.leave_title"),
+                    tr("members.leave_hint"),
+                    tr("members.leave"),
+                )
+            } else {
+                (
+                    tr_with("members.remove_title", &[("name", &name)]),
+                    tr("members.remove_hint"),
+                    tr("common.remove"),
+                )
+            };
+            alert
+                .title(title)
+                .description(description)
+                .confirm()
+                .ok_text(action)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let member = member.clone();
+                    this.update(cx, |this, cx| this.remove(member, cx)).ok();
+                    true
+                })
+        });
+    }
+
     fn render_selected(&self, member: &MemberItem, cx: &mut Context<Self>) -> AnyElement {
-        let editable = self.members.can_manage && !member.owner && !member.you;
-        let removable = member.you || (self.members.can_manage && !member.owner);
+        let current = self.roles.iter().position(|role| role.role == member.role);
+        let editable = self.can_manage && !member.owner && !member.you;
         let account = member.account;
+        let removable = member.you || (self.can_manage && !member.owner);
         let target = member.clone();
         v_flex()
             .gap_2()
@@ -315,19 +527,15 @@ impl<B: Manage> MembersPanel<B> {
             .child(Label::new(self.display_name(member)).font_weight(FontWeight::SEMIBOLD))
             .when(editable, |this| {
                 this.child(h_flex().id("member-role").gap_1().children(
-                    self.members.roles.iter().enumerate().map(|(index, role)| {
-                        let id = role.role;
-                        let button = Button::new(("member-role-option", index))
+                    self.roles.iter().enumerate().map(|(index, role)| {
+                        let role = role.clone();
+                        Button::new(("member-role-option", index))
                             .small()
                             .label(role.name.clone())
+                            .selected(current == Some(index))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_role(account, id, cx);
-                            }));
-                        if member.role == id {
-                            button.primary()
-                        } else {
-                            button
-                        }
+                                this.change_role(account, role.role, cx);
+                            }))
                     }),
                 ))
             })
@@ -361,48 +569,37 @@ impl<B: Manage> MembersPanel<B> {
 impl<B: Manage> Render for MembersPanel<B> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let selected = self.selected.and_then(|selected| {
-            self.members
-                .members
-                .iter()
-                .find(|member| member.account == selected)
-                .cloned()
-        });
+        let selected = self
+            .selected
+            .and_then(|selected| self.members.iter().find(|m| m.account == selected).cloned());
         let rows: Vec<AnyElement> = self
-            .members
             .members
             .iter()
             .enumerate()
             .map(|(index, member)| {
                 let account = member.account;
-                let button = Button::new(("member", index))
+                let name = self.display_name(member);
+                Button::new(("member", index))
                     .ghost()
                     .w_full()
                     .justify_start()
-                    .label(format!(
-                        "{} · {}",
-                        self.display_name(member),
-                        member.role_name
-                    ))
+                    .selected(self.selected == Some(account))
+                    .label(format!("{name} · {}", member.role_name))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(account);
                         cx.notify();
-                    }));
-                if self.selected == Some(account) {
-                    button.primary().into_any_element()
-                } else {
-                    button.into_any_element()
-                }
+                    }))
+                    .into_any_element()
             })
             .collect();
-        let can_manage = self.members.can_manage;
+        let roles = self.roles.clone();
         v_flex()
             .id("members-panel")
             .test_support()
             .w_full()
             .min_w_0()
             .gap_4()
-            .when(can_manage, |this| {
+            .when(self.can_manage, |this| {
                 this.child(
                     v_flex()
                         .gap_2()
@@ -415,23 +612,18 @@ impl<B: Manage> Render for MembersPanel<B> {
                                 .id("invite-email")
                                 .aria_label(tr("members.email_address")),
                         )
-                        .child(h_flex().id("invite-role").gap_1().children(
-                            self.members.roles.iter().enumerate().map(|(index, role)| {
-                                let id = role.role;
-                                let button = Button::new(("invite-role-option", index))
-                                    .small()
-                                    .label(role.name.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.invite_role = Some(id);
-                                        cx.notify();
-                                    }));
-                                if self.invite_role == Some(id) {
-                                    button.primary()
-                                } else {
-                                    button
-                                }
-                            }),
-                        ))
+                        .child(
+                            RadioGroup::horizontal("invite-role")
+                                .selected_index(Some(self.invite_role))
+                                .children(roles.iter().enumerate().map(|(index, role)| {
+                                    Radio::new(("invite-role-option", index))
+                                        .label(role.name.clone())
+                                }))
+                                .on_change(cx.listener(|this, index: &usize, _, cx| {
+                                    this.invite_role = *index;
+                                    cx.notify();
+                                })),
+                        )
                         .child(
                             h_flex().justify_end().child(
                                 Button::new("invite-member")
@@ -485,14 +677,13 @@ impl<B: Manage> Render for MembersPanel<B> {
                         ),
                 )
             })
-            .when(can_manage && !self.accepted.is_empty(), |this| {
+            .when(self.can_manage && !self.accepted.is_empty(), |this| {
                 this.child(
                     v_flex()
                         .gap_2()
                         .child(Label::new(tr("members.waiting")).font_weight(FontWeight::SEMIBOLD))
                         .children(self.accepted.iter().enumerate().map(|(index, invitation)| {
-                            let add = invitation.clone();
-                            let decline = invitation.clone();
+                            let (add, decline) = (invitation.clone(), invitation.clone());
                             v_flex()
                                 .id(("accepted", index))
                                 .gap_2()
@@ -556,6 +747,10 @@ impl<B: Manage> Render for MembersPanel<B> {
             )
             .when_some(selected, |this, member| {
                 this.child(self.render_selected(&member, cx))
+            })
+            // Settings change rarely, so they follow the members.
+            .when(self.can_configure, |this| {
+                this.child(self.render_settings(cx))
             })
     }
 }

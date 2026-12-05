@@ -414,6 +414,7 @@ impl<T: Transport> Manage for WebBackend<T> {
                     })
                     .collect(),
                 can_manage,
+                can_configure: false,
             }),
             _ => None,
         })
@@ -597,7 +598,7 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    fn approve_device(&self) -> Reply<()> {
+    fn approve_device(&self, _code: String) -> Reply<()> {
         self.done(Call::ApproveDevice)
     }
 
@@ -613,6 +614,12 @@ impl<T: Transport> Manage for WebBackend<T> {
             Answer::Documents { documents } => Some(document_items(documents)),
             _ => None,
         })
+    }
+
+    // The engine refuses a purge the account's role does not permit, with
+    // a message the trash shows.
+    fn can_purge(&self, _workspace: ItemId) -> Reply<bool> {
+        Box::pin(futures::future::ready(Ok(true)))
     }
 
     fn purge(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {

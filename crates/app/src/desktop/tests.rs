@@ -351,7 +351,8 @@ impl Shared {
 
 #[gpui_kit::test]
 fn adds_a_device_after_comparing_codes(cx: &mut TestAppContext) {
-    use refmd_engine::{AddingDevice, Enrolling};
+    use crate::shared::manage::AddingDevice;
+    use refmd_engine::Enrolling;
 
     init(cx);
     let shared = Shared::new();
@@ -537,7 +538,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let panel = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
     // Bob is added only after his safety number is shown and confirmed.
-    assert_eq!(cx.read(|cx| panel.read(cx).confirming()), Some(b));
+    assert_eq!(cx.read(|cx| panel.read(cx).confirming()), Some(b.into()));
     let expected = alice.lock().unwrap().safety_number(b).unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -559,7 +560,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
                 .read(cx)
                 .members()
                 .iter()
-                .find(|member| member.account == b)
+                .find(|member| member.account == b.into())
                 .cloned()
         })
     };
@@ -589,7 +590,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
             .read(cx)
             .members()
             .iter()
-            .position(|member| member.account == b)
+            .position(|member| member.account == b.into())
             .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
@@ -929,7 +930,7 @@ fn shares_a_document_by_link_and_revokes_it(cx: &mut TestAppContext) {
     let panel = cx.read(|cx| workbench.read(cx).share_panel().unwrap().clone());
     let links = cx.read(|cx| panel.read(cx).links().to_vec());
     assert_eq!(links.len(), 1);
-    assert_eq!(links[0].level, refmd_engine::ShareLevel::Edit);
+    assert_eq!(links[0].level, crate::shared::manage::ShareLevel::Edit);
     // The link is on the clipboard, with its secret in the fragment.
     let copied = cx
         .read_from_clipboard()
@@ -937,7 +938,7 @@ fn shares_a_document_by_link_and_revokes_it(cx: &mut TestAppContext) {
         .unwrap();
     let parsed = ShareLinkUrl::parse(&copied).unwrap();
     assert_eq!(parsed.host, "refmd.test");
-    assert_eq!(parsed.link, links[0].link);
+    assert_eq!(parsed.link, refmd_engine::Id::from(links[0].link));
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -996,7 +997,7 @@ fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
             .read(cx)
             .devices()
             .iter()
-            .position(|device| device.device == lost_id)
+            .position(|device| device.device == lost_id.into())
             .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
@@ -1005,7 +1006,10 @@ fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(cx.read(|cx| panel.read(cx).removing()), Some(lost_id));
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).removing()),
+        Some(lost_id.into())
+    );
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("revoke-recovery-key", cx);
@@ -1020,7 +1024,7 @@ fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
             .read(cx)
             .devices()
             .iter()
-            .find(|device| device.device == lost_id)
+            .find(|device| device.device == lost_id.into())
             .unwrap()
             .revoked
     });
@@ -1498,7 +1502,8 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
-    use refmd_engine::{AddingDevice, Enrolling, Permission};
+    use crate::shared::manage::AddingDevice;
+    use refmd_engine::{Enrolling, Permission};
 
     init(cx);
     let shared = Shared::new();
@@ -1827,7 +1832,15 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     .unwrap();
     cx.run_until_parked();
     let members = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
-    let recommendations = cx.read(|cx| members.read(cx).recommendations().clone());
+    let _ = members;
+    let recommendations = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .extra
+            .recommendations
+            .clone()
+            .expect("the members sheet shows the recommendations")
+    });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("recommend-address", cx);

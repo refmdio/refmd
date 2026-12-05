@@ -1,0 +1,484 @@
+//! The desktop's answers to the shared panels for members, share links,
+//! devices, and the trash: from its engine at once, and from the server's
+//! HTTP API on a background thread.
+
+use futures::future::ready;
+use refmd_engine::session::api::Invited as EngineInvited;
+use refmd_engine::{Id, Intent, Permission, Permissions};
+use refmd_protocol::account::ScopeEntry;
+
+use super::backend::{Backend, describe, now};
+use crate::shared::manage::{
+    AddingDevice, DayRange, DeviceItem, InvitationItem, Invited, LinkItem, Links, Manage,
+    MemberItem, Members, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY, WorkspaceSettings,
+};
+use crate::shared::{DocumentItem, ItemId, Reply};
+
+fn answer<T: 'static>(result: Result<T, String>) -> Reply<T> {
+    Box::pin(ready(result))
+}
+
+/// Runs `work` on a background thread, for requests to the server.
+fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Reply<T> {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    Box::pin(async move {
+        receiver
+            .await
+            .unwrap_or_else(|_| Err("The request stopped.".to_owned()))
+    })
+}
+
+fn engine_level(level: ShareLevel) -> refmd_engine::ShareLevel {
+    match level {
+        ShareLevel::View => refmd_engine::ShareLevel::View,
+        ShareLevel::Comment => refmd_engine::ShareLevel::Comment,
+        ShareLevel::Edit => refmd_engine::ShareLevel::Edit,
+    }
+}
+
+fn shared_level(level: refmd_engine::ShareLevel) -> ShareLevel {
+    match level {
+        refmd_engine::ShareLevel::View => ShareLevel::View,
+        refmd_engine::ShareLevel::Comment => ShareLevel::Comment,
+        refmd_engine::ShareLevel::Edit => ShareLevel::Edit,
+    }
+}
+
+impl Backend {
+    /// Runs a change of the engine and tells the session about it.
+    fn change(
+        &self,
+        change: impl FnOnce(&mut refmd_engine::Engine) -> Result<(), refmd_engine::Error>,
+    ) -> Reply<()> {
+        let result = change(&mut self.engine()).map_err(|error| describe(&error));
+        if result.is_ok() {
+            self.changed();
+        }
+        answer(result)
+    }
+
+    fn has_permission(&self, workspace: ItemId, permission: Permission) -> bool {
+        self.engine()
+            .permissions(workspace.into())
+            .is_some_and(|permissions| permissions.contains(permission))
+    }
+}
+
+/// What an invitation found, now that the engine holds the account's log.
+fn invited(
+    engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>,
+    workspace: Id,
+    email: &str,
+    role: Id,
+    found: EngineInvited,
+) -> Result<Invited, String> {
+    let engine = engine
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(match found {
+        EngineInvited::Account(account) => {
+            let member = engine
+                .members(workspace)
+                .unwrap_or_default()
+                .iter()
+                .any(|member| member.account == account);
+            if member {
+                Invited::AlreadyMember
+            } else {
+                Invited::Account {
+                    account: account.into(),
+                    safety_number: engine.safety_number(account),
+                }
+            }
+        }
+        EngineInvited::Pending => {
+            let _ = engine.remember_invitation(workspace, email, role);
+            Invited::Pending
+        }
+    })
+}
+
+impl Manage for Backend {
+    fn members(&self, workspace: ItemId) -> Reply<Members> {
+        let engine = self.engine();
+        let workspace = Id::from(workspace);
+        let members = engine
+            .members(workspace)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|member| MemberItem {
+                account: member.account.into(),
+                role: member.role.into(),
+                role_name: member.role_name,
+                owner: member.owner,
+                you: member.you,
+                email: engine.member_email(member.account),
+            })
+            .collect();
+        let roles = engine
+            .roles(workspace)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(role, name, _)| RoleItem {
+                role: role.into(),
+                name,
+            })
+            .collect();
+        let permissions = engine.permissions(workspace);
+        let has = |permission| permissions.is_some_and(|p: Permissions| p.contains(permission));
+        answer(Ok(Members {
+            members,
+            roles,
+            can_manage: has(Permission::ManageMembers),
+            can_configure: has(Permission::ManageWorkspace),
+        }))
+    }
+
+    fn invite(&self, workspace: ItemId, email: String, role: ItemId) -> Reply<Invited> {
+        let (workspace, role) = (Id::from(workspace), Id::from(role));
+        let inviter = self.inviter();
+        let engine = self.shared_engine();
+        match inviter {
+            // A directory of known accounts answers at once.
+            super::backend::Inviter::Directory(_) => {
+                let found = inviter.invite(&email, workspace);
+                answer(found.and_then(|found| invited(&engine, workspace, &email, role, found)))
+            }
+            super::backend::Inviter::Api(_) => {
+                let lookup = {
+                    let email = email.clone();
+                    in_background(move || inviter.invite(&email, workspace))
+                };
+                Box::pin(async move {
+                    let found = lookup.await?;
+                    invited(&engine, workspace, &email, role, found)
+                })
+            }
+        }
+    }
+
+    fn add_member(
+        &self,
+        workspace: ItemId,
+        account: ItemId,
+        role: ItemId,
+        email: String,
+    ) -> Reply<()> {
+        let (account, role) = (Id::from(account), Id::from(role));
+        self.change(|engine| {
+            let _ = engine.remember_member_email(account, &email);
+            engine.change_members(workspace.into(), Intent::AddMember { account, role }, now())
+        })
+    }
+
+    fn change_member_role(&self, workspace: ItemId, account: ItemId, role: ItemId) -> Reply<()> {
+        let intent = Intent::ChangeMemberRole {
+            account: account.into(),
+            role: role.into(),
+        };
+        self.change(|engine| engine.change_members(workspace.into(), intent, now()))
+    }
+
+    fn remove_member(&self, workspace: ItemId, account: ItemId) -> Reply<()> {
+        let intent = Intent::RemoveMember {
+            account: account.into(),
+        };
+        self.change(|engine| engine.change_members(workspace.into(), intent, now()))
+    }
+
+    fn accepted_invitations(&self) -> Reply<Vec<InvitationItem>> {
+        let engine = self.engine();
+        let invitations = engine
+            .accepted_invitations()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|invitation| InvitationItem {
+                safety_number: engine.safety_number(invitation.account),
+                email: invitation.email,
+                account: invitation.account.into(),
+                workspace: invitation.workspace.into(),
+            })
+            .collect();
+        answer(Ok(invitations))
+    }
+
+    fn settle_invitation(&self, invitation: InvitationItem, add: bool) -> Reply<()> {
+        let accepted = refmd_engine::AcceptedInvitation {
+            email: invitation.email,
+            account: invitation.account.into(),
+            workspace: invitation.workspace.into(),
+        };
+        self.change(|engine| engine.settle_invitation(&accepted, add, now()))
+    }
+
+    fn workspace_settings(&self, workspace: ItemId) -> Reply<Option<WorkspaceSettings>> {
+        let settings = self
+            .engine()
+            .workspace_settings(workspace.into())
+            .map(|settings| WorkspaceSettings {
+                name: settings.name,
+                trash_days: settings.trash_days,
+                history_days: settings.history_days,
+            });
+        answer(Ok(settings))
+    }
+
+    fn retention(&self) -> Reply<Retention> {
+        let retention = self.engine().retention();
+        let range = |bounds: refmd_engine::DayBounds| DayRange {
+            min: bounds.min,
+            max: bounds.max,
+        };
+        answer(Ok(Retention {
+            trash_days: range(retention.trash_days),
+            history_days: range(retention.history_days),
+        }))
+    }
+
+    fn save_workspace_settings(&self, workspace: ItemId, settings: WorkspaceSettings) -> Reply<()> {
+        let settings = refmd_engine::WorkspaceSettingsSummary {
+            name: settings.name,
+            trash_days: settings.trash_days,
+            history_days: settings.history_days,
+        };
+        self.change(|engine| engine.change_workspace_settings(workspace.into(), &settings, now()))
+    }
+
+    fn share_links(&self, workspace: ItemId) -> Reply<Links> {
+        let engine = self.engine();
+        let links = engine
+            .share_links(workspace.into())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|link| LinkItem {
+                link: link.link.into(),
+                resource: link.resource.into(),
+                level: shared_level(link.level),
+                expires: link.expires,
+                has_secret: link.has_secret,
+            })
+            .collect();
+        answer(Ok(Links {
+            links,
+            can_share: engine.can_share(workspace.into()),
+        }))
+    }
+
+    fn create_share_link(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        level: ShareLevel,
+        expires: Option<u64>,
+    ) -> Reply<(ItemId, Option<String>)> {
+        let result = {
+            let mut engine = self.engine();
+            engine
+                .create_share_link(
+                    workspace.into(),
+                    resource.into(),
+                    engine_level(level),
+                    expires,
+                    now(),
+                )
+                .and_then(|link| {
+                    let url = engine.share_link_url(workspace.into(), link, self.label())?;
+                    Ok((ItemId::from(link), url.map(|url| url.to_string())))
+                })
+                .map_err(|error| describe(&error))
+        };
+        if result.is_ok() {
+            self.changed();
+        }
+        answer(result)
+    }
+
+    fn share_link_url(&self, workspace: ItemId, link: ItemId) -> Reply<Option<String>> {
+        let url = self
+            .engine()
+            .share_link_url(workspace.into(), link.into(), self.label())
+            .map(|url| url.map(|url| url.to_string()))
+            .map_err(|error| describe(&error));
+        answer(url)
+    }
+
+    fn revoke_share_link(&self, workspace: ItemId, link: ItemId) -> Reply<()> {
+        self.change(|engine| engine.revoke_share_link(workspace.into(), link.into(), now()))
+    }
+
+    fn can_publish(&self, workspace: ItemId, resource: ItemId) -> Reply<bool> {
+        let document = self
+            .engine()
+            .documents(workspace.into())
+            .unwrap_or_default()
+            .into_iter()
+            .any(|item| {
+                item.resource == Id::from(resource)
+                    && item.kind != refmd_engine::document::KIND_FOLDER
+            });
+        answer(Ok(document
+            && self.api().is_some()
+            && self.has_permission(workspace, Permission::Publish)))
+    }
+
+    fn publish(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in to publish.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.publish(workspace.into(), resource.into()))
+                .and_then(|result| result)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn withdraw_publication(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in to withdraw.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.withdraw(workspace.into(), resource.into()))
+                .and_then(|result| result)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn devices(&self) -> Reply<Vec<DeviceItem>> {
+        let devices = self
+            .engine()
+            .devices()
+            .map(|devices| {
+                devices
+                    .into_iter()
+                    .map(|device| DeviceItem {
+                        device: device.device.into(),
+                        full: device.full,
+                        revoked: device.revoked,
+                        this_device: device.this_device,
+                    })
+                    .collect()
+            })
+            .map_err(|error| describe(&error));
+        answer(devices)
+    }
+
+    fn start_adding_device(&self) -> Reply<()> {
+        self.change(|engine| engine.start_adding_device(now()))
+    }
+
+    fn adding_device_progress(&self) -> Reply<AddingDevice> {
+        // Reading the progress answers a new device's request with the
+        // reveal, which the session then sends.
+        let (progress, queued) = {
+            let mut engine = self.engine();
+            let before = engine.scopes_with_outbox().unwrap_or_default().len();
+            let progress = engine.adding_device_progress(now());
+            let after = engine.scopes_with_outbox().unwrap_or_default().len();
+            (progress, after > before)
+        };
+        let progress = progress.map_err(|error| describe(&error));
+        if queued || matches!(progress, Ok(refmd_engine::AddingDevice::Confirm { .. })) {
+            self.changed();
+        }
+        answer(progress.map(|progress| match progress {
+            refmd_engine::AddingDevice::Idle => AddingDevice::Idle,
+            refmd_engine::AddingDevice::Waiting => AddingDevice::Waiting,
+            refmd_engine::AddingDevice::Confirm { code, .. } => AddingDevice::Confirm { code },
+        }))
+    }
+
+    fn approve_device(&self, _code: String) -> Reply<()> {
+        self.change(|engine| engine.approve_device(now()))
+    }
+
+    fn approve_limited_device(
+        &self,
+        workspaces: Vec<ItemId>,
+        edit: bool,
+        _code: String,
+    ) -> Reply<()> {
+        let mut permissions = vec![Permission::Comment];
+        if edit {
+            permissions.push(Permission::Edit);
+        }
+        let permissions = Permissions::of(&permissions);
+        let scope = workspaces
+            .into_iter()
+            .map(|workspace| ScopeEntry {
+                workspace: workspace.into(),
+                resource: None,
+                permissions,
+            })
+            .collect();
+        self.change(|engine| engine.approve_restricted_device(scope, now()))
+    }
+
+    fn cancel_adding_device(&self) -> Reply<()> {
+        let _ = self.engine().cancel_adding_device();
+        answer(Ok(()))
+    }
+
+    fn remove_device(&self, device: ItemId, recovery_key: Option<String>) -> Reply<()> {
+        let result = self
+            .engine()
+            .revoke_device(device.into(), recovery_key.as_deref(), now());
+        match result {
+            Ok(()) => {
+                self.changed();
+                answer(Ok(()))
+            }
+            Err(refmd_engine::Error::Refused("recovery key")) => {
+                answer(Err(WRONG_RECOVERY_KEY.to_owned()))
+            }
+            Err(error) => answer(Err(describe(&error))),
+        }
+    }
+
+    fn can_sign_out_everywhere(&self) -> bool {
+        self.api().is_some()
+    }
+
+    fn sign_out_everywhere(&self) -> Reply<()> {
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.sign_out_everywhere())
+                .and_then(|result| result)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn trashed(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
+        let items = self
+            .engine()
+            .trashed_documents(workspace.into())
+            .map(|documents| {
+                documents
+                    .into_iter()
+                    .map(|summary| DocumentItem {
+                        resource: summary.resource.into(),
+                        title: summary.title,
+                        kind: summary.kind,
+                        parent: summary.parent.map(Into::into),
+                        trashed: summary.trashed,
+                    })
+                    .collect()
+            })
+            .map_err(|error| describe(&error));
+        answer(items)
+    }
+
+    fn can_purge(&self, workspace: ItemId) -> Reply<bool> {
+        answer(Ok(self.has_permission(workspace, Permission::Purge)))
+    }
+
+    fn purge(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
+        self.change(|engine| engine.purge_document(workspace.into(), resource.into()))
+    }
+}

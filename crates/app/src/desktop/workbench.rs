@@ -8,12 +8,13 @@ use gpui_kit::component::{IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use refmd_engine::{Changes, Id};
 
-use super::account::AccountPanel;
 use super::backend::{Backend, describe, now};
-use super::members::{MembersEvent, MembersPanel};
 use super::preview::Preview;
 use crate::TogglePreview;
 use crate::i18n::{tr, tr_with};
+use crate::shared::panels::devices::{AccountEvent, AccountPanel};
+use crate::shared::panels::members::{MembersEvent, MembersPanel};
+use crate::shared::panels::trash::TrashView;
 use crate::shared::workbench::Hooks;
 use crate::shared::{BackendEvent, ItemId};
 
@@ -26,12 +27,16 @@ pub type Workbench = crate::shared::workbench::Workbench<Backend>;
 
 /// The state of the desktop's panels.
 pub struct Panels {
-    pub share: Option<Entity<super::share::SharePanel>>,
+    pub share: Option<Entity<crate::shared::panels::sharing::SharingPanel<Backend>>>,
     pub history: Option<Entity<super::history::HistoryPanel>>,
     /// The comments beside the open document, while they are shown.
     pub comments: Option<Entity<super::comments::CommentsPanel>>,
-    pub account: Option<Entity<AccountPanel>>,
-    pub members: Option<Entity<MembersPanel>>,
+    pub account: Option<Entity<AccountPanel<Backend>>>,
+    pub members: Option<Entity<MembersPanel<Backend>>>,
+    /// The trash of the selected workspace, while it is shown.
+    pub trash: Option<Entity<TrashView<Backend>>>,
+    /// The plugins the workspace of the members sheet recommends.
+    pub recommendations: Option<Entity<super::plugins::recommend::RecommendationsPanel>>,
     pub plugins: Option<Entity<super::plugins::panel::PluginsPanel>>,
     /// When the unread notifications were last counted, and how many.
     pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
@@ -143,6 +148,8 @@ impl Hooks for Backend {
             comments: None,
             account: None,
             members: None,
+            trash: None,
+            recommendations: None,
             plugins: None,
             unread: Default::default(),
             plugin_view: None,
@@ -215,7 +222,11 @@ impl Hooks for Backend {
             Place::Folder(folder) if workbench.documents.iter().any(|d| d.resource == folder) => {
                 Some(workbench.render_folder(folder, cx))
             }
-            Place::Trash => Some(workbench.render_trash(cx)),
+            Place::Trash => workbench
+                .extra
+                .trash
+                .clone()
+                .map(|view| view.into_any_element()),
             _ => None,
         }
     }
@@ -327,9 +338,17 @@ impl Hooks for Backend {
             panel.update(cx, |panel, cx| panel.refresh(cx));
         }
         if let Some(members) = &workbench.extra.members
-            && workspaces.contains(&members.read(cx).workspace().into())
+            && workspaces.contains(&members.read(cx).workspace())
         {
             members.update(cx, |panel, cx| panel.refresh(cx));
+        }
+        if let Some(trash) = &workbench.extra.trash
+            && workspaces.contains(&trash.read(cx).workspace())
+        {
+            trash.update(cx, |view, cx| view.refresh(cx));
+        }
+        if let Some(share) = &workbench.extra.share {
+            share.update(cx, |panel, cx| panel.refresh(cx));
         }
         if let Some(editor) = &workbench.editor {
             let open = {
@@ -590,7 +609,7 @@ impl Workbench {
     }
 
     /// The members panel, once opened.
-    pub fn members_panel(&self) -> Option<&Entity<MembersPanel>> {
+    pub fn members_panel(&self) -> Option<&Entity<MembersPanel<Backend>>> {
         self.extra.members.as_ref()
     }
 
@@ -603,14 +622,24 @@ impl Workbench {
             .extra
             .members
             .as_ref()
-            .filter(|panel| panel.read(cx).workspace() == Id::from(workspace))
+            .filter(|panel| panel.read(cx).workspace() == workspace)
             .cloned();
         let panel = match reuse {
             Some(panel) => panel,
             None => {
                 let backend = self.backend.clone();
-                let panel =
-                    cx.new(|cx| MembersPanel::new(backend, Id::from(workspace), window, cx));
+                let panel = cx.new(|cx| MembersPanel::new(backend.clone(), workspace, window, cx));
+                // The plugins the workspace recommends follow its settings.
+                let recommendations = cx.new(|cx| {
+                    super::plugins::recommend::RecommendationsPanel::new(
+                        backend,
+                        Id::from(workspace),
+                        window,
+                        cx,
+                    )
+                });
+                self.extra.recommendations = Some(recommendations.clone());
+                panel.update(cx, |panel, cx| panel.set_extra(recommendations.into(), cx));
                 let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                     let MembersEvent::Left = event;
                     window.close_sheet(cx);
@@ -638,7 +667,7 @@ impl Workbench {
     }
 
     /// The account panel, once opened.
-    pub fn account_panel(&self) -> Option<&Entity<AccountPanel>> {
+    pub fn account_panel(&self) -> Option<&Entity<AccountPanel<Backend>>> {
         self.extra.account.as_ref()
     }
 
@@ -648,7 +677,7 @@ impl Workbench {
         if self.extra.account.is_none() {
             let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
             let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-                let super::account::AccountEvent::SignedOutEverywhere = event;
+                let AccountEvent::SignedOutEverywhere = event;
                 window.close_sheet(cx);
                 cx.emit(WorkbenchEvent::SignInAgain);
             });

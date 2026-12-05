@@ -1,6 +1,5 @@
 //! The desktop client: signing in, and the workbench of a signed-in account.
 
-pub mod account;
 pub mod attach;
 pub mod backend;
 pub mod comments;
@@ -11,12 +10,11 @@ pub mod editor {
 }
 pub mod enroll;
 pub mod history;
-pub mod members;
+pub mod manage;
 pub mod notifications;
 pub mod plugins;
 pub mod preferences;
 pub mod preview;
-pub mod share;
 pub mod sign_in;
 pub mod workbench;
 
