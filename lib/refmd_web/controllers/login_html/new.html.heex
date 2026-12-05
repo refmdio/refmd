@@ -1,10 +1,6 @@
-<Layouts.app flash={@flash}>
+<Layouts.app flash={@flash} locale={@locale}>
   <div class="stack">
     <.header>{gettext("Sign in to RefMD")}</.header>
-    <nav aria-label={gettext("Language")} class="languages">
-      <a href="?locale=en" lang="en" aria-current={@locale == "en" && "true"}>English</a>
-      <a href="?locale=ja" lang="ja" aria-current={@locale == "ja" && "true"}>日本語</a>
-    </nav>
 
     <.form :if={:password in @methods} for={%{}} as={:login} action={~p"/login/password"}>
       <.input
@@ -28,65 +24,81 @@
       <.button variant="primary">{gettext("Sign in")}</.button>
     </.form>
 
-    <.form :if={:email_code in @methods} for={%{}} action={~p"/login/code/request"}>
-      <.input
-        id="code-email"
-        name="email"
-        type="email"
-        label={gettext("Email a one-time code")}
-        value=""
-        autocomplete="email"
-        required
-      />
-      <.button>{gettext("Send a code")}</.button>
-    </.form>
+    <section
+      :if={:email_code in @methods or :passkey in @methods or :oidc in @methods}
+      class="alternatives"
+      aria-label={gettext("Other ways to sign in")}
+    >
+      <p :if={:password in @methods} class="divider"><span>{gettext("or")}</span></p>
 
-    <div :if={:passkey in @methods}>
+      <.form :if={:email_code in @methods} for={%{}} action={~p"/login/code/request"}>
+        <.input
+          id="code-email"
+          name="email"
+          type="email"
+          label={gettext("Email")}
+          value=""
+          autocomplete="email"
+          aria-describedby="code-email-help"
+          required
+        />
+        <p id="code-email-help" class="help">
+          {gettext("We email you a one-time code to sign in with.")}
+        </p>
+        <.button>{gettext("Email me a code")}</.button>
+      </.form>
+
       <%!-- Passkeys are used from the web client, which calls WebAuthn and
            returns to this sign-in's destination afterwards. --%>
-      <a class="button" href="/?passkey=1">{gettext("Sign in with a passkey")}</a>
-    </div>
+      <.button :if={:passkey in @methods} href="/?passkey=1">
+        {gettext("Sign in with a passkey")}
+      </.button>
 
-    <div :if={:oidc in @methods}>
-      <a class="button" href="/auth/user/oidc">{gettext("Sign in with your organization")}</a>
-    </div>
+      <.button :if={:oidc in @methods} href="/auth/user/oidc">
+        {gettext("Sign in with your organization")}
+      </.button>
+    </section>
 
-    <.form
+    <section
       :if={:password in @methods and @registration == :open}
-      for={%{}}
-      action={~p"/register"}
+      class="separate"
+      aria-labelledby="register-heading"
     >
-      <h2>{gettext("Create an account")}</h2>
-      <.input
-        id="register-email"
-        name="email"
-        type="email"
-        label={gettext("Email")}
-        value=""
-        autocomplete="username"
-        required
-      />
-      <.input
-        id="register-password"
-        name="password"
-        type="password"
-        label={gettext("Password (at least 12 characters)")}
-        value=""
-        autocomplete="new-password"
-        minlength="12"
-        required
-      />
-      <.input
-        id="register-password-confirmation"
-        name="password_confirmation"
-        type="password"
-        label={gettext("Confirm password")}
-        value=""
-        autocomplete="new-password"
-        minlength="12"
-        required
-      />
-      <.button>{gettext("Create account")}</.button>
-    </.form>
+      <h2 id="register-heading">{gettext("Create an account")}</h2>
+      <.form for={%{}} action={~p"/register"}>
+        <.input
+          id="register-email"
+          name="email"
+          type="email"
+          label={gettext("Email")}
+          value=""
+          autocomplete="username"
+          required
+        />
+        <.input
+          id="register-password"
+          name="password"
+          type="password"
+          label={gettext("Password")}
+          value=""
+          autocomplete="new-password"
+          minlength="12"
+          aria-describedby="register-password-help"
+          required
+        />
+        <p id="register-password-help" class="help">{gettext("At least 12 characters.")}</p>
+        <.input
+          id="register-password-confirmation"
+          name="password_confirmation"
+          type="password"
+          label={gettext("Confirm password")}
+          value=""
+          autocomplete="new-password"
+          minlength="12"
+          required
+        />
+        <.button>{gettext("Create account")}</.button>
+      </.form>
+    </section>
   </div>
 </Layouts.app>

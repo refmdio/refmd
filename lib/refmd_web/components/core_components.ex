@@ -48,7 +48,8 @@ defmodule RefmdWeb.CoreComponents do
   attr :errors, :list, default: []
 
   attr :rest, :global,
-    include: ~w(autocomplete maxlength minlength pattern placeholder readonly required inputmode)
+    include:
+      ~w(autocomplete maxlength minlength pattern placeholder readonly required inputmode aria-describedby)
 
   def input(assigns) do
     assigns = assign(assigns, :id, assigns.id || assigns.name)

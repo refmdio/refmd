@@ -13,7 +13,7 @@ defmodule RefmdWeb.LoginControllerTest do
   test "shows the enabled login methods", %{conn: conn} do
     html = conn |> get(~p"/login") |> html_response(200)
     assert html =~ "Sign in to RefMD"
-    assert html =~ "Send a code"
+    assert html =~ "Email me a code"
     refute html =~ "Sign in with your organization"
   end
 

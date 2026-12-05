@@ -1,6 +1,9 @@
 <Layouts.app flash={@flash}>
   <div class="stack">
-    <.header>{gettext("Enter your login code")}</.header>
+    <.header>
+      {gettext("Enter your login code")}
+      <:subtitle>{gettext("The code from the email works for 15 minutes.")}</:subtitle>
+    </.header>
 
     <.form for={%{}} action={~p"/login/code"}>
       <.input

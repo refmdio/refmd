@@ -11,13 +11,23 @@ defmodule RefmdWeb.Layouts do
   # and other static content.
   embed_templates "layouts/*"
 
-  @doc "Renders a server page with its flash messages."
+  @doc """
+  Renders a server page with its flash messages. `locale` adds links to the
+  page in each interface language at the trailing end of the header.
+  """
   attr :flash, :map, required: true
+  attr :locale, :string, default: nil
   slot :inner_block, required: true
 
   def app(assigns) do
     ~H"""
-    <header class="site"><a href="/">RefMD</a></header>
+    <header class="site">
+      <a href="/">RefMD</a>
+      <nav :if={@locale} aria-label={gettext("Language")} class="languages">
+        <a href="?locale=en" lang="en" aria-current={@locale == "en" && "true"}>English</a>
+        <a href="?locale=ja" lang="ja" aria-current={@locale == "ja" && "true"}>日本語</a>
+      </nav>
+    </header>
     <.flash kind={:info} flash={@flash} />
     <.flash kind={:error} flash={@flash} />
     <main class="page">
