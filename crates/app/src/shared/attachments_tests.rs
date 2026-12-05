@@ -359,9 +359,46 @@ mod workbench {
             assert!(window.find(("attachment-text", key)).visible());
         });
 
-        // Saving asks first; nothing is written until the user agrees.
+        // The card and its actions are named by the file (WCAG 4.1.2).
+        step(cx, handle, |window, _| {
+            let card = window.find(("attachment-card", key));
+            assert_eq!(card.role(), Some(gpui_kit::Role::Group));
+            assert!(
+                card.label()
+                    .is_some_and(|label| label.starts_with("notes.txt"))
+            );
+            let save = window.find(("attachment-card-save", key));
+            assert!(
+                save.label()
+                    .is_some_and(|label| label.ends_with("notes.txt"))
+            );
+        });
+
+        // Saving asks first; nothing is written until the user agrees. The
+        // question is a dialog named by its title.
         step(cx, handle, |window, cx| {
             window.click(("attachment-card-save", key), cx)
+        });
+        step(cx, handle, |window, _| {
+            use gpui_kit::test::TestQueryExt as _;
+            let dialogs: Vec<Option<String>> = window
+                .elements()
+                .into_iter()
+                .filter(|node| {
+                    matches!(
+                        node.role(),
+                        Some(gpui_kit::Role::Dialog | gpui_kit::Role::AlertDialog)
+                    )
+                })
+                .map(|node| node.label().map(str::to_owned))
+                .collect();
+            assert!(
+                !dialogs.is_empty()
+                    && dialogs
+                        .iter()
+                        .all(|label| label.as_ref().is_some_and(|label| !label.is_empty())),
+                "{dialogs:?}"
+            );
         });
         assert!(done().is_empty());
         step(cx, handle, |window, cx| window.click("ok", cx));

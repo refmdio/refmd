@@ -724,7 +724,7 @@ fn confirm<B: Hooks>(
             let this = this.clone();
             let file = file.clone();
             alert
-                .title(safe_text(title.clone(), SafeTone::Normal, cx))
+                .title(title.clone())
                 .description(safe_text(hint.clone(), SafeTone::Muted, cx))
                 .confirm()
                 .ok_text(ok.clone())

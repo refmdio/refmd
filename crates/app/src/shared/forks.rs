@@ -211,16 +211,14 @@ impl<B: Backend> ForkBanner<B> {
                             ),
                         )
                 });
-                dialog
-                    .title(safe_text(tr("forks.dialog_title"), SafeTone::Normal, cx))
-                    .child(
-                        protected_surface(true, cx).child(
-                            v_flex()
-                                .gap_4()
-                                .child(Label::new(tr("forks.dialog_text")).text_sm())
-                                .children(items),
-                        ),
-                    )
+                dialog.title(tr("forks.dialog_title")).child(
+                    protected_surface(true, cx).child(
+                        v_flex()
+                            .gap_4()
+                            .child(Label::new(tr("forks.dialog_text")).text_sm())
+                            .children(items),
+                    ),
+                )
             }),
         );
     }
@@ -235,7 +233,7 @@ impl<B: Backend> ForkBanner<B> {
             protected_alert(true, move |alert, _, cx| {
                 let this = this.clone();
                 alert
-                    .title(safe_text(tr("forks.confirm_title"), SafeTone::Normal, cx))
+                    .title(tr("forks.confirm_title"))
                     .description(safe_text(tr("forks.confirm_text"), SafeTone::Muted, cx))
                     .confirm()
                     .ok_text(tr("forks.confirm_ok"))

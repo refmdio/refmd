@@ -349,7 +349,7 @@ impl<B: Manage> SharingPanel<B> {
             protected_alert(false, move |alert, _, cx| {
                 let this = this.clone();
                 alert
-                    .title(safe_text(tr("share.publish_title"), SafeTone::Normal, cx))
+                    .title(tr("share.publish_title"))
                     .description(safe_text(tr("share.publish_hint"), SafeTone::Muted, cx))
                     .confirm()
                     .ok_text(tr("share.publish"))

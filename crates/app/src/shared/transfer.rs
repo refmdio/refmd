@@ -389,7 +389,7 @@ pub fn confirm_export<B: Hooks + Transfer>(
             let this = this.clone();
             let name = name.clone();
             alert
-                .title(safe_text(title.clone(), SafeTone::Normal, cx))
+                .title(title.clone())
                 .description(safe_text(tr("transfer.export_hint"), SafeTone::Muted, cx))
                 .confirm()
                 .ok_text(tr("transfer.export_confirm"))

@@ -1909,6 +1909,36 @@ mod tests {
         assert!(unwrapped.is_empty(), "{unwrapped:#?}");
     }
 
+    /// A dialog is named by its title only when the title is plain text:
+    /// GPUI Kit reads no name from a composed title, and Orca announced
+    /// such dialogs as "dialog" alone (WCAG 4.1.2). Protected dialogs draw
+    /// a plain title in their safe colors and pinned face already.
+    #[test]
+    fn dialog_titles_are_plain_text() {
+        fn sources(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let composed = [".title(", "safe_text("].concat();
+        let found: Vec<String> = files
+            .iter()
+            .filter(|file| std::fs::read_to_string(file).unwrap().contains(&composed))
+            .map(|file| file.display().to_string())
+            .collect();
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
     #[test]
     fn blocks_are_named_by_what_they_hold() {
         use super::super::blocks::split;

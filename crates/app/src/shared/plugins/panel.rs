@@ -233,11 +233,7 @@ impl PluginsPanel {
                     let this = this.clone();
                     let (id, capability) = (id.clone(), capability.clone());
                     alert
-                        .title(safe_text(
-                            tr_with("plugins.exposes_title", &[("name", &name)]),
-                            SafeTone::Normal,
-                            cx,
-                        ))
+                        .title(tr_with("plugins.exposes_title", &[("name", &name)]))
                         .description(safe_text(
                             tr_with(
                                 "plugins.exposes_hint",
@@ -568,7 +564,7 @@ impl PluginsPanel {
                     )
                     .child(safe_text(tr("plugins.offer_granted"), SafeTone::Muted, cx));
                 let alert = alert
-                    .title(safe_text(title.clone(), SafeTone::Normal, cx))
+                    .title(title.clone())
                     .description(description)
                     .confirm()
                     .ok_text(action.clone());

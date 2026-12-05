@@ -508,7 +508,7 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) {
         use super::enrollment::{EnrollmentPromptView, PromptEvent};
-        use super::theme_parts::{SafeTone, protected_dialog, safe_text};
+        use super::theme_parts::protected_dialog;
         if let Some(shown) = &self.enrollment_prompt {
             let shown = shown.read(cx);
             let open = prompts
@@ -537,9 +537,9 @@ impl<B: Hooks> Workbench<B> {
         self.enrollment_prompt = Some(view.clone());
         window.open_dialog(
             cx,
-            protected_dialog(move |dialog, _, cx| {
+            protected_dialog(move |dialog, _, _| {
                 dialog
-                    .title(safe_text(tr("enrollment.title"), SafeTone::Normal, cx))
+                    .title(tr("enrollment.title"))
                     .w(px(560.))
                     .child(view.clone())
             }),

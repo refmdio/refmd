@@ -199,11 +199,7 @@ impl AppearancePanel {
                 let bytes = bytes.clone();
                 let source = source.clone();
                 alert
-                    .title(safe_text(
-                        tr_with("theme.replace_title", &[("name", &name)]),
-                        SafeTone::Normal,
-                        cx,
-                    ))
+                    .title(tr_with("theme.replace_title", &[("name", &name)]))
                     .description(safe_text(tr("theme.replace_text"), SafeTone::Muted, cx))
                     .confirm()
                     .ok_text(tr("theme.replace_ok"))
@@ -332,11 +328,7 @@ impl AppearancePanel {
                 let this = this.clone();
                 let id = theme.id.clone();
                 alert
-                    .title(safe_text(
-                        tr_with("theme.uninstall_title", &[("name", &theme.name)]),
-                        SafeTone::Normal,
-                        cx,
-                    ))
+                    .title(tr_with("theme.uninstall_title", &[("name", &theme.name)]))
                     .description(safe_text(tr("theme.uninstall_text"), SafeTone::Muted, cx))
                     .confirm()
                     .ok_text(tr("theme.uninstall_ok"))

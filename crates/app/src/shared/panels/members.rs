@@ -461,11 +461,7 @@ impl<B: Manage> MembersPanel<B> {
                 let verified = member.verified;
                 let this = this.clone();
                 dialog
-                    .title(safe_text(
-                        tr_with("members.verify_title", &[("name", &name)]),
-                        SafeTone::Normal,
-                        cx,
-                    ))
+                    .title(tr_with("members.verify_title", &[("name", &name)]))
                     .child(
                         protected_surface(true, cx).child(
                             v_flex()
