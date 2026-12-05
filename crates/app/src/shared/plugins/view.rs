@@ -996,11 +996,14 @@ impl PluginView {
                     .label(text("label"))
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.press(&control, cx)));
-                if component["primary"].as_bool() == Some(true) {
-                    button.primary().into_any_element()
+                let button = if component["primary"].as_bool() == Some(true) {
+                    button.primary()
                 } else {
-                    button.into_any_element()
-                }
+                    button
+                };
+                // A button keeps the width of its label, also in a column,
+                // which stretches what it holds.
+                h_flex().child(button).into_any_element()
             }
             "checkbox" => {
                 let control = id.clone();

@@ -1529,10 +1529,12 @@ impl<B: Hooks> Workbench<B> {
                                 .child(mode_button("Preview", Mode::Preview, cx)),
                         )
                     })
-                    .when(!commands.is_empty(), |this| {
+                    // A divider separates the modes from the commands, where
+                    // there are both.
+                    .when(!typed && !commands.is_empty(), |this| {
                         this.child(div().w_px().h_4().mx_1().bg(cx.theme().border))
-                            .children(commands)
                     })
+                    .children(commands)
                     .child(
                         Button::new(ElementId::NamedInteger(
                             "split-right".into(),
