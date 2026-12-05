@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Position, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Enter, IndentInline, OutdentInline, Position, Textarea, TextareaState,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -21,6 +23,7 @@ use gpui_kit::*;
 
 use super::blocks::{Block, block_at, split};
 use super::editor::DocumentEditor;
+use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
@@ -519,7 +522,34 @@ impl<B: Hooks> RenderedEditor<B> {
                     .appearance(false)
                     .aria_label(tr("rendered.block_source")),
             )
+            // Before the text field takes them: Enter, Tab, and Shift+Tab in
+            // Markdown lists and quotes, as in the source.
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if !action.secondary && !action.shift && this.list_key(ListKey::Enter, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.list_key(ListKey::Indent, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.list_key(ListKey::Outdent, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .into_any_element()
+    }
+
+    /// Continues, ends, indents, or outdents the Markdown list item or quote
+    /// at the caret of the block being edited (`shared::lists`).
+    fn list_key(&mut self, key: ListKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let handled = super::lists::apply(&self.input, key, window, cx);
+        if handled {
+            self.input_changed(window, cx);
+        }
+        handled
     }
 
     /// The index of the block that holds a byte offset of the text.

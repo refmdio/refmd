@@ -5,6 +5,52 @@
 
 use std::ops::Range;
 
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::{App, Entity, Window};
+
+/// The keys that act on Markdown lists and quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Enter,
+    Indent,
+    Outdent,
+}
+
+/// Applies `key` to the list item or quote at the caret of `input` as one
+/// edit, which one undo takes back; `false` where the key does what it does
+/// elsewhere: outside lists, with text selected, or while an input method
+/// composes text.
+pub fn apply(input: &Entity<TextareaState>, key: Key, window: &mut Window, cx: &mut App) -> bool {
+    let state = input.read(cx);
+    let selection = state.selected_range();
+    if state.is_composing() || !selection.is_empty() {
+        return false;
+    }
+    let text = state.value().to_string();
+    let caret = selection.start.min(text.len());
+    if !text.is_char_boundary(caret) {
+        return false;
+    }
+    let edit = match key {
+        Key::Enter => enter(&text, caret),
+        Key::Indent => indent(&text, caret, false),
+        Key::Outdent => indent(&text, caret, true),
+    };
+    let Some(edit) = edit else {
+        return false;
+    };
+    if edit.range.is_empty() && edit.text.is_empty() {
+        // Nothing to change, such as outdenting an item at the top.
+        return true;
+    }
+    input.update(cx, |input, cx| {
+        input.set_selected_range(edit.range.clone(), cx);
+        input.replace(edit.text.clone(), window, cx);
+        input.set_selected_range(edit.caret..edit.caret, cx);
+    });
+    true
+}
+
 /// An edit of the text: what replaces `range` (byte offsets), and where the
 /// caret goes afterwards.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +160,9 @@ fn line_at(text: &str, at: usize) -> (usize, usize) {
 }
 
 /// Enter at byte offset `caret`: the next item, with the same indentation
-/// and the next marker, or the end of the list when the item is empty.
+/// and the next marker, or the end of the list when the item is empty, with
+/// a blank line after the list, so that what follows is a paragraph of its
+/// own rather than more of the last item.
 /// `None` where Enter only breaks the line: outside lists and quotes, or with
 /// the caret before the item's text.
 pub fn enter(text: &str, caret: usize) -> Option<Edit> {
@@ -125,11 +173,20 @@ pub fn enter(text: &str, caret: usize) -> Option<Edit> {
         return None;
     }
     if line[prefix.len()..].trim().is_empty() {
-        // An empty item: the list ends here, on a line of its own.
+        // An empty item: the list ends here. After a line of text, a blank
+        // line separates what comes next from the list.
+        let after_text = start > 0
+            && !text[..start - 1]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .is_empty();
+        let separator = if after_text { "\n" } else { "" };
         return Some(Edit {
             range: start..end,
-            text: String::new(),
-            caret: start,
+            text: separator.to_owned(),
+            caret: start + separator.len(),
         });
     }
     let continued = format!("\n{}{}", &line[..prefix.indent], prefix.next);
@@ -228,8 +285,13 @@ mod tests {
 
     #[test]
     fn enter_on_an_empty_item_ends_the_list() {
-        assert_eq!(press_enter("- one\n- |").as_deref(), Some("- one\n|"));
-        assert_eq!(press_enter("1. one\n2. |").as_deref(), Some("1. one\n|"));
+        assert_eq!(press_enter("- one\n- |").as_deref(), Some("- one\n\n|"));
+        assert_eq!(press_enter("1. one\n2. |").as_deref(), Some("1. one\n\n|"));
+        assert_eq!(press_enter("> a\n> |").as_deref(), Some("> a\n\n|"));
+        assert_eq!(
+            press_enter("- a\n- |\n- b").as_deref(),
+            Some("- a\n\n|\n- b")
+        );
         assert_eq!(press_enter("- [ ] |").as_deref(), Some("|"));
         assert_eq!(press_enter("> |").as_deref(), Some("|"));
         assert_eq!(press_enter("  - |").as_deref(), Some("|"));

@@ -31,13 +31,7 @@ pub enum EditorEvent {
     Failed(SharedString),
 }
 
-/// The keys that act on Markdown lists in the source.
-#[derive(Clone, Copy)]
-enum ListKey {
-    Enter,
-    Indent,
-    Outdent,
-}
+use super::lists::Key as ListKey;
 
 pub struct DocumentEditor<B: Backend> {
     backend: Rc<B>,
@@ -219,40 +213,13 @@ impl<B: Backend> DocumentEditor<B> {
     }
 
     /// Continues, ends, indents, or outdents the Markdown list item or quote
-    /// at the caret as one edit, for Enter, Tab, and Shift+Tab; `false` where
-    /// the key does what it does elsewhere: outside lists, with text
-    /// selected, or while an input method composes text.
+    /// at the caret, for Enter, Tab, and Shift+Tab (`shared::lists`).
     fn list_key(&mut self, key: ListKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let body = self.body.read(cx);
-        let selection = body.selected_range();
-        if body.is_composing() || !selection.is_empty() {
-            return false;
+        let handled = super::lists::apply(&self.body, key, window, cx);
+        if handled {
+            self.schedule_save(cx);
         }
-        let text = body.value().to_string();
-        let caret = selection.start.min(text.len());
-        if !text.is_char_boundary(caret) {
-            return false;
-        }
-        let edit = match key {
-            ListKey::Enter => super::lists::enter(&text, caret),
-            ListKey::Indent => super::lists::indent(&text, caret, false),
-            ListKey::Outdent => super::lists::indent(&text, caret, true),
-        };
-        let Some(edit) = edit else {
-            return false;
-        };
-        if edit.range.is_empty() && edit.text.is_empty() {
-            // Nothing to change, such as outdenting an item at the top.
-            return true;
-        }
-        self.body.update(cx, |body, cx| {
-            // One edit of the selection, which undo takes back at once.
-            body.set_selected_range(edit.range.clone(), cx);
-            body.replace(edit.text.clone(), window, cx);
-            body.set_selected_range(edit.caret..edit.caret, cx);
-        });
-        self.schedule_save(cx);
-        true
+        handled
     }
 
     /// Replaces the text, as an edit of the document, and saves it after a

@@ -675,10 +675,10 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
     assert_eq!(text(cx), format!("{start}\n- three"));
     // Enter in the empty item that follows ends the list.
     press(cx, handle, "enter enter");
-    assert_eq!(text(cx), format!("{start}\n- three\n"));
+    assert_eq!(text(cx), format!("{start}\n- three\n\n"));
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(backend.text(ALPHA), format!("{start}\n- three\n"));
+    assert_eq!(backend.text(ALPHA), format!("{start}\n- three\n\n"));
 
     // While text is composed, Enter is the input method's.
     act(cx, handle, &workbench, |wb, window, cx| {
@@ -703,6 +703,54 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(!focused);
+}
+
+/// In rendered editing, the list block being edited as Markdown takes
+/// Enter, Tab, and Shift+Tab as the source does.
+#[gpui_kit::test]
+fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Rendered, window, cx);
+    });
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
+        // The list, the third block, with the caret at its end.
+        rendered.update(cx, |rendered, cx| rendered.edit_block(2, true, window, cx));
+    });
+    let block = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let rendered = workbench
+                .read(cx)
+                .active_tab()
+                .unwrap()
+                .rendered
+                .clone()
+                .unwrap();
+            rendered.read(cx).input().read(cx).value().to_string()
+        })
+    };
+    assert_eq!(block(cx), "- one\n- two");
+    press(cx, handle, "enter");
+    assert_eq!(block(cx), "- one\n- two\n- ");
+    press(cx, handle, "tab");
+    assert_eq!(block(cx), "- one\n- two\n  - ");
+    press(cx, handle, "shift-tab");
+    assert_eq!(block(cx), "- one\n- two\n- ");
+    press(cx, handle, "enter");
+    assert_eq!(block(cx), "- one\n- two\n\n");
+    // One undo takes the end of the list back.
+    press(cx, handle, "secondary-z");
+    assert_eq!(block(cx), "- one\n- two\n- ");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.text(ALPHA),
+        "# Alpha\n\nFirst paragraph\n\n- one\n- two\n- "
+    );
 }
 
 #[test]
