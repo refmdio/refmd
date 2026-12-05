@@ -174,7 +174,7 @@ impl Hooks for Backend {
                 let renderers = std::sync::Arc::new(super::preview::Renderers::global(cx));
                 Preview::new(text, renderers, cx).with_images(std::sync::Arc::new(images))
             })
-                .into(),
+            .into(),
         )
     }
 

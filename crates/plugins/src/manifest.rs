@@ -84,6 +84,15 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// Reads and checks a manifest given as JSON, such as one a client
+    /// published beside its module.
+    pub fn from_json(json: &[u8]) -> Result<Self, PluginError> {
+        let manifest = serde_json::from_slice::<Self>(json)
+            .map_err(|error| PluginError::invalid(error.to_string()))?;
+        manifest.check()?;
+        Ok(manifest)
+    }
+
     /// Whether a user may grant `capability` to the plugin: it is declared,
     /// or it is a network origin and the plugin declares `network:user`.
     pub fn permits(&self, capability: &Capability) -> bool {

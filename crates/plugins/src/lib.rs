@@ -1,16 +1,19 @@
 //! The plugin host (`docs/plugins.md`): manifests, capabilities, the dispatch
-//! of host functions, sanitizing of rendered SVG, and, on native targets, the
-//! Wasmtime runtime.
+//! of host functions, sanitizing of rendered SVG, the preparation of modules
+//! for the browser, and, on native targets, the Wasmtime runtime.
 //!
 //! Capabilities are checked here, once, independently of the WebAssembly
 //! engine that runs a plugin.
 
+pub mod browser;
 pub mod capability;
 pub mod dispatch;
 pub mod manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 pub mod sanitize;
+#[cfg(all(target_arch = "wasm32", feature = "plugin-worker"))]
+pub mod worker;
 
 /// A failure reported to a plugin or to the client.
 #[derive(Clone, Debug, PartialEq, Eq)]

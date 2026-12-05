@@ -18,6 +18,29 @@ wasmparser = { version = "0.264.0", default-features = false, features = ["std"]
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "parallel-compilation", "runtime", "std"] }
 
+# The web client's plugin worker (src/worker.rs), a Rekindle worker built from
+# the `plugin-worker` binary.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "0.3.107", optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+wasm-bindgen-futures = { version = "0.4.80", optional = true }
+web-sys = { version = "0.3.107", optional = true, features = [
+    "DedicatedWorkerGlobalScope",
+    "MessageEvent",
+    "WorkerGlobalScope",
+    "WorkerLocation",
+    "XmlHttpRequest",
+    "XmlHttpRequestResponseType",
+] }
+
+[features]
+plugin-worker = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
+
+[[bin]]
+name = "plugin-worker"
+path = "src/plugin_worker.rs"
+required-features = ["plugin-worker"]
+
 [dev-dependencies]
 wat = "1.264.0"
 
