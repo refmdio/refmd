@@ -224,3 +224,34 @@ fn purging_a_folder_purges_what_is_beneath_it() {
     alice.forget_document(workspace, folder).unwrap();
     assert!(alice.all_documents(workspace).unwrap().is_empty());
 }
+
+/// A workspace this device created stays listed from its creation through
+/// the server's answer to the next catch-up (sync, section 6).
+#[test]
+fn a_new_workspace_stays_listed_while_it_is_sent() {
+    use crate::Scope;
+    let mut server = LocalServer::default();
+    let mut alice =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    let listed = |engine: &Engine| engine.workspaces().unwrap().len();
+    assert_eq!(listed(&alice), 1);
+    // A catch-up before the submission is sent, as when the channel joins.
+    server
+        .catch_up(&mut alice, Scope::Workspace(workspace))
+        .unwrap();
+    assert_eq!(listed(&alice), 1);
+    // The server's answer, before any catch-up delivers the stored entry.
+    server
+        .flush(&mut alice, Scope::Workspace(workspace))
+        .unwrap();
+    assert_eq!(listed(&alice), 1);
+    assert!(alice.known_workspaces().unwrap().contains(&workspace));
+    server
+        .catch_up(&mut alice, Scope::Workspace(workspace))
+        .unwrap();
+    assert_eq!(listed(&alice), 1);
+    assert_eq!(alice.workspace_name(workspace).as_deref(), Some("Notes"));
+}

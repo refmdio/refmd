@@ -19,7 +19,7 @@ use refmd_protocol::wire::{Id, decode, encode};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
-use crate::{Changes, Engine, Error, Scope, outbox};
+use crate::{Changes, Engine, Error, Scope};
 
 /// A failure of the connection.
 #[derive(Debug)]
@@ -425,11 +425,11 @@ impl Client {
                         .and_then(|value| value.get("positions").cloned())
                         .and_then(|value| serde_json::from_value::<Vec<u64>>(value).ok())
                         .unwrap_or_default();
-                    let engine = self
+                    let mut engine = self
                         .engine
                         .lock()
                         .map_err(|_| Error::Internal("engine lock"))?;
-                    outbox::remove(engine.store().connection(), item.id).map_err(Error::from)?;
+                    engine.acknowledge(&item, &positions)?;
                     results.push(Sent::Stored(positions));
                 }
                 ReplyStatus::Error => {

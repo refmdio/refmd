@@ -20,7 +20,7 @@ use serde_json::json;
 use wasm_bindgen_futures::spawn_local;
 
 use super::messages::{decode_id, encode_id};
-use crate::{Changes, Engine, Error, Scope, outbox};
+use crate::{Changes, Engine, Error, Scope};
 
 /// A failure of the connection.
 #[derive(Debug)]
@@ -388,8 +388,7 @@ impl Client {
                         .and_then(|value| value.get("positions").cloned())
                         .and_then(|value| serde_json::from_value::<Vec<u64>>(value).ok())
                         .unwrap_or_default();
-                    outbox::remove(self.engine.borrow().store().connection(), item.id)
-                        .map_err(Error::from)?;
+                    self.engine.borrow_mut().acknowledge(&item, &positions)?;
                     results.push(Sent::Stored(positions));
                 }
                 ReplyStatus::Error => {

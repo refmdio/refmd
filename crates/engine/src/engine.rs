@@ -147,6 +147,9 @@ pub struct Engine {
     /// Documents that received update batches, which may be due for a
     /// snapshot, and the time of the batch that brought them.
     snapshot_candidates: BTreeSet<(Id, Id)>,
+    /// Changes of submissions the server acknowledged, reported with the
+    /// next batch taken in (`acknowledge`).
+    acknowledged: Changes,
     batch_clock: Timestamp,
     /// Counts what can let a pending object be accepted: account records and
     /// authorization entries, key batches, link keys, and guest certificates
@@ -168,6 +171,7 @@ impl Engine {
             deferred: Default::default(),
             snapshot_candidates: BTreeSet::new(),
             batch_clock: 0,
+            acknowledged: Changes::default(),
             unblocked: 1,
             retried: BTreeMap::new(),
         };
@@ -553,6 +557,7 @@ impl Engine {
     /// then leaves nothing stored and the cursor where it was.
     pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<Changes, Error> {
         let mut changes = self.in_batch(|engine| engine.take_in(scope, &batch.objects, true))?;
+        changes.extend(std::mem::take(&mut self.acknowledged));
         // Once the scope has caught up, its latest state is the server's:
         // a workspace this device lost is deleted (storage, section 7).
         if batch.caught_up {
@@ -622,6 +627,45 @@ impl Engine {
         objects: &[refmd_protocol::sync::StoredObject],
     ) -> Result<Changes, Error> {
         self.in_batch(|engine| engine.take_in(Scope::Workspace(workspace), objects, false))
+    }
+
+    /// Records that the server stored a queued submission at `positions`
+    /// (sync, section 6): its objects are taken in at those positions,
+    /// without moving the scope's cursor, and it leaves the outbox, in one
+    /// transaction. What this device wrote therefore never disappears
+    /// between the server's answer and the next catch-up, which skips these
+    /// objects when it reaches them. Without one position per object, the
+    /// submission only leaves the outbox and the catch-up brings it.
+    pub fn acknowledge(
+        &mut self,
+        item: &crate::outbox::Queued,
+        positions: &[u64],
+    ) -> Result<Changes, Error> {
+        if positions.len() != item.submission.objects.len() {
+            crate::outbox::remove(self.store().connection(), item.id)?;
+            return Ok(Changes::default());
+        }
+        let stored = self.batch_clock;
+        let objects: Vec<refmd_protocol::sync::StoredObject> = item
+            .submission
+            .objects
+            .iter()
+            .zip(positions)
+            .map(|(object, position)| refmd_protocol::sync::StoredObject {
+                position: *position,
+                stored,
+                object: object.clone(),
+            })
+            .collect();
+        let scope = item.scope;
+        let id = item.id;
+        let changes = self.in_batch(|engine| {
+            let changes = engine.take_in(scope, &objects, false)?;
+            crate::outbox::remove(engine.store().connection(), id)?;
+            Ok(changes)
+        })?;
+        self.acknowledged.extend(changes.clone());
+        Ok(changes)
     }
 
     fn take_in(

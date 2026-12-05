@@ -9,7 +9,7 @@ use refmd_protocol::sync::{
 };
 use refmd_protocol::wire::Id;
 
-use crate::{Changes, Engine, Error, Scope, outbox};
+use crate::{Changes, Engine, Error, Scope};
 
 /// A server held in memory.
 #[derive(Default)]
@@ -88,9 +88,25 @@ impl LocalServer {
             if !self.submit(scope, &item.submission) {
                 break;
             }
-            outbox::remove(engine.store().connection(), item.id)?;
+            let positions = self.last_positions(scope, item.submission.objects.len());
+            engine.acknowledge(&item, &positions)?;
         }
         Ok(())
+    }
+
+    /// The positions of the last `count` objects stored in a scope.
+    fn last_positions(&self, scope: Scope, count: usize) -> Vec<u64> {
+        let stored = match scope {
+            Scope::Account(account) => self.accounts.get(&account).map(|(_, stored)| stored),
+            Scope::Workspace(workspace) => {
+                self.workspaces.get(&workspace).map(|(_, stored)| stored)
+            }
+        };
+        let stored = stored.map(Vec::as_slice).unwrap_or_default();
+        stored[stored.len().saturating_sub(count)..]
+            .iter()
+            .map(|object| object.position)
+            .collect()
     }
 
     /// Delivers the objects of a scope after the engine's cursor.
