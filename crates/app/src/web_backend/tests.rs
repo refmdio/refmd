@@ -262,8 +262,9 @@ fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // A workspace created through the dialog is listed once the worker
-    // answers, marked as waiting for the server.
+    // A workspace created through the dialog, with Enter, is listed once the
+    // worker answers, marked as waiting for the server, and created once:
+    // Enter both submits the field and confirms the dialog.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("new-workspace", cx);
@@ -274,10 +275,18 @@ fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click("name-input", cx);
         window.input("Team notes", cx);
-        window.click("create-named", cx);
+        window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
+    let created = worker
+        .0
+        .borrow()
+        .requests
+        .iter()
+        .filter(|call| matches!(call, Call::CreateWorkspace { .. }))
+        .count();
+    assert_eq!(created, 1);
     let workspace = cx.read(|cx| {
         let workbench = workbench.read(cx);
         assert_eq!(workbench.workspaces().len(), 1);

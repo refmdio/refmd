@@ -698,6 +698,9 @@ impl<B: Hooks> Workbench<B> {
             crate::shared::workbench::notify(window, tr("workbench.enter_name"), cx);
             return;
         }
+        // Enter both confirms the dialog and submits its field: the second
+        // finds nothing being created and does nothing.
+        self.creating = None;
         let reply = match creating {
             Creating::Workspace => self.backend.create_workspace(name),
             Creating::Folder => {
@@ -724,12 +727,15 @@ impl<B: Hooks> Workbench<B> {
                         }
                         Creating::Folder => this.folder = Some(created),
                     }
-                    this.creating = None;
                     window.close_dialog(cx);
                     window.focus(&this.focus, cx);
                     this.refresh_lists(cx);
                 }
-                Err(error) => crate::shared::workbench::notify(window, error, cx),
+                Err(error) => {
+                    // The dialog stays open with the name, to try again.
+                    this.creating = Some(creating);
+                    crate::shared::workbench::notify(window, error, cx);
+                }
             },
         );
     }
