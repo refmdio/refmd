@@ -1074,6 +1074,49 @@ pub fn protected_surface(overlay: bool, cx: &App) -> Div {
         .font_family(PINNED_SANS)
 }
 
+/// Whether a protected surface with controls is shown: a protected sheet,
+/// dialog, or confirmation, or the sign-in screen.
+#[derive(Default)]
+pub struct ProtectedShown(bool);
+
+impl Global for ProtectedShown {}
+
+impl ProtectedShown {
+    pub fn active(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|shown| shown.0)
+    }
+}
+
+/// Notes that a protected surface with controls is shown. GPUI Kit's
+/// inputs, checkboxes, and switches draw their fields and indicators from
+/// the theme, with no colors of their own to set, so while such a surface is
+/// shown the theme's colors are raised to the minimum contrast everywhere
+/// (themes section 8); [`release_protected_controls`] restores them.
+pub fn protect_controls(cx: &mut App) {
+    if ProtectedShown::active(cx) {
+        return;
+    }
+    cx.set_global(ProtectedShown(true));
+    cx.defer(super::contrast::guard);
+}
+
+/// Restores the theme's colors once no protected sheet or dialog is open:
+/// called when the workbench is drawn, after sign-in and after an overlay
+/// closes.
+pub fn release_protected_controls(window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::WindowExt as _;
+    if !ProtectedShown::active(cx) || window.has_active_sheet(cx) || window.has_active_dialog(cx) {
+        return;
+    }
+    release(cx);
+}
+
+/// Restores the theme's colors.
+fn release(cx: &mut App) {
+    cx.set_global(ProtectedShown(false));
+    cx.defer(|cx| Appearance::apply(None, cx));
+}
+
 /// The faces protected surfaces are drawn with, from the client's binary,
 /// whatever the theme names (themes section 8). Theme fonts cannot take
 /// their names (`shared::theme_fonts`).
@@ -1185,6 +1228,7 @@ where
     move |alert, window, cx| {
         let colors = safe_colors(cx);
         let (ok, cancel) = safe_variants(danger, cx);
+        protect_controls(cx);
         build(alert, window, cx)
             .themed(&protected_dialog_chain(), cx)
             .bg(Hsla {
@@ -1207,6 +1251,7 @@ where
 {
     move |dialog, window, cx| {
         let colors = safe_colors(cx);
+        protect_controls(cx);
         build(dialog, window, cx)
             .themed(&protected_dialog_chain(), cx)
             .bg(Hsla {
@@ -1225,6 +1270,7 @@ where
 {
     move |sheet, window, cx| {
         let colors = safe_colors(cx);
+        protect_controls(cx);
         build(sheet, window, cx)
             .themed(
                 &[PartName::new("window"), PartName::new("sheet").protected()],
@@ -1575,6 +1621,35 @@ mod tests {
                     .is_none()
             );
         });
+    }
+
+    #[gpui_kit::test]
+    async fn controls_are_legible_only_while_a_protected_surface_is_shown(cx: &mut TestAppContext) {
+        // An installed theme whose text barely shows on its background.
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(Rc::new(Memory::default()), false, cx);
+            Appearance::choose_mode(Mode::Light, None, cx);
+        });
+        let manifest = manifest("org.example.faint").replace(
+            r##""background": "#eceff4""##,
+            r##""background": "#ffffff", "foreground": "#f4f4f4", "input.border": "#fafafa""##,
+        );
+        let bytes = archive(&[("theme.json", manifest.as_bytes(), false)]);
+        let mut async_cx = cx.to_async();
+        Appearance::install(bytes, Source::File, false, &mut async_cx)
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let foreground = |cx: &mut TestAppContext| cx.update(|cx| Theme::global(cx).foreground);
+        let faint = foreground(cx);
+        assert!(contrast_ratio(faint, gpui_kit::white()) < TEXT);
+        cx.update(super::protect_controls);
+        cx.run_until_parked();
+        assert!(contrast_ratio(foreground(cx), gpui_kit::white()) >= TEXT);
+        cx.update(super::release);
+        cx.run_until_parked();
+        assert_eq!(foreground(cx), faint);
     }
 
     #[test]

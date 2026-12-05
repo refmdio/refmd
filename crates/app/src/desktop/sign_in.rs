@@ -410,7 +410,9 @@ impl Render for SignInView {
             }
         };
         // Sign-in is a protected part (themes section 8): its colors and face
-        // are the client's own, legible whatever the theme.
+        // are the client's own, legible whatever the theme, and so are its
+        // fields while it is shown.
+        crate::shared::theme_parts::protect_controls(cx);
         protected_surface(false, cx)
             .flex()
             .flex_col()

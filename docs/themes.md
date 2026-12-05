@@ -207,10 +207,13 @@ property applies to it. The preview shows the document as one view, so that
 a selection can cross blocks; there, `content`, `code-block`, `code`,
 `blockquote`, `table`, `table-header`, `table-cell`, `image`, `diagram`, and
 `formula` take every property, and `heading` takes `font-size` per level. In
-both, `link`, `list-item`, and `task`, which the Markdown view draws inside
-lines, follow the design tokens for now: the theme's details list rules for
-them as not applied yet, and so do rules for `presence-caret` and
-`presence-selection`, which are drawn in each person's color.
+both, `link`, `list-item`, and `task` are drawn by the Markdown view inside
+a block, which offers no place for rules on them yet; they follow the design
+tokens instead (`link`, `link.hover`, and `muted.foreground`, and checked
+tasks the link color). `presence-caret` and `presence-selection` are drawn
+in each person's color, which tells people apart; themes choose those colors
+with the tokens `chart.1` to `chart.5`. The theme's details list rules for
+these parts as not applied yet.
 
 Syntax highlighting inside code blocks follows the `highlight` tokens
 (section 3). Source mode shows the Markdown text and is styled through
@@ -305,8 +308,11 @@ limited only where a theme could otherwise harm the user:
   theme font can replace. Rules cannot hide, cover, move, resize, fade, or
   change the text of these parts, nor of the window that holds the fork
   warning, which spans the window above everything else and is painted
-  last. The focus ring, which the client's controls draw from the design
-  tokens on these parts as well, is kept at 3:1 in every theme. Otherwise a
+  last. The fields, checkboxes, and switches of these parts draw from the
+  design tokens, so while a protected sheet, dialog, or confirmation, or the
+  sign-in screen, is shown, the theme's colors are raised to the minimum
+  contrast, and they return when it closes; the focus ring is kept at 3:1 in
+  every theme. Otherwise a
   theme could hide a security warning or fake a confirmation.
 
 The client measures the contrast of every theme's colors and of the colors

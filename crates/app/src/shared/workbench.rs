@@ -1219,6 +1219,8 @@ impl<B: Hooks> Render for Workbench<B> {
                 search.set_placeholder(tr("workbench.search"), window, cx)
             });
         }
+        // The theme's own colors again, once no protected surface is shown.
+        super::theme_parts::release_protected_controls(window, cx);
         let element = v_flex()
             .id("workbench")
             .track_focus(&self.focus)

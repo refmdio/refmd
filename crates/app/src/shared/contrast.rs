@@ -300,7 +300,8 @@ pub fn guard(cx: &mut App) {
     // free, apart from the protected tokens, unless the user asks for the
     // minimum contrast everywhere.
     let all = !super::appearance::Appearance::installed_theme_in_use(cx)
-        || super::appearance::Appearance::enforce_contrast(cx);
+        || super::appearance::Appearance::enforce_contrast(cx)
+        || super::theme_parts::ProtectedShown::active(cx);
     let (colors, adjustments) = adjusted(&Theme::global(cx).colors, all);
     if adjustments.is_empty() {
         return;
