@@ -18,6 +18,14 @@ defmodule RefmdWeb.LocaleTest do
     chosen = build_conn() |> put_req_header("accept-language", "ja") |> get("/login?locale=en")
     assert html_response(chosen, 200) =~ "Sign in to RefMD"
     assert %{"refmd_locale" => %{value: "en"}} = chosen.resp_cookies
+
+    # The languages are those with translations; unknown choices are ignored.
+    assert RefmdWeb.Plugs.Locale.locales() == ["en", "ja"]
+    unknown = build_conn() |> get("/login?locale=xx")
+    assert html_response(unknown, 200) =~ "Sign in to RefMD"
+    refute Map.has_key?(unknown.resp_cookies, "refmd_locale")
+    regional = build_conn() |> get("/login?locale=ja-JP")
+    assert html_response(regional, 200) =~ "RefMD にサインイン"
   end
 
   test "login code emails are written in the requester's language" do
