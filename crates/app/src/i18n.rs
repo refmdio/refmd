@@ -305,6 +305,54 @@ mod tests {
             .collect()
     }
 
+    /// English labels, such as buttons, menu items, titles, and options,
+    /// use sentence case: after the first word, only names keep a capital,
+    /// such as the product's and its plugins', acronyms, and key names.
+    #[test]
+    fn english_labels_use_sentence_case() {
+        const NAMES: &[&str] = &[
+            "RefMD", "Markdown", "Git", "GitHub", "Mermaid", "LaTeX", "KaTeX", "I", "I've", "URL",
+            "MCP", "ID", "CSV", "JSON", "TXT", "HTTPS", "OpenID", "Esc", "Enter", "Tab", "Ctrl",
+            "Cmd", "Shift", "Alt", "English", "Japanese", "Noto", "Sans", "CJK", "JP", "UTC",
+            "Plugins", "OpenType", "TrueType",
+        ];
+        let path = format!("{}/locales/en.yml", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut offenders = Vec::new();
+        for line in text.lines().filter(|line| !line.starts_with('#')) {
+            let Some((key, value)) = line.split_once(": ") else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            // Sentences may name a command as it is labelled; labels are
+            // short and end without a full stop.
+            let sentences = [". ", "? ", "! "].iter().any(|end| value.contains(end));
+            if sentences
+                || value.ends_with('.')
+                || value.ends_with(".\n")
+                || value.split(' ').count() < 2
+            {
+                continue;
+            }
+            let capitalized = value.split(' ').skip(1).any(|word| {
+                let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+                let mut chars = word.chars();
+                chars.next().is_some_and(char::is_uppercase)
+                    && chars.next().is_some_and(char::is_lowercase)
+                    && !NAMES.contains(&word)
+                    && !word.starts_with("%{")
+            });
+            if capitalized {
+                offenders.push(format!("{key}: {value}"));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "title case in en.yml:\n{}",
+            offenders.join("\n")
+        );
+    }
+
     /// Every catalog has every key of the English one, with the same values
     /// named, and no others; counts have at least their `other` form.
     #[test]
