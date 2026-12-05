@@ -113,6 +113,9 @@ labels!(signature: SignatureLabel {
     AUDIT_ENTRY = "refmd.v1.audit-entry",
     NOTIFICATION = "refmd.v1.notification",
     SERVER_REQUEST = "refmd.v1.server-request",
+    ENROLLMENT_RESPONSE = "refmd.v1.enrollment-response",
+    ENROLLMENT_REVEAL = "refmd.v1.enrollment-reveal",
+    ENROLLMENT_DECLINE = "refmd.v1.enrollment-decline",
     INVITATION = "refmd.v1.invitation",
 });
 
@@ -152,6 +155,7 @@ labels!(derivation: DerivationLabel {
     LINK_WRAPPING_KEY = "refmd.v1.link-wrapping-key",
     LINK_GRANT_KEY = "refmd.v1.link-grant-key",
     LINK_ACCESS_TOKEN = "refmd.v1.link-access-token",
+    ENROLLMENT_NONCE = "refmd.v1.enrollment-nonce",
 });
 
 labels!(hash: HashLabel {

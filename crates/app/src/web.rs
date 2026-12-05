@@ -440,7 +440,8 @@ impl WebShell {
         self._subscriptions = vec![subscription];
         self.screen = Screen::Enrolling(view);
         cx.notify();
-        self.keep_storage(window, cx);
+        // The browser holds nothing worth keeping until it is added; the
+        // workbench asks to keep its storage then.
     }
 
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -491,6 +492,9 @@ impl WebShell {
                 } => self.show_workbench(window, cx),
                 WorkerMessage::Enrollment { progress } => {
                     view.update(cx, |view, cx| view.set_progress(progress, cx));
+                }
+                WorkerMessage::DevicesOnline { full } => {
+                    view.update(cx, |view, cx| view.set_online(full, cx));
                 }
                 WorkerMessage::Status {
                     status: Status::SignedOut,

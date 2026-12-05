@@ -57,7 +57,7 @@ pub enum Place {
 
 /// What a client adds to the shared workbench. Every hook has a default that
 /// adds nothing.
-pub trait Hooks: Backend + Sized {
+pub trait Hooks: Backend + super::manage::Manage + Sized {
     /// The state of the client's own panels.
     type Extra: 'static;
 
@@ -261,6 +261,8 @@ pub struct Workbench<B: Hooks> {
     lists_loaded: bool,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
+    /// The request to join the account shown in a dialog, if any.
+    pub enrollment_prompt: Option<Entity<super::enrollment::EnrollmentPromptView<B>>>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -335,6 +337,7 @@ impl<B: Hooks> Workbench<B> {
             lists_loaded: false,
             _events: events,
             subscriptions,
+            enrollment_prompt: None,
         };
         workbench.refresh_lists(cx);
         window.focus(&workbench.focus, cx);
@@ -437,6 +440,9 @@ impl<B: Hooks> Workbench<B> {
                 tr_with("workbench.rejected", &[("reason", &reason)]),
                 cx,
             ),
+            BackendEvent::EnrollmentPrompts(prompts) => {
+                self.enrollment_prompts(prompts, window, cx);
+            }
             BackendEvent::InvitationAccepted { email, .. } => {
                 crate::shared::workbench::notify(
                     window,
@@ -445,6 +451,59 @@ impl<B: Hooks> Workbench<B> {
                 );
                 self.refresh_lists(cx);
             }
+        }
+    }
+
+    /// Shows the first request to join the account in a dialog, as soon as
+    /// it arrives and without any action of the user, and closes the dialog
+    /// once its request is no longer open (sync, section 11.2). A window in
+    /// the background is brought forward, since GPUI has no system
+    /// notifications.
+    fn enrollment_prompts(
+        &mut self,
+        prompts: Vec<super::model::EnrollmentPromptItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::enrollment::{EnrollmentPromptView, PromptEvent};
+        use super::theme_parts::{SafeTone, protected_dialog, safe_text};
+        if let Some(shown) = &self.enrollment_prompt {
+            let shown = shown.read(cx);
+            let open = prompts
+                .iter()
+                .any(|prompt| prompt.request == shown.request());
+            if open || shown.denied() {
+                return;
+            }
+            self.enrollment_prompt = None;
+            window.close_dialog(cx);
+        }
+        let Some(prompt) = prompts.into_iter().next() else {
+            return;
+        };
+        let backend = self.backend.clone();
+        let workspaces = self.workspaces.clone();
+        let view = cx.new(|_| EnrollmentPromptView::new(backend, prompt, workspaces));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.enrollment_prompt = None;
+            window.close_dialog(cx);
+            if let PromptEvent::SignedOutEverywhere = event {
+                cx.emit(WorkbenchEvent::SignInAgain);
+            }
+        });
+        self.subscriptions.push(subscription);
+        self.enrollment_prompt = Some(view.clone());
+        window.open_dialog(
+            cx,
+            protected_dialog(move |dialog, _, cx| {
+                dialog
+                    .title(safe_text(tr("enrollment.title"), SafeTone::Normal, cx))
+                    .w(px(560.))
+                    .child(view.clone())
+            }),
+        );
+        if !window.is_window_active() {
+            window.activate_window();
         }
     }
 

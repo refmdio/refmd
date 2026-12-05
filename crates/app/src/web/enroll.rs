@@ -1,7 +1,7 @@
-//! Adding this browser to an account created on another device: another
-//! device of the account approves it after both show the same code, or the
-//! recovery key restores the account here (key hierarchy, sections 2.5 and
-//! 2.7).
+//! Adding this browser to an account created on another device: the
+//! browser asks to join, and another device of the account approves it after
+//! both show the same emoji, or the recovery key restores the account here
+//! (key hierarchy, sections 2.5 and 2.7).
 
 use std::rc::Rc;
 
@@ -16,7 +16,7 @@ use refmd_web_api::{Call, Enrolling, Status};
 
 use super::bridge::Bridge;
 use crate::i18n::{tr, tr_with};
-use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
+use crate::shared::theme_parts::{SafeTone, safe_text};
 
 pub enum EnrollEvent {
     /// The user gave up; the browser signs out.
@@ -27,6 +27,8 @@ pub struct EnrollView {
     bridge: Rc<Bridge>,
     progress: Enrolling,
     status: Status,
+    /// How many full devices of the account are connected, once known.
+    online: Option<u32>,
     using_recovery_key: bool,
     restoring: bool,
     recovery: Entity<InputState>,
@@ -54,8 +56,9 @@ impl EnrollView {
             ];
         Self {
             bridge,
-            progress: Enrolling::WaitingForOtherDevice,
+            progress: Enrolling::NotRequested,
             status: Status::Connecting,
+            online: None,
             using_recovery_key: false,
             restoring: false,
             recovery,
@@ -70,13 +73,32 @@ impl EnrollView {
         cx.notify();
     }
 
+    pub fn set_online(&mut self, full: u32, cx: &mut Context<Self>) {
+        self.online = Some(full);
+        cx.notify();
+    }
+
+    fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let request = self.bridge.call(Call::RequestEnrollment);
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.error = result.err().map(Into::into);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
         self.status = status;
         cx.notify();
     }
 
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.recovery.read(cx).value().trim().to_owned();
+        // Recovery keys are read without regard to case, spaces, or dashes;
+        // the key is sent in the form it is shown in.
+        let key = self.recovery.read(cx).value().trim().to_ascii_uppercase();
         if key.is_empty() {
             self.error = Some(tr("enroll.enter_recovery_key"));
             cx.notify();
@@ -105,35 +127,50 @@ impl EnrollView {
         cx.notify();
     }
 
-    fn render_progress(&self, cx: &App) -> AnyElement {
+    fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let ask_again = |cx: &mut Context<Self>| {
+            Button::new("ask-again")
+                .label(tr("enrollment.ask_again"))
+                .on_click(cx.listener(|this, _, window, cx| this.ask_again(window, cx)))
+        };
         match &self.progress {
-            Enrolling::Compare { code } => v_flex()
-                .gap_3()
-                .child(safe_text(tr("web.compare_hint"), SafeTone::Normal, cx))
-                .child(
-                    // A code to compare: a protected part (themes section 8).
-                    protected_surface(false, cx)
-                        .id("enrollment-code")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(code.clone()))
-                        .test_support()
-                        .p_3()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .text_2xl()
-                        .font_family(PINNED_MONO)
-                        .child(code.clone()),
-                )
-                .into_any_element(),
-            Enrolling::WaitingForCode => Label::new(tr("enroll.connecting"))
-                .text_color(muted)
-                .into_any_element(),
+            Enrolling::Compare { emoji } => {
+                let emoji: [u8; 7] = emoji.as_slice().try_into().unwrap_or_default();
+                v_flex()
+                    .gap_3()
+                    .child(safe_text(
+                        tr("enrollment.compare_here"),
+                        SafeTone::Normal,
+                        cx,
+                    ))
+                    .child(crate::shared::enrollment::emoji_row(
+                        "enrollment-emoji",
+                        &emoji,
+                        false,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
             Enrolling::Enrolled => Label::new(tr("web.added")).into_any_element(),
-            Enrolling::WaitingForOtherDevice => {
-                let text = match &self.status {
-                    Status::Offline { .. } => tr("web.enroll_offline"),
-                    _ => tr("enroll.waiting_hint"),
+            Enrolling::Declined => v_flex()
+                .gap_2()
+                .child(Label::new(tr("enrollment.declined")).text_color(muted))
+                .child(h_flex().child(ask_again(cx)))
+                .into_any_element(),
+            Enrolling::Expired => v_flex()
+                .gap_2()
+                .child(Label::new(tr("enrollment.expired")).text_color(muted))
+                .child(h_flex().child(ask_again(cx)))
+                .into_any_element(),
+            Enrolling::NotRequested | Enrolling::Waiting => {
+                let text = match (&self.status, self.online) {
+                    (Status::Offline { .. }, _) => tr("web.enroll_offline"),
+                    (_, Some(0)) => tr("enrollment.none_online"),
+                    (_, Some(count)) => {
+                        tr_with("enrollment.online", &[("count", &count.to_string())])
+                    }
+                    (_, None) => tr("enrollment.waiting"),
                 };
                 Label::new(text).text_color(muted).into_any_element()
             }

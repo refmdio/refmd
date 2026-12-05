@@ -362,9 +362,54 @@ impl Shared {
     }
 }
 
+/// Lets `new` ask to join the account and `full` answer, as their sessions
+/// do, and returns the emoji the new device shows and the prompts `full`'s
+/// session reports, as the workbench receives them.
+fn ask_to_join(
+    shared: &Shared,
+    full: &Arc<Mutex<refmd_engine::Engine>>,
+    new: &Arc<Mutex<refmd_engine::Engine>>,
+) -> ([u8; 7], crate::shared::model::BackendEvent) {
+    use refmd_engine::Enrolling;
+    use refmd_engine::session::SessionEvent;
+    // The server stores the request now, as the prompt's time limit counts
+    // from then.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    shared.server.borrow_mut().set_clock(now);
+    new.lock()
+        .unwrap()
+        .request_enrollment("Laptop", now)
+        .unwrap();
+    shared.sync(new);
+    shared.sync(full);
+    full.lock().unwrap().answer_enrollment_requests(1).unwrap();
+    shared.sync(full);
+    shared.sync(new);
+    let Enrolling::Compare { emoji } = new.lock().unwrap().enrollment_progress(1).unwrap() else {
+        panic!("the new device shows the emoji");
+    };
+    shared.sync(new);
+    shared.sync(full);
+    let prompts = full.lock().unwrap().enrollment_prompts(1).unwrap();
+    let event = super::backend::shared_backend::translate(SessionEvent::EnrollmentPrompts(prompts))
+        .expect("an event");
+    (emoji, event)
+}
+
+/// The names of `emoji`, as the prompt's label reads them.
+fn emoji_label(emoji: &[u8; 7]) -> String {
+    emoji
+        .iter()
+        .map(|index| crate::shared::enrollment::emoji_name(*index).to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[gpui_kit::test]
-fn adds_a_device_after_comparing_codes(cx: &mut TestAppContext) {
-    use crate::shared::manage::AddingDevice;
+fn a_device_that_asks_to_join_is_approved_from_a_prompt(cx: &mut TestAppContext) {
     use refmd_engine::Enrolling;
 
     init(cx);
@@ -383,60 +428,91 @@ fn adds_a_device_after_comparing_codes(cx: &mut TestAppContext) {
         })
         .expect("open test window")
     });
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "account-menu",
-            &crate::i18n::tr("account.menu"),
-            cx,
-        );
-    })
-    .unwrap();
     cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("add-device", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let panel = cx.read(|cx| workbench.read(cx).account_panel().unwrap().clone());
-    assert_eq!(
-        cx.read(|cx| panel.read(cx).adding().clone()),
-        AddingDevice::Waiting
-    );
 
-    // The new device answers, and this device shows the code.
-    shared.sync(&laptop);
-    let progress = laptop.lock().unwrap().enrollment_progress(1).unwrap();
-    assert_eq!(progress, Enrolling::WaitingForCode);
-    shared.sync(&laptop);
-    let changes = shared.sync(&alice);
+    // Nothing was done on this device: the prompt opens when the request
+    // arrives, with the emoji the new device shows.
+    let (emoji, event) = ask_to_join(&shared, &alice, &laptop);
     cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |workbench, cx| {
-            workbench.apply_changes(&changes, window, cx)
-        });
+        workbench.update(cx, |workbench, cx| workbench.on_event(event, window, cx));
         window.render_frame(cx);
+        assert_eq!(
+            window.find("enrollment-emoji").label(),
+            Some(emoji_label(&emoji).as_str())
+        );
+        window.click("enrollment-approve", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    shared.sync(&laptop);
-    let Enrolling::Compare { code } = laptop.lock().unwrap().enrollment_progress(2).unwrap() else {
-        panic!("no code on the new device");
-    };
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("adding-code").label(), Some(code.as_str()));
-        window.click("approve-device", cx);
+        assert!(window.try_find("enrollment-error").is_none());
     })
     .unwrap();
-    cx.run_until_parked();
+    shared.sync(&alice);
     shared.sync(&laptop);
     assert_eq!(
         laptop.lock().unwrap().enrollment_progress(3).unwrap(),
         Enrolling::Enrolled
     );
-    assert_eq!(cx.read(|cx| panel.read(cx).devices().len()), 2);
+    assert!(cx.read(|cx| workbench.read(cx).enrollment_prompt.is_none()));
+}
+
+#[gpui_kit::test]
+fn emoji_that_do_not_match_deny_the_request(cx: &mut TestAppContext) {
+    use refmd_engine::Enrolling;
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    let account = alice.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&alice);
+    let laptop = shared.engine();
+    laptop.lock().unwrap().prepare_device(account).unwrap();
+    shared.sync(&laptop);
+    let backend = Rc::new(shared.backend(&alice));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+
+    let (_, event) = ask_to_join(&shared, &alice, &laptop);
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| workbench.on_event(event, window, cx));
+        window.render_frame(cx);
+        window.click("enrollment-deny", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Signing out every device is offered where it is possible, not forced.
+    let can_sign_out = crate::shared::manage::Manage::can_sign_out_everywhere(&*backend);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.try_find("enrollment-sign-out-all").is_some(),
+            can_sign_out
+        );
+        window.click("enrollment-close", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    shared.sync(&alice);
+    shared.sync(&laptop);
+    assert_eq!(
+        laptop.lock().unwrap().enrollment_progress(3).unwrap(),
+        Enrolling::Declined
+    );
+    assert!(
+        alice
+            .lock()
+            .unwrap()
+            .enrollment_prompts(3)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[gpui_kit::test]
@@ -1764,7 +1840,6 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
-    use crate::shared::manage::AddingDevice;
     use refmd_engine::{Enrolling, Permission};
 
     init(cx);
@@ -1814,32 +1889,15 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("add-device", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
     let panel = cx.read(|cx| workbench.read(cx).account_panel().unwrap().clone());
-    shared.sync(&bot);
-    bot.lock().unwrap().enrollment_progress(1).unwrap();
-    shared.sync(&bot);
-    let changes = shared.sync(&alice);
+    let (_, event) = ask_to_join(&shared, &alice, &bot);
     cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |workbench, cx| {
-            workbench.apply_changes(&changes, window, cx)
-        });
+        workbench.update(cx, |workbench, cx| workbench.on_event(event, window, cx));
     })
     .unwrap();
-    cx.run_until_parked();
-    assert!(matches!(
-        cx.read(|cx| panel.read(cx).adding().clone()),
-        AddingDevice::Confirm { .. }
-    ));
-    shared.sync(&bot);
 
     // Limited access: one workspace, without changing documents.
-    for id in ["access-limited", "approve-device"] {
+    for id in ["access-limited", "enrollment-approve"] {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click(id, cx);
@@ -1847,15 +1905,15 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
         .unwrap();
         cx.run_until_parked();
     }
-    assert!(
-        cx.read(|cx| panel.read(cx).error().is_some()),
-        "needs a workspace"
-    );
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert!(
+            window.try_find("enrollment-error").is_some(),
+            "needs a workspace"
+        );
         window.click(("limited-workspace", 0usize), cx);
         window.render_frame(cx);
-        window.click("approve-device", cx);
+        window.click("enrollment-approve", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1871,6 +1929,10 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     let permissions = bot.lock().unwrap().permissions(notes).unwrap();
     assert!(permissions.contains(Permission::Comment));
     assert!(!permissions.contains(Permission::Edit));
+
+    // The account panel lists the device added from the prompt.
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.refresh(cx)));
+    cx.run_until_parked();
 
     // Its workspaces change later: Ops is added, then Notes is taken away,
     // and the device deletes Notes.

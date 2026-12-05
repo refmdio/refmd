@@ -203,6 +203,12 @@ pub enum SessionEvent {
     Rejected(String),
     /// The progress of adding this device to its account.
     Enrollment(crate::Enrolling),
+    /// On a full device: the requests to join the account that the user
+    /// may approve now; empty when none is open (sync, section 11.2).
+    EnrollmentPrompts(Vec<crate::EnrollmentPrompt>),
+    /// How many full devices of the account are connected, for a device
+    /// waiting to be added.
+    DevicesOnline(u32),
     /// An invited address created an account, which a member must confirm
     /// before it is added (sync, section 11.3).
     InvitationAccepted(crate::AcceptedInvitation),
@@ -476,6 +482,13 @@ impl Session {
         // From now on each rotated refresh token is stored as it arrives.
         refresh.attach(engine.clone());
         let context = sync::Context {
+            // How this device describes itself if it asks to join the
+            // account (sync, section 11.2).
+            description: crate::native_description(if options.client == auth::CLI_CLIENT {
+                "RefMD command line"
+            } else {
+                "RefMD"
+            }),
             fetch: fetch.clone(),
             presence: presence.clone(),
             engine: engine.clone(),

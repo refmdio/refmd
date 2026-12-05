@@ -498,6 +498,10 @@ fn open(engine: Engine, account: Id) {
                 SessionEvent::Enrollment(progress) => WorkerMessage::Enrollment {
                     progress: handlers::enrolling(progress),
                 },
+                SessionEvent::EnrollmentPrompts(prompts) => WorkerMessage::EnrollmentPrompts {
+                    prompts: handlers::prompts(prompts),
+                },
+                SessionEvent::DevicesOnline(full) => WorkerMessage::DevicesOnline { full },
                 SessionEvent::InvitationAccepted(accepted) => {
                     let Some(engine) = reporting.upgrade() else {
                         return;

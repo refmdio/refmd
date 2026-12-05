@@ -111,7 +111,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 3.3.3 Error Suggestion | Pass: messages say what to do | Pass | Pass |
 | 3.3.4 Error Prevention | Pass: removal and permanent deletion are confirmed | Pass | Pass |
 | 3.3.7 Redundant Entry | Pass | Pass | Pass |
-| 3.3.8 Accessible Authentication | Pass: sign-in in the browser; codes are compared, keys pasted | Pass | Pass: password managers, pasted codes, passkeys |
+| 3.3.8 Accessible Authentication | Pass: sign-in in the browser; emoji are compared by picture and name, keys pasted | Pass | Pass: password managers, pasted codes, passkeys |
 | 4.1.2 Name, Role, Value | Pass, read with Orca (4.1) | Fail (5) | Pass (6) |
 | 4.1.3 Status Messages | Pass: notifications and status in live regions; Orca announced the connection status and each step of signing in (4.1) | Fail (5) | NV |
 

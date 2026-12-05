@@ -15,7 +15,7 @@ use gpui_kit::SharedString;
 use refmd_web_api::{Call, Reply as Answer, WorkerMessage};
 
 use crate::shared::manage::{
-    AddingDevice, DayRange, DeviceItem, Invited, LinkItem, Links, Manage, MemberItem, Members,
+    DayRange, DeviceItem, EnrollmentAccess, Invited, LinkItem, Links, Manage, MemberItem, Members,
     PendingInvitationItem, Retention, RoleItem, ShareLevel, WorkspaceSettings,
 };
 use crate::shared::workbench::{Hooks, Workbench};
@@ -249,6 +249,19 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
             account: !accounts.is_empty(),
         },
         WorkerMessage::Rejected { reason } => BackendEvent::Rejected(reason),
+        WorkerMessage::EnrollmentPrompts { prompts } => BackendEvent::EnrollmentPrompts(
+            prompts
+                .into_iter()
+                .filter_map(|prompt| {
+                    Some(crate::shared::model::EnrollmentPromptItem {
+                        emoji: prompt.emoji.as_slice().try_into().ok()?,
+                        request: prompt.request,
+                        description: prompt.description,
+                        stored: prompt.stored,
+                    })
+                })
+                .collect(),
+        ),
         WorkerMessage::Warning { message } => BackendEvent::Warning(message),
         WorkerMessage::InvitationAccepted { invitation } => BackendEvent::InvitationAccepted {
             email: invitation.email,
@@ -259,6 +272,7 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
         | WorkerMessage::Response { .. }
         | WorkerMessage::Released
         | WorkerMessage::Enrollment { .. }
+        | WorkerMessage::DevicesOnline { .. }
         | WorkerMessage::CaughtUp
         | WorkerMessage::Presence { .. } => return None,
     })
@@ -743,22 +757,6 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    fn approve_limited_device(
-        &self,
-        workspaces: Vec<ItemId>,
-        edit: bool,
-        code: String,
-    ) -> Reply<()> {
-        if let Some(refused) = self.offline() {
-            return refused;
-        }
-        self.done(Call::ApproveLimitedDevice {
-            workspaces: workspaces.iter().map(ItemId::encode).collect(),
-            edit,
-            code,
-        })
-    }
-
     fn change_device_workspaces(
         &self,
         device: ItemId,
@@ -969,6 +967,7 @@ impl<T: Transport> Manage for WebBackend<T> {
                             this_device: device.this_device,
                             scope: device.scope.iter().filter_map(|id| item(id)).collect(),
                             edit: device.edit,
+                            name: device.name.clone(),
                         })
                     })
                     .collect(),
@@ -977,33 +976,34 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    fn start_adding_device(&self) -> Reply<()> {
+    fn approve_enrollment(
+        &self,
+        request: String,
+        emoji: [u8; 7],
+        access: EnrollmentAccess,
+    ) -> Reply<()> {
         if let Some(refused) = self.offline() {
             return refused;
         }
-        self.done(Call::StartAddingDevice)
-    }
-
-    fn adding_device_progress(&self) -> Reply<AddingDevice> {
-        self.ask(Call::AddingDeviceProgress, |answer| match answer {
-            Answer::AddingDevice { progress } => Some(match progress {
-                refmd_web_api::AddingDevice::Idle => AddingDevice::Idle,
-                refmd_web_api::AddingDevice::Waiting => AddingDevice::Waiting,
-                refmd_web_api::AddingDevice::Confirm { code, .. } => AddingDevice::Confirm { code },
-            }),
-            _ => None,
+        let (workspaces, edit) = match access {
+            EnrollmentAccess::Full => (None, false),
+            EnrollmentAccess::Limited { workspaces, edit } => {
+                (Some(workspaces.iter().map(ItemId::encode).collect()), edit)
+            }
+        };
+        self.done(Call::ApproveEnrollment {
+            request,
+            emoji: emoji.to_vec(),
+            workspaces,
+            edit,
         })
     }
 
-    fn approve_device(&self, code: String) -> Reply<()> {
+    fn deny_enrollment(&self, request: String) -> Reply<()> {
         if let Some(refused) = self.offline() {
             return refused;
         }
-        self.done(Call::ApproveDevice { code })
-    }
-
-    fn cancel_adding_device(&self) -> Reply<()> {
-        self.done(Call::CancelAddingDevice)
+        self.done(Call::DenyEnrollment { request })
     }
 
     fn trashed(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {

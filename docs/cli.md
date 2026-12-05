@@ -42,10 +42,12 @@ its first device and prints the recovery key once.
 not yet one of the account's devices, it is added in one of two ways
 (key hierarchy, section 2.5):
 
-- **From another device.** Open RefMD on a device of the account and choose to
-  add a device, or run `refmd device add` there. Both devices show a
-  twelve-digit code; the device is added once the user confirms on the other
-  device that the codes match. `refmd login` waits up to ten minutes for this.
+- **From another device.** `refmd login` asks to join the account, and every
+  full device of the account that is online shows the request with seven
+  emoji, which `refmd login` prints by name; the device is added once the user
+  approves on one of them after checking that the emoji match, or after
+  running `refmd device add` there. `refmd login` waits up to ten minutes for
+  this.
 - **With the recovery key.** `refmd login --recovery-key` reads the account's
   recovery key from standard input and adds the device with it.
 
@@ -73,7 +75,7 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd status` | Shows the accounts on this device, the device's access, their workspaces, and what waits to be sent. Does not connect. |
 | `refmd account create [--no-browser]` | Signs in and creates the account. |
 | `refmd device list` | Lists the account's devices. |
-| `refmd device add [--code CODE] [--restricted --workspace WORKSPACE... [--edit]]` | Adds a new device to the account after comparing codes. With `--code`, approves without asking if the new device shows that code. With `--restricted`, adds it with limited access to the given workspaces: reading and commenting, and changing documents with `--edit`. |
+| `refmd device add [--emoji NAMES] [--restricted --workspace WORKSPACE... [--edit]]` | Waits for a new device to ask to join the account, shows its description and its seven emoji by name, and approves it if they match, or denies it. With `--emoji`, approves without asking if the new device shows those emoji, named in order, such as `"dog cat lion turtle flower moon cake"`. With `--restricted`, adds it with limited access to the given workspaces: reading and commenting, and changing documents with `--edit`. |
 | `refmd sync` | Sends waiting changes and receives the server's. |
 | `refmd workspace list` | Lists the workspaces. |
 | `refmd workspace create NAME` | Creates a workspace. |

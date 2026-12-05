@@ -7,7 +7,7 @@ use refmd_protocol::authorization::Permission;
 
 use super::http;
 use super::messages::{
-    AddingDevice, Call, Device, Document, Enrolling, Invitation, Invited, Link, Member,
+    Call, Device, Document, Enrolling, EnrollmentPrompt, Invitation, Invited, Link, Member,
     MemberComment, MemberThread, Reply, Role, ShareLevel, Version, decode_id, encode_id,
 };
 use super::session::{now, verified_account};
@@ -27,11 +27,42 @@ fn change(body: impl FnOnce(&mut crate::Engine) -> Result<(), Error>) -> Result<
 
 pub(super) fn enrolling(progress: crate::Enrolling) -> Enrolling {
     match progress {
-        crate::Enrolling::WaitingForOtherDevice => Enrolling::WaitingForOtherDevice,
-        crate::Enrolling::WaitingForCode => Enrolling::WaitingForCode,
-        crate::Enrolling::Compare { code } => Enrolling::Compare { code },
+        crate::Enrolling::NotRequested => Enrolling::NotRequested,
+        crate::Enrolling::Waiting => Enrolling::Waiting,
+        crate::Enrolling::Compare { emoji } => Enrolling::Compare {
+            emoji: emoji.to_vec(),
+        },
+        crate::Enrolling::Declined => Enrolling::Declined,
+        crate::Enrolling::Expired => Enrolling::Expired,
         crate::Enrolling::Enrolled => Enrolling::Enrolled,
     }
+}
+
+pub(super) fn prompts(prompts: Vec<crate::EnrollmentPrompt>) -> Vec<EnrollmentPrompt> {
+    prompts
+        .into_iter()
+        .map(|prompt| EnrollmentPrompt {
+            request: encode_hash(&prompt.request),
+            device: encode_id(&prompt.device),
+            description: prompt.description,
+            stored: prompt.stored,
+            emoji: prompt.emoji.to_vec(),
+        })
+        .collect()
+}
+
+fn encode_hash(hash: &refmd_protocol::wire::Hash) -> String {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    Base64UrlUnpadded::encode_string(&hash.0)
+}
+
+fn decode_hash(text: &str) -> Result<refmd_protocol::wire::Hash, String> {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    Base64UrlUnpadded::decode_vec(text)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(refmd_protocol::wire::Hash)
+        .ok_or_else(|| "invalid request".to_owned())
 }
 
 /// The scope of a device with limited access to these workspaces: to
@@ -55,17 +86,6 @@ fn limited_scope(
             })
         })
         .collect()
-}
-
-fn adding(progress: crate::AddingDevice) -> AddingDevice {
-    match progress {
-        crate::AddingDevice::Idle => AddingDevice::Idle,
-        crate::AddingDevice::Waiting => AddingDevice::Waiting,
-        crate::AddingDevice::Confirm { device, code } => AddingDevice::Confirm {
-            device: encode_id(&device),
-            code,
-        },
-    }
 }
 
 fn level(level: ShareLevel) -> crate::ShareLevel {
@@ -371,28 +391,32 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         this_device: device.this_device,
                         scope: device.scope.iter().map(encode_id).collect(),
                         edit: device.edit,
+                        name: device.name,
                     })
                     .collect(),
             })
         }),
-        Call::StartAddingDevice => change(|engine| engine.start_adding_device(now())),
-        Call::CancelAddingDevice => change(|engine| engine.cancel_adding_device()),
-        Call::AddingDeviceProgress => {
-            let progress = with_engine(|engine| engine.adding_device_progress(now()))?;
-            // Revealing the nonce is a submission.
-            changed();
-            Ok(Reply::AddingDevice {
-                progress: adding(progress),
-            })
-        }
-        Call::ApproveDevice { code } => change(|engine| engine.approve_device(&code, now())),
-        Call::ApproveLimitedDevice {
+        Call::RequestEnrollment => change(|engine| {
+            engine.request_enrollment(&super::session::browser_description(), now())
+        }),
+        Call::ApproveEnrollment {
+            request,
+            emoji,
             workspaces,
             edit,
-            code,
         } => {
-            let scope = limited_scope(&workspaces, edit)?;
-            change(|engine| engine.approve_restricted_device(scope, &code, now()))
+            let request = decode_hash(&request)?;
+            let emoji: crate::EnrollmentEmoji =
+                emoji.try_into().map_err(|_| "invalid emoji".to_owned())?;
+            let access = match workspaces {
+                None => crate::DeviceAccess::Full,
+                Some(workspaces) => crate::DeviceAccess::Limited(limited_scope(&workspaces, edit)?),
+            };
+            change(|engine| engine.approve_enrollment(request, &emoji, access, now()))
+        }
+        Call::DenyEnrollment { request } => {
+            let request = decode_hash(&request)?;
+            change(|engine| engine.deny_enrollment(request, now()))
         }
         Call::ChangeDeviceWorkspaces {
             device,

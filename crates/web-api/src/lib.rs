@@ -239,16 +239,24 @@ pub enum Call {
         key: String,
     },
     Devices,
-    /// Starts adding another device from this one.
-    StartAddingDevice,
-    CancelAddingDevice,
-    /// The progress of adding another device, answered with
-    /// [`Reply::AddingDevice`].
-    AddingDeviceProgress,
-    /// Approves the device being added, if `code` is the code both devices
-    /// show.
-    ApproveDevice {
-        code: String,
+    /// Asks again to add this browser to the account, after a request was
+    /// denied or expired.
+    RequestEnrollment,
+    /// Approves the request to join the account with hash `request`, whose
+    /// prompt showed `emoji`: as a full device, or, with `workspaces`, with
+    /// limited access to them, to comment and, if `edit`, to change
+    /// documents.
+    ApproveEnrollment {
+        request: String,
+        emoji: Vec<u8>,
+        #[serde(default)]
+        workspaces: Option<Vec<String>>,
+        #[serde(default)]
+        edit: bool,
+    },
+    /// Denies the request to join the account with hash `request`.
+    DenyEnrollment {
+        request: String,
     },
 
     // Share links (sync, section 8).
@@ -361,13 +369,6 @@ pub enum Call {
         resource: String,
     },
 
-    /// Approves the device whose code the user compared, for only these
-    /// workspaces, to comment and, if `edit`, to change documents.
-    ApproveLimitedDevice {
-        workspaces: Vec<String>,
-        edit: bool,
-        code: String,
-    },
     /// Certifies a device with limited access again for these workspaces,
     /// to comment and, if `edit`, to change documents.
     ChangeDeviceWorkspaces {
@@ -688,35 +689,41 @@ pub struct Device {
     pub scope: Vec<String>,
     #[serde(default)]
     pub edit: bool,
+    /// How the device described itself when it asked to join.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// The progress of adding this browser to an account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Enrolling {
-    /// Waiting for another device of the account to start adding a device.
-    WaitingForOtherDevice,
-    /// Waiting for the other device's code.
-    WaitingForCode,
-    /// Both devices show this code; waiting for the other device's approval.
+    /// This browser has not asked to be added.
+    NotRequested,
+    /// The request is sent; no full device of the account has answered.
+    Waiting,
+    /// This browser and the full devices show these emoji, as indices into
+    /// the list of the wire format; waiting for approval on a full device.
     Compare {
-        code: String,
+        emoji: Vec<u8>,
     },
+    /// A full device denied the request.
+    Declined,
+    /// The request was not approved within ten minutes.
+    Expired,
     Enrolled,
 }
 
-/// The progress of adding another device from this one.
+/// A request to join the account, shown on a full device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "step", rename_all = "snake_case")]
-pub enum AddingDevice {
-    Idle,
-    /// Waiting for the new device's request.
-    Waiting,
-    /// Both devices show this code; the user confirms that they match.
-    Confirm {
-        device: String,
-        code: String,
-    },
+pub struct EnrollmentPrompt {
+    pub request: String,
+    pub device: String,
+    /// How the new device describes itself, which nothing verifies.
+    pub description: String,
+    /// When the server stored the request.
+    pub stored: u64,
+    pub emoji: Vec<u8>,
 }
 
 /// An active share link.
@@ -981,9 +988,6 @@ pub enum Reply {
     Devices {
         devices: Vec<Device>,
     },
-    AddingDevice {
-        progress: AddingDevice,
-    },
     Links {
         links: Vec<Link>,
         /// Whether this account may create share links in the workspace.
@@ -1114,6 +1118,15 @@ pub enum WorkerMessage {
     Enrollment {
         progress: Enrolling,
     },
+    /// On a full device: the requests to join the account that the user may
+    /// approve now.
+    EnrollmentPrompts {
+        prompts: Vec<EnrollmentPrompt>,
+    },
+    /// How many full devices of the account are connected.
+    DevicesOnline {
+        full: u32,
+    },
     /// An invited address created an account, which a member confirms
     /// before it is added.
     InvitationAccepted {
@@ -1234,7 +1247,7 @@ mod tests {
         let messages = [
             WorkerMessage::Enrollment {
                 progress: Enrolling::Compare {
-                    code: "123456789012".into(),
+                    emoji: vec![0, 1, 2, 3, 4, 5, 63],
                 },
             },
             WorkerMessage::Response {

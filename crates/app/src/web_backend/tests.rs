@@ -945,7 +945,7 @@ fn membership_sharing_and_devices_wait_for_a_connection() {
         refused.unwrap_err(),
         crate::i18n::tr("offline.needs_connection").to_string()
     );
-    assert!(futures::executor::block_on(backend.start_adding_device()).is_err());
+    assert!(futures::executor::block_on(backend.deny_enrollment("AAAA".into())).is_err());
     assert!(worker.0.borrow().requests.is_empty(), "nothing was sent");
     // Documents still work offline.
     assert!(futures::executor::block_on(backend.workspaces()).is_ok());

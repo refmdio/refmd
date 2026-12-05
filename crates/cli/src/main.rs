@@ -302,13 +302,14 @@ enum TrashCommand {
 enum DeviceCommand {
     /// Lists the account's devices.
     List,
-    /// Adds a new device to the account: both devices show a code, and the
-    /// device is added once the codes match.
+    /// Approves a new device that asked to join the account: both devices
+    /// show the same seven emoji, and the device is added once they match.
     Add {
-        /// Approves without asking when the new device's code is this one;
-        /// for scripts that read the code from the new device.
+        /// Approves without asking when the new device shows these emoji,
+        /// by name and in order, such as "dog cat lion …"; for scripts that
+        /// read them from the new device.
         #[arg(long)]
-        code: Option<String>,
+        emoji: Option<String>,
         /// Adds the device with access only to the workspaces given with
         /// --workspace, as for an automation client or an AI tool's MCP
         /// server.
@@ -532,13 +533,13 @@ fn run(cli: Cli) -> Result<Report, CliError> {
         Command::Logout { force } => logout(&context, force),
         Command::Device(DeviceCommand::List) => device_list(&context),
         Command::Device(DeviceCommand::Add {
-            code,
+            emoji,
             restricted,
             workspaces,
             edit,
         }) => {
             let scope = restricted.then_some(RestrictedScope { workspaces, edit });
-            device_add(&context, code.as_deref(), scope.as_ref())
+            device_add(&context, emoji.as_deref(), scope.as_ref())
         }
         Command::Status => status(&context),
         Command::Sync => {
@@ -772,22 +773,30 @@ fn login(
             None => {
                 if restricted {
                     eprintln!(
-                        "refmd: to add this device with limited access, open RefMD on another device \
-                         of this account, choose to add a device with limited access, and choose its \
-                         workspaces; or run `refmd device add --restricted --workspace NAME` there"
+                        "refmd: this device asks to join the account; approve it on another device \
+                         of this account with limited access and its workspaces, or run \
+                         `refmd device add --restricted --workspace NAME` there"
                     );
                 } else {
                     eprintln!(
-                        "refmd: to add this device, open RefMD on another device of this account and \
-                         choose to add a device"
+                        "refmd: this device asks to join the account; approve it on another device \
+                         of this account"
                     );
                 }
                 online.wait_for_enrollment(ENROLLMENT_TIMEOUT.max(context.timeout), |step| {
-                    if let refmd_engine::Enrolling::Compare { code } = step {
-                        eprintln!(
-                            "refmd: confirm on the other device that it shows this code:\n\n  {}\n",
-                            group_code(code)
-                        );
+                    match step {
+                        refmd_engine::Enrolling::Compare { emoji } => eprintln!(
+                            "refmd: check that the other device shows these emoji, in this order, \
+                             then approve there:\n\n  {}\n",
+                            emoji_names(emoji)
+                        ),
+                        refmd_engine::Enrolling::Declined => {
+                            eprintln!("refmd: another device of the account denied this request")
+                        }
+                        refmd_engine::Enrolling::Expired => eprintln!(
+                            "refmd: the request expired; run `refmd login` again to ask again"
+                        ),
+                        _ => {}
                     }
                 })?;
             }
@@ -819,11 +828,15 @@ struct RestrictedScope {
 }
 
 /// A twelve-digit code in three groups of four.
-fn group_code(code: &str) -> String {
-    let digits: Vec<char> = code.chars().filter(char::is_ascii_digit).collect();
-    digits
-        .chunks(4)
-        .map(|group| group.iter().collect::<String>())
+/// The names of seven emoji, as a terminal shows them: "dog cat lion …".
+fn emoji_names(emoji: &[u8; 7]) -> String {
+    emoji
+        .iter()
+        .map(|index| {
+            refmd_protocol::account::ENROLLMENT_EMOJI[usize::from(*index % 64)]
+                .0
+                .replace('_', "-")
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -906,81 +919,85 @@ fn device_add(
             Some(scope)
         }
     };
-    online.lock()?.start_adding_device(now())?;
-    online.session().changed();
     eprintln!(
-        "refmd: on the new device, sign in to this account (with RefMD or `refmd login`); waiting for it"
+        "refmd: waiting for a new device to ask to join this account (sign in to this account on it)"
     );
-    let result = (|| {
-        let deadline = std::time::Instant::now() + ENROLLMENT_TIMEOUT.max(context.timeout);
-        loop {
-            if std::time::Instant::now() >= deadline {
-                return Err(CliError::new(
-                    ErrorKind::Offline,
-                    "no new device answered in time",
-                ));
-            }
-            online.pump(Duration::from_secs(1))?;
-            let progress = online.lock()?.adding_device_progress(now())?;
-            let refmd_engine::AddingDevice::Confirm { device, code } = progress else {
-                continue;
-            };
-            // The reveal may have been queued just now.
-            online.session().changed();
-            let shown = group_code(&code);
-            let approved = match expected {
-                Some(expected) => group_code(expected) == shown,
-                None => {
-                    eprint!("refmd: does the new device show {shown}? [y/N] ");
-                    let mut answer = String::new();
-                    std::io::stdin().read_line(&mut answer)?;
-                    matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
-                }
-            };
-            if !approved {
-                return Err(CliError::failure(format!(
-                    "the codes did not match; the device @{} was not added",
-                    encode_id(&device)
-                )));
-            }
-            match &scope {
-                Some(scope) => {
-                    online
-                        .lock()?
-                        .approve_restricted_device(scope.clone(), &code, now())?
-                }
-                None => online.lock()?.approve_device(&code, now())?,
-            }
-            return Ok(device);
+    let deadline = std::time::Instant::now() + ENROLLMENT_TIMEOUT.max(context.timeout);
+    let prompt = loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(CliError::new(
+                ErrorKind::Offline,
+                "no new device asked to join in time",
+            ));
         }
-    })();
-    match result {
-        Ok(device) => {
-            warnings.extend(online.sync()?);
-            let kind = if scope.is_some() {
-                "restricted"
-            } else {
-                "full"
-            };
-            let mut report = Report {
-                text: format!(
-                    "Added the device @{} with {} access",
-                    encode_id(&device),
-                    if scope.is_some() { "limited" } else { "full" }
-                ),
-                json: json!({ "device": encode_id(&device), "kind": kind }),
-                ..Report::default()
-            };
-            report.warnings = warnings;
-            Ok(report)
+        online.pump(Duration::from_secs(1))?;
+        // The session answers requests as they arrive; a request is shown
+        // once its new device revealed its nonce.
+        let mut prompts = online.lock()?.enrollment_prompts(now())?;
+        if let Some(prompt) = prompts.pop() {
+            break prompt;
         }
-        Err(error) => {
-            let _ = online
-                .lock()
-                .map(|mut engine| engine.cancel_adding_device());
-            Err(error)
+    };
+    let names = emoji_names(&prompt.emoji);
+    let approved = match expected {
+        Some(expected) => {
+            let expected: Vec<String> = expected
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|word| !word.is_empty())
+                .map(|word| word.to_ascii_lowercase().replace('_', "-"))
+                .collect();
+            expected.join(" ") == names
         }
+        None => {
+            eprintln!(
+                "refmd: \"{}\" asks to join this account (the name is not verified).",
+                prompt.description
+            );
+            eprint!(
+                "refmd: does the new device show these emoji, in this order?\n\n  {names}\n\n[y/N] "
+            );
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
+        }
+    };
+    let device = prompt.device;
+    if !approved {
+        online.lock()?.deny_enrollment(prompt.request, now())?;
+        online.session().changed();
+        warnings.extend(online.sync()?);
+        return Err(CliError::failure(format!(
+            "the emoji did not match; the device @{} was denied. If you did not ask to add a \
+             device, someone else may have your sign-in: sign out all devices and change how you \
+             sign in",
+            encode_id(&device)
+        )));
     }
+    let access = match &scope {
+        Some(scope) => refmd_engine::DeviceAccess::Limited(scope.clone()),
+        None => refmd_engine::DeviceAccess::Full,
+    };
+    online
+        .lock()?
+        .approve_enrollment(prompt.request, &prompt.emoji, access, now())?;
+    online.session().changed();
+    warnings.extend(online.sync()?);
+    let kind = if scope.is_some() {
+        "restricted"
+    } else {
+        "full"
+    };
+    let mut report = Report {
+        text: format!(
+            "Added the device @{} with {} access",
+            encode_id(&device),
+            if scope.is_some() { "limited" } else { "full" }
+        ),
+        json: json!({ "device": encode_id(&device), "kind": kind }),
+        ..Report::default()
+    };
+    report.warnings = warnings;
+    Ok(report)
 }
 
 /// `account create`.

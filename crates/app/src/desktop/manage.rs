@@ -11,9 +11,9 @@ use super::backend::{Backend, describe, now};
 use crate::shared::comments::{Comment, CommentThread, Comments};
 use crate::shared::history::{DocumentVersion, History, Versions};
 use crate::shared::manage::{
-    AddingDevice, DayRange, DeviceItem, Invited, LinkItem, LinkSettings, Links, Manage, MemberItem,
-    Members, PendingInvitationItem, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY,
-    WorkspaceSettings,
+    DayRange, DeviceItem, EnrollmentAccess, Invited, LinkItem, LinkSettings, Links, Manage,
+    MemberItem, Members, PendingInvitationItem, Retention, RoleItem, ShareLevel,
+    WRONG_RECOVERY_KEY, WorkspaceSettings,
 };
 use crate::shared::{DocumentItem, ItemId, Reply};
 
@@ -488,6 +488,7 @@ impl Manage for Backend {
                         this_device: device.this_device,
                         scope: device.scope.into_iter().map(ItemId::from).collect(),
                         edit: device.edit,
+                        name: device.name.clone(),
                     })
                     .collect()
             })
@@ -495,64 +496,49 @@ impl Manage for Backend {
         answer(devices)
     }
 
-    fn start_adding_device(&self) -> Reply<()> {
-        if let Err(error) = self.require_connection() {
-            return answer(Err(error));
-        }
-        self.change(|engine| engine.start_adding_device(now()))
-    }
-
-    fn adding_device_progress(&self) -> Reply<AddingDevice> {
-        // Reading the progress answers a new device's request with the
-        // reveal, which the session then sends.
-        let (progress, queued) = {
-            let mut engine = self.engine();
-            let before = engine.scopes_with_outbox().unwrap_or_default().len();
-            let progress = engine.adding_device_progress(now());
-            let after = engine.scopes_with_outbox().unwrap_or_default().len();
-            (progress, after > before)
-        };
-        let progress = progress.map_err(|error| describe(&error));
-        if queued || matches!(progress, Ok(refmd_engine::AddingDevice::Confirm { .. })) {
-            self.changed();
-        }
-        answer(progress.map(|progress| match progress {
-            refmd_engine::AddingDevice::Idle => AddingDevice::Idle,
-            refmd_engine::AddingDevice::Waiting => AddingDevice::Waiting,
-            refmd_engine::AddingDevice::Confirm { code, .. } => AddingDevice::Confirm { code },
-        }))
-    }
-
-    fn approve_device(&self, code: String) -> Reply<()> {
-        if let Err(error) = self.require_connection() {
-            return answer(Err(error));
-        }
-        self.change(move |engine| engine.approve_device(&code, now()))
-    }
-
-    fn approve_limited_device(
+    fn approve_enrollment(
         &self,
-        workspaces: Vec<ItemId>,
-        edit: bool,
-        code: String,
+        request: String,
+        emoji: [u8; 7],
+        access: EnrollmentAccess,
     ) -> Reply<()> {
         if let Err(error) = self.require_connection() {
             return answer(Err(error));
         }
-        let mut permissions = vec![Permission::Comment];
-        if edit {
-            permissions.push(Permission::Edit);
+        let Some(request) = decode_hash(&request) else {
+            return answer(Err("invalid request".to_owned()));
+        };
+        let access = match access {
+            EnrollmentAccess::Full => refmd_engine::DeviceAccess::Full,
+            EnrollmentAccess::Limited { workspaces, edit } => {
+                let mut permissions = vec![Permission::Comment];
+                if edit {
+                    permissions.push(Permission::Edit);
+                }
+                let permissions = Permissions::of(&permissions);
+                refmd_engine::DeviceAccess::Limited(
+                    workspaces
+                        .into_iter()
+                        .map(|workspace| ScopeEntry {
+                            workspace: workspace.into(),
+                            resource: None,
+                            permissions,
+                        })
+                        .collect(),
+                )
+            }
+        };
+        self.change(move |engine| engine.approve_enrollment(request, &emoji, access, now()))
+    }
+
+    fn deny_enrollment(&self, request: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
         }
-        let permissions = Permissions::of(&permissions);
-        let scope = workspaces
-            .into_iter()
-            .map(|workspace| ScopeEntry {
-                workspace: workspace.into(),
-                resource: None,
-                permissions,
-            })
-            .collect();
-        self.change(move |engine| engine.approve_restricted_device(scope, &code, now()))
+        let Some(request) = decode_hash(&request) else {
+            return answer(Err("invalid request".to_owned()));
+        };
+        self.change(move |engine| engine.deny_enrollment(request, now()))
     }
 
     fn change_device_workspaces(
@@ -578,11 +564,6 @@ impl Manage for Backend {
             })
             .collect();
         self.change(move |engine| engine.change_restricted_scope(device.into(), scope, now()))
-    }
-
-    fn cancel_adding_device(&self) -> Reply<()> {
-        let _ = self.engine().cancel_adding_device();
-        answer(Ok(()))
     }
 
     fn remove_device(&self, device: ItemId, recovery_key: Option<String>) -> Reply<()> {
@@ -812,4 +793,14 @@ impl History for Backend {
                 .map(|_| ())
         })
     }
+}
+
+/// A request's hash from its base64url text.
+fn decode_hash(text: &str) -> Option<refmd_protocol::wire::Hash> {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    Base64UrlUnpadded::decode_vec(text)
+        .ok()?
+        .try_into()
+        .ok()
+        .map(refmd_protocol::wire::Hash)
 }

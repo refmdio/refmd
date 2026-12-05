@@ -268,29 +268,84 @@ struct {
     Id device;
     SignaturePublicKey signing_key;
     KemPublicKey encryption_key;
+    Hash nonce_commitment;    /* Hash(refmd.v1.enrollment-commitment, EnrollmentNonce) */
+    Timestamp created;
+    opaque description<0..255>; /* the device as the new device describes it */
+} EnrollmentRequest;          /* sent by the new device */
+
+struct {
     opaque nonce[32];
-} EnrollmentRequest;
+    Id account;
+    Id device;
+} EnrollmentNonce;            /* the new device's nonce */
 
 struct {
     Id account;
-    Id device;
-    Hash request;     /* Hash(refmd.v1.enrollment-request, EnrollmentRequest) */
-} EnrollmentCode;    /* shown as a QR code, base64url without padding */
+    uint32 encryption_generation;
+    Hash request;             /* Hash(refmd.v1.enrollment-request, EnrollmentRequest) */
+} EnrollmentNonceContext;
 
 struct {
-    opaque nonce[32];
+    Id account;
+    Hash request;
+    uint32 encryption_generation;
+    opaque nonce[32];         /* Derive(account encryption seed,
+                                 refmd.v1.enrollment-nonce,
+                                 EnrollmentNonceContext, 32) */
     Hash existing_certificate;
-} EnrollmentReveal;  /* commitment: Hash(refmd.v1.enrollment-commitment, EnrollmentReveal) */
+} EnrollmentResponseContent;
+
+Signed EnrollmentResponseContent EnrollmentResponse;
+                              /* label refmd.v1.enrollment-response, signed
+                                 by a full device of the account */
+
+struct {
+    Id account;
+    Hash request;
+    opaque existing_nonce[32]; /* the nonce of a response */
+    opaque nonce[32];         /* the new device's nonce */
+} EnrollmentRevealContent;
+
+Signed EnrollmentRevealContent EnrollmentReveal;
+                              /* label refmd.v1.enrollment-reveal, signed
+                                 with the request's signing_key */
+
+struct {
+    Id account;
+    Hash request;
+    Hash existing_certificate;
+} EnrollmentDeclineContent;
+
+Signed EnrollmentDeclineContent EnrollmentDecline;
+                              /* label refmd.v1.enrollment-decline, signed
+                                 by the existing device */
 
 struct {
     EnrollmentRequest request;
-    EnrollmentReveal reveal;
+    opaque existing_nonce[32];
+    opaque nonce[32];         /* the new device's nonce */
 } EnrollmentTranscript;
 ```
 
-The twelve-digit code is the first 8 bytes of *Hash(`refmd.v1.enrollment-code`,
-`EnrollmentTranscript`)*, as a big-endian integer, modulo 10<sup>12</sup>,
-written with leading zeros in three groups of four digits.
+The account encryption seed of the response's generation is the 64-byte
+seed of the account encryption key pair. Every full device holds it, so every
+full device derives the same `existing_nonce` for a request and the
+transcript does not depend on which device answered.
+
+The devices compare seven emoji. They are the first 42 bits of
+*Hash(`refmd.v1.enrollment-code`, `EnrollmentTranscript`)*, read as seven
+6-bit values from the most significant bit, each an index into this list:
+
+| | | | | | | | |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 dog | 1 cat | 2 lion | 3 horse | 4 unicorn | 5 pig | 6 elephant | 7 rabbit |
+| 8 panda | 9 rooster | 10 penguin | 11 turtle | 12 fish | 13 octopus | 14 butterfly | 15 flower |
+| 16 tree | 17 cactus | 18 mushroom | 19 globe | 20 moon | 21 cloud | 22 fire | 23 banana |
+| 24 apple | 25 strawberry | 26 corn | 27 pizza | 28 cake | 29 heart | 30 smiley | 31 robot |
+| 32 hat | 33 glasses | 34 spanner | 35 santa | 36 thumbs up | 37 umbrella | 38 hourglass | 39 clock |
+| 40 gift | 41 light bulb | 42 book | 43 pencil | 44 paperclip | 45 scissors | 46 lock | 47 key |
+| 48 hammer | 49 telephone | 50 flag | 51 train | 52 bicycle | 53 aeroplane | 54 rocket | 55 trophy |
+| 56 ball | 57 guitar | 58 trumpet | 59 bell | 60 anchor | 61 headphones | 62 folder | 63 pin |
 
 ### 5.2 Account secrets
 
@@ -1032,6 +1087,9 @@ only where this table says so.
 | `refmd.v1.audit-entry` | Signature and HPKE |
 | `refmd.v1.notification` | Signature and HPKE |
 | `refmd.v1.server-request` | Signature |
+| `refmd.v1.enrollment-response` | Signature |
+| `refmd.v1.enrollment-reveal` | Signature |
+| `refmd.v1.enrollment-decline` | Signature |
 | `refmd.v1.invitation` | Signature |
 | `refmd.v1.account-secrets` | HPKE |
 | `refmd.v1.recovery-backup` | HPKE |
@@ -1051,6 +1109,7 @@ only where this table says so.
 | `refmd.v1.link-wrapping-key` | Derivation |
 | `refmd.v1.link-grant-key` | Derivation |
 | `refmd.v1.link-access-token` | Derivation |
+| `refmd.v1.enrollment-nonce` | Derivation |
 | `refmd.v1.account-fingerprint` | Hash |
 | `refmd.v1.account-record-hash` | Hash |
 | `refmd.v1.authorization-entry-hash` | Hash |

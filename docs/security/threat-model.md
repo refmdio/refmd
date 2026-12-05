@@ -124,6 +124,14 @@ as an identity change, and the new account is unverified. Until a user
 confirms an identity, a malicious server can substitute that account's
 identity key at first contact (N8).
 
+A device joins an account only when a user approves it on a full device of
+the account after comparing seven emoji that both devices show (key hierarchy,
+section 2.5). Someone who holds the user's sign-in, or the server, can make a
+request to join appear on every full device of the account, with emoji of its
+own; it cannot make the emoji of its request match those of another device's,
+except with a chance of 2<sup>-42</sup> per request, and the server limits the
+requests an account receives (N19).
+
 ### C4. Fork and rollback detection — detected
 
 Each client keeps the authorization states and account log states it has
@@ -285,6 +293,13 @@ plugins, so the clients treat what they contain as untrusted:
   after the key transition (C5), and it cannot move resources to the trash,
   purge, or publish them, which the server allows only under requests signed by
   a device valid in the latest account log.
+- **N19. Approval without comparison.** A user who approves a request to join
+  the account without comparing its emoji with a device in their hands adds
+  whatever device made it. Someone who holds the user's sign-in can make such
+  requests appear on the user's devices whenever it wants, up to the server's
+  limit of five in ten minutes and twenty a day; each shows the device's own
+  description, which nothing verifies. Approval needs the prompt itself, which
+  shows the emoji, and denying offers to sign out every device.
 
 ## 5. Assumptions
 

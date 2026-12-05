@@ -353,7 +353,7 @@ loops over items are unrolled for batches of up to three items.
 | Protocol | Analysis | Claims |
 | --- | --- | --- |
 | Delivering workspace keys and replacing them after a member is removed | `workspace_keys.pv` | An accepted key is the key recorded for its epoch, whoever signed the delivery; deliveries are authenticated; a removed member does not obtain the key of a later epoch |
-| Adding a device and transferring account secrets | `enrollment.pv` | The existing device certifies only the keys of the device whose code the user compared; the new device accepts only the secrets the existing device sent; the secrets stay secret |
+| Adding a device and transferring account secrets | `enrollment.pv` | A full device certifies only the keys of a new device that asked to join and whose emoji the user compared, although the attacker holds the user's sign-in and makes its own requests and reveals; one request is certified by at most one full device; a full device shows a request for a genuine device's keys only after that device revealed its nonce for it; the new device accepts only the secrets a full device sent; the secrets stay secret. `enrollment_checks.pv` models emoji that can be hit by choosing the last input or searching offline, and finds the attacks without the commitment, with an account nonce that anyone can compute, and without the signature on the reveal |
 | Signing and verifying update batches and snapshots | `content.pv` | Content accepted as written by a device was sealed by that device with the same header, even against members; content stays secret from non-members |
 | Wrapping resource keys in signed batches | `resource_keys.pv` | A key a member accepts for an epoch was committed by a signer valid in that epoch; an item a guest verifies through its inclusion proof carries the key check of a committed key; a removed member obtains neither the keys of later versions nor the workspace key they are wrapped under |
 | Share links and guests | `guests.pv` | Whoever signed link keys or a delivery, including a former member that holds a leaked link, a guest accepts only keys committed for their resource version; guest certificates of a link whose secret has not leaked come only from its guests; the keys of such a link and those delivered to its guests stay secret |
@@ -381,9 +381,13 @@ separately, and the loop that combines them is covered by tests.
 
 The models assume ideal cryptography. They do not cover the implementation of
 the primitives, side channels, the server, or the user interfaces, which rely on
-the testing in section 6.1. The twelve-digit enrollment code is modelled as
-free of collisions; its resistance to guessing rests on the commitment, which
-the symbolic model does not quantify.
+the testing in section 6.1. In `enrollment.pv` the seven emoji are modelled as
+free of collisions, and enrollment_checks.pv shows symbolically why the
+commitment and the secrecy of the account's nonce keep them from being chosen;
+the chance of 2<sup>-42</sup> per request is not quantified. That one request
+is certified once rests on the client rule that a full device certifies a
+device only if the account log has no certificate for it, and on the log's
+linear order, which the analysis states as a restriction.
 
 ### 6.3 Independent Review
 

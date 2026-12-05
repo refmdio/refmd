@@ -70,6 +70,11 @@ pub enum SessionEvent {
     Rejected(String),
     /// The progress of adding this browser to the account.
     Enrollment(Enrolling),
+    /// On a full device: the requests to join the account that the user may
+    /// approve now; empty when none is open.
+    EnrollmentPrompts(Vec<crate::EnrollmentPrompt>),
+    /// How many full devices of the account are connected.
+    DevicesOnline(u32),
     /// An invited address created an account, which a member must confirm
     /// before it is added.
     InvitationAccepted(AcceptedInvitation),
@@ -549,7 +554,14 @@ async fn enroll(
     let account = Scope::Account(context.account);
     let mut shown = None;
     loop {
-        let progress = context.with(|engine| engine.enrollment_progress(now()))?;
+        let progress = context.with(|engine| match engine.enrollment_progress(now())? {
+            // The browser asks to be added as soon as it is connected.
+            Enrolling::NotRequested => {
+                engine.request_enrollment(&browser_description(), now())?;
+                engine.enrollment_progress(now())
+            }
+            progress => Ok(progress),
+        })?;
         flush_scope(context, client, joined, account).await?;
         if shown.as_ref() != Some(&progress) {
             context.emit(SessionEvent::Enrollment(progress.clone()));
@@ -569,14 +581,45 @@ async fn enroll(
             event = events.next() => {
                 match event {
                     Some((_, ScopeEvent::Ingested(changes))) => context.changed(changes),
+                    Some((_, ScopeEvent::DevicesOnline(full))) => {
+                        context.emit(SessionEvent::DevicesOnline(full));
+                    }
                     Some(_) => {}
                     None => return Err(SyncError::Connection("the connection closed".into())),
                 }
             }
-            // Fresh commitments expire; look again from time to time.
+            // Requests expire; look again from time to time.
             () = gloo_timers::future::sleep(Duration::from_secs(30)).fuse() => {}
         }
     }
+}
+
+/// On a full device: answers new requests to join the account at once, and
+/// shows the requests the user may approve (sync, section 11.2).
+async fn enrollment_prompts(
+    context: &Context,
+    client: &Client,
+    joined: &Joined,
+) -> Result<(), SyncError> {
+    if !context.with(|engine| engine.is_full_device())? {
+        return Ok(());
+    }
+    if context.with(|engine| engine.answer_enrollment_requests(now()))? {
+        flush_scope(context, client, joined, Scope::Account(context.account)).await?;
+    }
+    let prompts = context.with(|engine| engine.enrollment_prompts(now()))?;
+    context.emit(SessionEvent::EnrollmentPrompts(prompts));
+    Ok(())
+}
+
+/// How this browser describes itself in a request to join the account.
+pub fn browser_description() -> String {
+    let agent = js_sys::global()
+        .dyn_into::<web_sys::WorkerGlobalScope>()
+        .ok()
+        .and_then(|scope| scope.navigator().user_agent().ok())
+        .unwrap_or_default();
+    crate::browser_description(&agent)
 }
 
 async fn join_workspace(
@@ -783,14 +826,21 @@ async fn handle(
             if context.with(|engine| engine.deliver_scoped_keys(now()))? {
                 flush_scope(context, client, joined, Scope::Account(context.account)).await?;
             }
+            if matches!(scope, Scope::Account(_)) {
+                enrollment_prompts(context, client, joined).await?;
+            }
             context.changed(changes);
         }
         ScopeEvent::CaughtUp => {
             if let Scope::Workspace(workspace) = scope {
                 let changes = refresh_principals(context, client, joined, workspace).await?;
                 context.changed(changes);
+            } else {
+                enrollment_prompts(context, client, joined).await?;
             }
         }
+        ScopeEvent::EnrollmentExpired => enrollment_prompts(context, client, joined).await?,
+        ScopeEvent::DevicesOnline(full) => context.emit(SessionEvent::DevicesOnline(full)),
         ScopeEvent::Workspaces(list) => {
             for workspace in list {
                 join_workspace(context, client, joined, sender, workspace).await;

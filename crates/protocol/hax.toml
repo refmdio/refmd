@@ -18,9 +18,10 @@ select-clauses = [
   # Device enrollment and the transfer of account secrets.
   "+refmd_protocol::account::enrollment::*::new",
   "+refmd_protocol::account::enrollment::*::hash",
-  "+refmd_protocol::account::enrollment::*::code",
-  "+refmd_protocol::account::enrollment::*::matches",
   "+refmd_protocol::account::enrollment::*::commitment",
+  "+refmd_protocol::account::enrollment::*::sign",
+  "+refmd_protocol::account::enrollment::*::emoji",
+  "+refmd_protocol::account::enrollment::existing_enrollment_nonce",
   "+refmd_protocol::account::secrets::*::seal",
   "+refmd_protocol::account::secrets::*::open",
   # Resource key batches.

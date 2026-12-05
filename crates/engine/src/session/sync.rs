@@ -52,6 +52,8 @@ pub(super) struct Context {
     pub presence: Arc<crate::presence::PresenceHub>,
     /// Documents opened before the catch-up reached them, to fetch.
     pub fetch: Arc<Mutex<BTreeSet<(Id, Id)>>>,
+    /// How this device describes itself in a request to join the account.
+    pub description: String,
 }
 
 /// Why a connection ended.
@@ -311,7 +313,17 @@ async fn enroll(
     let account = Scope::Account(context.account);
     let mut shown = None;
     loop {
-        let progress = context.engine()?.enrollment_progress(now())?;
+        let progress = {
+            let mut engine = context.engine()?;
+            match engine.enrollment_progress(now())? {
+                // The device asks to be added as soon as it is connected.
+                crate::Enrolling::NotRequested => {
+                    engine.request_enrollment(&context.description, now())?;
+                    engine.enrollment_progress(now())?
+                }
+                progress => progress,
+            }
+        };
         flush_scope(context, client, joined, account).await?;
         if shown.as_ref() != Some(&progress) {
             context.emit(SessionEvent::Enrollment(progress.clone()));
@@ -323,15 +335,33 @@ async fn enroll(
         tokio::select! {
             _ = context.stop.notified() => return Ok(Exit::Stopped),
             _ = context.wake.notified() => {}
-            Some((_, event)) = events.recv() => {
-                if let ScopeEvent::Ingested(changes) = event {
-                    context.changed(changes);
-                }
-            }
-            // Fresh commitments expire; look again from time to time.
+            Some((_, event)) = events.recv() => match event {
+                ScopeEvent::Ingested(changes) => context.changed(changes),
+                ScopeEvent::DevicesOnline(full) => context.emit(SessionEvent::DevicesOnline(full)),
+                _ => {}
+            },
+            // Requests expire; look again from time to time.
             _ = tokio::time::sleep(Duration::from_secs(30)) => {}
         }
     }
+}
+
+/// On a full device: answers new requests to join the account at once, and
+/// shows the requests the user may approve (sync, section 11.2).
+async fn enrollment_prompts(
+    context: &Context,
+    client: &Client,
+    joined: &BTreeMap<Scope, JoinedScope>,
+) -> Result<(), SessionError> {
+    if !context.engine()?.is_full_device()? {
+        return Ok(());
+    }
+    if context.engine()?.answer_enrollment_requests(now())? {
+        flush_scope(context, client, joined, Scope::Account(context.account)).await?;
+    }
+    let prompts = context.engine()?.enrollment_prompts(now())?;
+    context.emit(SessionEvent::EnrollmentPrompts(prompts));
+    Ok(())
 }
 
 fn connection_error(error: crate::client::ClientError) -> SessionError {
@@ -586,14 +616,21 @@ async fn handle(
             if context.engine()?.deliver_scoped_keys(now())? {
                 flush_scope(context, client, joined, Scope::Account(context.account)).await?;
             }
+            if matches!(scope, Scope::Account(_)) {
+                enrollment_prompts(context, client, joined).await?;
+            }
             context.changed(changes);
         }
         ScopeEvent::CaughtUp => {
             if let Scope::Workspace(workspace) = scope {
                 let changes = refresh_principals(context, client, joined, workspace).await?;
                 context.changed(changes);
+            } else {
+                enrollment_prompts(context, client, joined).await?;
             }
         }
+        ScopeEvent::EnrollmentExpired => enrollment_prompts(context, client, joined).await?,
+        ScopeEvent::DevicesOnline(full) => context.emit(SessionEvent::DevicesOnline(full)),
         ScopeEvent::Workspaces(list) => {
             for workspace in list {
                 join_workspace(context, client, joined, sender, workspace).await;

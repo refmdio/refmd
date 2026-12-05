@@ -183,7 +183,10 @@ fn documents_work_offline_and_merge_while_membership_waits_for_a_connection(
             .now_or_never()
             .unwrap()
             .map(|_| ()),
-        backend.start_adding_device().now_or_never().unwrap(),
+        backend
+            .deny_enrollment("AAAA".into())
+            .now_or_never()
+            .unwrap(),
         backend
             .remove_device(Id([9; 16]).into(), None)
             .now_or_never()

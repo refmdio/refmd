@@ -197,6 +197,19 @@ impl Backend {
     }
 
     /// Adds this device to its account with the recovery key.
+    /// Asks again to add this device to the account, after a request was
+    /// denied or expired.
+    pub fn request_enrollment(&self) -> Result<(), String> {
+        let result = self
+            .engine()
+            .request_enrollment(&refmd_engine::native_description("RefMD"), now())
+            .map_err(|error| describe(&error));
+        if result.is_ok() {
+            self.changed();
+        }
+        result
+    }
+
     pub fn restore_with_recovery_key(&self, key: &str) -> Result<(), String> {
         let result =
             self.engine()
@@ -249,7 +262,7 @@ impl From<Id> for crate::shared::ItemId {
 }
 
 /// The desktop answers the shared interface from its engine, at once.
-mod shared_backend {
+pub(crate) mod shared_backend {
     use futures::future::ready;
     use futures::stream::{self, StreamExt as _};
     use gpui_kit::SharedString;
@@ -581,7 +594,7 @@ mod shared_backend {
     }
 
     /// A session event as the shared interface sees it.
-    fn translate(event: SessionEvent) -> Option<BackendEvent> {
+    pub(crate) fn translate(event: SessionEvent) -> Option<BackendEvent> {
         Some(match event {
             SessionEvent::Status(status) => BackendEvent::Status(match status {
                 SyncStatus::Connecting => Status::Connecting,
@@ -605,7 +618,23 @@ mod shared_backend {
                 account: item(invitation.account),
                 workspace: item(invitation.workspace),
             },
-            SessionEvent::Enrollment(_) | SessionEvent::CaughtUp => return None,
+            SessionEvent::EnrollmentPrompts(prompts) => BackendEvent::EnrollmentPrompts(
+                prompts
+                    .into_iter()
+                    .map(|prompt| crate::shared::model::EnrollmentPromptItem {
+                        request: {
+                            use base64ct::{Base64UrlUnpadded, Encoding};
+                            Base64UrlUnpadded::encode_string(&prompt.request.0)
+                        },
+                        description: prompt.description,
+                        stored: prompt.stored,
+                        emoji: prompt.emoji,
+                    })
+                    .collect(),
+            ),
+            SessionEvent::Enrollment(_)
+            | SessionEvent::DevicesOnline(_)
+            | SessionEvent::CaughtUp => return None,
         })
     }
 }

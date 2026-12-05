@@ -10,6 +10,12 @@ defmodule RefmdWeb.AccountChannel do
 
   The reply to a join lists the workspaces the account is a member of, and a
   `workspaces` event repeats the list whenever it changes (section 4.2).
+
+  Requests to join the account are checked and limited before they are
+  stored (section 11.2). An `enrollment_expired` event tells the account's
+  devices that a request expired, and a `devices_online` event tells each
+  device how many full devices of the account are connected, as they state
+  with `{"full": true}` when they join.
   """
 
   use Phoenix.Channel
@@ -19,15 +25,21 @@ defmodule RefmdWeb.AccountChannel do
   alias Refmd.Accounts
   alias Refmd.Accounts.Invitations
   alias Refmd.Repo
-  alias Refmd.Sync.{Memberships, Scopes}
-  alias RefmdWeb.ScopeStream
+  alias Refmd.Sync.{Enrollments, Memberships, Scopes}
+  alias RefmdWeb.{Presence, ScopeStream}
+
+  intercept ["presence_diff"]
 
   @impl true
   def join("account:" <> encoded, params, socket) do
     with {:ok, account} <- ScopeStream.decode_id(encoded),
          {:ok, claiming?} <- authorize(account, params, socket),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, if(claiming?, do: :creating, else: :joined)) do
-      if not claiming?, do: watch_account(account)
+      if not claiming? do
+        watch_account(account)
+        # Devices that state whether they are full devices are counted.
+        if Map.has_key?(params, "full"), do: send(self(), {:track, params["full"] == true})
+      end
 
       socket =
         socket
@@ -70,7 +82,45 @@ defmodule RefmdWeb.AccountChannel do
   @impl true
   def handle_in("submit", {:binary, submission}, socket) do
     {:account, account} = socket.assigns.scope
+
+    case enrollment_requests(account, submission) do
+      {:ok, requests} ->
+        submit(socket, account, submission, requests)
+
+      {:error, reason, index} ->
+        ScopeStream.reply_submission(
+          socket,
+          {:error, %{reason: reason, index: index, sequence: nil}}
+        )
+    end
+  end
+
+  def handle_in("dismiss_invitation", %{"email" => email, "workspace" => workspace}, socket) do
+    {:account, account} = socket.assigns.scope
+
+    with false <- socket.assigns.claiming,
+         {:ok, workspace} <- ScopeStream.decode_id(workspace) do
+      Invitations.dismiss(account, email, workspace)
+      {:reply, :ok, socket}
+    else
+      _ -> {:reply, {:error, %{reason: "invalid"}}, socket}
+    end
+  end
+
+  def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
+
+  # The requests to join the account in a submission, checked; malformed
+  # submissions are left to the scope server to report.
+  defp enrollment_requests(account, submission) do
+    case Refmd.Sync.Codec.decode_submission(submission) do
+      {:ok, objects} -> Enrollments.check(account, objects)
+      _ -> {:ok, []}
+    end
+  end
+
+  defp submit(socket, account, submission, requests) do
     result = Scopes.submit(:account, account, submission, account)
+    if match?({:ok, _}, result), do: Enrollments.stored(account, requests)
 
     case {result, socket.assigns.claiming} do
       {{:ok, _}, true} ->
@@ -89,20 +139,6 @@ defmodule RefmdWeb.AccountChannel do
     end
   end
 
-  def handle_in("dismiss_invitation", %{"email" => email, "workspace" => workspace}, socket) do
-    {:account, account} = socket.assigns.scope
-
-    with false <- socket.assigns.claiming,
-         {:ok, workspace} <- ScopeStream.decode_id(workspace) do
-      Invitations.dismiss(account, email, workspace)
-      {:reply, :ok, socket}
-    else
-      _ -> {:reply, {:error, %{reason: "invalid"}}, socket}
-    end
-  end
-
-  def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
-
   # Binds the user to the account it created, and accepts the invitations of
   # its email address.
   defp bind(user_id, account) do
@@ -119,7 +155,15 @@ defmodule RefmdWeb.AccountChannel do
   defp watch_account(account) do
     Phoenix.PubSub.subscribe(Refmd.PubSub, Memberships.topic(account))
     Phoenix.PubSub.subscribe(Refmd.PubSub, Invitations.topic(account))
+    Phoenix.PubSub.subscribe(Refmd.PubSub, Enrollments.topic(account))
     send(self(), :invitations)
+  end
+
+  # How many full devices of the account are connected to its channel.
+  defp devices_online(socket) do
+    socket.topic
+    |> Presence.list()
+    |> Enum.count(fn {_key, %{metas: metas}} -> Enum.any?(metas, & &1.full) end)
   end
 
   defp workspaces_body(workspaces) do
@@ -128,6 +172,19 @@ defmodule RefmdWeb.AccountChannel do
 
   @impl true
   def handle_info(:catch_up, socket), do: {:noreply, ScopeStream.catch_up(socket)}
+
+  def handle_info({:track, full}, socket) do
+    key = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    {:ok, _} = Presence.track(socket, key, %{full: full})
+    push(socket, "devices_online", %{full: devices_online(socket)})
+    {:noreply, assign(socket, :counted, true)}
+  end
+
+  def handle_info({:enrollment_expired, request}, socket) do
+    push(socket, "enrollment_expired", %{request: Base.url_encode64(request, padding: false)})
+    {:noreply, socket}
+  end
+
   def handle_info({:stored, entries}, socket), do: {:noreply, ScopeStream.stored(socket, entries)}
 
   def handle_info(:invitations, socket) do
@@ -150,6 +207,16 @@ defmodule RefmdWeb.AccountChannel do
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # A device connected or left: each device learns how many full devices of
+  # the account are connected now.
+  @impl true
+  def handle_out("presence_diff", _diff, socket) do
+    if socket.assigns[:counted],
+      do: push(socket, "devices_online", %{full: devices_online(socket)})
+
+    {:noreply, socket}
+  end
 
   # Invitations recorded before invitations were signed carry no grant, and
   # clients cannot act on them.

@@ -463,6 +463,20 @@ fn workspace_view_accept_server_request<'a>(
     }
 }
 
+/// Checks an encoded `EnrollmentRequest` at the server's time `now` in
+/// milliseconds: its creation time is within five minutes of `now` and its
+/// description is not too long. Returns `{:ok, request_hash}` or
+/// `{:error, :invalid}`.
+#[rustler::nif]
+fn enrollment_request_check<'a>(env: Env<'a>, request: Binary, now: u64) -> NifResult<Term<'a>> {
+    match wire::decode::<refmd_protocol::account::EnrollmentRequest>(request.as_slice()) {
+        Ok(request) if request.fresh_at(now) => {
+            Ok((atoms::ok(), binary(env, &request.hash().0)).encode(env))
+        }
+        _ => Ok((atoms::error(), atoms::invalid()).encode(env)),
+    }
+}
+
 /// Verifies an encoded `GuestRenewal` against the encoded certificate of a
 /// registered guest at the server's time `now` in milliseconds:
 /// `{:ok, renewal_hash}`, or `{:error, reason}` with `invalid`, `expired`, or

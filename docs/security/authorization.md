@@ -271,6 +271,8 @@ content only under key versions that the link's key items wrap (section 5).
 | Guest key delivery | Yes | Never | Never |
 | Audit key delivery | With `view_audit` | Never | Never |
 | Restricted device delivery | From its own account only | Never | Never |
+| Enrollment response or decline | From its own account only, valid in the latest account log | Never | Never |
+| Enrollment reveal | Signed with the key of the request it answers, by the new device | Never | Never |
 | Update batch, snapshot, attachment | With `edit` for the resource | With `edit` for the resource, within scope | At the edit level |
 | Comment event | With `comment` for the resource | With `comment` for the resource, within scope | At the comment or edit level |
 | Audit entry | Yes | Within scope | Yes |

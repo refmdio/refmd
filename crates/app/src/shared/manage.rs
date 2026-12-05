@@ -162,18 +162,19 @@ pub struct DeviceItem {
     /// edit in them.
     pub scope: Vec<ItemId>,
     pub edit: bool,
+    /// How the device described itself when it asked to join; nothing
+    /// verifies it.
+    pub name: Option<String>,
 }
 
-/// The progress of adding another device from this one.
+/// What a device being added may do.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AddingDevice {
-    Idle,
-    /// Waiting for the new device's request.
-    Waiting,
-    /// Both devices show this code; the user confirms that they match.
-    Confirm {
-        code: String,
-    },
+pub enum EnrollmentAccess {
+    /// Everything this device may do.
+    Full,
+    /// Only these workspaces: to comment and, if `edit`, to change
+    /// documents.
+    Limited { workspaces: Vec<ItemId>, edit: bool },
 }
 
 fn unsupported<T: 'static>() -> Reply<T> {
@@ -281,26 +282,6 @@ pub trait Manage: Backend {
     fn devices(&self) -> Reply<Vec<DeviceItem>> {
         unsupported()
     }
-    fn start_adding_device(&self) -> Reply<()> {
-        unsupported()
-    }
-    fn adding_device_progress(&self) -> Reply<AddingDevice> {
-        unsupported()
-    }
-    /// Approves the device whose code the user compared, `code`.
-    fn approve_device(&self, _code: String) -> Reply<()> {
-        unsupported()
-    }
-    /// Approves the device for only these workspaces, to comment and, if
-    /// `edit`, to change documents.
-    fn approve_limited_device(
-        &self,
-        _workspaces: Vec<ItemId>,
-        _edit: bool,
-        _code: String,
-    ) -> Reply<()> {
-        unsupported()
-    }
     /// Changes the workspaces of a device with limited access, to comment
     /// and, if `edit`, to change documents. The device deletes what it held
     /// of workspaces it no longer has.
@@ -314,6 +295,23 @@ pub trait Manage: Backend {
     }
     /// Removes a device of the account. A full device needs the recovery
     /// key; a wrong key answers [`WRONG_RECOVERY_KEY`].
+    /// On a full device: approves the request to join the account with
+    /// hash `request`, whose prompt showed `emoji`, with `access`.
+    fn approve_enrollment(
+        &self,
+        _request: String,
+        _emoji: [u8; 7],
+        _access: EnrollmentAccess,
+    ) -> Reply<()> {
+        unsupported()
+    }
+
+    /// On a full device: denies the request to join the account with hash
+    /// `request`.
+    fn deny_enrollment(&self, _request: String) -> Reply<()> {
+        unsupported()
+    }
+
     fn remove_device(&self, _device: ItemId, _recovery_key: Option<String>) -> Reply<()> {
         unsupported()
     }
@@ -346,9 +344,6 @@ pub trait Manage: Backend {
         false
     }
     fn sign_out_everywhere(&self) -> Reply<()> {
-        unsupported()
-    }
-    fn cancel_adding_device(&self) -> Reply<()> {
         unsupported()
     }
 

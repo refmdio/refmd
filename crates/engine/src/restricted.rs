@@ -134,70 +134,23 @@ impl Engine {
             )?;
             return Ok(true);
         }
-        // The certificate must carry this device's own keys, after a code
-        // comparison with a full device of the account.
+        // The certificate must carry this device's own keys, after this
+        // device revealed its nonce for the answer of a full device of the
+        // account, so that the user compared the emoji.
         self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
-        if self.verified_reveal()?.is_none() {
-            return Err(Error::Refused("certified without a code comparison"));
+        if self.revealed_nonce()?.is_none() {
+            return Err(Error::Refused("certified without a comparison"));
         }
         self.store_mut()
             .transaction(|transaction| -> Result<(), Error> {
                 secrets::put(transaction, name::DEVICE_CERTIFICATE, &certificate.0)?;
-                transaction.execute("DELETE FROM secrets WHERE name = ?1", [secret::REQUEST])?;
+                transaction.execute(
+                    "DELETE FROM secrets WHERE name IN (?1, ?2)",
+                    [secret::REQUEST, secret::REVEAL],
+                )?;
                 Ok(())
             })?;
         Ok(true)
-    }
-
-    /// Certifies the device being added as a restricted device with `scope`,
-    /// after the user confirmed that both devices show `code`, and delivers
-    /// it the keys within its scope.
-    pub fn approve_restricted_device(
-        &mut self,
-        scope: Vec<ScopeEntry>,
-        code: &str,
-        created: Timestamp,
-    ) -> Result<(), Error> {
-        if scope.is_empty() {
-            return Err(Error::Refused("empty scope"));
-        }
-        let request = self.confirmed_request(code, created)?;
-        let device = request.device;
-        let account = self.account()?.ok_or(Error::NoAccount)?;
-        let log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
-        let certification = self.account_secrets()?.certification_key()?;
-        let record = signed(
-            &certification,
-            label::DEVICE_CERTIFICATE,
-            log.next_content(
-                created,
-                AccountRecordBody::DeviceCertificate(DeviceCertificate {
-                    device,
-                    signing_key: request.signing_key.clone(),
-                    encryption_key: request.encryption_key.clone(),
-                    kind: DeviceKind::Restricted(scope),
-                }),
-            ),
-        )?;
-        self.add_account_record(account, &record)?;
-        self.store_mut()
-            .transaction(|transaction| -> Result<(), Error> {
-                outbox::queue(
-                    transaction,
-                    Scope::Account(account),
-                    &Submission {
-                        objects: vec![AnyObject::AccountRecord(record).to_object()],
-                    },
-                    created,
-                )?;
-                transaction.execute(
-                    "DELETE FROM secrets WHERE name IN (?1, ?2)",
-                    [secret::SESSION, secret::TARGET],
-                )?;
-                Ok(())
-            })?;
-        self.deliver_scoped_keys(created)?;
-        Ok(())
     }
 
     /// Certifies a restricted device of the account again with another

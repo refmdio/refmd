@@ -89,6 +89,11 @@ pub enum ScopeEvent {
         workspace: Id,
         invitation: Option<refmd_protocol::sync::Invitation>,
     },
+    /// A request to join the account expired (sync, section 11.2).
+    EnrollmentExpired,
+    /// How many full devices of the account are connected (sync, section
+    /// 11.2).
+    DevicesOnline(u32),
 }
 
 /// Obtains a fresh socket token for each connection attempt.
@@ -173,11 +178,22 @@ impl Client {
     ) -> Result<JoinedScope, ClientError> {
         let engine = self.engine.clone();
         let loader: NativeJoinPayloadLoader = Arc::new(move |_| {
-            let cursor = engine
+            let (cursor, full) = engine
                 .lock()
-                .map(|engine| engine.cursor(scope).unwrap_or(0))
-                .unwrap_or(0);
-            async move { Ok(json!({ "after": cursor })) }.boxed()
+                .map(|engine| {
+                    (
+                        engine.cursor(scope).unwrap_or(0),
+                        engine.is_full_device().unwrap_or(false),
+                    )
+                })
+                .unwrap_or((0, false));
+            // The account channel counts the full devices connected, for a
+            // device waiting to be added (sync, section 11.2).
+            let payload = match scope {
+                Scope::Account(_) => json!({ "after": cursor, "full": full }),
+                Scope::Workspace(_) => json!({ "after": cursor }),
+            };
+            async move { Ok(payload) }.boxed()
         });
         let channel = self
             .socket
@@ -188,6 +204,8 @@ impl Client {
         let mut records = channel.subscribe("account_records");
         let mut removed = channel.subscribe("removed");
         let mut invitations = channel.subscribe("invitation_accepted");
+        let mut expired = channel.subscribe("enrollment_expired");
+        let mut online = channel.subscribe("devices_online");
         let mut trash = channel.subscribe("trash_state");
         let reply = match channel.join().await {
             Ok(reply) => reply,
@@ -296,6 +314,28 @@ impl Client {
                         })
                         .unwrap_or_default();
                     let _ = sender.send((scope, ScopeEvent::TrashState(marks)));
+                }
+            }
+        });
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = expired.next().await {
+                if let SubscriptionEvent::Message(_) = event {
+                    let _ = sender.send((scope, ScopeEvent::EnrollmentExpired));
+                }
+            }
+        });
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = online.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(full) =
+                        json_payload(&payload).and_then(|value| value["full"].as_u64())
+                {
+                    let _ = sender.send((
+                        scope,
+                        ScopeEvent::DevicesOnline(u32::try_from(full).unwrap_or(u32::MAX)),
+                    ));
                 }
             }
         });

@@ -63,16 +63,18 @@ fn object_types_match_the_specification() {
 
 #[test]
 fn messages_round_trip_and_reject_non_canonical_inputs() {
-    let commitment = EnrollmentCommitment {
+    let decline = crate::account::EnrollmentDeclineContent {
         account: Id([1; 16]),
-        session: Id([2; 16]),
-        commitment: Hash([3; 48]),
-    };
-    let object = AnyObject::EnrollmentCommitment(commitment).to_object();
-    assert_eq!(object.object_type, ObjectType::EnrollmentCommitment);
+        request: Hash([2; 48]),
+        existing_certificate: Hash([3; 48]),
+    }
+    .sign(&crate::testing::signing_key())
+    .unwrap();
+    let object = AnyObject::EnrollmentDecline(decline.clone()).to_object();
+    assert_eq!(object.object_type, ObjectType::EnrollmentDecline);
     assert_eq!(
         object.parse().unwrap(),
-        AnyObject::EnrollmentCommitment(commitment)
+        AnyObject::EnrollmentDecline(decline)
     );
 
     let batch = ObjectBatch {
@@ -379,11 +381,15 @@ mod view {
             }),
             Err((0, Rejection::Forbidden))
         );
-        let account_object = AnyObject::EnrollmentCommitment(EnrollmentCommitment {
-            account: Id([1; 16]),
-            session: Id([2; 16]),
-            commitment: Hash([3; 48]),
-        });
+        let account_object = AnyObject::EnrollmentDecline(
+            crate::account::EnrollmentDeclineContent {
+                account: Id([1; 16]),
+                request: Hash([2; 48]),
+                existing_certificate: Hash([3; 48]),
+            }
+            .sign(&fixture.owner.1.key)
+            .unwrap(),
+        );
         assert_eq!(
             fixture.view.apply(&Submission {
                 objects: vec![object(account_object)]
@@ -785,11 +791,15 @@ mod account {
 
         let other = Submission {
             objects: vec![
-                AnyObject::EnrollmentCommitment(EnrollmentCommitment {
-                    account: Id([7; 16]),
-                    session: Id([2; 16]),
-                    commitment: Hash([3; 48]),
-                })
+                AnyObject::EnrollmentDecline(
+                    crate::account::EnrollmentDeclineContent {
+                        account: Id([7; 16]),
+                        request: Hash([2; 48]),
+                        existing_certificate: Hash([3; 48]),
+                    }
+                    .sign(&crate::testing::signing_key())
+                    .unwrap(),
+                )
                 .to_object(),
             ],
         };
@@ -1203,6 +1213,30 @@ mod scenario {
             "member": invitation(&member.0, &member.1, "invitee@example.com"),
         });
 
+        // Requests to join the owner's account, made at the same time by new
+        // devices; one was made too long before.
+        let enrollment = |created: u64| {
+            let device = Id::random().unwrap();
+            let nonce = crate::account::EnrollmentNonce::new(owner.0.account, device).unwrap();
+            let request = crate::account::EnrollmentRequest {
+                account: owner.0.account,
+                device,
+                signing_key: SignaturePublicKey(signing_key().verifying_key()),
+                encryption_key: kem_public(),
+                nonce_commitment: nonce.commitment(),
+                created,
+                description: b"Firefox on Linux".to_vec(),
+            };
+            b64(&encode(&Submission {
+                objects: vec![AnyObject::EnrollmentRequest(request).to_object()],
+            }))
+        };
+        let enrollments = serde_json::json!({
+            "created": requested,
+            "requests": (0..7).map(|_| enrollment(requested)).collect::<Vec<_>>(),
+            "stale": enrollment(requested - 6 * 60 * 1000),
+        });
+
         // A later record of the owner's account log: a second device.
         owner.0.device(DeviceKind::Full);
         steps.push(step(
@@ -1225,6 +1259,7 @@ mod scenario {
             "guest_renewal": b64(&encode(&guest_renewal)),
             "requests": requests,
             "invitations": invitations,
+            "enrollments": enrollments,
             "steps": steps,
         });
         std::fs::write(path, serde_json::to_string_pretty(&scenario).unwrap()).unwrap();

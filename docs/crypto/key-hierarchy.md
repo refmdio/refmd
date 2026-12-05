@@ -83,42 +83,63 @@ secrets between devices of the same account.
 
 ### 2.5 Adding a device
 
-**By an existing full device.** The new device publishes its public keys and a
-random nonce through the server. The user then confirms that both devices see
-the same request, in one of two ways:
+**By an existing full device.** The new device asks to join the account, and
+the user approves it on any full device of the account after comparing seven
+emoji that both show (wire format, section 5.1):
 
-- The new device shows a QR code containing the account identifier, its device
-  identifier, and the SHA-384 hash of its public keys and nonce. The existing
-  device scans it and compares it with the request it received.
-- The existing device first publishes a hash commitment to its own random
-  nonce, then reveals the nonce after receiving the new device's request. Both
-  devices display a twelve-digit code derived with SHA-384 from both public
-  key sets and both nonces, and the user confirms that the codes match.
+1. The new device sends an `EnrollmentRequest` with its public keys, a
+   description of itself, and a commitment to a random nonce.
+2. Every full device that sees the request derives the account's nonce for
+   it from the seed of the current account encryption key, with the request's
+   hash, and answers with it in an `EnrollmentResponse` signed by its device
+   key. Every full device derives the same nonce, so it does not matter which
+   one answers, and no one without the account secrets can predict it.
+3. The new device accepts the first response signed by a full device whose
+   certificate is valid in the account log and whose encryption generation is
+   the log's current one, and reveals its nonce for the account's in an
+   `EnrollmentReveal` signed with the request's signing key.
+4. The new device and every full device that verifies the reveal (its nonce
+   opens the commitment, it names the account's nonce, and its signature
+   verifies under the request's key) show the seven emoji derived from the
+   transcript, at once and without any action of the user.
+5. On a full device, the user compares the emoji with those the new device
+   shows and approves, choosing full access or limited access to some
+   workspaces, or denies. The first full device whose user approves appends
+   the new device's certificate to the account log. Full access sends the
+   device certification key and the account encryption key, encapsulated to
+   the new device's encryption key; limited access sends the keys of the
+   scope (section 2.4). A denial is an `EnrollmentDecline` signed by the full
+   device.
 
-After confirmation, the existing device appends the new device's certificate to
-the account log and sends the device certification key and the account
-encryption key to the new device, encapsulated to its device encryption key.
-The new device accepts them only if they generate the current public keys in
-the account log, because the encapsulation does not authenticate the sender.
+The new device committed to its nonce before it learned the account's, and the
+account's nonce depends on the commitment and is secret until a full device
+sends it; so neither side can choose its nonce to produce emoji that another
+transcript shows, and each attempt of someone who holds the user's sign-in
+costs a request, which the server limits (sync, section 11.2), with a chance
+of 2<sup>-42</sup> of matching. Approval names the emoji the prompt showed and
+is refused if they changed.
 
-In the code comparison, the new device sends its request only after it has
-received the existing device's commitment, so that neither device can choose
-its nonce after seeing the other's. The server relays these messages and may
-add its own, so both devices bind every step to the transcript:
+The server relays these messages and may add its own, so devices bind every
+step to the transcript:
 
-- The existing device considers only requests stored after its commitment. It
-  reveals its nonce to one request and records that request's hash; when the
-  user approves, it certifies exactly that request's keys, and only if the
-  code the user confirmed is the transcript's code and no other request
-  answered the session. Otherwise the user starts again.
-- The new device shows a code only for a reveal that opens the commitment it
-  answered and names the certificate of a full device of the account that is
-  not revoked. It accepts the account secrets, or completes enrollment as a
-  restricted device, only after such a reveal, and only if the certificate
-  for its device identifier carries its own public keys. A restricted device
-  certified again later, with another scope or after a full device was
-  revoked, adopts its latest certificate on the same condition, without
-  another code comparison (authorization, section 6).
+- A full device certifies a device only if the account log has no
+  certificate for its identifier, so a request is certified once: by the
+  first full device whose user approves. The other prompts close when they
+  see the certificate or a decline.
+- A full device shows a request only after a reveal signed with the request's
+  key, so a request that copies another device's public keys never reaches a
+  comparison. Requests expire ten minutes after the server stored them; of
+  the requests of one device with the same keys, only the latest is shown.
+- The new device accepts the account secrets, or completes enrollment as a
+  restricted device, only after it revealed its nonce, and only if the
+  certificate for its device identifier carries its own public keys. It
+  accepts the secrets only if they generate the current public keys in the
+  account log, because the encapsulation does not authenticate the sender.
+
+The description a request carries, such as "Firefox on Linux", is shown as
+what the new device says about itself; the server sees it, and nothing
+verifies it. Devices show it as the device's name in the list of the account's
+devices while they hold the request.
 
 **With the recovery key.** The new device derives the recovery key pair,
 retrieves and decrypts the recovery backup, checks that its contents match the

@@ -3,38 +3,63 @@
 (* of the account secrets (key hierarchy, section 2.5; wire       *)
 (* format, sections 5.1 and 5.2).                                  *)
 (*                                                                 *)
-(* The new device publishes its request only after it receives the *)
-(* existing device's commitment. The existing device reveals its   *)
-(* nonce after it receives the request, both devices display the   *)
-(* twelve-digit code of the transcript, and the user compares the  *)
-(* two displays: the existing device proceeds only if the code it  *)
-(* computed equals the one the new device displays. The attacker   *)
-(* controls the network and the server, sees both displays, and    *)
-(* may run its own devices and requests.                           *)
+(* The new device requests to be added, committing to its nonce.   *)
+(* Two full devices of the account answer every request they see   *)
+(* with the account's nonce for it, which they derive from the     *)
+(* account encryption seed, signed. The new device reveals its     *)
+(* nonce for the first answer of a full device, signed with the    *)
+(* key of its request, and displays the short code of the          *)
+(* transcript. A full device that receives the reveal displays the *)
+(* same code, and certifies the request if the user, comparing it  *)
+(* with what a new device displays, approves; a full device        *)
+(* appends a certificate only for a device that the log has no     *)
+(* certificate for, and the log is linear, which is a restriction  *)
+(* here. The attacker controls the network and the server, holds   *)
+(* the user's sign-in, sees every display, and makes its own       *)
+(* requests and reveals, but holds no full device. The short code  *)
+(* is a collision-free function of the transcript; that the        *)
+(* commitment and the secrecy of the account's nonce keep anyone   *)
+(* from choosing a code is shown in enrollment_checks.pv.          *)
 (*****************************************************************)
 
 (* SCENARIO: protocol *)
-(* EXPECT: false false true true true true *)
+(* EXPECT: false false true true true true true true *)
 
-free ACCOUNT, DEVICE_N, CERTIFICATE_E: bitstring.
+free ACCOUNT, DEVICE_N, CERTIFICATE_E1, CERTIFICATE_E2: bitstring.
 free IDENTITY_KEY, SEQUENCE, LAST, AUTHORITY_GENERATION, ENCRYPTION_GENERATION: bitstring.
 free DEVICES, CERTIFICATES, ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS: bitstring.
 
+(* The signing keys of the two full devices. *)
+free SK_E1, SK_E2: bitstring [private].
+
 (* The account secrets: the seeds of the device certification key and of
-   the account encryption key, held by the existing full device. *)
+   the account encryption key, held by the full devices. *)
 free CERTIFICATION_SEED: bitstring [private].
 free ENCRYPTION_SEED: bitstring [private].
 
-(* What the user sees: the code a device displays. The attacker reads the
-   displays but cannot change them. *)
+(* What the user sees: the code a new device displays, which the user may
+   compare with any full device's (messages on a channel can be received any
+   number of times in ProVerif's abstraction, so one output suffices). The
+   attacker may know the code but cannot change what a device displays. *)
 free display: channel [private].
 
+(* The full devices of the account log, with their signing keys. *)
+table existingDevice(bitstring, bitstring).
+
 event Requested(bitstring, bitstring).
-event Certified(bitstring, bitstring).
+event Revealed(bitstring, bitstring).
+event Prompted(bitstring, bitstring).
+event Appended(bitstring, bitstring).
+event Certified(bitstring, bitstring, bitstring, bitstring).
 event SecretsSent(bitstring, bitstring).
 event SecretsReceived(bitstring, bitstring).
 
-(* The account log both devices have verified. *)
+(* The account log admits one certificate for a device: full devices append
+   one only when the log has none, and the log is linear. *)
+restriction d: bitstring, x: bitstring, y: bitstring;
+  event(Appended(d, x)) && event(Appended(d, y)) ==> x = y.
+
+(* The account log the devices have verified. *)
 letfun accountLog() =
   refmd_protocol__account__log__AccountLog__AccountLog(
     ACCOUNT, IDENTITY_KEY, SEQUENCE, LAST, AUTHORITY_GENERATION,
@@ -45,24 +70,49 @@ letfun accountLog() =
       refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENCRYPTION_SEED)))),
     ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS).
 
-letfun transcriptCode(request: bitstring, reveal: bitstring) =
-  refmd_protocol__account__enrollment__Impl_3__code(
-    refmd_protocol__account__enrollment__EnrollmentTranscript__EnrollmentTranscript(request, reveal)).
+letfun transcriptCode(request: bitstring, existing: bitstring, nonce: bitstring) =
+  refmd_protocol__account__enrollment__Impl_5__emoji(
+    refmd_protocol__account__enrollment__EnrollmentTranscript__EnrollmentTranscript(
+      request, existing, nonce)).
+
+letfun requestHash(request: bitstring) =
+  refmd_protocol__account__enrollment__Impl_1__hash(request).
+
+letfun requestSigningKey(request: bitstring) =
+  refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__signing_key(request).
+
+letfun requestEncryptionKey(request: bitstring) =
+  refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__encryption_key(request).
+
+letfun accountNonce(request: bitstring) =
+  refmd_protocol__account__enrollment__existing_enrollment_nonce(
+    ENCRYPTION_SEED, ACCOUNT, ENCRYPTION_GENERATION, requestHash(request)).
 
 (* A genuine new device completes the enrollment. *)
 query a: bitstring, b: bitstring; event(SecretsReceived(a, b)).
 
-(* The existing device certifies a request. *)
-query a: bitstring, b: bitstring; event(Certified(a, b)).
+(* A full device certifies a request. *)
+query s: bitstring, e: bitstring, r: bitstring, d: bitstring; event(Certified(s, e, r, d)).
 
-(* The existing device certifies only the keys of a new device whose code the
-   user compared, not keys of the attacker's choosing. *)
-query signing: bitstring, encryption: bitstring;
-  event(Certified(signing, encryption)) ==> event(Requested(signing, encryption)).
+(* A full device certifies only the keys of a new device whose code the user
+   compared, not keys of the attacker's choosing. *)
+query s: bitstring, e: bitstring, r: bitstring, d: bitstring;
+  event(Certified(s, e, r, d)) ==> event(Requested(s, e)).
 
-(* A new device accepts only the account secrets that the existing device
-   sent: the transfer does not authenticate the sender, and the check against
-   the account log does. *)
+(* One request is certified by at most one full device. *)
+query s: bitstring, e: bitstring, s2: bitstring, e2: bitstring, r: bitstring,
+      d1: bitstring, d2: bitstring;
+  event(Certified(s, e, r, d1)) && event(Certified(s2, e2, r, d2)) ==> d1 = d2.
+
+(* A full device shows a code for a genuine new device's keys only for a
+   request that device revealed its nonce for: copying its keys into another
+   request does not reach a comparison. *)
+query s: bitstring, e: bitstring, r: bitstring;
+  event(Prompted(s, r)) && event(Requested(s, e)) ==> event(Revealed(s, r)).
+
+(* A new device accepts only the account secrets that a full device sent:
+   the transfer does not authenticate the sender, and the check against the
+   account log does. *)
 query a: bitstring, b: bitstring; event(SecretsReceived(a, b)) ==> event(SecretsSent(a, b)).
 
 (* The account secrets stay secret. *)
@@ -72,41 +122,81 @@ query attacker(ENCRYPTION_SEED).
 let NewDevice() =
   new signingKey: bitstring;
   new encryptionKey: bitstring;
+  new created: bitstring;
+  new description: bitstring;
   let signing = refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(signingKey)) in
   let encryption = refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(encryptionKey)) in
-  in(c, commitment: bitstring);
-  let request = refmd_protocol__account__enrollment__Impl__new_kw(ACCOUNT, DEVICE_N, signing, encryption) in
+  let mine = refmd_protocol__account__enrollment__Impl__new_kw(ACCOUNT, DEVICE_N) in
+  let nonce = refmd_protocol__account__enrollment__EnrollmentNonce__EnrollmentNonce__nonce(mine) in
+  let request = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest(
+    ACCOUNT, DEVICE_N, signing, encryption,
+    refmd_protocol__account__enrollment__Impl__commitment(mine), created, description) in
   event Requested(signing, encryption);
   out(c, request);
-  in(c, reveal: bitstring);
-  if refmd_protocol__account__enrollment__Impl_2__commitment(reveal) = commitment then
-  let code = transcriptCode(request, reveal) in
-  out(c, code);
-  out(display, code);
-  in(c, sealed: bitstring);
-  let secrets = refmd_protocol__account__secrets__Impl_1__open(DEVICE_N, encryptionKey, sealed, accountLog()) in
-  event SecretsReceived(
-    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets),
-    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets)).
+  (* The first answer of a full device of the account to this request. *)
+  in(c, response: bitstring);
+  let refmd_protocol__account__enrollment__EnrollmentResponseContent__EnrollmentResponseContent(
+    =ACCOUNT, =requestHash(request), =ENCRYPTION_GENERATION, existing, certificate) =
+    refmd_protocol__wire__types__Signed__Signed__tbs(response) in
+  get existingDevice(=certificate, vk) in
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk),
+    refmd_protocol__wire__label__signature__ENROLLMENT_RESPONSE(), response) in
+  event Revealed(signing, requestHash(request));
+  out(c, refmd_protocol__account__enrollment__Impl_3__sign(
+    refmd_protocol__account__enrollment__EnrollmentRevealContent__EnrollmentRevealContent(
+      ACCOUNT, requestHash(request), existing, nonce),
+    signingKey));
+  let code = transcriptCode(request, existing, nonce) in
+  (( out(display, code) ) |
+  (
+    in(c, sealed: bitstring);
+    let secrets = refmd_protocol__account__secrets__Impl_1__open(DEVICE_N, encryptionKey, sealed, accountLog()) in
+    event SecretsReceived(
+      refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets),
+      refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets))
+  )).
 
-let ExistingDevice() =
-  let reveal = refmd_protocol__account__enrollment__Impl_2__new_kw(CERTIFICATE_E) in
-  out(c, refmd_protocol__account__enrollment__Impl_2__commitment(reveal));
+(* A full device answers every request it sees with the account's nonce. *)
+let Responder(certificate: bitstring, key: bitstring) =
   in(c, request: bitstring);
-  out(c, reveal);
-  let code = transcriptCode(request, reveal) in
-  out(c, code);
+  out(c, refmd_protocol__account__enrollment__Impl_2__sign(
+    refmd_protocol__account__enrollment__EnrollmentResponseContent__EnrollmentResponseContent(
+      ACCOUNT, requestHash(request), ENCRYPTION_GENERATION, accountNonce(request), certificate),
+    key)).
+
+(* A full device shows the code of a revealed request and certifies it if
+   the user approves. *)
+let Approver(certificate: bitstring) =
+  in(c, (request: bitstring, reveal: bitstring));
+  let refmd_protocol__account__enrollment__EnrollmentRevealContent__EnrollmentRevealContent(
+    =ACCOUNT, =requestHash(request), =accountNonce(request), nonce) =
+    refmd_protocol__wire__types__Signed__Signed__tbs(reveal) in
+  let device = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__device(request) in
+  (* The nonce opens the request's commitment, and the reveal is signed with
+     the request's key. *)
+  if refmd_protocol__account__enrollment__Impl__commitment(
+       refmd_protocol__account__enrollment__EnrollmentNonce__EnrollmentNonce(nonce, ACCOUNT, device))
+     = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__nonce_commitment(request) then
+  let u = refmd_protocol__wire__ops__verify_signed(
+    requestSigningKey(request),
+    refmd_protocol__wire__label__signature__ENROLLMENT_REVEAL(), reveal) in
+  event Prompted(requestSigningKey(request), requestHash(request));
+  let code = transcriptCode(request, accountNonce(request), nonce) in
   in(display, shown: bitstring);
   if shown = code then
-  let signing = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__signing_key(request) in
-  let encryption = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__encryption_key(request) in
-  let device = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__device(request) in
-  event Certified(signing, encryption);
+  event Appended(device, certificate);
+  event Certified(requestSigningKey(request), requestEncryptionKey(request), requestHash(request), certificate);
   let secrets = refmd_protocol__account__secrets__AccountSecrets__AccountSecrets(
     AUTHORITY_GENERATION, CERTIFICATION_SEED, ENCRYPTION_GENERATION, ENCRYPTION_SEED) in
   event SecretsSent(CERTIFICATION_SEED, ENCRYPTION_SEED);
   out(c, refmd_protocol__account__secrets__Impl_1__seal(
-    secrets, ACCOUNT, device, refmd_protocol__wire__types__KemPublicKey__KemPublicKey__0(encryption))).
+    secrets, ACCOUNT, device,
+    refmd_protocol__wire__types__KemPublicKey__KemPublicKey__0(requestEncryptionKey(request)))).
 
 process
-  !NewDevice() | !ExistingDevice()
+  insert existingDevice(CERTIFICATE_E1, crypto__vk_of(SK_E1));
+  insert existingDevice(CERTIFICATE_E2, crypto__vk_of(SK_E2));
+  ( !NewDevice()
+  | !Responder(CERTIFICATE_E1, SK_E1) | !Approver(CERTIFICATE_E1)
+  | !Responder(CERTIFICATE_E2, SK_E2) | !Approver(CERTIFICATE_E2) )

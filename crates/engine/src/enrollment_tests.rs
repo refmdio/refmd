@@ -1,16 +1,73 @@
 //! Tests of adding devices.
 
-use super::{AddingDevice, Enrolling};
+use refmd_protocol::account::{
+    ENROLLMENT_REQUEST_LIFETIME, EnrollmentNonce, EnrollmentRequest, EnrollmentResponseContent,
+    EnrollmentRevealContent,
+};
+use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
+use refmd_protocol::sync::{AnyObject, Submission};
+use refmd_protocol::wire::{Hash, Id, KemPublicKey, SignaturePublicKey};
+
+use super::{DeviceAccess, Enrolling, EnrollmentPrompt};
 use crate::store::{DatabaseKey, Store};
 use crate::testing::LocalServer;
-use crate::{Engine, Error};
+use crate::{Engine, Error, Scope};
 
 fn engine() -> Engine {
     Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
 }
 
+/// A new device of `account` that has asked to join it.
+fn requesting(server: &mut LocalServer, account: Id, description: &str) -> Engine {
+    let mut device = engine();
+    device.prepare_device(account).unwrap();
+    server.sync(&mut device).unwrap();
+    device.request_enrollment(description, 100).unwrap();
+    server.sync(&mut device).unwrap();
+    device
+}
+
+/// Lets the full devices answer, the new device reveal, and the full devices
+/// see the reveal; returns the emoji the new device shows.
+fn exchange(server: &mut LocalServer, full: &mut [&mut Engine], new: &mut Engine) -> [u8; 7] {
+    for device in full.iter_mut() {
+        server.sync(device).unwrap();
+        device.answer_enrollment_requests(100).unwrap();
+        server.sync(device).unwrap();
+    }
+    server.sync(new).unwrap();
+    let Enrolling::Compare { emoji } = new.enrollment_progress(100).unwrap() else {
+        panic!("the new device shows the emoji");
+    };
+    server.sync(new).unwrap();
+    for device in full.iter_mut() {
+        server.sync(device).unwrap();
+    }
+    emoji
+}
+
+fn only_prompt(device: &Engine) -> EnrollmentPrompt {
+    let prompts = device.enrollment_prompts(100).unwrap();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    prompts.into_iter().next().unwrap()
+}
+
 #[test]
-fn an_existing_device_adds_a_device_after_comparing_codes() {
+fn devices_describe_themselves_by_browser_and_system() {
+    let firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+    assert_eq!(super::browser_description(firefox), "Firefox on Linux");
+    let chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                  (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
+    assert_eq!(super::browser_description(chrome), "Chrome on Windows");
+    let safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
+                  (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+    assert_eq!(super::browser_description(safari), "Safari on iOS");
+    assert_eq!(super::browser_description(""), "A browser");
+    assert!(super::native_description("RefMD").starts_with("RefMD on "));
+}
+
+#[test]
+fn a_device_that_asks_to_join_is_added_after_the_emoji_match() {
     let mut server = LocalServer::default();
     let mut alice = engine();
     let account = alice.create_account(1).unwrap().account;
@@ -20,68 +77,339 @@ fn an_existing_device_adds_a_device_after_comparing_codes() {
 
     let mut laptop = engine();
     laptop.prepare_device(account).unwrap();
-    assert!(!laptop.is_full_device().unwrap());
     server.sync(&mut laptop).unwrap();
     assert_eq!(
         laptop.enrollment_progress(100).unwrap(),
-        Enrolling::WaitingForOtherDevice
+        Enrolling::NotRequested
     );
-
-    alice.start_adding_device(100).unwrap();
-    assert_eq!(
-        alice.adding_device_progress(100).unwrap(),
-        AddingDevice::Waiting
-    );
-    server.sync(&mut alice).unwrap();
-    assert_eq!(
-        alice.adding_device_progress(100).unwrap(),
-        AddingDevice::Waiting
-    );
-
-    // The new device answers the commitment only now.
-    let changes = server.sync(&mut laptop).unwrap();
-    assert!(changes.account_messages);
-    assert_eq!(
-        laptop.enrollment_progress(100).unwrap(),
-        Enrolling::WaitingForCode
-    );
+    laptop.request_enrollment("Firefox on Linux", 100).unwrap();
+    assert_eq!(laptop.enrollment_progress(100).unwrap(), Enrolling::Waiting);
     server.sync(&mut laptop).unwrap();
-
+    // Nothing is shown before the new device reveals its nonce.
     server.sync(&mut alice).unwrap();
-    let AddingDevice::Confirm { code, .. } = alice.adding_device_progress(100).unwrap() else {
-        panic!("no request");
-    };
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut laptop).unwrap();
-    assert_eq!(
-        laptop.enrollment_progress(100).unwrap(),
-        Enrolling::Compare { code: code.clone() }
-    );
-    assert_eq!(code.len(), 14);
+    assert!(alice.enrollment_prompts(100).unwrap().is_empty());
 
+    let emoji = exchange(&mut server, &mut [&mut alice], &mut laptop);
+    let prompt = only_prompt(&alice);
+    assert_eq!(prompt.emoji, emoji, "both devices show the same emoji");
+    assert_eq!(prompt.description, "Firefox on Linux");
+    assert_eq!(prompt.device, laptop.device_keys_only().unwrap().device);
+
+    // Approval names the emoji the user saw.
+    let mut other = emoji;
+    other[0] = (other[0] + 1) % 64;
     assert!(matches!(
-        alice.approve_device("0000 0000 0000", 101),
+        alice.approve_enrollment(prompt.request, &other, DeviceAccess::Full, 101),
         Err(Error::Refused(_))
     ));
-    alice.approve_device(&code, 101).unwrap();
-    assert_eq!(
-        alice.adding_device_progress(101).unwrap(),
-        AddingDevice::Idle
-    );
+    alice
+        .approve_enrollment(prompt.request, &emoji, DeviceAccess::Full, 101)
+        .unwrap();
+    assert!(alice.enrollment_prompts(101).unwrap().is_empty());
     server.sync(&mut alice).unwrap();
-    assert_eq!(alice.devices().unwrap().len(), 2);
     server.sync(&mut laptop).unwrap();
     assert_eq!(
         laptop.enrollment_progress(102).unwrap(),
         Enrolling::Enrolled
     );
     assert!(laptop.is_full_device().unwrap());
-
-    // The new device reads the account's workspaces.
+    server.sync(&mut laptop).unwrap();
     server.sync(&mut laptop).unwrap();
     assert_eq!(laptop.workspace_name(workspace).as_deref(), Some("Notes"));
     let devices = laptop.devices().unwrap();
-    assert!(devices[0].this_device && devices[0].full);
+    assert!(
+        devices
+            .iter()
+            .any(|device| device.this_device && device.full)
+    );
+    // The device is named as it described itself, on both devices.
+    server.sync(&mut alice).unwrap();
+    let named = |engine: &Engine| {
+        engine
+            .devices()
+            .unwrap()
+            .into_iter()
+            .find(|device| device.device == prompt.device)
+            .and_then(|device| device.name)
+    };
+    assert_eq!(named(&alice).as_deref(), Some("Firefox on Linux"));
+    assert_eq!(named(&laptop).as_deref(), Some("Firefox on Linux"));
+}
+
+#[test]
+fn every_full_device_shows_the_request_and_the_first_approval_wins() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let mut laptop = requesting(&mut server, account, "Laptop");
+    let emoji = exchange(&mut server, &mut [&mut alice], &mut laptop);
+    let prompt = only_prompt(&alice);
+    alice
+        .approve_enrollment(prompt.request, &emoji, DeviceAccess::Full, 101)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut laptop).unwrap();
+    assert_eq!(
+        laptop.enrollment_progress(102).unwrap(),
+        Enrolling::Enrolled
+    );
+    server.sync(&mut laptop).unwrap();
+
+    // A third device: both full devices answer with the same nonce, and
+    // both show the emoji the new device shows.
+    let mut phone = requesting(&mut server, account, "Phone");
+    let emoji = exchange(&mut server, &mut [&mut alice, &mut laptop], &mut phone);
+    let on_alice = only_prompt(&alice);
+    let on_laptop = only_prompt(&laptop);
+    assert_eq!(on_alice.emoji, emoji);
+    assert_eq!(on_laptop, on_alice);
+
+    // Alice approves first; the laptop's approval is refused once it has the
+    // certificate, and its prompt closes.
+    alice
+        .approve_enrollment(on_alice.request, &emoji, DeviceAccess::Full, 103)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut laptop).unwrap();
+    assert!(laptop.enrollment_prompts(103).unwrap().is_empty());
+    assert!(matches!(
+        laptop.approve_enrollment(on_laptop.request, &emoji, DeviceAccess::Full, 103),
+        Err(Error::Refused(_))
+    ));
+    server.sync(&mut phone).unwrap();
+    assert_eq!(phone.enrollment_progress(104).unwrap(), Enrolling::Enrolled);
+    let certificates = alice
+        .account_log(&account)
+        .unwrap()
+        .devices()
+        .filter(|device| device.certificate.device == on_alice.device)
+        .count();
+    assert_eq!(certificates, 1);
+}
+
+#[test]
+fn a_denied_request_closes_everywhere_and_an_old_one_expires() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+
+    let mut laptop = requesting(&mut server, account, "Laptop");
+    exchange(&mut server, &mut [&mut alice], &mut laptop);
+    let prompt = only_prompt(&alice);
+    alice.deny_enrollment(prompt.request, 101).unwrap();
+    server.sync(&mut alice).unwrap();
+    assert!(alice.enrollment_prompts(101).unwrap().is_empty());
+    server.sync(&mut laptop).unwrap();
+    assert_eq!(
+        laptop.enrollment_progress(101).unwrap(),
+        Enrolling::Declined
+    );
+
+    // A request that no one approves expires on both sides, ten minutes after
+    // the server stored it.
+    let mut phone = requesting(&mut server, account, "Phone");
+    exchange(&mut server, &mut [&mut alice], &mut phone);
+    let later = ENROLLMENT_REQUEST_LIFETIME + 1;
+    assert!(alice.enrollment_prompts(later).unwrap().is_empty());
+    assert!(!alice.answer_enrollment_requests(later).unwrap());
+    let mut tablet = requesting(&mut server, account, "Tablet");
+    assert_eq!(
+        tablet.enrollment_progress(later).unwrap(),
+        Enrolling::Expired
+    );
+    // Asking again starts a new request.
+    tablet.request_enrollment("Tablet", later).unwrap();
+    assert_eq!(
+        tablet.enrollment_progress(later).unwrap(),
+        Enrolling::Waiting
+    );
+}
+
+/// Keys and a request for `device` that an attacker makes, with its nonce.
+fn attacker_request(
+    account: Id,
+    device: Id,
+) -> (signature::SigningKey, EnrollmentRequest, [u8; 32]) {
+    let signing = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
+    let encryption =
+        kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
+    let nonce = EnrollmentNonce::new(account, device).unwrap();
+    let request = EnrollmentRequest {
+        account,
+        device,
+        signing_key: SignaturePublicKey(signing.verifying_key()),
+        encryption_key: KemPublicKey(encryption.encapsulation_key()),
+        nonce_commitment: nonce.commitment(),
+        created: 100,
+        description: b"Laptop".to_vec(),
+    };
+    (signing, request, nonce.nonce)
+}
+
+fn submit(server: &mut LocalServer, account: Id, object: AnyObject) {
+    assert!(server.submit(
+        Scope::Account(account),
+        &Submission {
+            objects: vec![object.to_object()],
+        }
+    ));
+}
+
+#[test]
+fn forged_or_replayed_answers_are_ignored() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let certificate = alice.identity().unwrap().1;
+    let mut laptop = requesting(&mut server, account, "Laptop");
+    let (_, request) = laptop.sent_request().unwrap().unwrap();
+
+    // An answer that names Alice's device but is signed by another key is
+    // refused by the server; one signed by Alice for an encryption key the
+    // log does not have is ignored by the new device.
+    let (attacker, _, _) = attacker_request(account, Id::random().unwrap());
+    let answer = |generation| EnrollmentResponseContent {
+        account,
+        request: request.hash(),
+        encryption_generation: generation,
+        nonce: [9; 32],
+        existing_certificate: certificate,
+    };
+    assert!(!server.submit(
+        Scope::Account(account),
+        &Submission {
+            objects: vec![
+                AnyObject::EnrollmentResponse(answer(0).sign(&attacker).unwrap()).to_object()
+            ],
+        }
+    ));
+    let alice_key = alice.device_keys_only().unwrap().signing;
+    submit(
+        &mut server,
+        account,
+        AnyObject::EnrollmentResponse(answer(7).sign(&alice_key).unwrap()),
+    );
+    server.sync(&mut laptop).unwrap();
+    assert_eq!(laptop.enrollment_progress(100).unwrap(), Enrolling::Waiting);
+
+    // Alice's answer to an earlier request of the laptop is not an answer to
+    // its new one, and the earlier request no longer shows.
+    exchange(&mut server, &mut [&mut alice], &mut laptop);
+    assert_eq!(alice.enrollment_prompts(100).unwrap().len(), 1);
+    laptop.request_enrollment("Laptop", 100).unwrap();
+    server.sync(&mut laptop).unwrap();
+    assert_eq!(laptop.enrollment_progress(100).unwrap(), Enrolling::Waiting);
+    server.sync(&mut alice).unwrap();
+    assert!(alice.enrollment_prompts(100).unwrap().is_empty());
+}
+
+#[test]
+fn a_request_the_server_adds_shows_other_emoji_and_cannot_be_approved_by_mistake() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let mut laptop = requesting(&mut server, account, "Laptop");
+    let device = laptop.device_keys_only().unwrap().device;
+
+    // The server, holding the user's sign-in, adds a request of its own for
+    // the same device identifier, and reveals for it after Alice answers.
+    let (attacker, forged, nonce) = attacker_request(account, device);
+    submit(
+        &mut server,
+        account,
+        AnyObject::EnrollmentRequest(forged.clone()),
+    );
+    let emoji = exchange(&mut server, &mut [&mut alice], &mut laptop);
+    let existing = server
+        .account_objects(account)
+        .into_iter()
+        .find_map(|object| match object.parse() {
+            Ok(AnyObject::EnrollmentResponse(response))
+                if response.tbs.request == forged.hash() =>
+            {
+                Some(response.tbs.nonce)
+            }
+            _ => None,
+        })
+        .expect("Alice answers every request");
+    let reveal = EnrollmentRevealContent {
+        account,
+        request: forged.hash(),
+        existing_nonce: existing,
+        nonce,
+    };
+    submit(
+        &mut server,
+        account,
+        AnyObject::EnrollmentReveal(reveal.sign(&attacker).unwrap()),
+    );
+    server.sync(&mut alice).unwrap();
+
+    // Both requests show, with different emoji; only the genuine one matches
+    // what the laptop shows.
+    let prompts = alice.enrollment_prompts(100).unwrap();
+    assert_eq!(prompts.len(), 2);
+    let genuine = prompts.iter().find(|prompt| prompt.emoji == emoji).unwrap();
+    let other = prompts.iter().find(|prompt| prompt.emoji != emoji).unwrap();
+    assert_eq!(other.request, forged.hash());
+    // Approving the attacker's request with the laptop's emoji is refused.
+    assert!(matches!(
+        alice.approve_enrollment(other.request, &emoji, DeviceAccess::Full, 101),
+        Err(Error::Refused(_))
+    ));
+    alice
+        .approve_enrollment(genuine.request, &emoji, DeviceAccess::Full, 101)
+        .unwrap();
+    // The device has a certificate now, so the other request closes.
+    assert!(alice.enrollment_prompts(101).unwrap().is_empty());
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut laptop).unwrap();
+    assert_eq!(
+        laptop.enrollment_progress(102).unwrap(),
+        Enrolling::Enrolled
+    );
+}
+
+#[test]
+fn a_reveal_signed_by_another_key_is_not_shown() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let laptop = requesting(&mut server, account, "Laptop");
+    let (_, request) = laptop.sent_request().unwrap().unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.answer_enrollment_requests(100).unwrap();
+    server.sync(&mut alice).unwrap();
+    let existing = server
+        .account_objects(account)
+        .into_iter()
+        .find_map(|object| match object.parse() {
+            Ok(AnyObject::EnrollmentResponse(response)) => Some(response.tbs.nonce),
+            _ => None,
+        })
+        .unwrap();
+    // A reveal for the laptop's request with a nonce that does not open its
+    // commitment, signed by the attacker.
+    let (attacker, _, _) = attacker_request(account, Id::random().unwrap());
+    let reveal = EnrollmentRevealContent {
+        account,
+        request: request.hash(),
+        existing_nonce: existing,
+        nonce: [1; 32],
+    };
+    submit(
+        &mut server,
+        account,
+        AnyObject::EnrollmentReveal(reveal.sign(&attacker).unwrap()),
+    );
+    server.sync(&mut alice).unwrap();
+    assert!(alice.enrollment_prompts(100).unwrap().is_empty());
+    let _ = Hash::ZERO;
 }
 
 #[test]
@@ -101,9 +429,9 @@ fn a_device_restores_the_account_with_the_recovery_key() {
         ),
         Err(Error::Refused(_))
     ));
-    phone
-        .restore_with_recovery_key(&created.recovery_key, 5)
-        .unwrap();
+    // The key may be typed in lower case and with spaces instead of dashes.
+    let typed = created.recovery_key.to_lowercase().replace('-', " ");
+    phone.restore_with_recovery_key(&typed, 5).unwrap();
     assert!(phone.is_full_device().unwrap());
     server.sync(&mut phone).unwrap();
     assert!(
@@ -116,155 +444,6 @@ fn a_device_restores_the_account_with_the_recovery_key() {
     phone.create_workspace("Phone", 6).unwrap();
     server.sync(&mut phone).unwrap();
     assert_eq!(phone.workspaces().unwrap().len(), 1);
-}
-
-/// A request for `device` with keys that an attacker holds.
-fn forged_request(
-    account: refmd_protocol::wire::Id,
-    device: refmd_protocol::wire::Id,
-) -> Submission {
-    use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
-    use refmd_protocol::wire::{KemPublicKey, SignaturePublicKey};
-    let signing = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
-    let encryption =
-        kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
-    let request = EnrollmentRequest::new(
-        account,
-        device,
-        SignaturePublicKey(signing.verifying_key()),
-        KemPublicKey(encryption.encapsulation_key()),
-    )
-    .unwrap();
-    Submission {
-        objects: vec![AnyObject::EnrollmentRequest(request).to_object()],
-    }
-}
-
-use refmd_protocol::account::{EnrollmentRequest, EnrollmentReveal};
-use refmd_protocol::sync::{AnyObject, EnrollmentCommitment, EnrollmentRevealMessage, Submission};
-
-use crate::Scope;
-
-#[test]
-fn approval_certifies_exactly_the_request_whose_code_was_compared() {
-    let mut server = LocalServer::default();
-    let mut alice = engine();
-    let account = alice.create_account(1).unwrap().account;
-    server.sync(&mut alice).unwrap();
-    let mut laptop = engine();
-    laptop.prepare_device(account).unwrap();
-    let device = laptop.device_keys_only().unwrap().device;
-    // A request for the new device's identifier with other keys, stored
-    // before the session starts.
-    assert!(server.submit(Scope::Account(account), &forged_request(account, device)));
-
-    alice.start_adding_device(100).unwrap();
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut laptop).unwrap();
-    laptop.enrollment_progress(100).unwrap();
-    server.sync(&mut laptop).unwrap();
-    server.sync(&mut alice).unwrap();
-    let AddingDevice::Confirm { code, .. } = alice.adding_device_progress(100).unwrap() else {
-        panic!("no request");
-    };
-    alice.approve_device(&code, 101).unwrap();
-    server.sync(&mut alice).unwrap();
-    let certified = alice
-        .account_log(&account)
-        .unwrap()
-        .device(&device)
-        .unwrap()
-        .certificate
-        .clone();
-    let keys = laptop.device_keys_only().unwrap();
-    assert_eq!(certified.signing_key.0, keys.signing.verifying_key());
-    assert_eq!(
-        certified.encryption_key.0,
-        keys.encryption.encapsulation_key()
-    );
-    server.sync(&mut laptop).unwrap();
-    assert_eq!(
-        laptop.enrollment_progress(102).unwrap(),
-        Enrolling::Enrolled
-    );
-}
-
-#[test]
-fn a_second_request_for_the_session_stops_the_approval() {
-    let mut server = LocalServer::default();
-    let mut alice = engine();
-    let account = alice.create_account(1).unwrap().account;
-    server.sync(&mut alice).unwrap();
-    let mut laptop = engine();
-    laptop.prepare_device(account).unwrap();
-    alice.start_adding_device(100).unwrap();
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut laptop).unwrap();
-    laptop.enrollment_progress(100).unwrap();
-    server.sync(&mut laptop).unwrap();
-    server.sync(&mut alice).unwrap();
-    let AddingDevice::Confirm { code, .. } = alice.adding_device_progress(100).unwrap() else {
-        panic!("no request");
-    };
-    // Another device answers the same session after the reveal.
-    let other = refmd_protocol::wire::Id([9; 16]);
-    assert!(server.submit(Scope::Account(account), &forged_request(account, other)));
-    server.sync(&mut alice).unwrap();
-    assert!(matches!(
-        alice.approve_device(&code, 101),
-        Err(Error::Refused(_))
-    ));
-    assert_eq!(alice.devices().unwrap().len(), 1);
-}
-
-#[test]
-fn a_reveal_must_come_from_a_full_device_of_the_account() {
-    let mut server = LocalServer::default();
-    let mut alice = engine();
-    let account = alice.create_account(1).unwrap().account;
-    server.sync(&mut alice).unwrap();
-    let mut laptop = engine();
-    laptop.prepare_device(account).unwrap();
-    let device = laptop.device_keys_only().unwrap().device;
-
-    // The server makes up a session whose reveal names no certificate of the
-    // account; the new device shows no code for it.
-    let session = refmd_protocol::wire::Id([7; 16]);
-    let reveal = EnrollmentReveal::new(refmd_protocol::wire::Hash([5; 48])).unwrap();
-    let commitment = Submission {
-        objects: vec![
-            AnyObject::EnrollmentCommitment(EnrollmentCommitment {
-                account,
-                session,
-                commitment: reveal.commitment(),
-            })
-            .to_object(),
-        ],
-    };
-    assert!(server.submit(Scope::Account(account), &commitment));
-    server.sync(&mut laptop).unwrap();
-    assert_eq!(
-        laptop.enrollment_progress(100).unwrap(),
-        Enrolling::WaitingForCode
-    );
-    server.sync(&mut laptop).unwrap();
-    let message = Submission {
-        objects: vec![
-            AnyObject::EnrollmentReveal(EnrollmentRevealMessage {
-                account,
-                session,
-                device,
-                reveal,
-            })
-            .to_object(),
-        ],
-    };
-    assert!(server.submit(Scope::Account(account), &message));
-    server.sync(&mut laptop).unwrap();
-    assert_eq!(
-        laptop.enrollment_progress(101).unwrap(),
-        Enrolling::WaitingForCode
-    );
 }
 
 #[test]
@@ -280,21 +459,8 @@ fn a_new_device_refuses_a_certificate_of_other_keys() {
     let mut alice = engine();
     let account = alice.create_account(1).unwrap().account;
     server.sync(&mut alice).unwrap();
-    let mut laptop = engine();
-    laptop.prepare_device(account).unwrap();
-    alice.start_adding_device(100).unwrap();
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut laptop).unwrap();
-    laptop.enrollment_progress(100).unwrap();
-    server.sync(&mut laptop).unwrap();
-    server.sync(&mut alice).unwrap();
-    alice.adding_device_progress(100).unwrap();
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut laptop).unwrap();
-    assert!(matches!(
-        laptop.enrollment_progress(100).unwrap(),
-        Enrolling::Compare { .. }
-    ));
+    let mut laptop = requesting(&mut server, account, "Laptop");
+    exchange(&mut server, &mut [&mut alice], &mut laptop);
 
     // A certificate for the new device's identifier with other keys, and the
     // account secrets sealed to the new device's real key.

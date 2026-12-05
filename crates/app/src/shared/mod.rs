@@ -12,6 +12,7 @@ pub mod comments;
 pub mod contrast;
 pub mod doclinks;
 pub mod editor;
+pub mod enrollment;
 pub mod forks;
 pub mod history;
 pub mod layout;

@@ -1,18 +1,14 @@
-//! The account panel: this account's devices, adding a device from this one
-//! by comparing codes, with full or limited access, and removing a device
-//! (key hierarchy, sections 2.5 and 2.6).
+//! The account panel: this account's devices, the workspaces of a device
+//! with limited access, and removing a device (key hierarchy, sections 2.5
+//! and 2.6). A new device asks to join the account itself; every full device
+//! shows its request (see `shared::enrollment`).
 
 use crate::shared::theme_parts::alert_part;
-use crate::shared::theme_parts::{
-    PINNED_MONO, SafeButton, SafeTone, Themed as _, panel_chain, protected_surface, safe_button,
-    safe_text,
-};
+use crate::shared::theme_parts::{Themed as _, panel_chain};
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -25,11 +21,8 @@ use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{AddingDevice, DeviceItem, Manage, WRONG_RECOVERY_KEY};
+use crate::shared::manage::{DeviceItem, Manage, WRONG_RECOVERY_KEY};
 use crate::shared::model::{ItemId, WorkspaceItem};
-
-/// How often the progress of adding a device is read while it waits.
-const POLL: Duration = Duration::from_secs(2);
 
 pub enum AccountEvent {
     /// Every device was signed out; this one must sign in again.
@@ -39,7 +32,6 @@ pub enum AccountEvent {
 pub struct AccountPanel<B: Manage> {
     backend: Rc<B>,
     devices: Vec<DeviceItem>,
-    adding: AddingDevice,
     workspaces: Vec<WorkspaceItem>,
     error: Option<SharedString>,
     /// The device being removed, waiting for the recovery key.
@@ -47,11 +39,6 @@ pub struct AccountPanel<B: Manage> {
     recovery: Entity<InputState>,
     /// A device was just removed: signing out every device is offered.
     removed: Option<String>,
-    /// For a device being added: whether it gets limited access, to which
-    /// workspaces, and whether it may edit there.
-    limited: bool,
-    limited_workspaces: BTreeSet<ItemId>,
-    limited_edit: bool,
     /// A device with limited access whose workspaces are being changed, and
     /// the workspaces and editing chosen for it.
     changing: Option<DeviceItem>,
@@ -61,7 +48,6 @@ pub struct AccountPanel<B: Manage> {
     /// The outcome of adding a passkey, and whether it failed.
     passkey: Option<(SharedString, bool)>,
     adding_passkey: bool,
-    _poll: Option<Task<()>>,
 }
 
 impl<B: Manage> EventEmitter<AccountEvent> for AccountPanel<B> {}
@@ -73,22 +59,17 @@ impl<B: Manage> AccountPanel<B> {
         let mut panel = Self {
             backend,
             devices: Vec::new(),
-            adding: AddingDevice::Idle,
             workspaces: Vec::new(),
             error: None,
             removing: None,
             recovery,
             removed: None,
-            limited: false,
-            limited_workspaces: BTreeSet::new(),
-            limited_edit: false,
             changing: None,
             changing_workspaces: BTreeSet::new(),
             changing_edit: false,
             signing_out: false,
             passkey: None,
             adding_passkey: false,
-            _poll: None,
         };
         panel.refresh(cx);
         panel
@@ -96,10 +77,6 @@ impl<B: Manage> AccountPanel<B> {
 
     pub fn devices(&self) -> &[DeviceItem] {
         &self.devices
-    }
-
-    pub fn adding(&self) -> &AddingDevice {
-        &self.adding
     }
 
     /// The problem shown in the panel, if any.
@@ -178,8 +155,7 @@ impl<B: Manage> AccountPanel<B> {
         self.removed.is_some() && self.backend.can_sign_out_everywhere()
     }
 
-    /// Reads the devices and the progress of adding one again; answers a
-    /// new device's request with the reveal.
+    /// Reads the devices and the workspaces again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let reply = self.backend.devices();
         settle(self, cx, reply, |this, result, cx| {
@@ -188,79 +164,10 @@ impl<B: Manage> AccountPanel<B> {
             }
             cx.notify();
         });
-        let reply = self.backend.adding_device_progress();
-        settle(self, cx, reply, |this, result, cx| match result {
-            Ok(progress) => this.set_adding(progress, cx),
-            Err(error) => {
-                this.error = Some(error.into());
-                cx.notify();
-            }
-        });
         let reply = self.backend.workspaces();
         settle(self, cx, reply, |this, result, cx| {
             this.workspaces = result.unwrap_or_default();
             cx.notify();
-        });
-    }
-
-    fn set_adding(&mut self, progress: AddingDevice, cx: &mut Context<Self>) {
-        self.adding = progress;
-        // While a device is being added, its request arrives through the
-        // session; the progress is read again until the codes are compared.
-        self._poll = (self.adding == AddingDevice::Waiting).then(|| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(POLL).await;
-                this.update(cx, |this, cx| {
-                    let reply = this.backend.adding_device_progress();
-                    settle(this, cx, reply, |this, result, cx| {
-                        if let Ok(progress) = result {
-                            this.set_adding(progress, cx);
-                        }
-                    });
-                })
-                .ok();
-            })
-        });
-        cx.notify();
-    }
-
-    fn start(&mut self, cx: &mut Context<Self>) {
-        let reply = self.backend.start_adding_device();
-        settle(self, cx, reply, |this, result, cx| {
-            this.error = result.err().map(Into::into);
-            this.refresh(cx);
-        });
-    }
-
-    fn approve(&mut self, cx: &mut Context<Self>) {
-        let AddingDevice::Confirm { code } = self.adding.clone() else {
-            return;
-        };
-        let reply = if self.limited {
-            if self.limited_workspaces.is_empty() {
-                self.error = Some(tr("account.choose_workspaces"));
-                cx.notify();
-                return;
-            }
-            self.backend.approve_limited_device(
-                self.limited_workspaces.iter().copied().collect(),
-                self.limited_edit,
-                code,
-            )
-        } else {
-            self.backend.approve_device(code)
-        };
-        settle(self, cx, reply, |this, result, cx| {
-            match result {
-                Ok(()) => {
-                    this.limited = false;
-                    this.limited_workspaces.clear();
-                    this.limited_edit = false;
-                    this.error = None;
-                }
-                Err(error) => this.error = Some(error.into()),
-            }
-            this.refresh(cx);
         });
     }
 
@@ -328,11 +235,6 @@ impl<B: Manage> AccountPanel<B> {
             }
             cx.notify();
         });
-    }
-
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        let reply = self.backend.cancel_adding_device();
-        settle(self, cx, reply, |this, _, cx| this.refresh(cx));
     }
 
     fn add_passkey(&mut self, cx: &mut Context<Self>) {
@@ -553,127 +455,6 @@ impl<B: Manage> AccountPanel<B> {
             )
             .into_any_element()
     }
-
-    /// What the device being added may do: everything, or only some
-    /// workspaces, as for an automation client.
-    fn render_access(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("access-full")
-                            .small()
-                            .label(tr("account.full_access_choice"))
-                            .selected(!self.limited)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.limited = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("access-limited")
-                            .small()
-                            .label(tr("account.limited_access_choice"))
-                            .selected(self.limited)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.limited = true;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                Label::new(if self.limited {
-                    tr("account.limited_hint")
-                } else {
-                    tr("account.full_hint")
-                })
-                .text_sm()
-                .text_color(muted),
-            )
-            .when(self.limited, |this| {
-                this.children(
-                    self.workspaces
-                        .iter()
-                        .enumerate()
-                        .map(|(index, workspace)| {
-                            let id = workspace.workspace;
-                            Checkbox::new(("limited-workspace", index))
-                                .label(workspace_name(workspace))
-                                .checked(self.limited_workspaces.contains(&id))
-                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                    if *checked {
-                                        this.limited_workspaces.insert(id);
-                                    } else {
-                                        this.limited_workspaces.remove(&id);
-                                    }
-                                    cx.notify();
-                                }))
-                        }),
-                )
-                .child(
-                    Checkbox::new("limited-edit")
-                        .label(tr("account.can_edit"))
-                        .checked(self.limited_edit)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.limited_edit = *checked;
-                            cx.notify();
-                        })),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_adding(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let cancel = safe_button(Button::new("cancel-adding"), SafeButton::Secondary, cx)
-            .label(tr("common.cancel"))
-            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
-        match &self.adding {
-            AddingDevice::Idle => h_flex()
-                .child(
-                    Button::new("add-device")
-                        .label(tr("account.add_device"))
-                        .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
-                )
-                .into_any_element(),
-            AddingDevice::Waiting => v_flex()
-                .w_full()
-                .gap_2()
-                .child(Label::new(tr("account.adding_hint")).text_color(muted))
-                .child(h_flex().justify_end().child(cancel))
-                .into_any_element(),
-            AddingDevice::Confirm { code } => v_flex()
-                .w_full()
-                .gap_3()
-                .child(safe_text(tr("account.check_code"), SafeTone::Normal, cx))
-                .child(
-                    // A code to compare: a protected part (themes section 8).
-                    protected_surface(true, cx)
-                        .id("adding-code")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(code.clone()))
-                        .test_support()
-                        .p_3()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .text_2xl()
-                        .font_family(PINNED_MONO)
-                        .child(code.clone()),
-                )
-                .child(self.render_access(cx))
-                .child(
-                    h_flex().justify_end().gap_2().child(cancel).child(
-                        safe_button(Button::new("approve-device"), SafeButton::Primary, cx)
-                            .label(tr("account.codes_match"))
-                            .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
-                    ),
-                )
-                .into_any_element(),
-        }
-    }
 }
 
 /// A workspace's name, or a placeholder for one without.
@@ -684,6 +465,15 @@ fn workspace_name(workspace: &WorkspaceItem) -> SharedString {
         .filter(|name| !name.is_empty())
         .map(SharedString::from)
         .unwrap_or_else(|| tr("common.unnamed_workspace"))
+}
+
+/// A device's name as it described itself, or a short, stable label.
+fn device_title(device: &DeviceItem) -> String {
+    device
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| device_label(device))
 }
 
 /// A short, stable label for a device without a name.
@@ -725,43 +515,75 @@ impl<B: Manage> Render for AccountPanel<B> {
                         let changeable = removable && !device.full && self.is_full();
                         let target = device.clone();
                         let changed = device.device;
+                        // The name on one line, with the short identifier and
+                        // the access below it; the actions move to a line of
+                        // their own when the panel is narrow.
+                        let short = crate::shared::text::short_id(&device.device.0);
+                        let secondary = if device.this_device {
+                            format!("{} · {short} · {detail}", tr("account.this_device"))
+                        } else {
+                            format!("{short} · {detail}")
+                        };
+                        let actions = h_flex().gap_1().flex_none();
                         h_flex()
                             .id(("device", index))
+                            .flex_wrap()
                             .gap_2()
                             .py_1()
                             .child(
-                                div()
+                                v_flex()
                                     .flex_1()
-                                    .min_w_0()
-                                    .child(Label::new(device_label(device))),
+                                    .min_w(px(160.))
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(Label::new(device_title(device))),
+                                    )
+                                    .child(Label::new(secondary).text_sm().text_color(muted)),
                             )
-                            .child(Label::new(detail).text_sm().text_color(muted))
-                            .when(changeable, |this| {
-                                this.child(
-                                    Button::new(("change-device-workspaces", index))
-                                        .ghost()
-                                        .small()
-                                        .label(tr("account.change_workspaces"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.start_changing(changed, cx)
-                                        })),
-                                )
-                            })
-                            .when(removable, |this| {
-                                this.child(
-                                    Button::new(("remove-device", index))
-                                        .ghost()
-                                        .small()
-                                        .label(tr("common.remove"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.removing = Some(target.clone());
-                                            this.error = None;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
+                            .child(
+                                actions
+                                    .when(changeable, |this| {
+                                        this.child(
+                                            Button::new(("change-device-workspaces", index))
+                                                .ghost()
+                                                .small()
+                                                .label(tr("account.change_workspaces"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.start_changing(changed, cx)
+                                                })),
+                                        )
+                                    })
+                                    .when(removable, |this| {
+                                        this.child(
+                                            Button::new(("remove-device", index))
+                                                .ghost()
+                                                .small()
+                                                .label(tr("common.remove"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.removing = Some(target.clone());
+                                                    this.error = None;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            )
                     })),
             )
+            .when(self.backend.can_sign_out_everywhere(), |this| {
+                this.child(
+                    h_flex().child(
+                        Button::new("sign-out-all-devices")
+                            .label(tr("account.sign_out_all_ellipsis"))
+                            .loading(self.signing_out)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_sign_out_everywhere(window, cx)
+                            })),
+                    ),
+                )
+            })
             .when_some(self.removing.clone(), |this, device| {
                 this.child(self.render_removing(&device, cx))
             })
@@ -774,7 +596,6 @@ impl<B: Manage> Render for AccountPanel<B> {
                     .filter(|_| self.backend.can_sign_out_everywhere()),
                 |this, name| this.child(self.render_removed(&name, cx)),
             )
-            .child(self.render_adding(cx))
             .when(self.backend.can_add_passkey(), |this| {
                 this.child(self.render_passkeys(cx))
             })

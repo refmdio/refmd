@@ -69,6 +69,8 @@ impl Backend for Fake {
     }
 }
 
+impl crate::shared::manage::Manage for Fake {}
+
 impl Hooks for Fake {
     type Extra = ();
 

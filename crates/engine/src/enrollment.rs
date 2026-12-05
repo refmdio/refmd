@@ -1,92 +1,140 @@
-//! Adding a device to an account: by an existing full device with a code
-//! comparison (key hierarchy, section 2.5; sync, section 11.2), or with the
-//! recovery key (key hierarchy, section 2.7).
+//! Adding a device to an account: the new device asks to be added and a
+//! full device of the account approves it after the user compares seven
+//! emoji (key hierarchy, section 2.5; sync, section 11.2), or the new device
+//! uses the recovery key (key hierarchy, section 2.7).
 //!
-//! The existing device publishes a commitment to a nonce; the new device
-//! publishes its request only after it has seen a commitment; the existing
-//! device then reveals the nonce. Both devices show the twelve-digit code of
-//! the transcript, and after the user confirms on the existing device that
-//! the codes match, it certifies the new device and sends it the account
-//! secrets. Desktop devices have no camera, so the QR variant is not offered.
+//! The new device sends a request that commits to its nonce. Every full
+//! device derives the account's nonce for the request from the account
+//! encryption seed, and answers with it. The new device reveals its nonce
+//! for the first answer; then it and every full device show the same seven
+//! emoji. The first full device whose user approves certifies the new device
+//! and sends it the account secrets, or the keys of a limited scope; a full
+//! device certifies a device only if the account log has no certificate for
+//! it, so a request is certified once.
 
 use refmd_protocol::account::{
     AccountLog, AccountRecordBody, AccountSecrets, AccountSecretsContext, DeviceCertificate,
-    DeviceKind, EnrollmentRequest, EnrollmentReveal, EnrollmentTranscript, RecoveryBackup,
-    RecoveryKey,
+    DeviceKind, ENROLLMENT_DESCRIPTION, ENROLLMENT_EMOJI_COUNT, ENROLLMENT_REQUEST_LIFETIME,
+    EnrollmentDeclineContent, EnrollmentNonce, EnrollmentRequest, EnrollmentResponseContent,
+    EnrollmentRevealContent, EnrollmentTranscript, RecoveryBackup, RecoveryKey, ScopeEntry,
+    existing_enrollment_nonce, verify_enrollment_decline, verify_enrollment_response,
+    verify_enrollment_reveal,
 };
 use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
-use refmd_protocol::sync::{
-    AccountSecretsTransfer, AnyObject, EnrollmentCommitment, EnrollmentRevealMessage, Object,
-    Submission,
-};
+use refmd_protocol::sync::{AccountSecretsTransfer, AnyObject, Object, Submission};
 use refmd_protocol::wire::label::signature as label;
 use refmd_protocol::wire::ops::signed;
-use refmd_protocol::wire::{Id, KemPublicKey, SignaturePublicKey, Timestamp, decode, encode};
+use refmd_protocol::wire::{Hash, Id, KemPublicKey, SignaturePublicKey, Timestamp, decode, encode};
 use rusqlite::params;
 use zeroize::Zeroizing;
 
 use crate::secrets::{self, name};
 use crate::{Engine, Error, Scope, outbox};
 
-/// How long a commitment invites requests: enrollment messages are deleted
-/// after 30 days, but a commitment older than this belongs to an abandoned
-/// attempt.
-pub const ENROLLMENT_WINDOW: u64 = 15 * 60 * 1000;
-
 /// The names of enrollment secrets.
 pub(crate) mod secret {
-    /// On the new device: the session it answered and its encoded request.
+    /// On the new device: its nonce and its encoded request.
     pub const REQUEST: &str = "enrollment.request";
-    /// On the existing device: the session and its encoded reveal.
-    pub const SESSION: &str = "enrollment.session";
-    /// On the existing device: the hash of the request the reveal answered,
-    /// which is the only request the device may certify.
-    pub const TARGET: &str = "enrollment.target";
+    /// On the new device: the account's nonce it revealed its own for.
+    pub const REVEAL: &str = "enrollment.reveal";
 }
 
 const KEM: KemSuite = KemSuite::MlKem1024HkdfSha384Aes256Gcm;
 const SIGNATURE: SignatureSuite = SignatureSuite::MlDsa87;
 
+/// Seven indices into the emoji list, which the devices show to compare.
+pub type EnrollmentEmoji = [u8; ENROLLMENT_EMOJI_COUNT];
+
 /// The progress of this device's enrollment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Enrolling {
-    /// Waiting for another device of the account to start adding a device.
-    WaitingForOtherDevice,
-    /// The request is sent; waiting for the other device's reveal.
-    WaitingForCode,
-    /// Both devices show this code; waiting for the other device's approval.
-    Compare { code: String },
-    /// This device is a full device of the account.
+    /// This device has not asked to be added.
+    NotRequested,
+    /// The request is sent; no full device of the account has answered.
+    Waiting,
+    /// This device and the full devices show these emoji; waiting for the
+    /// user to approve on one of them.
+    Compare { emoji: EnrollmentEmoji },
+    /// A full device of the account denied the request.
+    Declined,
+    /// The request was not approved within ten minutes.
+    Expired,
+    /// This device is a device of the account.
     Enrolled,
 }
 
-/// The progress of adding another device from this one.
+/// What a device being added may do.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AddingDevice {
-    /// No device is being added.
-    Idle,
-    /// The commitment is published; waiting for the new device's request.
-    Waiting,
-    /// Both devices show this code; the user confirms that they match.
-    Confirm { device: Id, code: String },
+pub enum DeviceAccess {
+    /// A full device, which receives the account secrets.
+    Full,
+    /// A restricted device with this scope.
+    Limited(Vec<ScopeEntry>),
 }
 
-/// The request a device being added sent, and the reveal that answered it.
-pub(crate) struct Pending {
-    pub(crate) request: EnrollmentRequest,
-    reveal: EnrollmentReveal,
-    /// Whether another request also answered the session.
-    others: bool,
+/// A request to join the account, shown on a full device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollmentPrompt {
+    /// The hash of the request, by which it is approved or denied.
+    pub request: Hash,
+    pub device: Id,
+    /// How the new device describes itself, which nothing verifies.
+    pub description: String,
+    /// When the server stored the request.
+    pub stored: Timestamp,
+    pub emoji: EnrollmentEmoji,
 }
 
-impl Pending {
-    fn code(&self) -> String {
-        EnrollmentTranscript {
-            request: self.request.clone(),
-            reveal: self.reveal,
-        }
-        .grouped_code()
+/// How a desktop or command-line device describes itself in its request:
+/// `program` and the operating system.
+pub fn native_description(program: &str) -> String {
+    let system = match std::env::consts::OS {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    };
+    format!("{program} on {system}")
+}
+
+/// How a browser describes itself in its request, from its user agent: the
+/// browser and the operating system, such as "Firefox on Linux".
+pub fn browser_description(user_agent: &str) -> String {
+    let browser = [
+        ("Firefox/", "Firefox"),
+        ("Edg/", "Edge"),
+        ("OPR/", "Opera"),
+        ("Chrome/", "Chrome"),
+        ("Safari/", "Safari"),
+    ]
+    .iter()
+    .find(|(token, _)| user_agent.contains(token))
+    .map_or("A browser", |(_, name)| name);
+    let system = [
+        ("Android", "Android"),
+        ("iPhone", "iOS"),
+        ("iPad", "iPadOS"),
+        ("Windows", "Windows"),
+        ("Mac OS X", "macOS"),
+        ("CrOS", "ChromeOS"),
+        ("Linux", "Linux"),
+    ]
+    .iter()
+    .find(|(token, _)| user_agent.contains(token))
+    .map(|(_, name)| *name);
+    match system {
+        Some(system) => format!("{browser} on {system}"),
+        None => browser.to_owned(),
     }
+}
+
+/// A description cut to at most 255 bytes at a character boundary.
+fn description_bytes(description: &str) -> Vec<u8> {
+    let mut end = description.len().min(ENROLLMENT_DESCRIPTION);
+    while !description.is_char_boundary(end) {
+        end -= 1;
+    }
+    description.as_bytes()[..end].to_vec()
 }
 
 /// A device of the account.
@@ -100,11 +148,13 @@ pub struct DeviceSummary {
     /// may edit in them.
     pub scope: Vec<Id>,
     pub edit: bool,
+    /// How the device described itself when it asked to join, if this
+    /// device has its request; nothing verifies it.
+    pub name: Option<String>,
 }
 
 /// An account-scope object stored on this device.
 pub(crate) struct StoredAccountObject {
-    pub(crate) position: u64,
     pub(crate) stored: Timestamp,
     pub(crate) object: AnyObject,
 }
@@ -156,6 +206,26 @@ impl Engine {
         };
         let this =
             secrets::get_fixed::<16>(self.store().connection(), name::DEVICE_ID)?.map(|id| Id(*id));
+        // The descriptions of the requests whose keys were certified.
+        let requests: Vec<EnrollmentRequest> = self
+            .account_objects(account)?
+            .into_iter()
+            .filter_map(|stored| match stored.object {
+                AnyObject::EnrollmentRequest(request) => Some(request),
+                _ => None,
+            })
+            .collect();
+        let name_of = |certificate: &DeviceCertificate| {
+            requests
+                .iter()
+                .rev()
+                .find(|request| {
+                    request.device == certificate.device
+                        && request.signing_key == certificate.signing_key
+                })
+                .map(|request| String::from_utf8_lossy(&request.description).into_owned())
+                .filter(|name| !name.trim().is_empty())
+        };
         let mut devices: Vec<DeviceSummary> = log
             .devices()
             .map(|device| {
@@ -181,6 +251,7 @@ impl Engine {
                     this_device: Some(device.certificate.device) == this,
                     scope,
                     edit,
+                    name: name_of(&device.certificate),
                 }
             })
             .collect();
@@ -193,23 +264,61 @@ impl Engine {
         Ok(devices)
     }
 
+    /// On a new device: asks to be added to the account, describing itself
+    /// as `description`. A request sent before is replaced.
+    pub fn request_enrollment(&mut self, description: &str, now: Timestamp) -> Result<(), Error> {
+        if self.is_full_device()? {
+            return Ok(());
+        }
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let keys = self.device_keys_only()?;
+        let nonce = EnrollmentNonce::new(account, keys.device)?;
+        let request = EnrollmentRequest {
+            account,
+            device: keys.device,
+            signing_key: SignaturePublicKey(keys.signing.verifying_key()),
+            encryption_key: KemPublicKey(keys.encryption.encapsulation_key()),
+            nonce_commitment: nonce.commitment(),
+            created: now,
+            description: description_bytes(description),
+        };
+        let mut stored = Zeroizing::new(nonce.nonce.to_vec());
+        stored.extend_from_slice(&encode(&request));
+        let submission = Submission {
+            objects: vec![AnyObject::EnrollmentRequest(request).to_object()],
+        };
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                secrets::put(transaction, secret::REQUEST, &stored)?;
+                transaction.execute("DELETE FROM secrets WHERE name = ?1", [secret::REVEAL])?;
+                outbox::queue(transaction, Scope::Account(account), &submission, now)?;
+                Ok(())
+            })
+    }
+
     /// Advances this device's enrollment with what the account channel
-    /// delivered: answers a fresh commitment with the request, shows the code
-    /// once the reveal arrives, and becomes a full device once the account
-    /// secrets arrive. `now` is the current time.
+    /// delivered: reveals its nonce for the first answer of a full device,
+    /// shows the emoji, and becomes a device of the account once a full
+    /// device certified it. `now` is the current time.
     pub fn enrollment_progress(&mut self, now: Timestamp) -> Result<Enrolling, Error> {
         if self.is_full_device()? || self.complete_restricted_enrollment()? {
             return Ok(Enrolling::Enrolled);
         }
         let account = self.account()?.ok_or(Error::NoAccount)?;
+        let Some((nonce, request)) = self.sent_request()? else {
+            return Ok(Enrolling::NotRequested);
+        };
+        let Some(log) = self.account_log(&account).cloned() else {
+            return Ok(Enrolling::Waiting);
+        };
         let keys = self.device_keys_only()?;
+        let hash = request.hash();
         let objects = self.account_objects(account)?;
+        let revealed = self.revealed_nonce()?;
 
-        // The secrets, once the other device approved after a verified code
-        // comparison.
-        if let Some(log) = self.account_log(&account).cloned()
-            && self.verified_reveal()?.is_some()
-        {
+        // The secrets, once a full device certified this device after the
+        // reveal.
+        if revealed.is_some() {
             for stored in &objects {
                 if let AnyObject::AccountSecrets(transfer) = &stored.object
                     && transfer.context.device == keys.device
@@ -221,254 +330,301 @@ impl Engine {
                 }
             }
         }
-
-        if let Some((request, _)) = self.sent_request()? {
-            return Ok(match self.verified_reveal()? {
-                Some(reveal) => Enrolling::Compare {
-                    code: EnrollmentTranscript { request, reveal }.grouped_code(),
-                },
-                None => Enrolling::WaitingForCode,
+        if declined(&objects, &log, &hash) {
+            return Ok(Enrolling::Declined);
+        }
+        let emoji = |existing: [u8; 32]| {
+            EnrollmentTranscript {
+                request: request.clone(),
+                existing_nonce: existing,
+                nonce,
+            }
+            .emoji()
+        };
+        if let Some(existing) = revealed {
+            return Ok(Enrolling::Compare {
+                emoji: emoji(existing),
             });
         }
-
-        // Answer the latest fresh commitment that no device has answered.
-        let commitment = objects
-            .iter()
-            .rev()
-            .filter(|stored| stored.stored + ENROLLMENT_WINDOW >= now)
-            .find_map(|stored| match &stored.object {
-                AnyObject::EnrollmentCommitment(commitment)
-                    if !objects.iter().any(|other| {
-                        matches!(&other.object, AnyObject::EnrollmentReveal(reveal)
-                            if reveal.session == commitment.session)
-                    }) =>
-                {
-                    Some(commitment.session)
-                }
-                _ => None,
-            });
-        let Some(session) = commitment else {
-            return Ok(Enrolling::WaitingForOtherDevice);
-        };
-        let request = EnrollmentRequest::new(
-            account,
-            keys.device,
-            SignaturePublicKey(keys.signing.verifying_key()),
-            KemPublicKey(keys.encryption.encapsulation_key()),
-        )?;
-        let mut stored = session.0.to_vec();
-        stored.extend_from_slice(&encode(&request));
-        let submission = Submission {
-            objects: vec![AnyObject::EnrollmentRequest(request).to_object()],
-        };
-        self.store_mut()
-            .transaction(|transaction| -> Result<(), Error> {
-                secrets::put(transaction, secret::REQUEST, &stored)?;
-                outbox::queue(transaction, Scope::Account(account), &submission, now)?;
-                Ok(())
-            })?;
-        Ok(Enrolling::WaitingForCode)
-    }
-
-    /// Starts adding a device from this full device: publishes a commitment
-    /// for a new session.
-    pub fn start_adding_device(&mut self, created: Timestamp) -> Result<(), Error> {
-        let (_, certificate, account, _) = self.identity()?;
-        let session = Id::random()?;
-        let reveal = EnrollmentReveal::new(certificate)?;
-        let mut stored = session.0.to_vec();
-        stored.extend_from_slice(&encode(&reveal));
-        let submission = Submission {
-            objects: vec![
-                AnyObject::EnrollmentCommitment(EnrollmentCommitment {
-                    account,
-                    session,
-                    commitment: reveal.commitment(),
-                })
-                .to_object(),
-            ],
-        };
-        self.store_mut()
-            .transaction(|transaction| -> Result<(), Error> {
-                secrets::put(transaction, secret::SESSION, &stored)?;
-                transaction.execute("DELETE FROM secrets WHERE name = ?1", [secret::TARGET])?;
-                outbox::queue(transaction, Scope::Account(account), &submission, created)?;
-                Ok(())
-            })
-    }
-
-    /// Stops adding a device.
-    pub fn cancel_adding_device(&mut self) -> Result<(), Error> {
-        let connection = self.store().connection();
-        connection.execute(
-            "DELETE FROM secrets WHERE name IN (?1, ?2)",
-            [secret::SESSION, secret::TARGET],
-        )?;
-        Ok(())
-    }
-
-    /// Advances adding a device: once the new device's request arrives,
-    /// reveals the nonce and returns the code to compare.
-    pub fn adding_device_progress(&mut self, created: Timestamp) -> Result<AddingDevice, Error> {
-        Ok(match self.pending_request(created)? {
-            Some(pending) => AddingDevice::Confirm {
-                device: pending.request.device,
-                code: pending.code(),
-            },
-            None if self.adding_session()?.is_some() => AddingDevice::Waiting,
-            None => AddingDevice::Idle,
-        })
-    }
-
-    /// The request this device answered with its reveal, revealing to the
-    /// first new device that answers the session if it has not yet.
-    fn pending_request(&mut self, created: Timestamp) -> Result<Option<Pending>, Error> {
-        let Some((session, reveal)) = self.adding_session()? else {
-            return Ok(None);
-        };
-        let account = self.account()?.ok_or(Error::NoAccount)?;
-        let log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
-        let objects = self.account_objects(account)?;
-        let Some(committed) = objects.iter().find_map(|stored| match &stored.object {
-            AnyObject::EnrollmentCommitment(commitment) if commitment.session == session => {
-                Some(stored.position)
+        let stored_at = objects.iter().find_map(|stored| match &stored.object {
+            AnyObject::EnrollmentRequest(candidate) if *candidate == request => Some(stored.stored),
+            _ => None,
+        });
+        if stored_at.unwrap_or(request.created) + ENROLLMENT_REQUEST_LIFETIME < now {
+            return Ok(Enrolling::Expired);
+        }
+        // Reveal this device's nonce for the first answer of a full device.
+        let Some(existing) = objects.iter().find_map(|stored| match &stored.object {
+            AnyObject::EnrollmentResponse(response)
+                if verify_enrollment_response(&log, &request, response).is_ok() =>
+            {
+                Some(response.tbs.nonce)
             }
             _ => None,
         }) else {
-            return Ok(None);
+            return Ok(Enrolling::Waiting);
         };
-        // Only requests stored after the commitment answer the session, from
-        // devices the log does not know.
-        let mut requests: Vec<EnrollmentRequest> = Vec::new();
-        for stored in &objects {
-            if let AnyObject::EnrollmentRequest(request) = &stored.object
-                && stored.position > committed
-                && request.account == account
-                && log.device(&request.device).is_none()
-                && !requests.contains(request)
-            {
-                requests.push(request.clone());
-            }
+        let reveal = EnrollmentRevealContent {
+            account,
+            request: hash,
+            existing_nonce: existing,
+            nonce,
         }
-        let target = secrets::get(self.store().connection(), secret::TARGET)?;
-        let request = match target {
-            Some(target) => {
-                match requests
-                    .iter()
-                    .find(|request| request.hash().0.as_slice() == target.as_slice())
-                {
-                    Some(request) => request.clone(),
-                    None => return Ok(None),
-                }
-            }
-            None => {
-                let request = match requests.as_slice() {
-                    [] => return Ok(None),
-                    [request] => request.clone(),
-                    // Another request may come from an attacker; the user
-                    // starts again rather than guess which is theirs.
-                    _ => return Err(Error::Refused("several devices answered")),
-                };
-                let submission = Submission {
-                    objects: vec![
-                        AnyObject::EnrollmentReveal(EnrollmentRevealMessage {
-                            account,
-                            session,
-                            device: request.device,
-                            reveal,
-                        })
-                        .to_object(),
-                    ],
-                };
-                self.store_mut()
-                    .transaction(|transaction| -> Result<(), Error> {
-                        secrets::put(transaction, secret::TARGET, &request.hash().0)?;
-                        outbox::queue(transaction, Scope::Account(account), &submission, created)?;
-                        Ok(())
-                    })?;
-                request
-            }
+        .sign(&keys.signing)?;
+        let submission = Submission {
+            objects: vec![AnyObject::EnrollmentReveal(reveal).to_object()],
         };
-        Ok(Some(Pending {
-            others: requests.len() > 1,
-            request,
-            reveal,
-        }))
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                secrets::put(transaction, secret::REVEAL, &existing)?;
+                outbox::queue(transaction, Scope::Account(account), &submission, now)?;
+                Ok(())
+            })?;
+        Ok(Enrolling::Compare {
+            emoji: emoji(existing),
+        })
     }
 
-    /// The request that the user confirmed by comparing `code`: exactly the
-    /// request the reveal answered, whose transcript gives that code, and the
-    /// only request that answered the session.
-    pub(crate) fn confirmed_request(
+    /// On a full device: answers the requests to join the account that no
+    /// full device has answered, with the account's nonce for each. Returns
+    /// whether it answered any.
+    pub fn answer_enrollment_requests(&mut self, now: Timestamp) -> Result<bool, Error> {
+        let Some((account, log, secrets, certificate)) = self.answering_device()? else {
+            return Ok(false);
+        };
+        let keys = self.device_keys_only()?;
+        let objects = self.account_objects(account)?;
+        let queued: Vec<AnyObject> =
+            outbox::pending(self.store().connection(), Scope::Account(account))?
+                .into_iter()
+                .flat_map(|queued| queued.submission.objects)
+                .filter_map(|object| object.parse().ok())
+                .collect();
+        let mut answers = Vec::new();
+        for (request, _) in open_requests(&objects, &log, account, now) {
+            let hash = request.hash();
+            let answered = objects.iter().any(|stored| {
+                matches!(&stored.object, AnyObject::EnrollmentResponse(response)
+                    if verify_enrollment_response(&log, request, response).is_ok())
+            }) || queued.iter().any(|object| {
+                matches!(object, AnyObject::EnrollmentResponse(response)
+                    if response.tbs.request == hash)
+            });
+            if answered {
+                continue;
+            }
+            let response = EnrollmentResponseContent {
+                account,
+                request: hash,
+                encryption_generation: secrets.encryption_generation,
+                nonce: existing_enrollment_nonce(
+                    secrets.encryption_seed.as_slice(),
+                    account,
+                    secrets.encryption_generation,
+                    hash,
+                )?,
+                existing_certificate: certificate,
+            }
+            .sign(&keys.signing)?;
+            answers.push(AnyObject::EnrollmentResponse(response).to_object());
+        }
+        if answers.is_empty() {
+            return Ok(false);
+        }
+        outbox::queue(
+            self.store().connection(),
+            Scope::Account(account),
+            &Submission { objects: answers },
+            now,
+        )?;
+        Ok(true)
+    }
+
+    /// On a full device: the requests to join the account that the user may
+    /// approve now, in the order they were stored: each is still open and
+    /// its new device has revealed its nonce for the account's.
+    pub fn enrollment_prompts(&self, now: Timestamp) -> Result<Vec<EnrollmentPrompt>, Error> {
+        Ok(self
+            .revealed_requests(now)?
+            .into_iter()
+            .map(|(request, stored, emoji)| EnrollmentPrompt {
+                request: request.hash(),
+                device: request.device,
+                description: String::from_utf8_lossy(&request.description).into_owned(),
+                stored,
+                emoji,
+            })
+            .collect())
+    }
+
+    /// On a full device: approves the request with hash `request`, whose
+    /// prompt showed `emoji`, after the user saw the same emoji on the new
+    /// device. Certifies the new device with `access`, and sends it the
+    /// account secrets or the keys of its scope.
+    pub fn approve_enrollment(
         &mut self,
-        code: &str,
-        created: Timestamp,
-    ) -> Result<EnrollmentRequest, Error> {
-        // The account secrets go to no device while the account's log may
-        // be forked (forks.rs).
-        self.refuse_if_forked(None, None)?;
-        let pending = self
-            .pending_request(created)?
-            .ok_or(Error::Refused("no device to approve"))?;
-        let digits = |code: &str| -> String { code.chars().filter(char::is_ascii_digit).collect() };
-        if digits(code) != digits(&pending.code()) {
-            return Err(Error::Refused("the codes differ"));
+        request: Hash,
+        emoji: &EnrollmentEmoji,
+        access: DeviceAccess,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let Some((request, _, shown)) = self
+            .revealed_requests(now)?
+            .into_iter()
+            .find(|(candidate, _, _)| candidate.hash() == request)
+        else {
+            return Err(Error::Refused("the request is no longer open"));
+        };
+        if shown != *emoji {
+            return Err(Error::Refused("the emoji changed"));
         }
-        if pending.others {
-            return Err(Error::Refused("several devices answered"));
-        }
-        Ok(pending.request)
-    }
-
-    /// Certifies the device being added, after the user confirmed that both
-    /// devices show `code`, and sends it the account secrets.
-    pub fn approve_device(&mut self, code: &str, created: Timestamp) -> Result<(), Error> {
-        let request = self.confirmed_request(code, created)?;
-        let device = request.device;
         let account = self.account()?.ok_or(Error::NoAccount)?;
         let mut log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
+        // A request is certified once: by the first full device whose user
+        // approves (key hierarchy, section 2.5).
+        if log.device(&request.device).is_some() {
+            return Err(Error::Refused("the device was already added"));
+        }
+        if matches!(&access, DeviceAccess::Limited(scope) if scope.is_empty()) {
+            return Err(Error::Refused("empty scope"));
+        }
         let secrets = self.account_secrets()?;
         let certification = secrets.certification_key()?;
+        let kind = match &access {
+            DeviceAccess::Full => DeviceKind::Full,
+            DeviceAccess::Limited(scope) => DeviceKind::Restricted(scope.clone()),
+        };
         let record = signed(
             &certification,
             label::DEVICE_CERTIFICATE,
             log.next_content(
-                created,
+                now,
                 AccountRecordBody::DeviceCertificate(DeviceCertificate {
-                    device,
+                    device: request.device,
                     signing_key: request.signing_key.clone(),
                     encryption_key: request.encryption_key.clone(),
-                    kind: DeviceKind::Full,
+                    kind,
                 }),
             ),
         )?;
         log.apply(&record)
             .map_err(|_| Error::Internal("device certificate"))?;
-        let encryption = log.encryption_key().ok_or(Error::NoAccount)?;
-        let transfer = AccountSecretsTransfer {
-            context: AccountSecretsContext {
-                account,
-                device,
-                authority_generation: log.authority_generation(),
-                encryption_generation: encryption.generation,
+        let mut objects = vec![AnyObject::AccountRecord(record.clone()).to_object()];
+        if access == DeviceAccess::Full {
+            let encryption = log.encryption_key().ok_or(Error::NoAccount)?;
+            objects.push(
+                AnyObject::AccountSecrets(AccountSecretsTransfer {
+                    context: AccountSecretsContext {
+                        account,
+                        device: request.device,
+                        authority_generation: log.authority_generation(),
+                        encryption_generation: encryption.generation,
+                    },
+                    sealed: secrets.seal(account, request.device, &request.encryption_key.0)?,
+                })
+                .to_object(),
+            );
+        }
+        self.add_account_record(account, &record)?;
+        outbox::queue(
+            self.store().connection(),
+            Scope::Account(account),
+            &Submission { objects },
+            now,
+        )?;
+        if matches!(access, DeviceAccess::Limited(_)) {
+            self.deliver_scoped_keys(now)?;
+        }
+        Ok(())
+    }
+
+    /// On a full device: denies the request with hash `request`, which
+    /// closes its prompt on every device and tells the new device.
+    pub fn deny_enrollment(&mut self, request: Hash, now: Timestamp) -> Result<(), Error> {
+        let Some((account, _, _, certificate)) = self.answering_device()? else {
+            return Err(Error::Refused("not a full device"));
+        };
+        let keys = self.device_keys_only()?;
+        let decline = EnrollmentDeclineContent {
+            account,
+            request,
+            existing_certificate: certificate,
+        }
+        .sign(&keys.signing)?;
+        outbox::queue(
+            self.store().connection(),
+            Scope::Account(account),
+            &Submission {
+                objects: vec![AnyObject::EnrollmentDecline(decline).to_object()],
             },
-            sealed: secrets.seal(account, device, &request.encryption_key.0)?,
+            now,
+        )?;
+        Ok(())
+    }
+
+    /// The open requests whose new device revealed its nonce for the
+    /// account's, with when each was stored and its emoji.
+    fn revealed_requests(
+        &self,
+        now: Timestamp,
+    ) -> Result<Vec<(EnrollmentRequest, Timestamp, EnrollmentEmoji)>, Error> {
+        let Some((account, log, secrets, _)) = self.answering_device()? else {
+            return Ok(Vec::new());
         };
-        let submission = Submission {
-            objects: vec![
-                AnyObject::AccountRecord(record).to_object(),
-                AnyObject::AccountSecrets(transfer).to_object(),
-            ],
+        let objects = self.account_objects(account)?;
+        let mut revealed = Vec::new();
+        for (request, stored) in open_requests(&objects, &log, account, now) {
+            let existing = existing_enrollment_nonce(
+                secrets.encryption_seed.as_slice(),
+                account,
+                secrets.encryption_generation,
+                request.hash(),
+            )?;
+            let reveal = objects
+                .iter()
+                .find_map(|candidate| match &candidate.object {
+                    AnyObject::EnrollmentReveal(reveal)
+                        if verify_enrollment_reveal(request, &existing, reveal).is_ok() =>
+                    {
+                        Some(reveal.tbs.nonce)
+                    }
+                    _ => None,
+                });
+            if let Some(nonce) = reveal {
+                let emoji = EnrollmentTranscript {
+                    request: request.clone(),
+                    existing_nonce: existing,
+                    nonce,
+                }
+                .emoji();
+                revealed.push((request.clone(), stored, emoji));
+            }
+        }
+        Ok(revealed)
+    }
+
+    /// This device, if it is a full device holding the current account
+    /// secrets: the account, its log, the secrets, and its certificate.
+    fn answering_device(&self) -> Result<Option<(Id, AccountLog, AccountSecrets, Hash)>, Error> {
+        if !self.is_full_device()? {
+            return Ok(None);
+        }
+        let Some(account) = self.account()? else {
+            return Ok(None);
         };
-        self.store_mut()
-            .transaction(|transaction| -> Result<(), Error> {
-                outbox::queue(transaction, Scope::Account(account), &submission, created)?;
-                transaction.execute(
-                    "DELETE FROM secrets WHERE name IN (?1, ?2)",
-                    [secret::SESSION, secret::TARGET],
-                )?;
-                Ok(())
-            })
+        let Some(log) = self.account_log(&account).cloned() else {
+            return Ok(None);
+        };
+        let secrets = self.account_secrets()?;
+        if log.encryption_key().map(|key| key.generation) != Some(secrets.encryption_generation) {
+            return Ok(None);
+        }
+        let Some(certificate) =
+            secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((account, log, secrets, Hash(*certificate))))
     }
 
     /// Makes this device a full device with the recovery key: opens the
@@ -566,7 +722,10 @@ impl Engine {
                     name::ENCRYPTION_SEED,
                     secrets.encryption_seed.as_slice(),
                 )?;
-                transaction.execute("DELETE FROM secrets WHERE name = ?1", [secret::REQUEST])?;
+                transaction.execute(
+                    "DELETE FROM secrets WHERE name IN (?1, ?2)",
+                    [secret::REQUEST, secret::REVEAL],
+                )?;
                 Ok(())
             })?;
         // Keys delivered to the account before this device could open them.
@@ -620,98 +779,43 @@ impl Engine {
         }
     }
 
-    /// On a new device: the session it answered and the request it sent.
-    fn sent_request(&self) -> Result<Option<(EnrollmentRequest, Id)>, Error> {
+    /// On a new device: its nonce and the request it sent.
+    fn sent_request(&self) -> Result<Option<([u8; 32], EnrollmentRequest)>, Error> {
         let Some(sent) = secrets::get(self.store().connection(), secret::REQUEST)? else {
             return Ok(None);
         };
-        let session = Id(sent
-            .get(..16)
+        let nonce: [u8; 32] = sent
+            .get(..32)
             .and_then(|bytes| bytes.try_into().ok())
-            .ok_or(Error::Internal("request"))?);
-        Ok(Some((decode(&sent[16..])?, session)))
+            .ok_or(Error::Internal("request"))?;
+        Ok(Some((nonce, decode(&sent[32..])?)))
     }
 
-    /// On a new device: the reveal that answers its request, once it is
-    /// stored, if it opens the session's commitment and names a full device
-    /// of the account that is not revoked. Codes and secrets are accepted
-    /// only after such a reveal.
-    pub(crate) fn verified_reveal(&self) -> Result<Option<EnrollmentReveal>, Error> {
-        let Some((_, session)) = self.sent_request()? else {
-            return Ok(None);
-        };
-        let account = self.account()?.ok_or(Error::NoAccount)?;
-        let device = self.device_keys_only()?.device;
-        let objects = self.account_objects(account)?;
-        let Some((committed, commitment)) =
-            objects.iter().find_map(|stored| match &stored.object {
-                AnyObject::EnrollmentCommitment(commitment) if commitment.session == session => {
-                    Some((stored.position, commitment.commitment))
-                }
-                _ => None,
-            })
-        else {
-            return Ok(None);
-        };
-        let Some(reveal) = objects.iter().find_map(|stored| match &stored.object {
-            AnyObject::EnrollmentReveal(message)
-                if stored.position > committed
-                    && message.session == session
-                    && message.device == device
-                    && message.reveal.commitment() == commitment =>
-            {
-                Some(message.reveal)
-            }
-            _ => None,
-        }) else {
-            return Ok(None);
-        };
-        let Some(log) = self.account_log(&account) else {
-            return Ok(None);
-        };
-        match log.valid_certificate(&reveal.existing_certificate) {
-            Some(certificate) if certificate.kind == DeviceKind::Full => Ok(Some(reveal)),
-            // The log may not yet hold the other device's certificate.
-            None if !log
-                .devices()
-                .any(|entry| entry.certificate_hash == reveal.existing_certificate) =>
-            {
-                Ok(None)
-            }
-            _ => Err(Error::Refused("the other device cannot add devices")),
-        }
-    }
-
-    fn adding_session(&self) -> Result<Option<(Id, EnrollmentReveal)>, Error> {
-        let Some(stored) = secrets::get(self.store().connection(), secret::SESSION)? else {
-            return Ok(None);
-        };
-        let session = Id(stored[..16]
-            .try_into()
-            .map_err(|_| Error::Internal("session"))?);
-        Ok(Some((session, decode(&stored[16..])?)))
+    /// On a new device: the account's nonce it revealed its own for. A
+    /// device accepts a certificate, or the account secrets, only after it
+    /// revealed its nonce for the answer of a full device of the account.
+    pub(crate) fn revealed_nonce(&self) -> Result<Option<[u8; 32]>, Error> {
+        Ok(
+            secrets::get_fixed::<32>(self.store().connection(), secret::REVEAL)?
+                .map(|nonce| *nonce),
+        )
     }
 
     /// The account-scope objects stored on this device, in order.
     pub(crate) fn account_objects(&self, account: Id) -> Result<Vec<StoredAccountObject>, Error> {
         let mut statement = self.store().connection().prepare(
-            "SELECT position, stored_at, object FROM objects
-             WHERE scope_kind = 0 AND scope_id = ?1 AND object_type BETWEEN 2 AND 7
+            "SELECT stored_at, object FROM objects
+             WHERE scope_kind = 0 AND scope_id = ?1 AND object_type BETWEEN 2 AND 8
              ORDER BY position",
         )?;
         let rows = statement.query_map(params![account.0.to_vec()], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })?;
         let mut objects = Vec::new();
         for row in rows {
-            let (position, stored, bytes) = row?;
+            let (stored, bytes) = row?;
             if let Ok(object) = decode::<Object>(&bytes).and_then(|object| object.parse()) {
                 objects.push(StoredAccountObject {
-                    position: position as u64,
                     stored: stored as u64,
                     object,
                 });
@@ -719,6 +823,42 @@ impl Engine {
         }
         Ok(objects)
     }
+}
+
+/// Whether a full device of the account declined the request with `hash`.
+fn declined(objects: &[StoredAccountObject], log: &AccountLog, hash: &Hash) -> bool {
+    objects.iter().any(|stored| {
+        matches!(&stored.object, AnyObject::EnrollmentDecline(decline)
+            if decline.tbs.request == *hash && verify_enrollment_decline(log, decline).is_ok())
+    })
+}
+
+/// The requests to join `account` that are open at `now`, with when each was
+/// stored: the latest request of each device and keys, stored within the last ten
+/// minutes, for a device the log has no certificate for, and not declined.
+fn open_requests<'a>(
+    objects: &'a [StoredAccountObject],
+    log: &AccountLog,
+    account: Id,
+    now: Timestamp,
+) -> Vec<(&'a EnrollmentRequest, Timestamp)> {
+    let mut latest: Vec<(&'a EnrollmentRequest, Timestamp)> = Vec::new();
+    for stored in objects {
+        if let AnyObject::EnrollmentRequest(request) = &stored.object
+            && request.account == account
+        {
+            latest.retain(|(earlier, _)| {
+                earlier.device != request.device || earlier.signing_key != request.signing_key
+            });
+            latest.push((request, stored.stored));
+        }
+    }
+    latest.retain(|(request, stored)| {
+        stored + ENROLLMENT_REQUEST_LIFETIME >= now
+            && log.device(&request.device).is_none()
+            && !declined(objects, log, &request.hash())
+    });
+    latest
 }
 
 #[cfg(test)]

@@ -19,11 +19,11 @@ only the workspaces it needs:
    refmd --data-dir ~/.local/share/refmd-mcp login --restricted --server https://refmd.example
    ```
 
-2. On a device of the account, add the new device with limited access: in
-   RefMD, open the account, choose to add a device, choose limited access, and
-   select the workspaces, and whether the device may change documents; or run
-   `refmd device add --restricted --workspace Notes [--edit]`. Confirm that both
-   devices show the same code.
+2. On a device of the account, approve the new device with limited access:
+   the prompt that RefMD shows for the request offers limited access, the
+   workspaces, and whether the device may change documents; or run
+   `refmd device add --restricted --workspace Notes [--edit]`. Approve only if
+   both devices show the same emoji.
 
 The device's certificate then names its workspaces and permissions, and it
 receives the keys of those workspaces only (section 5). Without `--restricted`,

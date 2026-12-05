@@ -138,6 +138,22 @@ pub enum BackendEvent {
     },
     /// The server refused a change.
     Rejected(String),
+    /// On a full device: the requests to join the account that the user may
+    /// approve now; empty when none is open (sync, section 11.2).
+    EnrollmentPrompts(Vec<EnrollmentPromptItem>),
+}
+
+/// A request to join the account, shown on a full device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollmentPromptItem {
+    /// The request's hash, base64url without padding.
+    pub request: String,
+    /// How the new device describes itself, which nothing verifies.
+    pub description: String,
+    /// When the server stored the request.
+    pub stored: u64,
+    /// Indices into the emoji list.
+    pub emoji: [u8; 7],
 }
 
 #[cfg(test)]

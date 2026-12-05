@@ -16,9 +16,16 @@ use crate::{Changes, Engine, Error, Scope, outbox};
 pub struct LocalServer {
     accounts: BTreeMap<Id, (AccountView, Vec<StoredObject>)>,
     workspaces: BTreeMap<Id, (WorkspaceView, Vec<StoredObject>)>,
+    /// The time stored objects are stamped with; zero unless a test sets it.
+    clock: u64,
 }
 
 impl LocalServer {
+    /// Stamps the objects stored from now on with `now`.
+    pub fn set_clock(&mut self, now: u64) {
+        self.clock = now;
+    }
+
     /// Evaluates and stores a submission; returns whether it was admitted.
     pub fn submit(&mut self, scope: Scope, submission: &Submission) -> bool {
         match scope {
@@ -30,7 +37,7 @@ impl LocalServer {
                 if view.apply(submission).is_err() {
                     return false;
                 }
-                append(stored, submission);
+                append(stored, submission, self.clock);
                 true
             }
             Scope::Workspace(workspace) => {
@@ -57,7 +64,7 @@ impl LocalServer {
                         return false;
                     }
                     let mut stored = Vec::new();
-                    append(&mut stored, submission);
+                    append(&mut stored, submission, self.clock);
                     self.workspaces.insert(workspace, (view, stored));
                     return true;
                 };
@@ -68,7 +75,7 @@ impl LocalServer {
                 if view.apply(submission).is_err() {
                     return false;
                 }
-                append(stored, submission);
+                append(stored, submission, self.clock);
                 true
             }
         }
@@ -213,6 +220,14 @@ impl LocalServer {
             objects,
             caught_up: true,
         }
+    }
+
+    /// The objects stored in an account's scope, in order.
+    pub fn account_objects(&self, account: Id) -> Vec<refmd_protocol::sync::Object> {
+        self.accounts
+            .get(&account)
+            .map(|(_, stored)| stored.iter().map(|object| object.object.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// The records of an account's log, for a guest that verifies the
@@ -400,11 +415,11 @@ fn entry_accounts(entry: &refmd_protocol::authorization::AuthorizationEntry) -> 
     }
 }
 
-fn append(stored: &mut Vec<StoredObject>, submission: &Submission) {
+fn append(stored: &mut Vec<StoredObject>, submission: &Submission, clock: u64) {
     for object in &submission.objects {
         stored.push(StoredObject {
             position: stored.len() as u64 + 1,
-            stored: 0,
+            stored: clock,
             object: object.clone(),
         });
     }

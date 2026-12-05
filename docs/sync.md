@@ -141,8 +141,8 @@ rules of the wire format, section 1.
 enum {
     /* account scope */
     account_record(1), recovery_backup(2), enrollment_request(3),
-    enrollment_commitment(4), enrollment_reveal(5), account_secrets(6),
-    scoped_keys_delivery(7),
+    enrollment_response(4), enrollment_reveal(5), account_secrets(6),
+    scoped_keys_delivery(7), enrollment_decline(8),
     /* workspace scope */
     authorization_entry(16), workspace_key_delivery(17),
     audit_key_delivery(18), resource_keys(19), resource_key_excerpt(20),
@@ -171,20 +171,6 @@ struct { StoredObject objects<0..2^32-1>; uint8 caught_up; } ObjectBatch;
 same name in the wire format, or one of the following.
 
 ```
-struct {
-    Id account;
-    Id session;                         /* chosen by the existing device */
-    Hash commitment;                    /* Hash(refmd.v1.enrollment-commitment,
-                                           EnrollmentReveal) */
-} EnrollmentCommitment;
-
-struct {
-    Id account;
-    Id session;
-    Id device;                          /* the new device */
-    EnrollmentReveal reveal;
-} EnrollmentRevealMessage;              /* type enrollment_reveal */
-
 struct {
     AccountSecretsContext context;
     HpkeCiphertext sealed;              /* wire format, section 5.2 */
@@ -606,23 +592,39 @@ at most one user:
 
 ### 11.2 Adding a device
 
-The new device logs in to the account and joins the account channel. Then:
+The new device signs in to the account and joins the account channel with
+`{"full": false}`; full devices join it with `{"full": true}`. Then, in real
+time (key hierarchy, section 2.5):
 
-- **With a QR code.** The new device submits its `EnrollmentRequest` and shows
-  the `EnrollmentCode`. The existing device scans it, finds the matching
-  request, appends the new device's certificate, and submits an
-  `AccountSecretsTransfer` sealed to the new device's encryption key.
-- **With a code comparison.** The existing device submits an
-  `EnrollmentCommitment` for a new session. The new device submits its
-  `EnrollmentRequest` only after it has received that commitment. The existing
-  device then submits an `EnrollmentRevealMessage`. The new device checks the
-  reveal against the commitment, both devices display the twelve-digit code,
-  and after the user confirms that the codes match, the existing device
-  certifies the new device and transfers the account secrets.
+1. The new device submits its `EnrollmentRequest`. The server refuses it with
+   `invalid` if its `created` is more than five minutes from the server's
+   clock, and with `rate_limited` beyond five requests to the account in ten
+   minutes or twenty in a day. A stored request reaches every connected
+   device of the account at once, as every stored object does (section 4); a
+   device that connects later receives it when it catches up.
+2. Each full device that receives a request that no full device has answered
+   submits an `EnrollmentResponse` at once.
+3. The new device submits its `EnrollmentReveal` for the first valid
+   response. Every full device then shows the request's prompt with its
+   emoji.
+4. The full device whose user approves submits the new device's certificate
+   with an `AccountSecretsTransfer`, or, for limited access, with the
+   delivery of its keys (section 4.3). A full device whose user denies
+   submits an `EnrollmentDecline`.
+
+Ten minutes after the server stored a request, it pushes an
+`enrollment_expired` event with the request's hash to the account's devices,
+which close its prompt; devices also let a request expire by the time it was
+stored, since the server does not keep pending expiries across restarts. Each
+device joined to the account channel receives a `devices_online` event with
+the number of connected full devices, as they state, when it joins and
+whenever a device joins or leaves, so that the new device can tell the user
+whether a device is available to approve it or the recovery key is needed.
 
 The new device accepts the account secrets only if the keys generated from
 their seeds are the current device certification key and account encryption key
-of the account log.
+of the account log. Enrollment messages are deleted 30 days after they are
+stored (section 3.2).
 
 ### 11.3 Inviting a member
 

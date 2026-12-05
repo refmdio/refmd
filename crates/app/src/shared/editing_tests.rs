@@ -182,6 +182,8 @@ impl Backend for Memory {
     }
 }
 
+impl crate::shared::manage::Manage for Memory {}
+
 impl Hooks for Memory {
     type Extra = ();
 

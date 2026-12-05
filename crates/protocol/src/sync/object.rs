@@ -1,7 +1,8 @@
 //! Stored objects and channel messages (sync, sections 3 and 4).
 
 use crate::account::{
-    AccountRecord, AccountSecretsContext, EnrollmentRequest, EnrollmentReveal, RecoveryBackup,
+    AccountRecord, AccountSecretsContext, EnrollmentDecline, EnrollmentRequest, EnrollmentResponse,
+    EnrollmentReveal, RecoveryBackup,
 };
 use crate::authorization::AuthorizationEntry;
 use crate::content::{
@@ -12,7 +13,7 @@ use crate::keys::{
     ResourceKeyExcerpt, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery,
 };
 use crate::wire::{
-    Decode, Encode, Error, Hash, HpkeCiphertext, Id, Reader, Timestamp, Writer, decode, encode,
+    Decode, Encode, Error, HpkeCiphertext, Id, Reader, Timestamp, Writer, decode, encode,
 };
 
 /// The largest object.
@@ -124,10 +125,11 @@ object_types! {
     AccountRecord(AccountRecord) = 1, Account;
     RecoveryBackup(RecoveryBackup) = 2, Account;
     EnrollmentRequest(EnrollmentRequest) = 3, Account;
-    EnrollmentCommitment(EnrollmentCommitment) = 4, Account;
-    EnrollmentReveal(EnrollmentRevealMessage) = 5, Account;
+    EnrollmentResponse(EnrollmentResponse) = 4, Account;
+    EnrollmentReveal(EnrollmentReveal) = 5, Account;
     AccountSecrets(AccountSecretsTransfer) = 6, Account;
     ScopedKeysDelivery(ScopedKeysDelivery) = 7, Account;
+    EnrollmentDecline(EnrollmentDecline) = 8, Account;
     AuthorizationEntry(AuthorizationEntry) = 16, Workspace;
     WorkspaceKeyDelivery(WorkspaceKeyDelivery) = 17, Workspace;
     AuditKeyDelivery(AuditKeyDelivery) = 18, Workspace;
@@ -171,23 +173,6 @@ pub struct Submission {
 pub struct ObjectBatch {
     pub objects: Vec<StoredObject>,
     pub caught_up: bool,
-}
-
-/// `EnrollmentCommitment`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EnrollmentCommitment {
-    pub account: Id,
-    pub session: Id,
-    pub commitment: Hash,
-}
-
-/// `EnrollmentRevealMessage`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EnrollmentRevealMessage {
-    pub account: Id,
-    pub session: Id,
-    pub device: Id,
-    pub reveal: EnrollmentReveal,
 }
 
 /// `AccountSecretsTransfer`.
@@ -295,44 +280,6 @@ impl Decode for ObjectBatch {
             other => return Err(Error::InvalidPresence(other)),
         };
         Ok(Self { objects, caught_up })
-    }
-}
-
-impl Encode for EnrollmentCommitment {
-    fn encode(&self, writer: &mut Writer) {
-        self.account.encode(writer);
-        self.session.encode(writer);
-        self.commitment.encode(writer);
-    }
-}
-
-impl Decode for EnrollmentCommitment {
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            account: Id::decode(reader)?,
-            session: Id::decode(reader)?,
-            commitment: Hash::decode(reader)?,
-        })
-    }
-}
-
-impl Encode for EnrollmentRevealMessage {
-    fn encode(&self, writer: &mut Writer) {
-        self.account.encode(writer);
-        self.session.encode(writer);
-        self.device.encode(writer);
-        self.reveal.encode(writer);
-    }
-}
-
-impl Decode for EnrollmentRevealMessage {
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            account: Id::decode(reader)?,
-            session: Id::decode(reader)?,
-            device: Id::decode(reader)?,
-            reveal: EnrollmentReveal::decode(reader)?,
-        })
     }
 }
 

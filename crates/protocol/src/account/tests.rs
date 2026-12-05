@@ -116,6 +116,22 @@ impl Builder {
         (device, self.push(record))
     }
 
+    /// Certifies a device with its signing key `key`; returns the
+    /// certificate's hash.
+    fn device(&mut self, key: &signature::SigningKey, kind: DeviceKind) -> Hash {
+        let certificate = DeviceCertificate {
+            device: Id::random().unwrap(),
+            signing_key: public(key),
+            encryption_key: KemPublicKey(kem_key().encapsulation_key()),
+            kind,
+        };
+        let record = self.certified(
+            label::DEVICE_CERTIFICATE,
+            AccountRecordBody::DeviceCertificate(certificate),
+        );
+        self.push(record)
+    }
+
     fn rotate(&mut self) {
         self.certification = signing_key();
         self.authority_generation += 1;
@@ -474,40 +490,128 @@ fn restricted_devices_are_revoked_without_rotation_and_keys_need_renewal() {
 }
 
 #[test]
-fn enrollment_codes_bind_the_request_and_both_nonces() {
-    let account = Id::random().unwrap();
-    let request = EnrollmentRequest::new(
+fn enrollment_binds_the_request_and_both_nonces() {
+    let mut builder = Builder::new();
+    let encryption = kem_key();
+    builder.key_record(false, 0, &encryption);
+    let first_key = signing_key();
+    let first = builder.device(&first_key, DeviceKind::Full);
+    let second_key = signing_key();
+    let second = builder.device(&second_key, DeviceKind::Full);
+    let restricted_key = signing_key();
+    let restricted = builder.device(&restricted_key, DeviceKind::Restricted(Vec::new()));
+    let log = builder.log().unwrap();
+    let account = log.account();
+    let seed = [7u8; 64];
+    let new_key = signing_key();
+    let device = Id::random().unwrap();
+    let nonce = EnrollmentNonce::new(account, device).unwrap();
+    let request = EnrollmentRequest {
         account,
-        Id::random().unwrap(),
-        public(&signing_key()),
-        KemPublicKey(kem_key().encapsulation_key()),
-    )
-    .unwrap();
-    let code = request.code();
-    assert!(code.matches(&request));
-    assert_eq!(EnrollmentCode::from_text(&code.to_text()).unwrap(), code);
-    let mut other = request.clone();
-    other.nonce[0] ^= 1;
-    assert!(!code.matches(&other));
+        device,
+        signing_key: public(&new_key),
+        encryption_key: KemPublicKey(kem_key().encapsulation_key()),
+        nonce_commitment: nonce.commitment(),
+        created: 1_000,
+        description: b"Firefox on Linux".to_vec(),
+    };
+    assert!(request.opens(&nonce.nonce));
+    assert!(!request.opens(&[0; 32]));
+    assert!(request.fresh_at(1_000 + ENROLLMENT_CLOCK_SKEW));
+    assert!(!request.fresh_at(1_000 + ENROLLMENT_CLOCK_SKEW + 1));
 
-    let reveal = EnrollmentReveal::new(Hash([2; 48])).unwrap();
+    // Every full device derives the same nonce for the request; another
+    // request, generation, or seed gives another.
+    let existing = existing_enrollment_nonce(&seed, account, 0, request.hash()).unwrap();
+    assert_eq!(
+        existing_enrollment_nonce(&seed, account, 0, request.hash()).unwrap(),
+        existing
+    );
+    assert_ne!(
+        existing_enrollment_nonce(&seed, account, 1, request.hash()).unwrap(),
+        existing
+    );
+    assert_ne!(
+        existing_enrollment_nonce(&[8; 64], account, 0, request.hash()).unwrap(),
+        existing
+    );
+    let response = |certificate: Hash, key: &signature::SigningKey, generation: u32| {
+        EnrollmentResponseContent {
+            account,
+            request: request.hash(),
+            encryption_generation: generation,
+            nonce: existing,
+            existing_certificate: certificate,
+        }
+        .sign(key)
+        .unwrap()
+    };
+    // Either full device may answer; a restricted device, a signature by
+    // another key, a stale generation, or another request is refused.
+    assert!(verify_enrollment_response(&log, &request, &response(first, &first_key, 0)).is_ok());
+    assert!(verify_enrollment_response(&log, &request, &response(second, &second_key, 0)).is_ok());
+    let refused = [
+        response(restricted, &restricted_key, 0),
+        response(first, &second_key, 0),
+        response(first, &first_key, 1),
+    ];
+    for answer in &refused {
+        assert!(verify_enrollment_response(&log, &request, answer).is_err());
+    }
+    let mut other_request = request.clone();
+    other_request.created += 1;
+    assert!(
+        verify_enrollment_response(&log, &other_request, &response(first, &first_key, 0)).is_err()
+    );
+
+    // The new device reveals its nonce for the account's, signed with its key.
+    let reveal = EnrollmentRevealContent {
+        account,
+        request: request.hash(),
+        existing_nonce: existing,
+        nonce: nonce.nonce,
+    }
+    .sign(&new_key)
+    .unwrap();
+    assert!(verify_enrollment_reveal(&request, &existing, &reveal).is_ok());
+    assert!(verify_enrollment_reveal(&request, &[0; 32], &reveal).is_err());
+    let by_other = reveal.tbs.sign(&first_key).unwrap();
+    assert!(verify_enrollment_reveal(&request, &existing, &by_other).is_err());
+    let mut wrong_nonce = reveal.tbs;
+    wrong_nonce.nonce[0] ^= 1;
+    let wrong_nonce = wrong_nonce.sign(&new_key).unwrap();
+    assert!(verify_enrollment_reveal(&request, &existing, &wrong_nonce).is_err());
+
+    // All devices derive the same seven emoji from the transcript, and any
+    // change to it changes them.
     let transcript = EnrollmentTranscript {
         request: request.clone(),
-        reveal,
+        existing_nonce: existing,
+        nonce: nonce.nonce,
     };
-    let digits = transcript.code();
-    assert_eq!(digits.len(), 12);
-    assert!(digits.chars().all(|character| character.is_ascii_digit()));
-    assert_eq!(transcript.grouped_code().len(), 14);
-    let changed = EnrollmentTranscript {
-        request: other,
-        reveal,
+    let emoji = transcript.emoji();
+    assert!(emoji.iter().all(|index| *index < 64));
+    assert_eq!(transcript.emoji_names().len(), ENROLLMENT_EMOJI_COUNT);
+    let mut changed = transcript.clone();
+    changed.existing_nonce[0] ^= 1;
+    assert_ne!(changed.emoji(), emoji);
+    let mut described = transcript.clone();
+    described.request.description = b"Chrome".to_vec();
+    assert_ne!(described.emoji(), emoji);
+
+    // A decline from a full device verifies; from the new device not.
+    let decline = EnrollmentDeclineContent {
+        account,
+        request: request.hash(),
+        existing_certificate: first,
     };
-    assert_ne!(changed.code(), digits);
-    assert_ne!(
-        reveal.commitment(),
-        EnrollmentReveal::new(Hash([2; 48])).unwrap().commitment()
-    );
+    assert!(verify_enrollment_decline(&log, &decline.sign(&first_key).unwrap()).is_ok());
+    assert!(verify_enrollment_decline(&log, &decline.sign(&new_key).unwrap()).is_err());
+
+    // The emoji identifiers are distinct.
+    let names: std::collections::BTreeSet<&str> =
+        ENROLLMENT_EMOJI.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names.len(), 64);
 }
 
 #[test]

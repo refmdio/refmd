@@ -1,8 +1,8 @@
-//! A new device of an existing account: waits for another device to add
-//! it, showing the code to compare, or restores the account with the
-//! recovery key.
+//! A new device of an existing account: asks to join it, shows the emoji to
+//! compare with the account's other device while the user approves there,
+//! or restores the account with the recovery key.
 
-use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
+use crate::shared::theme_parts::{SafeTone, safe_text};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -16,7 +16,7 @@ use refmd_engine::Enrolling;
 use refmd_engine::session::{SessionEvent, SyncStatus};
 
 use super::backend::Backend;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 
 pub enum EnrollEvent {
     /// This device is a full device of the account.
@@ -29,6 +29,8 @@ pub struct EnrollView {
     backend: Rc<Backend>,
     progress: Enrolling,
     status: SyncStatus,
+    /// How many full devices of the account are connected, once known.
+    online: Option<u32>,
     recovery: Entity<InputState>,
     using_recovery_key: bool,
     error: Option<SharedString>,
@@ -71,8 +73,9 @@ impl EnrollView {
         });
         Self {
             backend,
-            progress: Enrolling::WaitingForOtherDevice,
+            progress: Enrolling::NotRequested,
             status: SyncStatus::Connecting,
+            online: None,
             recovery,
             using_recovery_key: false,
             error: None,
@@ -94,13 +97,16 @@ impl EnrollView {
         match event {
             SessionEvent::Enrollment(progress) => self.progress = progress,
             SessionEvent::Status(status) => self.status = status,
+            SessionEvent::DevicesOnline(full) => self.online = Some(full),
             _ => {}
         }
         cx.notify();
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
-        let key = self.recovery.read(cx).value().trim().to_owned();
+        // Recovery keys are read without regard to case, spaces, or dashes;
+        // the key is sent in the form it is shown in.
+        let key = self.recovery.read(cx).value().trim().to_ascii_uppercase();
         if key.is_empty() {
             self.error = Some(tr("enroll.enter_recovery_key"));
         } else {
@@ -112,35 +118,52 @@ impl EnrollView {
         cx.notify();
     }
 
-    fn render_progress(&self, cx: &App) -> AnyElement {
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        self.error = self.backend.request_enrollment().err().map(Into::into);
+        cx.notify();
+    }
+
+    fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let ask_again = |cx: &mut Context<Self>| {
+            Button::new("ask-again")
+                .label(tr("enrollment.ask_again"))
+                .on_click(cx.listener(|this, _, _, cx| this.ask_again(cx)))
+        };
         match &self.progress {
-            Enrolling::Compare { code } => v_flex()
+            Enrolling::Compare { emoji } => v_flex()
                 .gap_3()
-                .child(safe_text(tr("enroll.compare_hint"), SafeTone::Normal, cx))
-                .child(
-                    // A code to compare: a protected part (themes section 8).
-                    protected_surface(false, cx)
-                        .id("enrollment-code")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(code.clone()))
-                        .test_support()
-                        .p_3()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .text_2xl()
-                        .font_family(PINNED_MONO)
-                        .child(code.clone()),
-                )
-                .into_any_element(),
-            Enrolling::WaitingForCode => Label::new(tr("enroll.connecting"))
-                .text_color(muted)
+                .child(safe_text(
+                    tr("enrollment.compare_here"),
+                    SafeTone::Normal,
+                    cx,
+                ))
+                .child(crate::shared::enrollment::emoji_row(
+                    "enrollment-emoji",
+                    emoji,
+                    false,
+                    cx,
+                ))
                 .into_any_element(),
             Enrolling::Enrolled => Label::new(tr("enroll.added")).into_any_element(),
-            Enrolling::WaitingForOtherDevice => {
-                let text = match &self.status {
-                    SyncStatus::Offline(_) => tr("enroll.offline"),
-                    _ => tr("enroll.waiting_hint"),
+            Enrolling::Declined => v_flex()
+                .gap_2()
+                .child(Label::new(tr("enrollment.declined")).text_color(muted))
+                .child(h_flex().child(ask_again(cx)))
+                .into_any_element(),
+            Enrolling::Expired => v_flex()
+                .gap_2()
+                .child(Label::new(tr("enrollment.expired")).text_color(muted))
+                .child(h_flex().child(ask_again(cx)))
+                .into_any_element(),
+            Enrolling::NotRequested | Enrolling::Waiting => {
+                let text = match (&self.status, self.online) {
+                    (SyncStatus::Offline(_), _) => tr("enroll.offline"),
+                    (_, Some(0)) => tr("enrollment.none_online"),
+                    (_, Some(count)) => {
+                        tr_with("enrollment.online", &[("count", &count.to_string())])
+                    }
+                    (_, None) => tr("enrollment.waiting"),
                 };
                 Label::new(text).text_color(muted).into_any_element()
             }

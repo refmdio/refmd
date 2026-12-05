@@ -1,0 +1,24 @@
+The 64 images in this directory are the SVG files of Noto Emoji, unmodified,
+renamed after the English name of the emoji that RefMD shows for each when
+two devices are compared while one adds the other.
+
+Upstream: https://github.com/googlefonts/noto-emoji
+Version: v2.047 (tag object 22e564626297b4df0a40570ad81d6c05cc7c38bd),
+directory svg/, files emoji_u<code point>.svg
+
+The images are licensed under the Apache License, Version 2.0, as the file
+svg/LICENSE of that version states:
+
+Copyright 2013 Google, Inc. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

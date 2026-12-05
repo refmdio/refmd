@@ -48,7 +48,10 @@ pub mod web;
 
 pub use comments::{Comment, CommentThread};
 pub use engine::{Changes, Engine};
-pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
+pub use enrollment::{
+    DeviceAccess, DeviceSummary, Enrolling, EnrollmentEmoji, EnrollmentPrompt, browser_description,
+    native_description,
+};
 pub use forks::{Evidence as ForkEvidence, Fork};
 pub use history::DocumentVersion;
 pub use invitations::{AcceptedInvitation, PendingInvitation};

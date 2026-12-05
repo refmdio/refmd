@@ -51,10 +51,10 @@ pub fn restricted_device(
     full: &mut Local,
     scope: Vec<refmd_protocol::account::ScopeEntry>,
 ) -> Local {
-    use refmd_engine::{AddingDevice, Changes, Enrolling};
+    use refmd_engine::{Changes, DeviceAccess, Enrolling};
 
-    // The in-memory server stores every object at time 0, and enrollment
-    // answers only commitments stored within its window.
+    // The in-memory server stores every object at time 0, and a request is
+    // open for ten minutes after it was stored.
     let now = || 1_000;
     let account = full.lock().unwrap().account().unwrap().unwrap();
     let mut engine =
@@ -65,16 +65,17 @@ pub fn restricted_device(
         server: full.server.clone(),
     };
     device.sync().unwrap();
-    full.lock().unwrap().start_adding_device(now()).unwrap();
-    full.sync().unwrap();
+    device
+        .lock()
+        .unwrap()
+        .request_enrollment("Automation", now())
+        .unwrap();
     device.sync().unwrap();
-    device.lock().unwrap().enrollment_progress(now()).unwrap();
-    device.sync().unwrap();
     full.sync().unwrap();
-    let progress = full.lock().unwrap().adding_device_progress(now()).unwrap();
-    let AddingDevice::Confirm { code, .. } = progress else {
-        panic!("{progress:?}");
-    };
+    full.lock()
+        .unwrap()
+        .answer_enrollment_requests(now())
+        .unwrap();
     full.sync().unwrap();
     device.sync().unwrap();
     let progress = device.lock().unwrap().enrollment_progress(now()).unwrap();
@@ -82,9 +83,23 @@ pub fn restricted_device(
         matches!(progress, Enrolling::Compare { .. }),
         "{progress:?}"
     );
+    device.sync().unwrap();
+    full.sync().unwrap();
+    let prompt = full
+        .lock()
+        .unwrap()
+        .enrollment_prompts(now())
+        .unwrap()
+        .pop()
+        .expect("a prompt");
     full.lock()
         .unwrap()
-        .approve_restricted_device(scope, &code, now())
+        .approve_enrollment(
+            prompt.request,
+            &prompt.emoji,
+            DeviceAccess::Limited(scope),
+            now(),
+        )
         .unwrap();
     full.sync().unwrap();
     device.sync().unwrap();

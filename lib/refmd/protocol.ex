@@ -122,6 +122,15 @@ defmodule Refmd.Protocol do
     do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
+  Checks an encoded enrollment request at `now`, in milliseconds since the
+  Unix epoch: its creation time is within five minutes of `now`. Returns
+  `{:ok, request_hash}` or `{:error, :invalid}`.
+  """
+  @spec enrollment_request_check(binary(), non_neg_integer()) ::
+          {:ok, hash()} | {:error, :invalid}
+  def enrollment_request_check(_request, _now), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
   Verifies an encoded guest renewal against the encoded certificate of a
   registered guest at `now`, in milliseconds since the Unix epoch:
   `{:ok, renewal_hash}` or `{:error, reason}`, where `reason` is `:invalid`,

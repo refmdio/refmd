@@ -16,6 +16,8 @@ defmodule Refmd.Application do
        [config: AttestoPhoenix.Config.from_otp_app(:refmd), if_configured: true]},
       {DNSCluster, query: Application.get_env(:refmd, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Refmd.PubSub},
+      RefmdWeb.Presence,
+      Refmd.Sync.Enrollments,
       Refmd.Sync.Scopes,
       RefmdWeb.ChannelLimits,
       {Refmd.RateLimit, clean_period: :timer.minutes(10)},

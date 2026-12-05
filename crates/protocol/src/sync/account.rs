@@ -85,10 +85,26 @@ impl AccountView {
                     return Err(Rejection::Invalid);
                 }
             }
-            AnyObject::EnrollmentCommitment(commitment) => {
-                self.check_account(commitment.account)?
+            AnyObject::EnrollmentResponse(response) => {
+                self.check_account(response.tbs.account)?;
+                let log = self.log.as_ref().ok_or(Rejection::Pending)?;
+                crate::account::verify_existing_device(
+                    log,
+                    &response.tbs.existing_certificate,
+                    crate::wire::label::signature::ENROLLMENT_RESPONSE,
+                    response,
+                )
+                .map_err(|_| Rejection::Invalid)?;
+                summary.signer_certificate = Some(response.tbs.existing_certificate);
             }
-            AnyObject::EnrollmentReveal(reveal) => self.check_account(reveal.account)?,
+            AnyObject::EnrollmentReveal(reveal) => self.check_account(reveal.tbs.account)?,
+            AnyObject::EnrollmentDecline(decline) => {
+                self.check_account(decline.tbs.account)?;
+                let log = self.log.as_ref().ok_or(Rejection::Pending)?;
+                crate::account::verify_enrollment_decline(log, decline)
+                    .map_err(|_| Rejection::Invalid)?;
+                summary.signer_certificate = Some(decline.tbs.existing_certificate);
+            }
             AnyObject::AccountSecrets(transfer) => {
                 let log = self.log.as_ref().ok_or(Rejection::Pending)?;
                 let context = &transfer.context;

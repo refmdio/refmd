@@ -4,7 +4,7 @@ use refmd_protocol::account::ScopeEntry;
 use refmd_protocol::authorization::{KeyReplacementReason, Permission, Permissions};
 
 use crate::document::KIND_MARKDOWN;
-use crate::enrollment::{AddingDevice, Enrolling};
+use crate::enrollment::{DeviceAccess, Enrolling};
 use crate::store::{DatabaseKey, Store};
 use crate::testing::LocalServer;
 use crate::{Changes, Engine, Error, Intent};
@@ -34,35 +34,23 @@ fn a_restricted_device_reads_and_edits_only_its_scope() {
         .unwrap();
     server.sync(&mut alice).unwrap();
 
-    // An automation client is added by comparing codes, like any device.
+    // An automation client is added by comparing emoji, like any device.
     let mut bot = engine();
     bot.prepare_device(account).unwrap();
     server.sync(&mut bot).unwrap();
-    alice.start_adding_device(100).unwrap();
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut bot).unwrap();
-    bot.enrollment_progress(100).unwrap();
-    server.sync(&mut bot).unwrap();
-    server.sync(&mut alice).unwrap();
-    let AddingDevice::Confirm { code, .. } = alice.adding_device_progress(100).unwrap() else {
-        panic!("no request");
-    };
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut bot).unwrap();
-    assert!(matches!(
-        bot.enrollment_progress(100).unwrap(),
-        Enrolling::Compare { .. }
-    ));
+    let (request, emoji) = ask_to_join(&mut server, &mut alice, &mut bot);
     let scope = vec![ScopeEntry {
         workspace: notes,
         resource: None,
         permissions: Permissions::of(&[Permission::Edit, Permission::Comment]),
     }];
     assert!(matches!(
-        alice.approve_restricted_device(Vec::new(), &code, 101),
+        alice.approve_enrollment(request, &emoji, DeviceAccess::Limited(Vec::new()), 101),
         Err(Error::Refused(_))
     ));
-    alice.approve_restricted_device(scope, &code, 101).unwrap();
+    alice
+        .approve_enrollment(request, &emoji, DeviceAccess::Limited(scope), 101)
+        .unwrap();
     server.sync(&mut alice).unwrap();
     server.sync(&mut bot).unwrap();
     assert_eq!(bot.enrollment_progress(102).unwrap(), Enrolling::Enrolled);
@@ -123,6 +111,33 @@ fn a_restricted_device_reads_and_edits_only_its_scope() {
     assert_eq!(bot.document_text(notes, plan).unwrap(), "Goals: ship 1.0");
 }
 
+/// Lets `device` ask to join Alice's account, and Alice see its request;
+/// returns the request's hash and its emoji, which both devices show.
+fn ask_to_join(
+    server: &mut LocalServer,
+    alice: &mut Engine,
+    device: &mut Engine,
+) -> (refmd_protocol::wire::Hash, [u8; 7]) {
+    device.request_enrollment("Automation", 100).unwrap();
+    server.sync(device).unwrap();
+    server.sync(alice).unwrap();
+    alice.answer_enrollment_requests(100).unwrap();
+    server.sync(alice).unwrap();
+    server.sync(device).unwrap();
+    let Enrolling::Compare { emoji } = device.enrollment_progress(100).unwrap() else {
+        panic!("no answer");
+    };
+    server.sync(device).unwrap();
+    server.sync(alice).unwrap();
+    let prompt = alice
+        .enrollment_prompts(100)
+        .unwrap()
+        .pop()
+        .expect("a prompt");
+    assert_eq!(prompt.emoji, emoji);
+    (prompt.request, emoji)
+}
+
 /// Adds a restricted device with `scope` to Alice's account.
 fn enroll_restricted(
     server: &mut LocalServer,
@@ -133,19 +148,10 @@ fn enroll_restricted(
     let mut bot = engine();
     bot.prepare_device(account).unwrap();
     server.sync(&mut bot).unwrap();
-    alice.start_adding_device(100).unwrap();
-    server.sync(alice).unwrap();
-    server.sync(&mut bot).unwrap();
-    bot.enrollment_progress(100).unwrap();
-    server.sync(&mut bot).unwrap();
-    server.sync(alice).unwrap();
-    let AddingDevice::Confirm { code, .. } = alice.adding_device_progress(100).unwrap() else {
-        panic!("no request");
-    };
-    server.sync(alice).unwrap();
-    server.sync(&mut bot).unwrap();
-    bot.enrollment_progress(100).unwrap();
-    alice.approve_restricted_device(scope, &code, 101).unwrap();
+    let (request, emoji) = ask_to_join(server, alice, &mut bot);
+    alice
+        .approve_enrollment(request, &emoji, DeviceAccess::Limited(scope), 101)
+        .unwrap();
     server.sync(alice).unwrap();
     server.sync(&mut bot).unwrap();
     assert_eq!(bot.enrollment_progress(102).unwrap(), Enrolling::Enrolled);

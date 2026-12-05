@@ -439,8 +439,9 @@ impl WorkspaceView {
             | AnyObject::AccountRecord(_)
             | AnyObject::RecoveryBackup(_)
             | AnyObject::EnrollmentRequest(_)
-            | AnyObject::EnrollmentCommitment(_)
+            | AnyObject::EnrollmentResponse(_)
             | AnyObject::EnrollmentReveal(_)
+            | AnyObject::EnrollmentDecline(_)
             | AnyObject::AccountSecrets(_)
             | AnyObject::ScopedKeysDelivery(_) => return Err(Rejection::Invalid),
         }

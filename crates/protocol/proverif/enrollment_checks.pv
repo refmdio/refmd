@@ -1,60 +1,130 @@
 (*****************************************************************)
-(* The checks of device enrollment are necessary: the analysis of  *)
-(* enrollment.pv repeated with a new device that accepts account   *)
-(* secrets without comparing them with the account log, and with   *)
-(* an existing device that certifies a request without the user    *)
-(* comparing the codes. ProVerif finds an attack on each.          *)
+(* The checks of enrollment.pv are necessary. Here the short code  *)
+(* is not ideal: it has 42 bits, so whoever chooses the last input *)
+(* of a transcript after seeing the others can find a value that   *)
+(* gives any code it wants, and whoever can compute every input    *)
+(* itself can search offline for a transcript that does. The model *)
+(* is abstract: a request is the new device's signing key and the  *)
+(* commitment to its nonce, a full device answers every request    *)
+(* with the account's nonce, signed, and the new device reveals    *)
+(* its nonce, signed. The user compares a full device's code with  *)
+(* what a genuine new device displays.                             *)
+(*                                                                 *)
+(* With the commitment, the account's nonce derived from the       *)
+(* account's secret, and the signed reveal, a full device certifies *)
+(* only keys a new device requested, and shows a code for a genuine *)
+(* device's keys only for a request that device revealed. Without   *)
+(* the commitment, the attacker chooses its nonce after seeing the  *)
+(* account's; with an account nonce that anyone can compute, it     *)
+(* searches offline; in both cases its own keys are certified.      *)
+(* Without the signature on the reveal, a request that copies a     *)
+(* genuine device's keys reaches a comparison. ProVerif finds all   *)
+(* three attacks.                                                    *)
 (*****************************************************************)
 
 (* SCENARIO: protocol *)
-(* EXPECT: false false *)
+(* EXPECT: true true false false false *)
 
-free ACCOUNT, DEVICE_N, CERTIFICATE_E: bitstring.
-free AUTHORITY_GENERATION, ENCRYPTION_GENERATION: bitstring.
+free SEED: bitstring [private].
+free SK_E: bitstring [private].
+free display: channel [private].
 
-free CERTIFICATION_SEED: bitstring [private].
-free ENCRYPTION_SEED: bitstring [private].
+fun commit(bitstring): bitstring.
+fun request(bitstring, bitstring): bitstring [data].
+(* The account's nonce: from the account's secret, or, in the mutation,
+   computable by anyone. *)
+fun accountNonce(bitstring, bitstring): bitstring.
+fun publicNonce(bitstring): bitstring.
+fun code(bitstring, bitstring, bitstring): bitstring.
 
-event Requested(bitstring, bitstring).
-event Certified(bitstring, bitstring).
-event SecretsSent(bitstring, bitstring).
-event SecretsReceived(bitstring, bitstring).
+(* Choosing the new device's nonce last hits a chosen code. *)
+fun lastNonce(bitstring, bitstring, bitstring): bitstring.
+equation forall r: bitstring, e: bitstring, t: bitstring;
+  code(r, e, lastNonce(r, e, t)) = t.
 
-query signing: bitstring, encryption: bitstring;
-  event(Certified(signing, encryption)) ==> event(Requested(signing, encryption)).
-query a: bitstring, b: bitstring; event(SecretsReceived(a, b)) ==> event(SecretsSent(a, b)).
+(* With a public account nonce, an offline search over the new device's
+   nonce hits a chosen code. *)
+fun search(bitstring, bitstring): bitstring.
+equation forall t: bitstring, k: bitstring;
+  code(request(k, commit(search(t, k))), publicNonce(request(k, commit(search(t, k)))),
+       search(t, k)) = t.
 
-(* The transfer as it would be without the check against the account log:
-   open the sealed secrets for the context the device expects, and decode. *)
+event Requested(bitstring).
+event Revealed(bitstring, bitstring).
+event Prompted(bitstring, bitstring).
+event Certified(bitstring).
+event CertifiedWithoutCommitment(bitstring).
+event CertifiedWithPublicNonce(bitstring).
+event PromptedWithoutSignature(bitstring, bitstring).
+
+query v: bitstring; event(Certified(v)) ==> event(Requested(v)).
+query v: bitstring, r: bitstring;
+  event(Prompted(v, r)) && event(Requested(v)) ==> event(Revealed(v, r)).
+query v: bitstring; event(CertifiedWithoutCommitment(v)) ==> event(Requested(v)).
+query v: bitstring; event(CertifiedWithPublicNonce(v)) ==> event(Requested(v)).
+query v: bitstring, r: bitstring;
+  event(PromptedWithoutSignature(v, r)) && event(Requested(v)) ==> event(Revealed(v, r)).
+
 let NewDevice() =
-  new signingKey: bitstring;
-  new encryptionKey: bitstring;
-  let signing = refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(signingKey)) in
-  let encryption = refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(encryptionKey)) in
-  let request = refmd_protocol__account__enrollment__Impl__new_kw(ACCOUNT, DEVICE_N, signing, encryption) in
-  event Requested(signing, encryption);
-  out(c, request);
-  in(c, sealed: bitstring);
-  let context = refmd_protocol__account__secrets__AccountSecretsContext__AccountSecretsContext(
-    ACCOUNT, DEVICE_N, AUTHORITY_GENERATION, ENCRYPTION_GENERATION) in
-  let secrets = refmd_protocol__wire__codec__decode(refmd_protocol__wire__ops__open(
-    encryptionKey, refmd_protocol__wire__label__hpke__ACCOUNT_SECRETS(), context, sealed)) in
-  event SecretsReceived(
-    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__certification_seed(secrets),
-    refmd_protocol__account__secrets__AccountSecrets__AccountSecrets__encryption_seed(secrets)).
+  new sk: bitstring;
+  new nonce: bitstring;
+  let vk = crypto__vk_of(sk) in
+  let r = request(vk, commit(nonce)) in
+  event Requested(vk);
+  out(c, r);
+  in(c, (e: bitstring, sg: bitstring));
+  let u = crypto__sig_verify(crypto__vk_of(SK_E), (r, e), sg) in
+  event Revealed(vk, r);
+  out(c, (nonce, crypto__sign(sk, (r, e, nonce))));
+  out(display, code(r, e, nonce)).
 
-(* An existing device that certifies whatever request it receives. *)
-let ExistingDevice() =
-  in(c, request: bitstring);
-  let signing = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__signing_key(request) in
-  let encryption = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__encryption_key(request) in
-  let device = refmd_protocol__account__enrollment__EnrollmentRequest__EnrollmentRequest__device(request) in
-  event Certified(signing, encryption);
-  let secrets = refmd_protocol__account__secrets__AccountSecrets__AccountSecrets(
-    AUTHORITY_GENERATION, CERTIFICATION_SEED, ENCRYPTION_GENERATION, ENCRYPTION_SEED) in
-  event SecretsSent(CERTIFICATION_SEED, ENCRYPTION_SEED);
-  out(c, refmd_protocol__account__secrets__Impl_1__seal(
-    secrets, ACCOUNT, device, refmd_protocol__wire__types__KemPublicKey__KemPublicKey__0(encryption))).
+(* Full devices answer every request, with the account's nonce or, in the
+   mutation, with one anyone can compute. *)
+let Responder() =
+  in(c, r: bitstring);
+  out(c, (accountNonce(SEED, r), crypto__sign(SK_E, (r, accountNonce(SEED, r))))).
+
+let PublicResponder() =
+  in(c, r: bitstring);
+  out(c, (publicNonce(r), crypto__sign(SK_E, (r, publicNonce(r))))).
+
+let Approver() =
+  in(c, (r: bitstring, nonce: bitstring, sg: bitstring));
+  let request(vk, cm) = r in
+  if commit(nonce) = cm then
+  let e = accountNonce(SEED, r) in
+  let u = crypto__sig_verify(vk, (r, e, nonce), sg) in
+  event Prompted(vk, r);
+  in(display, shown: bitstring);
+  if shown = code(r, e, nonce) then
+  event Certified(vk).
+
+let ApproverWithoutCommitment() =
+  in(c, (r: bitstring, nonce: bitstring, sg: bitstring));
+  let request(vk, cm) = r in
+  let e = accountNonce(SEED, r) in
+  let u = crypto__sig_verify(vk, (r, e, nonce), sg) in
+  in(display, shown: bitstring);
+  if shown = code(r, e, nonce) then
+  event CertifiedWithoutCommitment(vk).
+
+let ApproverWithPublicNonce() =
+  in(c, (r: bitstring, nonce: bitstring, sg: bitstring));
+  let request(vk, cm) = r in
+  if commit(nonce) = cm then
+  let e = publicNonce(r) in
+  let u = crypto__sig_verify(vk, (r, e, nonce), sg) in
+  in(display, shown: bitstring);
+  if shown = code(r, e, nonce) then
+  event CertifiedWithPublicNonce(vk).
+
+let ApproverWithoutSignature() =
+  in(c, (r: bitstring, nonce: bitstring));
+  let request(vk, cm) = r in
+  if commit(nonce) = cm then
+  event PromptedWithoutSignature(vk, r).
 
 process
-  !NewDevice() | !ExistingDevice()
+  ( !NewDevice() | !Responder() | !PublicResponder()
+  | !Approver() | !ApproverWithoutCommitment() | !ApproverWithPublicNonce()
+  | !ApproverWithoutSignature() )
