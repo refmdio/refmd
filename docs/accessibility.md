@@ -50,7 +50,7 @@ them.
 | --- | --- |
 | Desktop client | Passes the criteria evaluated. Several need verification with screen readers (section 4). |
 | Web client | **Does not conform.** The browser receives no accessibility tree: assistive technology finds only a canvas and a text field (section 5). |
-| Server pages | **Does not conform.** Unnamed form fields, missing input purposes, page titles, and error pages (section 6). |
+| Server pages | Passes the criteria evaluated (section 6). |
 
 Requirement 2.5 is therefore not yet met.
 
@@ -62,11 +62,11 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | --- | --- | --- | --- |
 | 1.1.1 Non-text Content | Pass: icon buttons and images have names; plugin images use their `label` | Fail (5) | Pass |
 | 1.2.1–1.2.5 Time-based Media | N/A | N/A | N/A |
-| 1.3.1 Info and Relationships | Pass: roles of controls, trees, tabs; section headings are headings | Fail (5) | Fail (6.1) |
+| 1.3.1 Info and Relationships | Pass: roles of controls, trees, tabs; section headings are headings | Fail (5) | Pass (6) |
 | 1.3.2 Meaningful Sequence | Pass: reading order follows layout | Fail (5) | Pass |
 | 1.3.3 Sensory Characteristics | Pass | Pass | Pass |
 | 1.3.4 Orientation | Pass: not locked | Pass | Pass |
-| 1.3.5 Identify Input Purpose | N/A: no fields about the user; sign-in is on server pages | N/A | Fail (6.2) |
+| 1.3.5 Identify Input Purpose | N/A: no fields about the user; sign-in is on server pages | N/A | Pass: email fields declare `email` or `username`, password fields their kind |
 | 1.4.1 Use of Color | Pass: states have text or shape, not only color | Pass | Pass |
 | 1.4.2 Audio Control | N/A | N/A | N/A |
 | 1.4.3 Contrast (Minimum) | Pass: 4.5:1 in both themes, colors adjusted where GPUI Kit's fall short | Pass | Pass |
@@ -83,20 +83,20 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 2.2.2 Pause, Stop, Hide | Pass | Pass | Pass |
 | 2.3.1 Three Flashes | Pass | Pass | Pass |
 | 2.4.1 Bypass Blocks | Pass: search, Go to Document, focus moves between panes | Fail (5) | Pass: `main` landmark |
-| 2.4.2 Page Titled | Pass: the window names the open document | Pass: the tab names the open document | Fail (6.3) |
+| 2.4.2 Page Titled | Pass: the window names the open document | Pass: the tab names the open document | Pass: each page names its purpose, such as "Sign in — RefMD" |
 | 2.4.3 Focus Order | Pass | Pass for the same interface | Pass |
 | 2.4.4 Link Purpose | Pass | Fail (5) | Pass |
 | 2.4.5 Multiple Ways | Pass: tree, search, Go to Document | Pass | N/A |
-| 2.4.6 Headings and Labels | Pass | Fail (5) | Fail (6.1) |
+| 2.4.6 Headings and Labels | Pass | Fail (5) | Pass (6) |
 | 2.4.7 Focus Visible | Pass: focus ring in the ring color | Pass (drawn) | Pass: 3-pixel outline |
 | 2.4.11 Focus Not Obscured | Pass: dialogs and sheets hold focus inside | Pass | Pass |
 | 2.5.1 Pointer Gestures | Pass | Pass | Pass |
 | 2.5.2 Pointer Cancellation | Pass: actions on release | Pass | Pass |
-| 2.5.3 Label in Name | Pass: names are the visible labels | Fail (5) | Fail (6.1) |
+| 2.5.3 Label in Name | Pass: names are the visible labels | Fail (5) | Pass (6) |
 | 2.5.4 Motion Actuation | N/A | N/A | N/A |
 | 2.5.7 Dragging Movements | Pass: Widen and Narrow Pane, Move…, palette | Pass | N/A |
 | 2.5.8 Target Size (Minimum) | Pass, except two buttons pending (7) | Fail: language buttons 20 pixels (7) | Pass, by the spacing exception for the language links |
-| 3.1.1 Language of Page | NV | Fail: `lang` stays `en` in Japanese (7) | Fail on error pages (6.4) |
+| 3.1.1 Language of Page | NV | Fail: `lang` stays `en` in Japanese (7) | Pass: every page, including error pages, states its language |
 | 3.1.2 Language of Parts | Pass: language names in their own language are short labels | Pass | Pass |
 | 3.2.1 On Focus | Pass | Pass | Pass |
 | 3.2.2 On Input | Pass | Pass | Pass |
@@ -104,12 +104,12 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 3.2.4 Consistent Identification | Pass | Pass | Pass |
 | 3.2.6 Consistent Help | N/A: no help mechanism | N/A | N/A |
 | 3.3.1 Error Identification | Pass: errors in text beside the control | Fail (5) | Pass |
-| 3.3.2 Labels or Instructions | Pass | Fail (5) | Fail (6.1) |
+| 3.3.2 Labels or Instructions | Pass | Fail (5) | Pass (6) |
 | 3.3.3 Error Suggestion | Pass: messages say what to do | Pass | Pass |
 | 3.3.4 Error Prevention | Pass: removal and permanent deletion are confirmed | Pass | Pass |
 | 3.3.7 Redundant Entry | Pass | Pass | Pass |
 | 3.3.8 Accessible Authentication | Pass: sign-in in the browser; codes are compared, keys pasted | Pass | Pass: password managers, pasted codes, passkeys |
-| 4.1.2 Name, Role, Value | Pass | Fail (5) | Fail (6.1) |
+| 4.1.2 Name, Role, Value | Pass | Fail (5) | Pass (6) |
 | 4.1.3 Status Messages | Pass: notifications and status in live regions | Fail (5) | NV |
 
 ## 4. Desktop Client
@@ -177,42 +177,25 @@ interface is shared. Two failures remain in its own code (section 7).
 
 ## 6. Server Pages
 
-1. **Unnamed fields (1.3.1, 2.4.6, 2.5.3, 3.3.2, 4.1.2).** On the sign-in
-   page, three text fields have no accessible name:
-   - the email field of the one-time code form;
-   - the email field of the registration form;
-   - the password field of the registration form.
+The server pages run no scripts. Every field has its own identifier and a
+visible label that names it, email fields declare `autocomplete` (`email` or
+`username`) and password fields `current-password` or `new-password`, each page
+title names the page ("Sign in — RefMD", "Allow access — RefMD"), and every
+error status is a complete page with the interface language, a title, and a
+link back to sign-in. Language links are 24 pixels tall.
 
-   The first email field's name is "Email Email a one-time code Email": the
-   labels of other forms are attached to it, as when several fields share the
-   identifier `email`.
-2. **Input purpose (1.3.5).** Two email fields have no `autocomplete`: the one
-   of the one-time code form, and the one on the login code page. The other
-   fields have `username`, `current-password`, `new-password`, and
-   `one-time-code`.
-3. **Page titles (2.4.2).** Every page is titled "RefMD". Each should name its
-   purpose, such as "Sign in — RefMD" or "Allow access — RefMD".
-4. **Error pages (3.1.1, 2.4.2).** The page for an expired form has no `lang`
-   attribute and no specific title. Other errors are answered with a status
-   message alone, without a document, language, or title.
-5. The language links of the sign-in page are 21 pixels tall. They pass by
-   the spacing exception of 2.5.8; 24 pixels would remove the dependence on
-   it.
-
-The pages pass:
+The pages also pass:
 
 - contrast;
 - reflow at 320 CSS pixels and at 200 % zoom;
 - user text spacing, with nothing clipped;
-- a 3-pixel focus outline on every control reached with Tab;
-- labelled fields on the login code and consent pages.
+- a 3-pixel focus outline on every control reached with Tab.
 
 The publication pages were not evaluated.
 
 ## 7. Remaining Work
 
 - The web client's DOM mirror of the accessibility tree (section 5).
-- The server pages' failures (section 6).
 - The web client's `lang` attribute stays `en` when the interface is in
   Japanese; it should follow the interface's language.
 - Buttons still 20 pixels tall:
