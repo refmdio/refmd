@@ -97,9 +97,13 @@ interface (section 4.3) or of documents (section 5):
 The states are `:hover`, `:active`, `:focus`, `:focus-visible`,
 `:selected`, `:disabled`, and `:checked`, where a part has them: a tree item
 or a tab is `:selected` when it is the open one, and a pane is `:focus` when
-it has the focus. Components of the client, such as tree items, tabs, and
-buttons, show hover and press with the design tokens; `:hover` and
-`:active` rules apply to parts the client draws itself. The editor
+it has the focus. Tree items and tabs are components of the client: rules
+style them, but their hovered, pressed, and selected looks keep the
+background and text color of the design tokens (`sidebar.accent.*`,
+`tab.active.*`, and the like), and a selected tab keeps the tokens' borders.
+Rules with `:selected` apply their other properties. `:hover` and `:active`
+rules apply to parts the client draws itself; parts that do not respond to
+the pointer do not take them. The editor
 and its contents also match `[mode="source"]`, `[mode="rendered"]`, or
 `[mode="preview"]`. Specificity and order decide between rules as in CSS. The
 universal selector, sibling combinators, and other pseudo-classes and

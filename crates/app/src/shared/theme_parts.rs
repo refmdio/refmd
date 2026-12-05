@@ -131,7 +131,7 @@ pub fn style_of(chain: &[PartName], cx: &App) -> Rc<PartStyle> {
         .map(|(part, attributes)| part.attributes(attributes))
         .collect();
     let mut style = stylesheet.style(&parts, dark, &Appearance::variables(cx));
-    let adjusted = check_contrast(&mut style, cx);
+    let adjusted = check_contrast(&mut style, chain, cx);
     let style = Rc::new(style);
     if let Some(cache) = cx.try_global::<StyleCache>() {
         if let Some(ratio) = adjusted {
@@ -160,13 +160,30 @@ impl ThemeModeExt for App {
 const TEXT: f32 = 4.5;
 const LARGE_TEXT: f32 = 3.;
 
-/// Makes the text color of `style` reach its ratio against the background it
-/// is drawn on: the part's own background, over the window's, or the
-/// window's. Returns the ratio when it adjusted the color.
-fn check_contrast(style: &mut PartStyle, cx: &App) -> Option<f32> {
-    if style.color.is_none() && style.background.is_none() {
-        return None;
+/// The background the design tokens give a part, by its name and those of
+/// the parts it is in: the sidebar's, the status bar's, a tab bar's, an
+/// overlay's, or the window's.
+fn token_background(chain: &[PartName], cx: &App) -> Hsla {
+    let theme = Theme::global(cx);
+    for part in chain.iter().rev() {
+        let color = match part.name {
+            "sidebar" | "sidebar-header" | "tree" | "tree-item" | "workspace-switcher" => {
+                theme.sidebar
+            }
+            "status-bar" => theme.status_bar,
+            "tab-bar" | "tab" => theme.tab_bar,
+            "dialog" | "sheet" | "command-palette" | "notification" => theme.popover,
+            _ => continue,
+        };
+        return color;
     }
+    theme.background
+}
+
+/// The opaque background the last part of `chain` is drawn on, without its
+/// own: the nearest enclosing part's background color from a rule, or else
+/// the token background of where the part is, over the window.
+fn surroundings(chain: &[PartName], cx: &App) -> Vec<Hsla> {
     let theme = Theme::global(cx);
     let window = Hsla {
         a: 1.,
@@ -179,11 +196,39 @@ fn check_contrast(style: &mut PartStyle, cx: &App) -> Option<f32> {
             window.blend(color)
         }
     };
+    for end in (1..chain.len()).rev() {
+        match &style_of(&chain[..end], cx).background {
+            Some(Background::Color(color)) => return vec![over(*color)],
+            Some(Background::Gradient { from, to, .. }) => return vec![over(from.0), over(to.0)],
+            // Text over an image keeps the ratio its tokens give it.
+            Some(Background::Image { .. }) => break,
+            None => {}
+        }
+    }
+    vec![over(token_background(chain, cx))]
+}
+
+/// Makes the text color of `style` reach its ratio against the background it
+/// is drawn on: the part's own background, or what surrounds it. Returns the
+/// ratio when it adjusted the color.
+fn check_contrast(style: &mut PartStyle, chain: &[PartName], cx: &App) -> Option<f32> {
+    if style.color.is_none() && style.background.is_none() {
+        return None;
+    }
+    let theme = Theme::global(cx);
+    let around = surroundings(chain, cx);
+    let base = around[0];
+    let over = |color: Hsla| {
+        if color.a >= 1. {
+            color
+        } else {
+            base.blend(color)
+        }
+    };
     let backgrounds: Vec<Hsla> = match &style.background {
         Some(Background::Color(color)) => vec![over(*color)],
         Some(Background::Gradient { from, to, .. }) => vec![over(from.0), over(to.0)],
-        // An image's colors are unknown; the text keeps the window's ratio.
-        Some(Background::Image { .. }) | None => vec![window],
+        Some(Background::Image { .. }) | None => around,
     };
     let text = style.color.unwrap_or(theme.foreground);
     let size = style.font_size.unwrap_or(f32::from(theme.font_size));
@@ -697,9 +742,27 @@ mod tests {
             let color = style.color.unwrap();
             assert!(contrast_ratio(color, gpui_kit::white()) >= TEXT);
             let status = style_of(&[PartName::new("window"), PartName::new("status-bar")], cx);
-            let window = Theme::global(cx).background;
-            assert!(contrast_ratio(status.color.unwrap(), window) >= TEXT);
+            // Measured against the status bar's own background.
+            let bar = Theme::global(cx).status_bar;
+            assert!(contrast_ratio(status.color.unwrap(), bar) >= TEXT);
             assert_eq!(adjustments(cx).len(), 2);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn colors_are_measured_against_what_surrounds_them(cx: &mut TestAppContext) {
+        with_style(
+            r#"
+            sidebar { background: #000000 }
+            tree-item { color: #111111 }
+            "#,
+            cx,
+        )
+        .await;
+        cx.update(|cx| {
+            let color = style_of(&tree_item(false), cx).color.unwrap();
+            // Lightened to read on the sidebar's black, not the window's.
+            assert!(contrast_ratio(color, gpui_kit::black()) >= TEXT);
         });
     }
 

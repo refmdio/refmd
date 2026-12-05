@@ -86,7 +86,7 @@ impl SignInView {
             error: None,
             notice: notice.map(Into::into),
             busy: false,
-            preferences: cx.new(super::preferences::PreferencesPanel::new),
+            preferences: cx.new(super::preferences::PreferencesPanel::for_sign_in),
             _task: None,
             _subscriptions: vec![subscription],
         }

@@ -136,6 +136,15 @@ pub struct PreferencesPanel {
 }
 
 impl PreferencesPanel {
+    /// The preferences before sign-in: the language, and light, dark, or the
+    /// system's appearance; themes are chosen in the preferences.
+    pub fn for_sign_in(cx: &mut Context<Self>) -> Self {
+        Self {
+            appearance: cx.new(crate::shared::appearance_view::AppearancePanel::compact),
+            ..Self::new(cx)
+        }
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         let choice = cx
             .try_global::<PlatformGlobal>()

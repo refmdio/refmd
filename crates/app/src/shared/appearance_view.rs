@@ -44,6 +44,21 @@ fn mode_id(mode: Mode) -> &'static str {
     }
 }
 
+/// The choice of light, dark, or the system's appearance.
+fn mode_choice(mode: Mode) -> impl IntoElement {
+    h_flex()
+        .id("appearance-mode")
+        .gap_1()
+        .flex_wrap()
+        .children(Mode::ALL.into_iter().map(|option| {
+            Button::new(mode_id(option))
+                .small()
+                .label(mode_label(option))
+                .selected(mode == option)
+                .on_click(move |_, window, cx| Appearance::choose_mode(option, Some(window), cx))
+        }))
+}
+
 /// The most issues of a stylesheet the details list.
 const MAX_ISSUES_SHOWN: usize = 12;
 
@@ -80,6 +95,9 @@ struct SettingsForm {
 }
 
 pub struct AppearancePanel {
+    /// Only light, dark, or the system's appearance, as before sign-in;
+    /// themes are chosen and installed in the preferences.
+    compact: bool,
     status: Status,
     form: Option<SettingsForm>,
     /// An update found for the installed theme in use.
@@ -92,11 +110,21 @@ pub struct AppearancePanel {
 impl AppearancePanel {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
+            compact: false,
             status: Status::None,
             form: None,
             update: None,
             address: None,
             _subscriptions: Vec::new(),
+        }
+    }
+
+    /// The section with only the choice of light, dark, or the system's
+    /// appearance.
+    pub fn compact(cx: &mut Context<Self>) -> Self {
+        Self {
+            compact: true,
+            ..Self::new(cx)
         }
     }
 
@@ -652,12 +680,19 @@ impl AppearancePanel {
 
 impl Render for AppearancePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.compact {
+            return v_flex()
+                .id("appearance-section")
+                .test_support()
+                .gap_3()
+                .child(section_heading("heading-appearance", tr("appearance.label")).text_sm())
+                .child(mode_choice(Appearance::mode(cx)));
+        }
         self.ensure_form(window, cx);
         let mode = Appearance::mode(cx);
         let theme = Appearance::theme(cx);
         let safe = Appearance::safe(cx);
         let installed = Appearance::installed(cx);
-        let adjusted = !ContrastReport::adjustments(cx).is_empty();
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let mut options: Vec<(ThemeChoice, SharedString, SharedString)> = vec![
@@ -691,17 +726,7 @@ impl Render for AppearancePanel {
             .test_support()
             .gap_3()
             .child(section_heading("heading-appearance", tr("appearance.label")).text_sm())
-            .child(h_flex().id("appearance-mode").gap_1().flex_wrap().children(
-                Mode::ALL.into_iter().map(|option| {
-                    Button::new(mode_id(option))
-                        .small()
-                        .label(mode_label(option))
-                        .selected(mode == option)
-                        .on_click(move |_, window, cx| {
-                            Appearance::choose_mode(option, Some(window), cx)
-                        })
-                }),
-            ))
+            .child(mode_choice(mode))
             .child(section_heading("heading-theme", tr("theme.label")).text_sm())
             .child(h_flex().id("theme-choice").gap_1().flex_wrap().children(
                 options.into_iter().map(|(option, label, id)| {
@@ -777,9 +802,69 @@ impl Render for AppearancePanel {
             .when_some(selected_installed.filter(|_| !safe), |this, installed| {
                 this.child(self.render_details(&installed, cx))
             })
-            .when(
-                adjusted && !safe && !matches!(theme, ThemeChoice::Installed(_)),
-                |this| this.child(Label::new(tr("theme.adjusted")).text_sm().text_color(muted)),
-            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
+
+    use super::AppearancePanel;
+    use crate::shared::appearance::{Appearance, NoStorage};
+
+    /// Before sign-in, only light, dark, or the system's appearance is
+    /// offered; themes are chosen and installed in the preferences.
+    #[gpui_kit::test]
+    fn before_sign_in_only_the_appearance_is_offered(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(Rc::new(NoStorage), false, cx);
+        });
+        for (compact, themes) in [(true, false), (false, true)] {
+            let (handle, _) = cx.update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                    cx.new(|cx| {
+                        if compact {
+                            AppearancePanel::compact(cx)
+                        } else {
+                            AppearancePanel::new(cx)
+                        }
+                    })
+                })
+                .expect("open test window")
+            });
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let label = |key: &str| crate::i18n::tr(key).to_string();
+                assert!(
+                    window
+                        .try_find_by_label(&label("appearance.dark"))
+                        .is_some()
+                );
+                assert_eq!(
+                    window
+                        .try_find_by_label(&label("theme.high_contrast"))
+                        .is_some(),
+                    themes
+                );
+                assert_eq!(
+                    window
+                        .try_find_by_label(&label("theme.install_file"))
+                        .is_some(),
+                    themes
+                );
+                // The default theme brings no note about adjusted colors.
+                assert!(
+                    window
+                        .try_find_by_label(&crate::i18n::tr("theme.adjusted"))
+                        .is_none()
+                );
+            })
+            .unwrap();
+        }
     }
 }
