@@ -180,7 +180,7 @@ enum Command {
     /// Lists, restores, or permanently deletes what is in the trash.
     #[command(subcommand)]
     Trash(TrashCommand),
-    /// Searches titles and text on this device.
+    /// Searches titles, text, and tags on this device; #TAG finds a tag.
     Search {
         query: String,
         /// Searches only this workspace.
