@@ -30,7 +30,10 @@ database is created.
   Keychain on macOS, the Credential Manager on Windows, and the Secret Service
   on Linux. On a system without a credential store, the command-line client
   stores the key in a file readable only by the user, and states this when it is
-  set up.
+  set up. The key directory must be a directory of the user, not a link, with
+  mode 0700, and key files are neither read nor written through links. When a
+  credential store exists but fails, for example because it is locked, the
+  client reports the failure instead of using a file.
 - **Web.** A non-extractable AES-256-GCM key, generated with WebCrypto and
   stored in IndexedDB, wraps the database key, and the wrapped key is stored
   next to it. The client unwraps the database key when it starts.

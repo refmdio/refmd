@@ -7797,6 +7797,7 @@ dependencies = [
  "refmd-web-api",
  "rsqlite-vfs",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "serde",

@@ -93,9 +93,11 @@ pub struct FileKeyStorage {
 
 #[cfg(unix)]
 impl FileKeyStorage {
-    /// Keys in `directory`, which is created with mode 0700 if needed.
+    /// Keys in `directory`, which is created with mode 0700 if needed. The
+    /// directory must be a directory of this user, not a link; its mode is
+    /// set to 0700 so that no other user can read or replace the keys.
     pub fn new(directory: impl Into<std::path::PathBuf>) -> Result<Self, KeyStorageError> {
-        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
         let directory = directory.into();
         std::fs::DirBuilder::new()
@@ -103,6 +105,18 @@ impl FileKeyStorage {
             .mode(0o700)
             .create(&directory)
             .map_err(|error| KeyStorageError(error.to_string()))?;
+        let metadata = std::fs::symlink_metadata(&directory)
+            .map_err(|error| KeyStorageError(error.to_string()))?;
+        let user = rustix::process::geteuid().as_raw();
+        if !metadata.is_dir() || metadata.uid() != user {
+            return Err(KeyStorageError(
+                "the key directory is not a directory of this user".into(),
+            ));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| KeyStorageError(error.to_string()))?;
+        }
         Ok(Self { directory })
     }
 
@@ -121,7 +135,20 @@ impl FileKeyStorage {
 #[cfg(unix)]
 impl KeyStorage for FileKeyStorage {
     fn load(&self, name: &str) -> Result<Option<DatabaseKey>, KeyStorageError> {
-        match std::fs::read(self.path(name)?) {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        // A key file that is a link is refused rather than followed.
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(self.path(name)?)
+            .and_then(|mut file| {
+                let mut bytes = Vec::with_capacity(32);
+                file.by_ref().take(33).read_to_end(&mut bytes)?;
+                Ok(bytes)
+            });
+        match opened {
             Ok(bytes) => {
                 let bytes = Zeroizing::new(bytes);
                 let key: [u8; 32] = bytes
@@ -141,10 +168,18 @@ impl KeyStorage for FileKeyStorage {
 
         let path = self.path(name)?;
         let temporary = path.with_extension("tmp");
+        // A file left by an interrupted write is removed, never written
+        // through: if it is a link, removing it removes only the link.
+        match std::fs::remove_file(&temporary) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(KeyStorageError(error.to_string()));
+            }
+            _ => {}
+        }
         let mut file = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .mode(0o600)
             .open(&temporary)
             .map_err(|error| KeyStorageError(error.to_string()))?;
@@ -161,5 +196,55 @@ impl KeyStorage for FileKeyStorage {
             }
             _ => Ok(()),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{FileKeyStorage, KeyStorage};
+    use crate::store::DatabaseKey;
+
+    #[test]
+    fn the_key_directory_must_be_the_users_own_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(FileKeyStorage::new(&link).is_err(), "a link is refused");
+
+        // A directory others can read is closed to them.
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        FileKeyStorage::new(&real).unwrap();
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn keys_are_never_written_or_read_through_links() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("keys");
+        let storage = FileKeyStorage::new(&directory).unwrap();
+        let victim = root.path().join("victim");
+        std::fs::write(&victim, b"unchanged").unwrap();
+
+        // A link where the temporary file goes is not written through.
+        std::os::unix::fs::symlink(&victim, directory.join("database.tmp")).unwrap();
+        let key = DatabaseKey::generate().unwrap();
+        storage.store("database", &key).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"unchanged");
+        assert_eq!(
+            storage.load("database").unwrap().unwrap().as_bytes(),
+            key.as_bytes()
+        );
+
+        // A key file replaced by a link is refused.
+        let planted = root.path().join("planted");
+        std::fs::write(&planted, [7; 32]).unwrap();
+        std::fs::remove_file(directory.join("other.key")).ok();
+        std::os::unix::fs::symlink(&planted, directory.join("other.key")).unwrap();
+        assert!(storage.load("other").is_err());
     }
 }
