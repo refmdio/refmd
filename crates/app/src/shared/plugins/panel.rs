@@ -770,26 +770,25 @@ impl PluginsPanel {
                 ))
             })
             .when(open && (!fixed.is_empty() || user_network), |this| {
-                this.child(
-                    Label::new(tr("plugins.access"))
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD),
+                this.child(subheading(tr("plugins.access"))).children(
+                    fixed.into_iter().enumerate().map(|(position, capability)| {
+                        let plugin = plugin.clone();
+                        let granted = plugin.record.grants.allows(&capability);
+                        Checkbox::new(SharedString::from(format!("grant-{index}-{position}")))
+                            .label(describe_capability(&capability))
+                            .checked(granted)
+                            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                                this.grant(&plugin, capability.clone(), *checked, window, cx)
+                            }))
+                    }),
                 )
-                .children(fixed.into_iter().enumerate().map(|(position, capability)| {
-                    let plugin = plugin.clone();
-                    let granted = plugin.record.grants.allows(&capability);
-                    Checkbox::new(SharedString::from(format!("grant-{index}-{position}")))
-                        .label(describe_capability(&capability))
-                        .checked(granted)
-                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
-                            this.grant(&plugin, capability.clone(), *checked, window, cx)
-                        }))
-                }))
             })
             .when(open && documents, |this| {
-                this.child(Label::new(tr("plugins.workspaces")).text_sm())
-                    .children(self.workspaces.iter().enumerate().map(
-                        |(position, (workspace, name))| {
+                this.child(subheading(tr("plugins.workspaces"))).children(
+                    self.workspaces
+                        .iter()
+                        .enumerate()
+                        .map(|(position, (workspace, name))| {
                             let (id, workspace) = (id.clone(), workspace.clone());
                             Checkbox::new(SharedString::from(format!(
                                 "plugin-workspace-{index}-{position}"
@@ -804,13 +803,13 @@ impl PluginsPanel {
                                     this.reload(cx);
                                 },
                             ))
-                        },
-                    ))
+                        }),
+                )
             })
             .when(open && user_network, |this| {
                 let input = self.origins.get(&id).cloned();
                 let adding = plugin.clone();
-                this.child(Label::new(tr("plugins.servers")).text_sm())
+                this.child(subheading(tr("plugins.servers")))
                     .children(
                         user_origins
                             .into_iter()
@@ -875,7 +874,7 @@ impl PluginsPanel {
                 }),
                 |this, input| {
                     let id = id.clone();
-                    this.child(Label::new(tr("plugins.settings_json")).text_sm())
+                    this.child(subheading(tr("plugins.settings_json")))
                         .child(
                             Textarea::new(&input)
                                 .accessibility_id(SharedString::from(format!(
@@ -1048,4 +1047,14 @@ impl Render for PluginsPanel {
                     .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
             )
     }
+}
+
+/// The heading of one part of a plugin's settings, such as what it may
+/// access or the servers it may connect to: one style for all of them.
+fn subheading(text: SharedString) -> impl IntoElement {
+    div()
+        .pt_1()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
 }
