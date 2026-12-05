@@ -126,6 +126,50 @@ with GPUI Kit components, and a renderer returns SVG, which the client draws
 without scripts or external references and within size limits. Compiled
 plugins are cached on desktop, so that a plugin is compiled once per version.
 
+### 3.2 Languages and Fonts
+
+The interface is in English and Japanese (requirement 2.6). Its messages are
+kept in `crates/app/locales/app.yml` under stable identifiers, each with an
+English and a Japanese text and `%{name}` marks for values; a test checks that
+every message has both. GPUI Kit's own components follow the same language.
+The language is the operating system's on desktop and the browser's
+preferred language on the web, unless the user chooses one in Preferences;
+the choice is a setting of the device, kept in the data directory on desktop
+and in local storage on the web. Counts use each language's plural forms
+(English distinguishes one, Japanese does not), times are written as each
+language writes dates, and numbers are grouped by thousands.
+
+On desktop, GPUI lays out text with the platform's text system, which falls
+back glyph by glyph to installed fonts: Core Text on macOS, which has Hiragino
+Sans; DirectWrite on Windows, which has Yu Gothic and Meiryo; and cosmic-text
+on Linux, over the fonts fontconfig finds. Linux packages depend on a font
+that covers Japanese, such as Noto Sans CJK. When the interface is in
+Japanese and no installed font covers Japanese, the client says so and names
+a font to install.
+
+The web client cannot use installed fonts, and fonts for Japanese and other
+large scripts would exceed the initial download (requirement 2.6, and the
+limit in requirements section 2.3). They are loaded on demand:
+
+- The initial download carries a font for Latin text only.
+- Fonts for large scripts, such as Noto Sans JP for Japanese, are split at
+  build time into subsets by Unicode range, each of a few tens to a few
+  hundred kilobytes, as OpenType files that the server compresses with
+  Brotli. A manifest lists each subset's file, its SHA-384 hash, and its
+  ranges, and is part of the initial download.
+- Before laying out text, the client finds the code points that no loaded
+  font covers, fetches the subsets that cover them from the client's own
+  origin, checks each against its hash, adds it to GPUI's text system, and
+  lays the text out again. Until a subset arrives, the text is drawn with
+  missing glyphs; the accessibility mirror carries the text throughout.
+- Fetched subsets stay in the browser's cache, keyed by hash, so that the
+  next session loads them without the network.
+- Where one code point has different shapes by language, as Han characters
+  do, the subsets of the interface's language come first.
+
+The fonts are distributed under the SIL Open Font License, whose text ships
+with the client.
+
 ## 4. Rust Core
 
 | Area | Technology |
