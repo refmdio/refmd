@@ -727,6 +727,14 @@ async fn handle(
 ) -> Result<(), SyncError> {
     match event {
         ScopeEvent::Ingested(mut changes) => {
+            // Workspaces this browser lost are deleted; their channels are
+            // left (storage, section 7).
+            for workspace in &changes.removed {
+                if let Some(channel) = joined.remove(&Scope::Workspace(*workspace)) {
+                    let _ = client.leave(channel).await;
+                }
+            }
+            let lost = matches!(scope, Scope::Workspace(workspace) if changes.removed.contains(&workspace));
             // Another device removed a device and sent this one new keys.
             if matches!(scope, Scope::Account(_))
                 && (changes.account_messages || !changes.accounts.is_empty())
@@ -734,11 +742,29 @@ async fn handle(
             {
                 changes.accounts.insert(context.account);
             }
-            if let Scope::Workspace(workspace) = scope {
+            // Keys for this account's devices with limited access, delivered
+            // by a full device and taken by the limited one; it can check
+            // them only once it has the workspace's records.
+            if context.with(|engine| engine.receive_scoped_keys(&mut changes))? {
+                changes.accounts.insert(context.account);
+            }
+            // A device with limited access given more workspaces joins them.
+            if matches!(scope, Scope::Account(_)) && !changes.accounts.is_empty() {
+                let scope_workspaces =
+                    context.with(|engine| Ok(engine.scope_workspaces().unwrap_or_default()))?;
+                for workspace in scope_workspaces {
+                    join_workspace(context, client, joined, sender, workspace).await;
+                }
+            }
+            if let Scope::Workspace(workspace) = scope
+                && !lost
+            {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
                 // A member's departure leaves a key replacement to the
                 // remaining members.
                 context.with(|engine| engine.replace_pending_keys(workspace, now()))?;
+                // Members this browser added are told once they are members.
+                context.with(|engine| engine.send_share_notifications(workspace, now()))?;
                 // Documents that others added to a folder this browser shared
                 // are wrapped for its links.
                 context.with(|engine| engine.wrap_uncovered(workspace, now()))?;
@@ -748,6 +774,11 @@ async fn handle(
                 if context.with(|engine| engine.has_outbox(scope))? {
                     flush_scope(context, client, joined, scope).await?;
                 }
+            }
+            // New keys, or a device with limited access that another device
+            // certified: this full device delivers their keys.
+            if context.with(|engine| engine.deliver_scoped_keys(now()))? {
+                flush_scope(context, client, joined, Scope::Account(context.account)).await?;
             }
             context.changed(changes);
         }
