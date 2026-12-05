@@ -377,7 +377,9 @@ pub(crate) fn recovery_key(key: &str, cx: &App) -> impl IntoElement {
     protected_surface(false, cx)
         .id("recovery-key")
         .role(Role::Label)
+        // AT-SPI names a label by its value, other platforms by its label.
         .aria_label(SharedString::from(key.to_owned()))
+        .aria_value(SharedString::from(key.to_owned()))
         .aria_description(tr("common.recovery_key"))
         .test_support()
         .p_3()

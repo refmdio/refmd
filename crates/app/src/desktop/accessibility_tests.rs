@@ -585,6 +585,7 @@ fn the_sign_in_screens_are_announced_and_read(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let key = window.find("recovery-key");
         assert_eq!(key.label(), Some("ABCD-EFGH-JKMN"));
+        assert_eq!(key.value(), Some("ABCD-EFGH-JKMN"));
         assert_eq!(key.role(), Some(Role::Label));
     })
     .unwrap();
