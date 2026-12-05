@@ -203,3 +203,20 @@ current browser on the same hardware, with a network round-trip time of at most
 
 The technology stack, dependency policy, and pending technical evaluations are
 specified in [Technology](technology.md).
+
+## 3. Status
+
+RefMD is under development. These requirements are not met yet:
+
+- **Plugins in the web client** (F-EDIT-6, F-EXT-1 to F-EXT-3, F-EXT-6). The
+  web client does not run plugins yet, so it shows Mermaid diagrams and
+  formulas as their source and offers no plugin features; the desktop client
+  runs them.
+- **Performance** (section 2.3). Opening a document of 100 KiB that is not
+  cached, and members' devices taking in a key replacement of a large
+  workspace, did not meet their targets when last measured
+  ([Technology](technology.md), section 9).
+- **Accessibility** (section 2.5). Conformance with WCAG 2.2 level AA has not
+  been evaluated.
+- **Platforms** (section 2.1). The web client has not been tested on iOS
+  devices.
