@@ -1041,6 +1041,14 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::WebPanels::default()
     }
 
+    /// The web client's own commands, which the command palette lists.
+    fn palette_commands(
+        workbench: &Workbench<Self>,
+        cx: &gpui_kit::App,
+    ) -> Vec<crate::shared::workbench::ClientCommand<Self>> {
+        palette::commands(workbench, cx)
+    }
+
     fn document_commands(
         workbench: &Workbench<Self>,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
@@ -1128,6 +1136,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
 }
 
 mod audit;
+mod palette;
 mod panels;
 mod references;
 mod transfer;

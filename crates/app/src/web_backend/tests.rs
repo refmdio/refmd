@@ -1023,3 +1023,105 @@ fn sign_in_returns_only_to_this_origin() {
     let dotted = same_origin_url("/.//evil.example", origin).unwrap();
     assert!(dotted.starts_with("https://refmd.example/"), "{dotted}");
 }
+
+#[gpui_kit::test]
+fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) {
+    use crate::shared::workbench::Hooks as _;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let workspace = encode_id(&[1; 16]);
+    let plan = encode_id(&[2; 16]);
+    {
+        let mut state = worker.0.borrow_mut();
+        state.workspaces.push(Workspace {
+            id: workspace.clone(),
+            name: Some("Team".into()),
+            pending: false,
+        });
+        state.documents.insert(
+            workspace.clone(),
+            vec![Document {
+                id: plan.clone(),
+                title: "Plan".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            }],
+        );
+    }
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let titles = |cx: &mut TestAppContext| -> Vec<String> {
+        cx.read(|cx| {
+            WebBackend::palette_commands(workbench.read(cx), cx)
+                .into_iter()
+                .map(|(title, _)| title.to_string())
+                .collect()
+        })
+    };
+    // Without an open document, only the workspace's and the account's.
+    let before = titles(cx);
+    assert!(
+        before.contains(&crate::i18n::tr("members.menu").to_string()),
+        "{before:?}"
+    );
+    assert!(!before.contains(&crate::i18n::tr("tree.move_to_trash").to_string()));
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(ItemId([2; 16]), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let after = titles(cx);
+    for key in [
+        "tree.share",
+        "comments.title",
+        "tags.menu",
+        "tree.attach_menu",
+        "history.menu",
+        "tree.move_menu",
+        "tree.move_to_trash",
+        "members.menu",
+        "audit.menu",
+        "transfer.import_menu",
+        "transfer.export_menu",
+        "tree.trash",
+        "account.menu",
+    ] {
+        let title = crate::i18n::tr(key).to_string();
+        assert!(after.contains(&title), "{title}: {after:?}");
+    }
+    // The plugins sheet only where the client has plugins.
+    assert!(!after.contains(&crate::i18n::tr("plugins.menu").to_string()));
+
+    // Typing a command's title in the palette and pressing Enter runs it.
+    let members = crate::i18n::tr("members.menu").to_string();
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-p", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.input(&members, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workbench.read(cx).extra.members.is_some()));
+}

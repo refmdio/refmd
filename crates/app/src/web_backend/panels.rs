@@ -391,16 +391,8 @@ pub fn account_menu<T: Transport>(
     )
     .when_some(store, |menu, store| {
         menu.item(
-            PopupMenuItem::new(tr("language.menu")).on_click(move |_, window, cx| {
-                let appearance = cx.new(crate::shared::appearance_view::AppearancePanel::new);
-                window.open_sheet(cx, move |sheet, _, _| {
-                    sheet
-                        .title(tr("language.label"))
-                        .size(px(360.))
-                        .child(language_choice(store))
-                        .child(appearance.clone())
-                });
-            }),
+            PopupMenuItem::new(tr("language.menu"))
+                .on_click(move |_, window, cx| open_language(store, window, cx)),
         )
     })
     .when(has_plugins, |menu| {
@@ -412,6 +404,18 @@ pub fn account_menu<T: Transport>(
             }),
         )
     })
+}
+
+/// Opens the sheet of the interface's language and appearance.
+pub fn open_language(store: super::LanguageStore, window: &mut Window, cx: &mut App) {
+    let appearance = cx.new(crate::shared::appearance_view::AppearancePanel::new);
+    window.open_sheet(cx, move |sheet, _, _| {
+        sheet
+            .title(tr("language.label"))
+            .size(px(360.))
+            .child(language_choice(store))
+            .child(appearance.clone())
+    });
 }
 
 /// Opens the plugins sheet: the installed plugins, what each may do, and
