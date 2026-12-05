@@ -24,6 +24,7 @@ use serde_json::Value;
 use super::super::backend::Backend;
 use super::super::preview::Renderers;
 use super::{Candidate, Installed, PluginManager};
+use crate::i18n::{tr, tr_with};
 
 pub enum PluginsEvent {
     /// Run a plugin's command for the active workspace and document.
@@ -53,12 +54,14 @@ impl EventEmitter<PluginsEvent> for PluginsPanel {}
 /// What a capability lets a plugin do, for the user granting it.
 pub fn describe_capability(capability: &Capability) -> String {
     match capability {
-        Capability::ReadDocuments => "Read documents in the chosen workspaces".into(),
-        Capability::WriteDocuments => "Change documents in the chosen workspaces".into(),
-        Capability::Credentials => "Keep its passwords and tokens on this device".into(),
-        Capability::Notifications => "Show notifications".into(),
-        Capability::Network(origin) => format!("Connect to {origin}"),
-        Capability::UserNetwork => "Connect to servers you choose".into(),
+        Capability::ReadDocuments => tr("plugins.cap_read").to_string(),
+        Capability::WriteDocuments => tr("plugins.cap_write").to_string(),
+        Capability::Credentials => tr("plugins.cap_credentials").to_string(),
+        Capability::Notifications => tr("plugins.cap_notifications").to_string(),
+        Capability::Network(origin) => {
+            tr_with("plugins.cap_network", &[("origin", origin)]).to_string()
+        }
+        Capability::UserNetwork => tr("plugins.cap_user_network").to_string(),
     }
 }
 
@@ -111,7 +114,7 @@ impl PluginsPanel {
                     workspace
                         .name
                         .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| "Unnamed workspace".into()),
+                        .unwrap_or_else(|| tr("common.unnamed_workspace").into()),
                 )
             })
             .collect();
@@ -159,7 +162,7 @@ impl PluginsPanel {
                 .name
                 .clone()
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "Unnamed workspace".into());
+                .unwrap_or_else(|| tr("common.unnamed_workspace").into());
             for plugin in engine.recommended_plugins(workspace.workspace) {
                 let id = String::from_utf8_lossy(&plugin.id).into_owned();
                 if self.manager.plugin(&id).is_some()
@@ -227,17 +230,19 @@ impl PluginsPanel {
                 let this = this.clone();
                 let (id, capability) = (id.clone(), capability.clone());
                 alert
-                    .title(format!("Let {name} send document text?"))
-                    .description(format!(
-                        "With both, {name} can send the text of documents in the chosen workspaces to {}. Grant this only if you trust the plugin and the server.",
-                        origins.join(", ")
+                    .title(tr_with("plugins.exposes_title", &[("name", &name)]))
+                    .description(tr_with(
+                        "plugins.exposes_hint",
+                        &[("name", &name), ("origins", &origins.join(", "))],
                     ))
                     .confirm()
-                    .ok_text("Grant")
+                    .ok_text(tr("plugins.grant"))
                     .ok_variant(ButtonVariant::Danger)
                     .on_ok(move |_, _, cx| {
-                        this.update(cx, |this, cx| this.apply_grant(&id, capability.clone(), true, cx))
-                            .ok();
+                        this.update(cx, |this, cx| {
+                            this.apply_grant(&id, capability.clone(), true, cx)
+                        })
+                        .ok();
                         true
                     })
             });
@@ -293,10 +298,10 @@ impl PluginsPanel {
         self.message = Some(match settings {
             Ok(settings) => {
                 self.manager.set_settings(id, settings);
-                ("Settings saved.".into(), false)
+                (tr("members.settings_saved"), false)
             }
             Err(error) => (
-                format!("The settings aren't valid JSON: {error}.").into(),
+                tr_with("plugins.invalid_json", &[("error", &error.to_string())]),
                 true,
             ),
         });
@@ -309,7 +314,7 @@ impl PluginsPanel {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Install".into()),
+            prompt: Some(tr("plugins.install")),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -340,7 +345,7 @@ impl PluginsPanel {
         cx: &mut Context<Self>,
     ) {
         let Some(url) = super::module_url(address) else {
-            self.message = Some(("Enter an address that starts with https://.".into(), true));
+            self.message = Some((tr("plugins.enter_address"), true));
             cx.notify();
             return;
         };
@@ -359,10 +364,7 @@ impl PluginsPanel {
                     .and_then(|module| {
                         let hash = super::hash_hex(&module);
                         if expected.as_ref().is_some_and(|expected| *expected != hash) {
-                            return Err(
-                                "The module at the recommended address isn't the one the workspace recommends, so it wasn't installed."
-                                    .to_owned(),
-                            );
+                            return Err(tr("plugins.hash_mismatch").to_string());
                         }
                         Ok(module)
                     })
@@ -391,7 +393,9 @@ impl PluginsPanel {
         cx: &mut Context<Self>,
     ) {
         let candidate = std::fs::read(path)
-            .map_err(|error| format!("Couldn't read the file: {error}."))
+            .map_err(|error| {
+                tr_with("attach.read_failed", &[("error", &error.to_string())]).to_string()
+            })
             .and_then(|module| self.manager.inspect(module));
         match candidate {
             Ok(candidate) => self.offer(candidate, window, cx),
@@ -410,7 +414,7 @@ impl PluginsPanel {
             .as_ref()
             .is_some_and(|installed| installed.hash == candidate.hash)
         {
-            self.message = Some(("This version is installed already.".into(), false));
+            self.message = Some((tr("plugins.already_installed"), false));
             cx.notify();
             return;
         }
@@ -420,19 +424,28 @@ impl PluginsPanel {
             .iter()
             .map(describe_capability)
             .collect();
-        let description = format!(
-            "{} {} by {}. {}\n\nIt may ask for: {}.\n\nModule hash: {}\n\nNothing is granted until you grant it.",
-            super::view::localized(&manifest.name),
-            manifest.version,
-            manifest.publisher,
-            super::view::localized(&manifest.description),
-            if capabilities.is_empty() {
-                "nothing".to_owned()
-            } else {
-                capabilities.join("; ")
-            },
-            candidate.hash,
-        );
+        let description = tr_with(
+            "plugins.offer",
+            &[
+                ("name", &super::view::localized(&manifest.name)),
+                ("version", &manifest.version),
+                ("publisher", &manifest.publisher),
+                (
+                    "description",
+                    &super::view::localized(&manifest.description),
+                ),
+                (
+                    "capabilities",
+                    &if capabilities.is_empty() {
+                        tr("plugins.nothing").to_string()
+                    } else {
+                        capabilities.join("; ")
+                    },
+                ),
+                ("hash", &candidate.hash),
+            ],
+        )
+        .to_string();
         let new_capabilities: Vec<String> = match &installed {
             Some(installed) => manifest
                 .capabilities
@@ -443,32 +456,44 @@ impl PluginsPanel {
             None => Vec::new(),
         };
         let description = match &installed {
-            Some(installed) => format!(
-                "{description}\n\nThis replaces version {}.{}",
-                installed.manifest.version,
-                if new_capabilities.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " It asks for more than before, which you grant separately: {}.",
-                        new_capabilities.join("; ")
+            Some(installed) => {
+                let mut text = format!(
+                    "{description}\n\n{}",
+                    tr_with(
+                        "plugins.replaces",
+                        &[("version", &installed.manifest.version)]
                     )
+                );
+                if !new_capabilities.is_empty() {
+                    text.push(' ');
+                    text.push_str(&tr_with(
+                        "plugins.asks_more",
+                        &[("capabilities", &new_capabilities.join("; "))],
+                    ));
                 }
-            ),
+                text
+            }
             None => description,
         };
         let (title, action) = match &installed {
             Some(_) => (
-                format!(
-                    "Update {} to {}?",
-                    super::view::localized(&manifest.name),
-                    manifest.version
-                ),
-                "Update",
+                tr_with(
+                    "plugins.update_title",
+                    &[
+                        ("name", &super::view::localized(&manifest.name)),
+                        ("version", &manifest.version),
+                    ],
+                )
+                .to_string(),
+                tr("plugins.update"),
             ),
             None => (
-                format!("Install {}?", super::view::localized(&manifest.name)),
-                "Install",
+                tr_with(
+                    "plugins.install_title",
+                    &[("name", &super::view::localized(&manifest.name))],
+                )
+                .to_string(),
+                tr("plugins.install"),
             ),
         };
         let this = cx.entity().downgrade();
@@ -479,12 +504,12 @@ impl PluginsPanel {
                 .title(title.clone())
                 .description(description.clone())
                 .confirm()
-                .ok_text(action)
+                .ok_text(action.clone())
                 .on_ok(move |_, window, cx| {
                     let candidate: Candidate = candidate.clone();
                     this.update(cx, |this, cx| {
                         this.manager.install(candidate);
-                        this.message = Some(("Done.".into(), false));
+                        this.message = Some((tr("common.done"), false));
                         this.refresh(window, cx);
                     })
                     .ok();
@@ -505,10 +530,10 @@ impl PluginsPanel {
             let this = this.clone();
             let id = id.clone();
             alert
-                .title(format!("Uninstall {name}?"))
-                .description("Its data in your workspaces stays, for when it is installed again.")
+                .title(tr_with("plugins.uninstall_title", &[("name", &name)]))
+                .description(tr("plugins.uninstall_hint"))
                 .confirm()
-                .ok_text("Uninstall")
+                .ok_text(tr("plugins.uninstall"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
@@ -594,7 +619,11 @@ impl PluginsPanel {
                                     "{} · {}{}",
                                     plugin.manifest.version,
                                     plugin.manifest.publisher,
-                                    if plugin.official { " · Bundled" } else { "" }
+                                    if plugin.official {
+                                        format!(" · {}", tr("plugins.bundled"))
+                                    } else {
+                                        String::new()
+                                    }
                                 ))
                                 .text_xs()
                                 .text_color(muted),
@@ -602,8 +631,11 @@ impl PluginsPanel {
                     )
                     .child(
                         Switch::new(SharedString::from(format!("plugin-enabled-{index}")))
-                            .label("On")
-                            .accessibility_label(format!("Turn on {}", plugin.name()))
+                            .label(tr("plugins.on"))
+                            .accessibility_label(tr_with(
+                                "plugins.turn_on",
+                                &[("name", &plugin.name())],
+                            ))
                             .checked(enabled)
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 this.set_enabled(&toggle_id, *checked, cx)
@@ -621,7 +653,11 @@ impl PluginsPanel {
                         Button::new(SharedString::from(format!("plugin-details-{index}")))
                             .ghost()
                             .xsmall()
-                            .label(if expanded { "Hide Settings" } else { "Settings…" })
+                            .label(if expanded {
+                                tr("plugins.hide_settings")
+                            } else {
+                                tr("plugins.show_settings")
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.expanded = if this.expanded.as_deref() == Some(&details_id) {
                                     None
@@ -634,67 +670,93 @@ impl PluginsPanel {
                 )
             })
             .when(open && !plugin.commands().is_empty(), |this| {
-                this.child(h_flex().gap_2().flex_wrap().children(plugin.commands().into_iter().enumerate().map(
-                    |(position, (command, title))| {
-                        let id = id.clone();
-                        Button::new(SharedString::from(format!("plugin-command-{index}-{position}")))
+                this.child(h_flex().gap_2().flex_wrap().children(
+                    plugin.commands().into_iter().enumerate().map(
+                        |(position, (command, title))| {
+                            let id = id.clone();
+                            Button::new(SharedString::from(format!(
+                                "plugin-command-{index}-{position}"
+                            )))
                             .small()
                             .label(title)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(PluginsEvent::RunCommand {
-                                    plugin: id.clone(),
-                                    command: command.clone(),
-                                })
-                            }))
-                    },
-                )))
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(PluginsEvent::RunCommand {
+                                        plugin: id.clone(),
+                                        command: command.clone(),
+                                    })
+                                },
+                            ))
+                        },
+                    ),
+                ))
             })
             .when(open && (!fixed.is_empty() || user_network), |this| {
-                this.child(Label::new("Access on this device").text_sm().font_weight(FontWeight::SEMIBOLD))
-                    .children(fixed.into_iter().enumerate().map(|(position, capability)| {
-                        let plugin = plugin.clone();
-                        let granted = plugin.record.grants.allows(&capability);
-                        Checkbox::new(SharedString::from(format!("grant-{index}-{position}")))
-                            .label(describe_capability(&capability))
-                            .checked(granted)
-                            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
-                                this.grant(&plugin, capability.clone(), *checked, window, cx)
-                            }))
-                    }))
+                this.child(
+                    Label::new(tr("plugins.access"))
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .children(fixed.into_iter().enumerate().map(|(position, capability)| {
+                    let plugin = plugin.clone();
+                    let granted = plugin.record.grants.allows(&capability);
+                    Checkbox::new(SharedString::from(format!("grant-{index}-{position}")))
+                        .label(describe_capability(&capability))
+                        .checked(granted)
+                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                            this.grant(&plugin, capability.clone(), *checked, window, cx)
+                        }))
+                }))
             })
             .when(open && documents, |this| {
-                this.child(Label::new("Workspaces it may use").text_sm())
-                    .children(self.workspaces.iter().enumerate().map(|(position, (workspace, name))| {
-                        let (id, workspace) = (id.clone(), workspace.clone());
-                        Checkbox::new(SharedString::from(format!("plugin-workspace-{index}-{position}")))
+                this.child(Label::new(tr("plugins.workspaces")).text_sm())
+                    .children(self.workspaces.iter().enumerate().map(
+                        |(position, (workspace, name))| {
+                            let (id, workspace) = (id.clone(), workspace.clone());
+                            Checkbox::new(SharedString::from(format!(
+                                "plugin-workspace-{index}-{position}"
+                            )))
                             .label(name.clone())
                             .checked(plugin.record.workspaces.contains(&workspace))
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.manager.set_workspace(&id, &workspace, *checked);
-                                this.reload(cx);
-                            }))
-                    }))
+                            .on_click(cx.listener(
+                                move |this, checked: &bool, _, cx| {
+                                    this.manager.set_workspace(&id, &workspace, *checked);
+                                    this.reload(cx);
+                                },
+                            ))
+                        },
+                    ))
             })
             .when(open && user_network, |this| {
                 let input = self.origins.get(&id).cloned();
                 let adding = plugin.clone();
-                this.child(Label::new("Servers it may connect to").text_sm())
-                    .children(user_origins.into_iter().enumerate().map(|(position, origin)| {
-                        let id = id.clone();
-                        let capability = refmd_plugins::capability::Capability::Network(origin.clone());
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Label::new(origin).text_sm()))
-                            .child(
-                                Button::new(SharedString::from(format!("remove-origin-{index}-{position}")))
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Remove")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_grant(&id, capability.clone(), false, cx)
-                                    })),
-                            )
-                    }))
+                this.child(Label::new(tr("plugins.servers")).text_sm())
+                    .children(
+                        user_origins
+                            .into_iter()
+                            .enumerate()
+                            .map(|(position, origin)| {
+                                let id = id.clone();
+                                let capability =
+                                    refmd_plugins::capability::Capability::Network(origin.clone());
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().flex_1().child(Label::new(origin).text_sm()))
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "remove-origin-{index}-{position}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr("common.remove"))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.apply_grant(&id, capability.clone(), false, cx)
+                                            }),
+                                        ),
+                                    )
+                            }),
+                    )
                     .when_some(input, |this, input| {
                         this.child(
                             h_flex()
@@ -703,12 +765,12 @@ impl PluginsPanel {
                                     div().flex_1().child(
                                         Input::new(&input)
                                             .id(SharedString::from(format!("origin-input-{index}")))
-                                            .aria_label("Server address"),
+                                            .aria_label(tr("plugins.server_address")),
                                     ),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!("add-origin-{index}")))
-                                        .label("Allow Server")
+                                        .label(tr("plugins.allow_server"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.add_origin(&adding, window, cx)
                                         })),
@@ -718,37 +780,44 @@ impl PluginsPanel {
             })
             .when(exposes, |this| {
                 this.child(
-                    Label::new(
-                        "It can send the text of documents in the chosen workspaces to the servers above.",
-                    )
-                    .text_sm()
-                    .text_color(cx.theme().warning),
+                    Label::new(tr("plugins.exposes"))
+                        .text_sm()
+                        .text_color(cx.theme().warning),
                 )
             })
-            .when_some(self.settings.get(&id).cloned().filter(|_| {
-                // Renderers have no settings; plugins with commands or tasks
-                // may.
-                open
-                    && (!plugin.official
+            .when_some(
+                self.settings.get(&id).cloned().filter(|_| {
+                    // Renderers have no settings; plugins with commands or tasks
+                    // may.
+                    open && (!plugin.official
                         || !plugin.commands().is_empty()
                         || !plugin.manifest.contributes.tasks.is_empty())
-            }), |this, input| {
-                let id = id.clone();
-                this.child(Label::new("Settings (JSON)").text_sm()).child(
-                    Textarea::new(&input)
-                        .accessibility_id(SharedString::from(format!("plugin-settings-{index}")))
-                        .h(px(96.))
-                        .aria_label("Settings"),
-                )
-                .child(
-                    h_flex().justify_end().child(
-                        Button::new(SharedString::from(format!("save-plugin-settings-{index}")))
-                            .small()
-                            .label("Save Settings")
-                            .on_click(cx.listener(move |this, _, _, cx| this.save_settings(&id, cx))),
-                    ),
-                )
-            })
+                }),
+                |this, input| {
+                    let id = id.clone();
+                    this.child(Label::new(tr("plugins.settings_json")).text_sm())
+                        .child(
+                            Textarea::new(&input)
+                                .accessibility_id(SharedString::from(format!(
+                                    "plugin-settings-{index}"
+                                )))
+                                .h(px(96.))
+                                .aria_label(tr("members.settings")),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new(SharedString::from(format!(
+                                    "save-plugin-settings-{index}"
+                                )))
+                                .small()
+                                .label(tr("members.save_settings"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.save_settings(&id, cx)),
+                                ),
+                            ),
+                        )
+                },
+            )
             .when(!plugin.official && expanded, |this| {
                 let plugin = plugin.clone();
                 let source = plugin.record.source.clone();
@@ -761,7 +830,7 @@ impl PluginsPanel {
                                 Button::new(SharedString::from(format!("update-plugin-{index}")))
                                     .ghost()
                                     .small()
-                                    .label("Check for Update")
+                                    .label(tr("plugins.check_update"))
                                     .disabled(self.downloading)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.download(&source, window, cx)
@@ -769,14 +838,14 @@ impl PluginsPanel {
                             )
                         })
                         .child(
-                        Button::new(SharedString::from(format!("uninstall-plugin-{index}")))
-                            .ghost()
-                            .small()
-                            .label("Uninstall…")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_uninstall(&plugin, window, cx)
-                            })),
-                    ),
+                            Button::new(SharedString::from(format!("uninstall-plugin-{index}")))
+                                .ghost()
+                                .small()
+                                .label(tr("plugins.uninstall_ellipsis"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_uninstall(&plugin, window, cx)
+                                })),
+                        ),
                 )
             })
             .into_any_element()
@@ -796,14 +865,14 @@ impl Render for PluginsPanel {
                 h_flex()
                     .justify_between()
                     .child(
-                        Label::new("Plugins run on this device with only what you grant them.")
+                        Label::new(tr("plugins.hint"))
                             .text_sm()
                             .text_color(cx.theme().muted_foreground),
                     )
                     .child(
                         Button::new("install-plugin")
                             .small()
-                            .label("Install from File…")
+                            .label(tr("plugins.install_file"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.choose_file(window, cx)),
                             ),
@@ -816,13 +885,13 @@ impl Render for PluginsPanel {
                         div().flex_1().child(
                             Input::new(&self.address)
                                 .id("plugin-address")
-                                .aria_label("Plugin address"),
+                                .aria_label(tr("plugins.address")),
                         ),
                     )
                     .child(
                         Button::new("install-from-address")
                             .small()
-                            .label("Install from Address")
+                            .label(tr("plugins.install_address"))
                             .loading(self.downloading)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let address = this.address.read(cx).value().to_string();
@@ -846,7 +915,7 @@ impl Render for PluginsPanel {
             })
             .when(!self.recommended.is_empty(), |this| {
                 this.child(
-                    Label::new("Recommended by your workspaces")
+                    Label::new(tr("plugins.recommended"))
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD),
                 )
@@ -860,9 +929,12 @@ impl Render for PluginsPanel {
                                     .min_w_0()
                                     .child(Label::new(id).text_sm())
                                     .child(
-                                        Label::new(format!("Recommended by {workspace}"))
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
+                                        Label::new(tr_with(
+                                            "plugins.recommended_by",
+                                            &[("workspace", &workspace)],
+                                        ))
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground),
                                     ),
                             )
                             .child(
@@ -870,7 +942,7 @@ impl Render for PluginsPanel {
                                     "install-recommended-{index}"
                                 )))
                                 .small()
-                                .label("Install…")
+                                .label(tr("plugins.install_ellipsis"))
                                 .disabled(self.downloading)
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
@@ -882,12 +954,7 @@ impl Render for PluginsPanel {
                 ))
             })
             .when(plugins.is_empty(), |this| {
-                this.child(
-                    Label::new(
-                        "No plugins are installed. This build doesn't include the bundled ones.",
-                    )
-                    .text_sm(),
-                )
+                this.child(Label::new(tr("plugins.none")).text_sm())
             })
             .children(
                 plugins

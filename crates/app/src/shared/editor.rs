@@ -15,6 +15,7 @@ use gpui_kit::*;
 use super::backend::{Backend, settle, settle_in};
 use super::model::ItemId;
 use super::text::{line_and_column, map_offset};
+use crate::i18n::tr;
 
 /// How long typing pauses before the edits are saved and sent.
 pub const SAVE_DELAY: Duration = Duration::from_millis(300);
@@ -73,14 +74,14 @@ impl<B: Backend> DocumentEditor<B> {
         let title_value = title.to_owned();
         let title = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Untitled")
+                .placeholder(tr("common.untitled"))
                 .default_value(title_value.clone())
         });
         let body_value = text.clone();
         let body = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .soft_wrap(true)
-                .placeholder("Write in Markdown")
+                .placeholder(tr("editor.placeholder"))
                 .default_value(body_value)
         });
         let subscriptions = vec![
@@ -322,7 +323,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     .appearance(false)
                     .text_xl()
                     .font_semibold()
-                    .aria_label("Title"),
+                    .aria_label(tr("editor.title")),
             )
             .child(
                 div()
@@ -336,7 +337,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             .accessibility_id("document-body")
                             .h_full()
                             .appearance(false)
-                            .aria_label("Document text"),
+                            .aria_label(tr("editor.text")),
                     ),
             )
     }

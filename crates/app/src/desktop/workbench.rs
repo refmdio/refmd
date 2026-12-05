@@ -13,6 +13,7 @@ use super::backend::{Backend, describe, now};
 use super::members::{MembersEvent, MembersPanel};
 use super::preview::Preview;
 use crate::TogglePreview;
+use crate::i18n::{tr, tr_with};
 use crate::shared::workbench::Hooks;
 use crate::shared::{BackendEvent, ItemId};
 
@@ -226,8 +227,8 @@ impl Hooks for Backend {
                 .ghost()
                 .xsmall()
                 .icon(IconName::Delete)
-                .tooltip("Trash")
-                .accessibility_label("Trash")
+                .tooltip(tr("tree.trash"))
+                .accessibility_label(tr("tree.trash"))
                 .on_click(move |_, _, cx| {
                     trash.update(cx, |this, cx| this.show_trash(cx)).ok();
                 })
@@ -236,8 +237,8 @@ impl Hooks for Backend {
                 .ghost()
                 .xsmall()
                 .icon(IconName::User)
-                .tooltip("Members")
-                .accessibility_label("Members")
+                .tooltip(tr("members.members"))
+                .accessibility_label(tr("members.members"))
                 .on_click(move |_, window, cx| {
                     members
                         .update(cx, |this, cx| this.open_members(window, cx))
@@ -254,9 +255,13 @@ impl Hooks for Backend {
                 .ghost()
                 .xsmall()
                 .label(if unread == 0 {
-                    "Notifications".to_owned()
+                    tr("notifications.title").to_string()
                 } else {
-                    format!("Notifications ({unread})")
+                    tr_with(
+                        "notifications.button_unread",
+                        &[("count", &unread.to_string())],
+                    )
+                    .to_string()
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_notifications(window, cx);
@@ -265,13 +270,13 @@ impl Hooks for Backend {
             Button::new("open-plugins")
                 .ghost()
                 .xsmall()
-                .label("Plugins")
+                .label(tr("plugins.title"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_plugins(window, cx)))
                 .into_any_element(),
             Button::new("open-account")
                 .ghost()
                 .xsmall()
-                .label("Account")
+                .label(tr("account.title"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_account(window, cx)))
                 .into_any_element(),
         ]
@@ -396,7 +401,10 @@ impl Workbench {
         };
         panel.update(cx, |panel, cx| panel.refresh(window, cx));
         window.open_sheet(cx, move |sheet, _, _| {
-            sheet.title("Plugins").size(px(480.)).child(panel.clone())
+            sheet
+                .title(tr("plugins.title"))
+                .size(px(480.))
+                .child(panel.clone())
         });
     }
 
@@ -500,7 +508,7 @@ impl Workbench {
     }
 
     /// Asks whether to add an invited address's new account, after the
-    /// member compared its safety number; "Not Now" leaves it waiting in the
+    /// member compared its safety number; tr("common.not_now") leaves it waiting in the
     /// members sheet.
     pub fn prompt_invitation(
         &mut self,
@@ -512,7 +520,7 @@ impl Workbench {
             .backend
             .engine()
             .safety_number(invitation.account)
-            .unwrap_or_else(|| "unavailable".to_owned());
+            .unwrap_or_else(|| tr("members.unavailable").to_string());
         let workspace = self
             .workspaces
             .iter()
@@ -524,17 +532,24 @@ impl Workbench {
             let this = this.clone();
             let invitation = invitation.clone();
             alert
-                .title(format!("{} joined RefMD", invitation.email))
-                .description(format!(
-                    "Add them to {workspace}? First compare this safety number with them in person or on a call: {code}"
+                .title(tr_with(
+                    "invitations.joined",
+                    &[("email", &invitation.email)],
+                ))
+                .description(tr_with(
+                    "invitations.add_prompt",
+                    &[("workspace", &workspace), ("code", &code)],
                 ))
                 .confirm()
-                .ok_text("Add to Workspace")
-                .cancel_text("Not Now")
+                .ok_text(tr("members.add_to_workspace"))
+                .cancel_text(tr("common.not_now"))
                 .on_ok(move |_, window, cx| {
                     let invitation = invitation.clone();
                     this.update(cx, |this, cx| {
-                        let result = this.backend.engine().settle_invitation(&invitation, true, now());
+                        let result =
+                            this.backend
+                                .engine()
+                                .settle_invitation(&invitation, true, now());
                         match result {
                             Ok(()) => {
                                 this.backend.changed();
@@ -619,7 +634,7 @@ impl Workbench {
             return;
         };
         panel.update(cx, |panel, cx| panel.refresh(cx));
-        let title = format!("Account on {}", self.backend.label());
+        let title = tr_with("account.sheet_title", &[("server", self.backend.label())]);
         window.open_sheet(cx, move |sheet, _, _| {
             sheet
                 .title(title.clone())
@@ -668,7 +683,7 @@ impl Workbench {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Attach".into()),
+            prompt: Some(tr("attach.prompt")),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -696,7 +711,10 @@ impl Workbench {
         let data = match std::fs::read(path) {
             Ok(data) => data,
             Err(error) => {
-                window.push_notification(format!("Couldn't read the file: {error}."), cx);
+                window.push_notification(
+                    tr_with("attach.read_failed", &[("error", &error.to_string())]),
+                    cx,
+                );
                 return;
             }
         };
@@ -717,7 +735,7 @@ impl Workbench {
                 self.backend.changed();
             }
             Err(refmd_engine::Error::Refused("too_large")) => {
-                window.push_notification("Files up to 100 MB can be attached.", cx)
+                window.push_notification(tr("attach.too_large"), cx)
             }
             Err(error) => window.push_notification(describe(&error), cx),
         }
@@ -752,7 +770,10 @@ impl Workbench {
         self.subscriptions.push(subscription);
         self.extra.history = Some(panel.clone());
         window.open_sheet(cx, move |sheet, _, _| {
-            sheet.title("History").size(px(440.)).child(panel.clone())
+            sheet
+                .title(tr("history.title"))
+                .size(px(440.))
+                .child(panel.clone())
         });
     }
 

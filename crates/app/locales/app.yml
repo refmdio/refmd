@@ -7,9 +7,6 @@ count.documents.one:
 count.documents.other:
   en: "%{count} documents"
   ja: "%{count} 件の文書"
-time.utc:
-  en: "%{year}-%{month}-%{day} %{hour}:%{minute} UTC"
-  ja: "%{year}年%{month}月%{day}日 %{hour}:%{minute} UTC"
 language.label:
   en: "Language"
   ja: "言語"
@@ -331,3 +328,600 @@ members.confirm_email:
 members.created_account:
   en: "%{email} created an account"
   ja: "%{email} がアカウントを作成しました"
+share.withdrawn:
+  en: "Publication withdrawn."
+  ja: "公開を取り下げました。"
+share.link_created:
+  en: "Link created and copied."
+  ja: "リンクを作成してコピーしました。"
+share.link_copied:
+  en: "Link copied."
+  ja: "リンクをコピーしました。"
+share.publish_title:
+  en: "Publish this document?"
+  ja: "この文書を公開しますか?"
+share.publish_hint:
+  en: "Its current text is uploaded without encryption and served at a public address. Later edits aren't published until you publish again."
+  ja: "現在のテキストが暗号化されずにアップロードされ、公開アドレスで配信されます。以後の編集は、もう一度公開するまで反映されません。"
+share.publish:
+  en: "Publish"
+  ja: "公開"
+share.links_hint:
+  en: "Anyone with a link can open what it shares. The part after # stays in the link and never reaches the server."
+  ja: "リンクを知っている人は誰でも、その共有内容を開けます。# より後ろの部分はリンクの中にだけあり、サーバーには届きません。"
+share.copy_link:
+  en: "Copy Link"
+  ja: "リンクをコピー"
+share.revoke:
+  en: "Revoke"
+  ja: "無効にする"
+share.no_links:
+  en: "No links yet."
+  ja: "まだリンクはありません。"
+share.new_link:
+  en: "New link"
+  ja: "新しいリンク"
+share.create_link:
+  en: "Create Link"
+  ja: "リンクを作成"
+share.publish_section:
+  en: "Publish to the web"
+  ja: "Web に公開"
+share.publish_section_hint:
+  en: "Publishing uploads this document's text without encryption, so anyone with the address can read it."
+  ja: "公開すると、この文書のテキストが暗号化されずにアップロードされ、アドレスを知っている人は誰でも読めるようになります。"
+share.withdraw:
+  en: "Withdraw"
+  ja: "取り下げ"
+share.publish_ellipsis:
+  en: "Publish…"
+  ja: "公開…"
+share.can_view:
+  en: "Can view"
+  ja: "閲覧可"
+share.can_comment:
+  en: "Can comment"
+  ja: "コメント可"
+share.can_edit:
+  en: "Can edit"
+  ja: "編集可"
+share.shared:
+  en: "Shared"
+  ja: "共有中"
+share.published:
+  en: "Published as a plaintext web page. The address is copied."
+  ja: "暗号化されていない Web ページとして公開しました。アドレスをコピーしました。"
+share.revoked:
+  en: "Link revoked. Its keys are replaced, so it can't open new changes."
+  ja: "リンクを無効にしました。鍵が置き換えられるため、以後の変更は開けません。"
+comments.placeholder:
+  en: "Comment at the cursor"
+  ja: "カーソル位置にコメント"
+comments.reply:
+  en: "Reply"
+  ja: "返信"
+comments.title:
+  en: "Comments"
+  ja: "コメント"
+comments.new:
+  en: "New comment"
+  ja: "新しいコメント"
+comments.comment:
+  en: "Comment"
+  ja: "コメントする"
+comments.none:
+  en: "No open comments."
+  ja: "未解決のコメントはありません。"
+comments.edited:
+  en: "edited"
+  ja: "編集済み"
+comments.not_sent:
+  en: "not sent"
+  ja: "未送信"
+comments.deleted:
+  en: "Deleted comment"
+  ja: "削除されたコメント"
+common.delete:
+  en: "Delete"
+  ja: "削除"
+comments.reopen:
+  en: "Reopen"
+  ja: "再開"
+comments.resolve:
+  en: "Resolve"
+  ja: "解決"
+common.guest:
+  en: "Guest"
+  ja: "ゲスト"
+comments.hide_resolved:
+  en: "Hide Resolved"
+  ja: "解決済みを隠す"
+comments.show_resolved:
+  en: "Show Resolved (%{count})"
+  ja: "解決済みを表示 (%{count})"
+history.none:
+  en: "No versions yet."
+  ja: "まだバージョンはありません。"
+history.restore:
+  en: "Restore This Version"
+  ja: "このバージョンに戻す"
+common.someone:
+  en: "Someone"
+  ja: "誰か"
+history.earlier:
+  en: "Earlier · %{who}"
+  ja: "以前 · %{who}"
+notifications.mark_all:
+  en: "Mark All as Read"
+  ja: "すべて既読にする"
+notifications.empty:
+  en: "Mentions, replies, shares, and changes to your account's devices appear here."
+  ja: "メンション、返信、共有、アカウントのデバイスの変更がここに表示されます。"
+notifications.security_hint:
+  en: "If you didn't expect this, check the devices in the account sheet."
+  ja: "心当たりがない場合は、アカウント画面でデバイスを確認してください。"
+notifications.show_devices:
+  en: "Show Devices"
+  ja: "デバイスを表示"
+common.open:
+  en: "Open"
+  ja: "開く"
+notifications.title:
+  en: "Notifications"
+  ja: "通知"
+notifications.a_guest:
+  en: "A guest"
+  ja: "ゲスト"
+notifications.a_document:
+  en: "a document"
+  ja: "文書"
+notifications.mention:
+  en: "%{who} mentioned you in %{subject}"
+  ja: "%{who} さんが「%{subject}」であなたをメンションしました"
+notifications.reply:
+  en: "%{who} replied in %{subject}"
+  ja: "%{who} さんが「%{subject}」で返信しました"
+notifications.share:
+  en: "%{who} added you to %{subject}"
+  ja: "%{who} さんがあなたを「%{subject}」に追加しました"
+notifications.device_added:
+  en: "A device was added to your account"
+  ja: "アカウントにデバイスが追加されました"
+notifications.device_removed:
+  en: "A device was removed from your account"
+  ja: "アカウントからデバイスが削除されました"
+notifications.own_keys_replaced:
+  en: "Your account's keys were replaced"
+  ja: "アカウントの鍵が置き換えられました"
+notifications.keys_replaced:
+  en: "%{who} replaced their account keys"
+  ja: "%{who} さんがアカウントの鍵を置き換えました"
+notifications.none_unread:
+  en: "No unread notifications."
+  ja: "未読の通知はありません。"
+notifications.unread.one:
+  en: "%{count} unread notification"
+  ja: "未読の通知が %{count} 件あります"
+notifications.unread.other:
+  en: "%{count} unread notifications"
+  ja: "未読の通知が %{count} 件あります"
+tree.trash:
+  en: "Trash"
+  ja: "ゴミ箱"
+plugins.title:
+  en: "Plugins"
+  ja: "プラグイン"
+account.title:
+  en: "Account"
+  ja: "アカウント"
+attach.prompt:
+  en: "Attach"
+  ja: "添付"
+attach.too_large:
+  en: "Files up to 100 MB can be attached."
+  ja: "添付できるファイルは 100 MB までです。"
+history.title:
+  en: "History"
+  ja: "履歴"
+notifications.button_unread:
+  en: "Notifications (%{count})"
+  ja: "通知 (%{count})"
+invitations.joined:
+  en: "%{email} joined RefMD"
+  ja: "%{email} さんが RefMD に登録しました"
+invitations.add_prompt:
+  en: "Add them to %{workspace}? First compare this safety number with them in person or on a call: %{code}"
+  ja: "「%{workspace}」に追加しますか? まず、この安全番号を相手と対面または通話で照合してください: %{code}"
+account.sheet_title:
+  en: "Account on %{server}"
+  ja: "%{server} のアカウント"
+attach.read_failed:
+  en: "Couldn't read the file: %{error}."
+  ja: "ファイルを読み込めませんでした: %{error}。"
+tree.purge_hint:
+  en: "It's deleted for every member, with its history. This can't be undone."
+  ja: "履歴を含め、すべてのメンバーから削除されます。元に戻すことはできません。"
+tree.purge:
+  en: "Delete Permanently"
+  ja: "完全に削除"
+tree.share:
+  en: "Share…"
+  ja: "共有…"
+tree.attach:
+  en: "Attach…"
+  ja: "添付…"
+tree.hide_comments:
+  en: "Hide Comments"
+  ja: "コメントを隠す"
+tree.edit:
+  en: "Edit"
+  ja: "編集"
+tree.preview:
+  en: "Preview"
+  ja: "プレビュー"
+tree.edit_tooltip:
+  en: "Edit the text"
+  ja: "テキストを編集"
+tree.preview_tooltip:
+  en: "Show the preview"
+  ja: "プレビューを表示"
+tree.move:
+  en: "Move…"
+  ja: "移動…"
+tree.move_to_trash:
+  en: "Move to Trash"
+  ja: "ゴミ箱に移動"
+tree.folder_name:
+  en: "Folder name"
+  ja: "フォルダ名"
+tree.new_document_here:
+  en: "New Document Here"
+  ja: "ここに新しい文書を作成"
+tree.trash_hint:
+  en: "Items in the trash are deleted after the workspace's retention period."
+  ja: "ゴミ箱の項目は、ワークスペースの保持期間が過ぎると削除されます。"
+tree.trash_empty:
+  en: "The trash is empty."
+  ja: "ゴミ箱は空です。"
+tree.restore:
+  en: "Restore"
+  ja: "元に戻す"
+tree.share_title:
+  en: "Share “%{name}”"
+  ja: "「%{name}」を共有"
+tree.top_level:
+  en: "Top level"
+  ja: "最上位"
+tree.move_title:
+  en: "Move “%{name}” to…"
+  ja: "「%{name}」の移動先…"
+tree.purge_title:
+  en: "Delete “%{name}” permanently?"
+  ja: "「%{name}」を完全に削除しますか?"
+tree.folder_empty:
+  en: "This folder is empty."
+  ja: "このフォルダは空です。"
+count.items.one:
+  en: "%{count} item"
+  ja: "%{count} 件の項目"
+count.items.other:
+  en: "%{count} items"
+  ja: "%{count} 件の項目"
+preview.attachment_missing:
+  en: "The attachment isn't on this device."
+  ja: "この添付ファイルはこのデバイスにありません。"
+preview.attachment_unreadable:
+  en: "The attachment couldn't be read."
+  ja: "添付ファイルを読み込めませんでした。"
+preview.not_an_image:
+  en: "The attachment isn't an image."
+  ja: "この添付ファイルは画像ではありません。"
+preview.renderer_off:
+  en: "its renderer plugin is turned off in Plugins"
+  ja: "描画するプラグインが「プラグイン」でオフになっています"
+preview.no_renderer:
+  en: "no renderer for this language"
+  ja: "この言語を描画するプラグインがありません"
+preview.attached_image:
+  en: "Attached image"
+  ja: "添付画像"
+preview.loading:
+  en: "Loading %{name}…"
+  ja: "%{name} を読み込んでいます…"
+preview.show_failed:
+  en: "Couldn't show %{name}: %{error}"
+  ja: "%{name} を表示できませんでした: %{error}"
+preview.rendering:
+  en: "Rendering…"
+  ja: "描画しています…"
+preview.render_failed:
+  en: "Couldn't render this %{language} block"
+  ja: "この %{language} ブロックを描画できませんでした"
+app.sign_in_expired:
+  en: "Your sign-in has expired. Sign in again to continue."
+  ja: "サインインの有効期限が切れました。続けるにはもう一度サインインしてください。"
+app.open_failed:
+  en: "Couldn't open your account on this device: %{error}."
+  ja: "このデバイスでアカウントを開けませんでした: %{error}。"
+app.delete_failed:
+  en: "Some data on this device couldn't be deleted: %{error}."
+  ja: "このデバイスの一部のデータを削除できませんでした: %{error}。"
+app.opening:
+  en: "Opening your notes"
+  ja: "ノートを開いています"
+plugins.grant:
+  en: "Grant"
+  ja: "許可"
+plugins.already_installed:
+  en: "This version is installed already."
+  ja: "このバージョンはすでにインストールされています。"
+plugins.uninstall_hint:
+  en: "Its data in your workspaces stays, for when it is installed again."
+  ja: "ワークスペース内のデータは、再インストールに備えて残ります。"
+plugins.uninstall:
+  en: "Uninstall"
+  ja: "アンインストール"
+plugins.on:
+  en: "On"
+  ja: "オン"
+plugins.access:
+  en: "Access on this device"
+  ja: "このデバイスでのアクセス"
+plugins.workspaces:
+  en: "Workspaces it may use"
+  ja: "使用できるワークスペース"
+plugins.servers:
+  en: "Servers it may connect to"
+  ja: "接続できるサーバー"
+plugins.server_address:
+  en: "Server address"
+  ja: "サーバーのアドレス"
+plugins.allow_server:
+  en: "Allow Server"
+  ja: "サーバーを許可"
+plugins.exposes:
+  en: "It can send the text of documents in the chosen workspaces to the servers above."
+  ja: "選んだワークスペースの文書のテキストを、上のサーバーへ送信できます。"
+plugins.settings_json:
+  en: "Settings (JSON)"
+  ja: "設定 (JSON)"
+plugins.check_update:
+  en: "Check for Update"
+  ja: "アップデートを確認"
+plugins.uninstall_ellipsis:
+  en: "Uninstall…"
+  ja: "アンインストール…"
+plugins.hint:
+  en: "Plugins run on this device with only what you grant them."
+  ja: "プラグインはこのデバイスで、許可した範囲だけで動作します。"
+plugins.install_file:
+  en: "Install from File…"
+  ja: "ファイルからインストール…"
+plugins.address:
+  en: "Plugin address"
+  ja: "プラグインのアドレス"
+plugins.install_address:
+  en: "Install from Address"
+  ja: "アドレスからインストール"
+plugins.recommended:
+  en: "Recommended by your workspaces"
+  ja: "ワークスペースのおすすめ"
+plugins.install_ellipsis:
+  en: "Install…"
+  ja: "インストール…"
+plugins.none:
+  en: "No plugins are installed. This build doesn't include the bundled ones."
+  ja: "プラグインはインストールされていません。このビルドには同梱プラグインが含まれていません。"
+common.done:
+  en: "Done."
+  ja: "完了しました。"
+plugins.install:
+  en: "Install"
+  ja: "インストール"
+plugins.update:
+  en: "Update"
+  ja: "アップデート"
+plugins.cap_read:
+  en: "Read documents in the chosen workspaces"
+  ja: "選んだワークスペースの文書を読む"
+plugins.cap_write:
+  en: "Change documents in the chosen workspaces"
+  ja: "選んだワークスペースの文書を変更する"
+plugins.cap_credentials:
+  en: "Keep its passwords and tokens on this device"
+  ja: "パスワードやトークンをこのデバイスに保管する"
+plugins.cap_notifications:
+  en: "Show notifications"
+  ja: "通知を表示する"
+plugins.cap_network:
+  en: "Connect to %{origin}"
+  ja: "%{origin} に接続する"
+plugins.cap_user_network:
+  en: "Connect to servers you choose"
+  ja: "選んだサーバーに接続する"
+plugins.exposes_title:
+  en: "Let %{name} send document text?"
+  ja: "%{name} に文書のテキストの送信を許可しますか?"
+plugins.exposes_hint:
+  en: "With both, %{name} can send the text of documents in the chosen workspaces to %{origins}. Grant this only if you trust the plugin and the server."
+  ja: "両方を許可すると、%{name} は選んだワークスペースの文書のテキストを %{origins} に送信できます。プラグインとサーバーを信頼できる場合のみ許可してください。"
+plugins.invalid_json:
+  en: "The settings aren't valid JSON: %{error}."
+  ja: "設定が正しい JSON ではありません: %{error}。"
+plugins.hash_mismatch:
+  en: "The module at the recommended address isn't the one the workspace recommends, so it wasn't installed."
+  ja: "おすすめのアドレスにあるモジュールがワークスペースのおすすめと一致しないため、インストールしませんでした。"
+plugins.offer:
+  en: "%{name} %{version} by %{publisher}. %{description}\n\nIt may ask for: %{capabilities}.\n\nModule hash: %{hash}\n\nNothing is granted until you grant it."
+  ja: "%{name} %{version}(%{publisher})。%{description}\n\n要求する可能性のある権限: %{capabilities}。\n\nモジュールのハッシュ: %{hash}\n\nあなたが許可するまで、何も許可されません。"
+plugins.nothing:
+  en: "nothing"
+  ja: "なし"
+plugins.replaces:
+  en: "This replaces version %{version}."
+  ja: "バージョン %{version} を置き換えます。"
+plugins.asks_more:
+  en: "It asks for more than before, which you grant separately: %{capabilities}."
+  ja: "以前より多くの権限を要求しています。これらは別途許可します: %{capabilities}。"
+plugins.update_title:
+  en: "Update %{name} to %{version}?"
+  ja: "%{name} を %{version} にアップデートしますか?"
+plugins.install_title:
+  en: "Install %{name}?"
+  ja: "%{name} をインストールしますか?"
+plugins.uninstall_title:
+  en: "Uninstall %{name}?"
+  ja: "%{name} をアンインストールしますか?"
+plugins.bundled:
+  en: "Bundled"
+  ja: "同梱"
+plugins.turn_on:
+  en: "Turn on %{name}"
+  ja: "%{name} をオンにする"
+plugins.hide_settings:
+  en: "Hide Settings"
+  ja: "設定を隠す"
+plugins.show_settings:
+  en: "Settings…"
+  ja: "設定…"
+plugins.recommended_by:
+  en: "Recommended by %{workspace}"
+  ja: "「%{workspace}」のおすすめ"
+recommend.hash_placeholder:
+  en: "SHA-384 of the module"
+  ja: "モジュールの SHA-384"
+recommend.title:
+  en: "Recommended plugins"
+  ja: "おすすめのプラグイン"
+recommend.hint:
+  en: "Members are offered to install these on their own devices, and grant them access themselves."
+  ja: "メンバーには、自分のデバイスにインストールし、自分でアクセスを許可するよう提案されます。"
+recommend.hash:
+  en: "Module hash"
+  ja: "モジュールのハッシュ"
+recommend.recommend:
+  en: "Recommend"
+  ja: "おすすめに追加"
+recommend.saved:
+  en: "Recommendations saved."
+  ja: "おすすめを保存しました。"
+recommend.bad_hash:
+  en: "The hash is 96 hexadecimal digits, the SHA-384 of the module."
+  ja: "ハッシュはモジュールの SHA-384 を表す 96 桁の 16 進数です。"
+recommend.hash_differs:
+  en: "The module at that address doesn't have that hash."
+  ja: "そのアドレスのモジュールのハッシュが一致しません。"
+recommend.recommend_named:
+  en: "Recommend %{name}"
+  ja: "%{name} をおすすめに追加"
+plugins.enter_address:
+  en: "Enter an address that starts with https://."
+  ja: "https:// で始まるアドレスを入力してください。"
+plugins.download_failed:
+  en: "Couldn't download the plugin: %{error}."
+  ja: "プラグインをダウンロードできませんでした: %{error}。"
+plugins.download_status:
+  en: "Couldn't download the plugin: the server answered %{status}."
+  ja: "プラグインをダウンロードできませんでした: サーバーの応答は %{status} でした。"
+plugins.not_installed:
+  en: "The plugin isn't installed."
+  ja: "プラグインはインストールされていません。"
+plugins.not_requested:
+  en: "The plugin doesn't ask for this."
+  ja: "プラグインはこの権限を要求していません。"
+workbench.search:
+  en: "Search documents"
+  ja: "文書を検索"
+workbench.create_workspace_first:
+  en: "Create a workspace first."
+  ja: "先にワークスペースを作成してください。"
+workbench.new_workspace:
+  en: "New Workspace"
+  ja: "新しいワークスペース"
+workbench.workspace_name:
+  en: "Workspace name"
+  ja: "ワークスペース名"
+workbench.create_workspace:
+  en: "Create Workspace"
+  ja: "ワークスペースを作成"
+workbench.new_folder:
+  en: "New Folder"
+  ja: "新しいフォルダ"
+workbench.create_folder:
+  en: "Create Folder"
+  ja: "フォルダを作成"
+workbench.enter_name:
+  en: "Enter a name."
+  ja: "名前を入力してください。"
+workbench.sign_out_hint:
+  en: "This device's copy of your notes and its keys are deleted. Changes not yet sent are lost."
+  ja: "このデバイスにあるノートの写しと鍵が削除されます。まだ送信していない変更は失われます。"
+workbench.sign_out:
+  en: "Sign Out"
+  ja: "サインアウト"
+workbench.not_synced:
+  en: "Not synced"
+  ja: "未同期"
+workbench.new_document:
+  en: "New Document"
+  ja: "新しい文書"
+workbench.workspaces:
+  en: "Workspaces"
+  ja: "ワークスペース"
+workbench.documents:
+  en: "Documents"
+  ja: "文書"
+workbench.no_workspaces:
+  en: "No workspaces yet"
+  ja: "まだワークスペースはありません"
+workbench.no_workspaces_hint:
+  en: "A workspace holds the documents you share with the same people."
+  ja: "ワークスペースには、同じ人たちと共有する文書をまとめます。"
+workbench.no_documents:
+  en: "No documents yet"
+  ja: "まだ文書はありません"
+workbench.no_documents_hint:
+  en: "Documents you and other members create appear here."
+  ja: "あなたやほかのメンバーが作成した文書がここに表示されます。"
+workbench.select_document:
+  en: "Select a document"
+  ja: "文書を選択"
+workbench.select_document_hint:
+  en: "Choose a document in the sidebar to open it."
+  ja: "サイドバーで文書を選ぶと開きます。"
+workbench.all_commands:
+  en: "Show All Commands"
+  ja: "すべてのコマンドを表示"
+workbench.rejected:
+  en: "The server didn't accept a change (%{reason}). It was not saved."
+  ja: "サーバーが変更を受け付けませんでした (%{reason})。保存されていません。"
+workbench.sign_out_title:
+  en: "Sign out of %{server}?"
+  ja: "%{server} からサインアウトしますか?"
+workbench.no_matches:
+  en: "No documents match."
+  ja: "一致する文書はありません。"
+status.connecting:
+  en: "Connecting"
+  ja: "接続中"
+status.synced:
+  en: "Synced"
+  ja: "同期済み"
+status.offline:
+  en: "Offline. Changes are saved on this device and sent when the connection returns."
+  ja: "オフラインです。変更はこのデバイスに保存され、接続が戻ると送信されます。"
+status.signed_out:
+  en: "Signed out. Sign in again to sync."
+  ja: "サインアウトしました。同期するにはもう一度サインインしてください。"
+common.untitled:
+  en: "Untitled"
+  ja: "無題"
+editor.placeholder:
+  en: "Write in Markdown"
+  ja: "Markdown で書く"
+editor.title:
+  en: "Title"
+  ja: "タイトル"
+editor.text:
+  en: "Document text"
+  ja: "文書のテキスト"

@@ -15,11 +15,12 @@ use gpui_kit::*;
 use refmd_engine::{Id, LinkSummary, ShareLevel};
 
 use super::backend::{Backend, describe, now};
+use crate::i18n::tr;
 
 const LEVELS: [(ShareLevel, &str); 3] = [
-    (ShareLevel::View, "Can view"),
-    (ShareLevel::Comment, "Can comment"),
-    (ShareLevel::Edit, "Can edit"),
+    (ShareLevel::View, "share.can_view"),
+    (ShareLevel::Comment, "share.can_comment"),
+    (ShareLevel::Edit, "share.can_edit"),
 ];
 
 pub struct SharePanel {
@@ -118,14 +119,11 @@ impl SharePanel {
                 match result {
                     Ok(Some(url)) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                        this.message = Some((
-                            "Published as a plaintext web page. The address is copied.".into(),
-                            false,
-                        ));
+                        this.message = Some((tr("share.published"), false));
                         this.published = Some(url);
                     }
                     Ok(None) => {
-                        this.message = Some(("Publication withdrawn.".into(), false));
+                        this.message = Some((tr("share.withdrawn"), false));
                         this.published = None;
                     }
                     Err(error) => this.message = Some((error.into(), true)),
@@ -150,7 +148,7 @@ impl SharePanel {
             Ok(link) => {
                 self.backend.changed();
                 self.copy(link, cx);
-                ("Link created and copied.".into(), false)
+                (tr("share.link_created"), false)
             }
             Err(error) => (describe(&error).into(), true),
         });
@@ -166,7 +164,7 @@ impl SharePanel {
             .flatten();
         if let Some(url) = url {
             cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-            self.message = Some(("Link copied.".into(), false));
+            self.message = Some((tr("share.link_copied"), false));
         }
         cx.notify();
     }
@@ -176,12 +174,10 @@ impl SharePanel {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title("Publish this document?")
-                .description(
-                    "Its current text is uploaded without encryption and served at a public address. Later edits aren't published until you publish again.",
-                )
+                .title(tr("share.publish_title"))
+                .description(tr("share.publish_hint"))
                 .confirm()
-                .ok_text("Publish")
+                .ok_text(tr("share.publish"))
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| this.publish(false, cx)).ok();
                     true
@@ -197,10 +193,7 @@ impl SharePanel {
         self.message = Some(match result {
             Ok(()) => {
                 self.backend.changed();
-                (
-                    "Link revoked. Its keys are replaced, so it can't open new changes.".into(),
-                    false,
-                )
+                (tr("share.revoked"), false)
             }
             Err(error) => (describe(&error).into(), true),
         });
@@ -218,11 +211,9 @@ impl Render for SharePanel {
             .min_w_0()
             .gap_4()
             .child(
-                Label::new(
-                    "Anyone with a link can open what it shares. The part after # stays in the link and never reaches the server.",
-                )
-                .text_sm()
-                .text_color(muted),
+                Label::new(tr("share.links_hint"))
+                    .text_sm()
+                    .text_color(muted),
             )
             .child(
                 v_flex()
@@ -232,7 +223,7 @@ impl Render for SharePanel {
                         let level = LEVELS
                             .iter()
                             .find(|(level, _)| *level == link.level)
-                            .map_or("Shared", |(_, label)| label);
+                            .map_or_else(|| tr("share.shared"), |(_, label)| tr(label));
                         h_flex()
                             .id(("share-link", index))
                             .gap_2()
@@ -241,35 +232,35 @@ impl Render for SharePanel {
                                 this.child(
                                     Button::new(("copy-link", index))
                                         .small()
-                                        .label("Copy Link")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.copy(id, cx)
-                                        })),
+                                        .label(tr("share.copy_link"))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.copy(id, cx)),
+                                        ),
                                 )
                             })
                             .child(
                                 Button::new(("revoke-link", index))
                                     .small()
                                     .ghost()
-                                    .label("Revoke")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.revoke(id, cx)
-                                    })),
+                                    .label(tr("share.revoke"))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.revoke(id, cx)),
+                                    ),
                             )
                     }))
                     .when(self.links.is_empty(), |this| {
-                        this.child(Label::new("No links yet.").text_color(muted))
+                        this.child(Label::new(tr("share.no_links")).text_color(muted))
                     }),
             )
             .child(
                 v_flex()
                     .gap_2()
-                    .child(Label::new("New link").font_weight(FontWeight::SEMIBOLD))
+                    .child(Label::new(tr("share.new_link")).font_weight(FontWeight::SEMIBOLD))
                     .child(h_flex().id("share-level").gap_1().children(
                         LEVELS.iter().enumerate().map(|(index, (_, label))| {
                             Button::new(("share-level-option", index))
                                 .small()
-                                .label(*label)
+                                .label(tr(label))
                                 .selected(self.level == index)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.level = index;
@@ -281,7 +272,7 @@ impl Render for SharePanel {
                         h_flex().justify_end().child(
                             Button::new("create-link")
                                 .primary()
-                                .label("Create Link")
+                                .label(tr("share.create_link"))
                                 .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
                         ),
                     ),
@@ -290,13 +281,14 @@ impl Render for SharePanel {
                 this.child(
                     v_flex()
                         .gap_2()
-                        .child(Label::new("Publish to the web").font_weight(FontWeight::SEMIBOLD))
                         .child(
-                            Label::new(
-                                "Publishing uploads this document's text without encryption, so anyone with the address can read it.",
-                            )
-                            .text_sm()
-                            .text_color(muted),
+                            Label::new(tr("share.publish_section"))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            Label::new(tr("share.publish_section_hint"))
+                                .text_sm()
+                                .text_color(muted),
                         )
                         .when_some(self.published.clone(), |this, url| {
                             this.child(Label::new(url).text_sm())
@@ -308,13 +300,15 @@ impl Render for SharePanel {
                                 .child(
                                     Button::new("withdraw-publication")
                                         .ghost()
-                                        .label("Withdraw")
+                                        .label(tr("share.withdraw"))
                                         .disabled(self.publishing)
-                                        .on_click(cx.listener(|this, _, _, cx| this.publish(true, cx))),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.publish(true, cx)),
+                                        ),
                                 )
                                 .child(
                                     Button::new("publish-document")
-                                        .label("Publish…")
+                                        .label(tr("share.publish_ellipsis"))
                                         .loading(self.publishing)
                                         .disabled(self.publishing)
                                         .on_click(cx.listener(|this, _, window, cx| {

@@ -28,7 +28,8 @@ pub fn localized(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Object(texts) => texts
-            .get("en")
+            .get(crate::i18n::current().tag())
+            .or_else(|| texts.get("en"))
             .or_else(|| texts.values().next())
             .and_then(Value::as_str)
             .unwrap_or_default()

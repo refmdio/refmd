@@ -114,7 +114,7 @@ impl AccountPanel {
     fn approve(&mut self, cx: &mut Context<Self>) {
         let result = if self.limited {
             if self.limited_workspaces.is_empty() {
-                self.error = Some(tr("account.choose_workspaces").into());
+                self.error = Some(tr("account.choose_workspaces"));
                 cx.notify();
                 return;
             }
@@ -160,7 +160,7 @@ impl AccountPanel {
         let key = self.recovery.read(cx).value().trim().to_owned();
         let key = (!key.is_empty()).then_some(key);
         if device.full && key.is_none() {
-            self.error = Some(tr("enroll.enter_recovery_key").into());
+            self.error = Some(tr("enroll.enter_recovery_key"));
             cx.notify();
             return;
         }
@@ -176,7 +176,7 @@ impl AccountPanel {
                 self.backend.changed();
             }
             Err(refmd_engine::Error::Refused("recovery key")) => {
-                self.error = Some(tr("account.wrong_recovery_key").into())
+                self.error = Some(tr("account.wrong_recovery_key"))
             }
             Err(error) => self.error = Some(describe(&error).into()),
         }

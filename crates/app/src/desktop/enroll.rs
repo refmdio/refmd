@@ -101,7 +101,7 @@ impl EnrollView {
     fn restore(&mut self, cx: &mut Context<Self>) {
         let key = self.recovery.read(cx).value().trim().to_owned();
         if key.is_empty() {
-            self.error = Some(tr("enroll.enter_recovery_key").into());
+            self.error = Some(tr("enroll.enter_recovery_key"));
         } else {
             match self.backend.restore_with_recovery_key(&key) {
                 Ok(()) => self.error = None,

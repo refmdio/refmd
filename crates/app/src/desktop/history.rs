@@ -12,6 +12,7 @@ use gpui_kit::*;
 use refmd_engine::{DocumentVersion, Id, Permission};
 
 use super::backend::{Backend, describe, now};
+use crate::i18n::{tr, tr_with};
 
 pub enum HistoryEvent {
     /// A past version was restored as a new change.
@@ -105,7 +106,7 @@ impl HistoryPanel {
 
     fn label(&self, version: &DocumentVersion) -> String {
         let who = if version.mine {
-            "You".to_owned()
+            tr("common.you").to_string()
         } else {
             match version.author {
                 Some(account) => self
@@ -117,14 +118,14 @@ impl HistoryPanel {
                             .iter()
                             .map(|byte| format!("{byte:02X}"))
                             .collect();
-                        format!("Account {short}")
+                        tr_with("common.account_named", &[("short", &short)]).to_string()
                     }),
-                None => "Someone".to_owned(),
+                None => tr("common.someone").to_string(),
             }
         };
         match version.at {
             Some(at) => format!("{} · {who}", format_time(at)),
-            None => format!("Earlier · {who}"),
+            None => tr_with("history.earlier", &[("who", &who)]).to_string(),
         }
     }
 }
@@ -157,7 +158,7 @@ impl Render for HistoryPanel {
             .min_w_0()
             .gap_3()
             .when(self.versions.is_empty(), |this| {
-                this.child(Label::new("No versions yet.").text_color(muted))
+                this.child(Label::new(tr("history.none")).text_color(muted))
             })
             .child(
                 v_flex()
@@ -189,7 +190,7 @@ impl Render for HistoryPanel {
                         h_flex().justify_end().child(
                             Button::new("restore-version")
                                 .primary()
-                                .label("Restore This Version")
+                                .label(tr("history.restore"))
                                 .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
                         ),
                     )

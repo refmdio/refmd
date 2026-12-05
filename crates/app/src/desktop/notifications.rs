@@ -14,6 +14,7 @@ use refmd_engine::{Id, NotificationItem, NotificationKind};
 
 use super::backend::Backend;
 use super::workbench::Workbench;
+use crate::i18n::{tr, tr_with};
 use crate::shared::ItemId;
 use crate::shared::text::format_time;
 
@@ -71,18 +72,18 @@ impl NotificationsPanel {
     /// Who a notification is from, or about.
     fn who(&self, account: Option<Id>) -> String {
         let Some(account) = account else {
-            return "A guest".into();
+            return tr("notifications.a_guest").to_string();
         };
         let engine = self.backend.engine();
         if engine.account().ok().flatten() == Some(account) {
-            return "You".into();
+            return tr("common.you").to_string();
         }
         engine.member_email(account).unwrap_or_else(|| {
             let short: String = account.0[..3]
                 .iter()
                 .map(|byte| format!("{byte:02X}"))
                 .collect();
-            format!("Account {short}")
+            tr_with("common.account_named", &[("short", &short)]).to_string()
         })
     }
 
@@ -107,22 +108,40 @@ impl NotificationsPanel {
                     .find(|document| document.resource == resource)
             })
             .map(|document| crate::shared::text::display_title(&document.title))
-            .unwrap_or_else(|| "a document".into())
+            .unwrap_or_else(|| tr("notifications.a_document").to_string())
+    }
+
+    fn is_own(&self, account: Option<Id>) -> bool {
+        account.is_some() && self.backend.engine().account().ok().flatten() == account
     }
 
     /// The sentence that says what happened.
     pub fn describe(&self, item: &NotificationItem) -> String {
         let who = self.who(item.account);
         match item.kind {
-            NotificationKind::Mention => format!("{who} mentioned you in {}", self.subject(item)),
-            NotificationKind::Reply => format!("{who} replied in {}", self.subject(item)),
-            NotificationKind::Share => format!("{who} added you to {}", self.subject(item)),
-            NotificationKind::DeviceAdded => "A device was added to your account".into(),
-            NotificationKind::DeviceRemoved => "A device was removed from your account".into(),
-            NotificationKind::KeysReplaced if who == "You" => {
-                "Your account's keys were replaced".into()
+            NotificationKind::Mention => tr_with(
+                "notifications.mention",
+                &[("who", &who), ("subject", &self.subject(item))],
+            )
+            .to_string(),
+            NotificationKind::Reply => tr_with(
+                "notifications.reply",
+                &[("who", &who), ("subject", &self.subject(item))],
+            )
+            .to_string(),
+            NotificationKind::Share => tr_with(
+                "notifications.share",
+                &[("who", &who), ("subject", &self.subject(item))],
+            )
+            .to_string(),
+            NotificationKind::DeviceAdded => tr("notifications.device_added").to_string(),
+            NotificationKind::DeviceRemoved => tr("notifications.device_removed").to_string(),
+            NotificationKind::KeysReplaced if self.is_own(item.account) => {
+                tr("notifications.own_keys_replaced").to_string()
             }
-            NotificationKind::KeysReplaced => format!("{who} replaced their account keys"),
+            NotificationKind::KeysReplaced => {
+                tr_with("notifications.keys_replaced", &[("who", &who)]).to_string()
+            }
         }
     }
 }
@@ -143,9 +162,8 @@ impl Render for NotificationsPanel {
                     .justify_between()
                     .child(
                         Label::new(match unread {
-                            0 => "No unread notifications.".to_owned(),
-                            1 => "1 unread notification".to_owned(),
-                            count => format!("{count} unread notifications"),
+                            0 => tr("notifications.none_unread").to_string(),
+                            count => crate::i18n::count("notifications.unread", count),
                         })
                         .text_sm()
                         .text_color(muted),
@@ -155,13 +173,17 @@ impl Render for NotificationsPanel {
                             Button::new("mark-all-read")
                                 .ghost()
                                 .small()
-                                .label("Mark All as Read")
+                                .label(tr("notifications.mark_all"))
                                 .on_click(cx.listener(|this, _, _, cx| this.mark_all_read(cx))),
                         )
                     }),
             )
             .when(items.is_empty(), |this| {
-                this.child(Label::new("Mentions, replies, shares, and changes to your account's devices appear here.").text_sm().text_color(muted))
+                this.child(
+                    Label::new(tr("notifications.empty"))
+                        .text_sm()
+                        .text_color(muted),
+                )
             })
             .children(items.into_iter().enumerate().map(|(index, item)| {
                 let security = item.workspace.is_none();
@@ -178,31 +200,26 @@ impl Render for NotificationsPanel {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Label::new(description)
-                                        .text_sm()
-                                        .when(!item.read, |label| {
-                                            label.font_weight(FontWeight::SEMIBOLD)
-                                        }),
-                                ),
-                            )
-                            .child(
-                                Label::new(format_time(item.at))
-                                    .text_xs()
-                                    .text_color(muted),
-                            ),
+                            .child(div().flex_1().min_w_0().child(
+                                Label::new(description).text_sm().when(!item.read, |label| {
+                                    label.font_weight(FontWeight::SEMIBOLD)
+                                }),
+                            ))
+                            .child(Label::new(format_time(item.at)).text_xs().text_color(muted)),
                     )
-                    .when(!item.excerpt.is_empty() && !security && item.comment.is_some(), |this| {
-                        this.child(
-                            Label::new(format!("“{}”", item.excerpt))
-                                .text_sm()
-                                .text_color(muted),
-                        )
-                    })
+                    .when(
+                        !item.excerpt.is_empty() && !security && item.comment.is_some(),
+                        |this| {
+                            this.child(
+                                Label::new(format!("“{}”", item.excerpt))
+                                    .text_sm()
+                                    .text_color(muted),
+                            )
+                        },
+                    )
                     .when(security, |this| {
                         this.child(
-                            Label::new("If you didn't expect this, check the devices in the account sheet.")
+                            Label::new(tr("notifications.security_hint"))
                                 .text_xs()
                                 .text_color(muted),
                         )
@@ -212,10 +229,16 @@ impl Render for NotificationsPanel {
                             Button::new(("open-notification", index))
                                 .ghost()
                                 .xsmall()
-                                .label(if security { "Show Devices" } else { "Open" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open(opened.clone(), cx)
-                                })),
+                                .label(if security {
+                                    tr("notifications.show_devices")
+                                } else {
+                                    tr("common.open")
+                                })
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.open(opened.clone(), cx)
+                                    }),
+                                ),
                         ),
                     )
             }))
@@ -281,7 +304,7 @@ impl Workbench {
         let sheet_panel = panel.clone();
         window.open_sheet(cx, move |sheet, _, _| {
             sheet
-                .title("Notifications")
+                .title(tr("notifications.title"))
                 .size(px(420.))
                 .child(sheet_panel.clone())
         });

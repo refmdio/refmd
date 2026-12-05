@@ -30,6 +30,7 @@ use refmd_engine::session::{
     AuthError, Paths, Profile, Session, SessionError, SessionOptions, auth, resume,
 };
 
+use crate::i18n::{tr, tr_with};
 use backend::Backend;
 use enroll::{EnrollEvent, EnrollView};
 use sign_in::{SignInEvent, SignInView};
@@ -146,15 +147,13 @@ impl RefmdApp {
                 Ok(session) => this.show_session(session, window, cx),
                 Err(SessionError::Auth(AuthError::SignedOut)) => this.show_sign_in(
                     Some(profile.server.clone()),
-                    Some("Your sign-in has expired. Sign in again to continue.".into()),
+                    Some(tr("app.sign_in_expired").to_string()),
                     window,
                     cx,
                 ),
                 Err(error) => this.show_sign_in(
                     Some(profile.server.clone()),
-                    Some(format!(
-                        "Couldn't open your account on this device: {error}."
-                    )),
+                    Some(tr_with("app.open_failed", &[("error", &error.to_string())]).to_string()),
                     window,
                     cx,
                 ),
@@ -246,7 +245,7 @@ impl RefmdApp {
                         && let Err(error) = session.sign_out()
                     {
                         window.push_notification(
-                            format!("Some data on this device couldn't be deleted: {error}."),
+                            tr_with("app.delete_failed", &[("error", &error.to_string())]),
                             cx,
                         );
                     }
@@ -256,7 +255,7 @@ impl RefmdApp {
                     drop(backend.take_session());
                     this.show_sign_in(
                         Some(server),
-                        Some("Your sign-in has expired. Sign in again to continue.".into()),
+                        Some(tr("app.sign_in_expired").to_string()),
                         window,
                         cx,
                     );
@@ -291,7 +290,7 @@ impl Render for RefmdApp {
                 .items_center()
                 .justify_center()
                 .bg(cx.theme().background)
-                .child(Label::new("Opening your notes").text_color(cx.theme().muted_foreground))
+                .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
                 .into_any_element(),
             Screen::SignIn(view) => view.clone().into_any_element(),
             Screen::Enroll(view) => view.clone().into_any_element(),

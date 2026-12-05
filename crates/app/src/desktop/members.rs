@@ -208,7 +208,7 @@ impl MembersPanel {
     fn invite(&mut self, cx: &mut Context<Self>) {
         let email = self.email.read(cx).value().trim().to_lowercase();
         if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
-            self.message = Some((tr("members.enter_email").into(), true));
+            self.message = Some((tr("members.enter_email"), true));
             cx.notify();
             return;
         }
@@ -354,7 +354,7 @@ impl MembersPanel {
         let (Some(trash), Some(history)) =
             (number(&self.trash_days, cx), number(&self.history_days, cx))
         else {
-            self.message = Some((tr("members.enter_retention").into(), true));
+            self.message = Some((tr("members.enter_retention"), true));
             cx.notify();
             return;
         };
@@ -386,7 +386,7 @@ impl MembersPanel {
         self.message = Some(match result {
             Ok(()) => {
                 self.backend.changed();
-                (tr("members.settings_saved").into(), false)
+                (tr("members.settings_saved"), false)
             }
             Err(error) => (describe(&error).into(), true),
         });

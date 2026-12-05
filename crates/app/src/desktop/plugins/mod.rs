@@ -28,6 +28,7 @@ use refmd_plugins::native::{Instance, Runtime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::i18n::{tr, tr_with};
 use host::{HostServices, Notice};
 
 /// The CPU time of a request (docs/plugins.md, section 6).
@@ -130,12 +131,15 @@ pub fn download(url: &url::Url) -> Result<Vec<u8>, String> {
         },
     ))
     .map_err(|error| error.to_string())?
-    .map_err(|error| format!("Couldn't download the plugin: {error}."))?;
+    .map_err(|error| {
+        tr_with("plugins.download_failed", &[("error", &error.to_string())]).to_string()
+    })?;
     if response.status != 200 {
-        return Err(format!(
-            "Couldn't download the plugin: the server answered {}.",
-            response.status
-        ));
+        return Err(tr_with(
+            "plugins.download_status",
+            &[("status", &response.status.to_string())],
+        )
+        .to_string());
     }
     Ok(response.body)
 }
@@ -304,9 +308,11 @@ impl PluginManager {
 
     /// Grants or withdraws a capability the plugin's manifest permits.
     pub fn set_grant(&self, id: &str, capability: Capability, granted: bool) -> Result<(), String> {
-        let plugin = self.plugin(id).ok_or("The plugin isn't installed.")?;
+        let plugin = self
+            .plugin(id)
+            .ok_or_else(|| tr("plugins.not_installed").to_string())?;
         if !plugin.manifest.permits(&capability) {
-            return Err("The plugin doesn't ask for this.".into());
+            return Err(tr("plugins.not_requested").to_string());
         }
         self.update(id, |record| {
             if granted {
@@ -618,7 +624,7 @@ fn start(
         json!({
             "capabilities": capabilities,
             "settings": record.settings,
-            "language": "en",
+            "language": crate::i18n::current().tag(),
         }),
         Vec::new(),
         TIME_LIMIT,

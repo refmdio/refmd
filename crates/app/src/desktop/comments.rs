@@ -15,6 +15,7 @@ use refmd_engine::{Comment, CommentThread, Id};
 
 use super::backend::Backend as DesktopBackend;
 use super::backend::{Backend, describe, now};
+use crate::i18n::{tr, tr_with};
 
 type DocumentEditor = crate::shared::editor::DocumentEditor<DesktopBackend>;
 
@@ -44,8 +45,8 @@ impl CommentsPanel {
             (editor.workspace().into(), editor.resource().into())
         };
         let new_comment =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Comment at the cursor"));
-        let reply = cx.new(|cx| InputState::new(window, cx).placeholder("Reply"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("comments.placeholder")));
+        let reply = cx.new(|cx| InputState::new(window, cx).placeholder(tr("comments.reply")));
         let subscriptions = vec![
             cx.subscribe_in(&new_comment, window, |this, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -163,7 +164,7 @@ impl CommentsPanel {
 
     fn author(&self, comment: &Comment) -> String {
         if comment.mine {
-            return "You".to_owned();
+            return tr("common.you").to_string();
         }
         match comment.author {
             Some(account) => self
@@ -175,9 +176,9 @@ impl CommentsPanel {
                         .iter()
                         .map(|byte| format!("{byte:02X}"))
                         .collect();
-                    format!("Account {short}")
+                    tr_with("common.account_named", &[("short", &short)]).to_string()
                 }),
-            None => "Guest".to_owned(),
+            None => tr("common.guest").to_string(),
         }
     }
 
@@ -221,20 +222,20 @@ impl Render for CommentsPanel {
             .p_3()
             .gap_3()
             .overflow_y_scroll()
-            .child(Label::new("Comments").font_weight(FontWeight::SEMIBOLD))
+            .child(Label::new(tr("comments.title")).font_weight(FontWeight::SEMIBOLD))
             .child(
                 v_flex()
                     .gap_2()
                     .child(
                         Input::new(&self.new_comment)
                             .id("new-comment")
-                            .aria_label("New comment"),
+                            .aria_label(tr("comments.new")),
                     )
                     .child(
                         h_flex().justify_end().child(
                             Button::new("post-comment")
                                 .small()
-                                .label("Comment")
+                                .label(tr("comments.comment"))
                                 .on_click(cx.listener(|this, _, window, cx| this.post(window, cx))),
                         ),
                     ),
@@ -243,7 +244,7 @@ impl Render for CommentsPanel {
                 this.child(Label::new(error).text_sm().text_color(cx.theme().danger))
             })
             .when(visible.is_empty(), |this| {
-                this.child(Label::new("No open comments.").text_sm().text_color(muted))
+                this.child(Label::new(tr("comments.none")).text_sm().text_color(muted))
             })
             .children(visible.into_iter().map(|(index, thread)| {
                 let thread_id = thread.thread;
@@ -280,21 +281,21 @@ impl Render for CommentsPanel {
                                             )
                                             .when(comment.edited, |this| {
                                                 this.child(
-                                                    Label::new("edited")
+                                                    Label::new(tr("comments.edited"))
                                                         .text_xs()
                                                         .text_color(muted),
                                                 )
                                             })
                                             .when(comment.pending, |this| {
                                                 this.child(
-                                                    Label::new("not sent")
+                                                    Label::new(tr("comments.not_sent"))
                                                         .text_xs()
                                                         .text_color(muted),
                                                 )
                                             }),
                                     )
                                     .child(if comment.deleted {
-                                        Label::new("Deleted comment")
+                                        Label::new(tr("comments.deleted"))
                                             .text_sm()
                                             .text_color(muted)
                                             .into_any_element()
@@ -312,7 +313,7 @@ impl Render for CommentsPanel {
                                                 ))
                                                 .ghost()
                                                 .xsmall()
-                                                .label("Delete")
+                                                .label(tr("common.delete"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let result =
                                                         this.backend.engine().delete_comment(
@@ -329,12 +330,21 @@ impl Render for CommentsPanel {
                             }),
                     )
                     .when(replying, |this| {
-                        this.child(Input::new(&self.reply).id("reply").aria_label("Reply"))
-                            .child(h_flex().justify_end().child(
-                                Button::new("send-reply").small().label("Reply").on_click(
-                                    cx.listener(|this, _, window, cx| this.send_reply(window, cx)),
-                                ),
-                            ))
+                        this.child(
+                            Input::new(&self.reply)
+                                .id("reply")
+                                .aria_label(tr("comments.reply")),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("send-reply")
+                                    .small()
+                                    .label(tr("comments.reply"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.send_reply(window, cx)
+                                    })),
+                            ),
+                        )
                     })
                     .child(
                         h_flex()
@@ -345,7 +355,7 @@ impl Render for CommentsPanel {
                                     Button::new(("reply-to", index))
                                         .ghost()
                                         .xsmall()
-                                        .label("Reply")
+                                        .label(tr("comments.reply"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.replying_to = Some(thread_id);
                                             this.reply
@@ -358,7 +368,11 @@ impl Render for CommentsPanel {
                                 Button::new(("resolve", index))
                                     .ghost()
                                     .xsmall()
-                                    .label(if thread.resolved { "Reopen" } else { "Resolve" })
+                                    .label(if thread.resolved {
+                                        tr("comments.reopen")
+                                    } else {
+                                        tr("comments.resolve")
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let result = this.backend.engine().resolve_thread(
                                             this.workspace,
@@ -378,9 +392,13 @@ impl Render for CommentsPanel {
                         .ghost()
                         .xsmall()
                         .label(if self.show_resolved {
-                            "Hide Resolved".to_owned()
+                            tr("comments.hide_resolved").to_string()
                         } else {
-                            format!("Show Resolved ({resolved})")
+                            tr_with(
+                                "comments.show_resolved",
+                                &[("count", &resolved.to_string())],
+                            )
+                            .to_string()
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_resolved = !this.show_resolved;

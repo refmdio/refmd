@@ -38,7 +38,7 @@ pub fn line_and_column(text: &str, offset: usize) -> (u32, u32) {
 /// The title to show for a document or folder.
 pub fn display_title(title: &str) -> String {
     if title.trim().is_empty() {
-        "Untitled".to_owned()
+        crate::i18n::tr("common.untitled").to_string()
     } else {
         title.to_owned()
     }
@@ -59,7 +59,14 @@ pub fn format_time(milliseconds: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+    match crate::i18n::current() {
+        crate::i18n::Language::English => {
+            format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+        }
+        crate::i18n::Language::Japanese => {
+            format!("{year}年{month}月{day}日 {hour:02}:{minute:02} UTC")
+        }
+    }
 }
 
 #[cfg(test)]

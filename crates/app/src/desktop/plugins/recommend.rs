@@ -16,6 +16,7 @@ use refmd_protocol::authorization::RecommendedPlugin;
 use refmd_protocol::wire::Hash;
 
 use super::super::backend::{Backend, describe, now};
+use crate::i18n::{tr, tr_with};
 
 /// A module hash in hexadecimal.
 pub fn hash_text(hash: &Hash) -> String {
@@ -54,7 +55,8 @@ impl RecommendationsPanel {
     ) -> Self {
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/plugin.wasm"));
-        let hash = cx.new(|cx| InputState::new(window, cx).placeholder("SHA-384 of the module"));
+        let hash =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("recommend.hash_placeholder")));
         let mut panel = Self {
             backend,
             workspace,
@@ -89,7 +91,7 @@ impl RecommendationsPanel {
         self.message = Some(match result {
             Ok(()) => {
                 self.backend.changed();
-                ("Recommendations saved.".into(), false)
+                (tr("recommend.saved"), false)
             }
             Err(error) => (describe(&error).into(), true),
         });
@@ -108,7 +110,7 @@ impl RecommendationsPanel {
     pub fn add_from_address(&mut self, cx: &mut Context<Self>) {
         let address = self.address.read(cx).value().trim().to_owned();
         let Some(url) = super::module_url(&address) else {
-            self.message = Some(("Enter an address that starts with https://.".into(), true));
+            self.message = Some((tr("plugins.enter_address"), true));
             cx.notify();
             return;
         };
@@ -119,10 +121,7 @@ impl RecommendationsPanel {
             match parse_hash(&hash_text) {
                 Some(hash) => Some(hash),
                 None => {
-                    self.message = Some((
-                        "The hash is 96 hexadecimal digits, the SHA-384 of the module.".into(),
-                        true,
-                    ));
+                    self.message = Some((tr("recommend.bad_hash"), true));
                     cx.notify();
                     return;
                 }
@@ -143,7 +142,7 @@ impl RecommendationsPanel {
                         .map_err(|error| error.message)?;
                     let hash = Hash(refmd_protocol::suite::hash::sha384(&[&module]));
                     if expected.is_some_and(|expected| expected != hash) {
-                        return Err("The module at that address doesn't have that hash.".to_owned());
+                        return Err(tr("recommend.hash_differs").to_string());
                     }
                     Ok(RecommendedPlugin {
                         id: manifest.id.into_bytes(),
@@ -192,45 +191,58 @@ impl Render for RecommendationsPanel {
             .id("recommended-plugins")
             .test_support()
             .gap_2()
-            .child(Label::new("Recommended plugins").text_sm().font_weight(FontWeight::SEMIBOLD))
             .child(
-                Label::new("Members are offered to install these on their own devices, and grant them access themselves.")
-                    .text_xs()
-                    .text_color(muted),
+                Label::new(tr("recommend.title"))
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD),
             )
-            .children(self.recommended.clone().into_iter().enumerate().map(|(index, plugin)| {
-                let id = plugin.id.clone();
-                h_flex()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(String::from_utf8_lossy(&plugin.id).into_owned()).text_sm())
+            .child(Label::new(tr("recommend.hint")).text_xs().text_color(muted))
+            .children(
+                self.recommended
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, plugin)| {
+                        let id = plugin.id.clone();
+                        h_flex()
+                            .gap_2()
                             .child(
-                                Label::new(String::from_utf8_lossy(&plugin.url).into_owned())
-                                    .text_xs()
-                                    .text_color(muted),
-                            ),
-                    )
-                    .child(
-                        Button::new(("remove-recommended", index))
-                            .ghost()
-                            .xsmall()
-                            .label("Remove")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut recommended = this.recommended.clone();
-                                recommended.retain(|existing| existing.id != id);
-                                this.save(recommended, cx);
-                            })),
-                    )
-            }))
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Label::new(
+                                            String::from_utf8_lossy(&plugin.id).into_owned(),
+                                        )
+                                        .text_sm(),
+                                    )
+                                    .child(
+                                        Label::new(
+                                            String::from_utf8_lossy(&plugin.url).into_owned(),
+                                        )
+                                        .text_xs()
+                                        .text_color(muted),
+                                    ),
+                            )
+                            .child(
+                                Button::new(("remove-recommended", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(tr("common.remove"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut recommended = this.recommended.clone();
+                                        recommended.retain(|existing| existing.id != id);
+                                        this.save(recommended, cx);
+                                    })),
+                            )
+                    }),
+            )
             .children(installable.into_iter().enumerate().map(|(index, plugin)| {
                 let name = String::from_utf8_lossy(&plugin.id).into_owned();
                 Button::new(("recommend-installed", index))
                     .ghost()
                     .small()
-                    .label(format!("Recommend {name}"))
+                    .label(tr_with("recommend.recommend_named", &[("name", &name)]))
                     .on_click(cx.listener(move |this, _, _, cx| this.add(plugin.clone(), cx)))
             }))
             .child(
@@ -240,20 +252,20 @@ impl Render for RecommendationsPanel {
                         div().flex_1().child(
                             Input::new(&self.address)
                                 .id("recommend-address")
-                                .aria_label("Plugin address"),
+                                .aria_label(tr("plugins.address")),
                         ),
                     )
                     .child(
                         div().w(px(140.)).child(
                             Input::new(&self.hash)
                                 .id("recommend-hash")
-                                .aria_label("Module hash"),
+                                .aria_label(tr("recommend.hash")),
                         ),
                     )
                     .child(
                         Button::new("add-recommended")
                             .small()
-                            .label("Recommend")
+                            .label(tr("recommend.recommend"))
                             .loading(self.downloading)
                             .disabled(self.downloading)
                             .on_click(cx.listener(|this, _, _, cx| this.add_from_address(cx))),

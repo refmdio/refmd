@@ -13,6 +13,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::i18n::{tr, tr_with};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::text::{MarkdownNode, TextView, markdown_ast};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -180,7 +181,7 @@ impl Renderers {
             .lock()
             .is_ok_and(|disabled| disabled.contains(&key.language))
         {
-            return Rendered::Failed("its renderer plugin is turned off in Plugins".into());
+            return Rendered::Failed(tr("preview.renderer_off").to_string());
         }
         cache.insert(key.clone(), Rendered::Pending);
         let _ = self.jobs.send(key.clone());
@@ -226,7 +227,7 @@ fn render(
     key: &Key,
 ) -> Rendered {
     let Some(name) = plugin_of(&key.language) else {
-        return Rendered::Failed("no renderer for this language".into());
+        return Rendered::Failed(tr("preview.no_renderer").to_string());
     };
     let instance = plugins.entry(name).or_insert_with(|| {
         let module = module(name).ok_or_else(|| {
@@ -403,7 +404,7 @@ impl AttachmentImages {
             return image;
         }
         let Some(api) = self.api.clone() else {
-            return Rendered::Failed("The attachment isn't on this device.".into());
+            return Rendered::Failed(tr("preview.attachment_missing").into());
         };
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(attachment, Rendered::Pending);
@@ -418,7 +419,7 @@ impl AttachmentImages {
                 );
                 let image = match fetched {
                     Ok(Ok(())) => images.load(attachment).unwrap_or_else(|| {
-                        Rendered::Failed("The attachment couldn't be read.".into())
+                        Rendered::Failed(tr("preview.attachment_unreadable").into())
                     }),
                     Ok(Err(error)) => Rendered::Failed(error.to_string()),
                     Err(error) => Rendered::Failed(error.to_string()),
@@ -444,7 +445,7 @@ impl AttachmentImages {
             Err(error) => return Some(Rendered::Failed(error.to_string())),
         };
         let Some(format) = super::attach::image_format(&data) else {
-            return Some(Rendered::Failed("The attachment isn't an image.".into()));
+            return Some(Rendered::Failed(tr("preview.not_an_image").into()));
         };
         if format == ImageFormat::Svg {
             let text = String::from_utf8_lossy(&data);
@@ -599,7 +600,7 @@ impl Render for Preview {
                             .text(image.alt.clone())
                             .accessibility_label(
                                 if image.alt.is_empty() {
-                                    "Attached image".to_owned()
+                                    tr("preview.attached_image").to_string()
                                 } else {
                                     image.alt.clone()
                                 },
@@ -640,16 +641,19 @@ impl Render for Preview {
                     Some(Rendered::Image(image, _, _)) => {
                         img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
                     }
-                    Some(Rendered::Pending) => Label::new(format!("Loading {}…", embedded.alt))
-                        .text_sm()
-                        .text_color(muted)
-                        .into_any_element(),
-                    Some(Rendered::Failed(error)) => {
-                        Label::new(format!("Couldn't show {}: {error}", embedded.alt))
+                    Some(Rendered::Pending) => {
+                        Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
                             .text_sm()
-                            .text_color(cx.theme().danger)
+                            .text_color(muted)
                             .into_any_element()
                     }
+                    Some(Rendered::Failed(error)) => Label::new(tr_with(
+                        "preview.show_failed",
+                        &[("name", &embedded.alt), ("error", &error.to_string())],
+                    ))
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .into_any_element(),
                     None => div().into_any_element(),
                 }
             })
@@ -666,7 +670,7 @@ impl Render for Preview {
                     Rendered::Image(image, width, height) => {
                         img(image).w(px(width)).h(px(height)).into_any_element()
                     }
-                    Rendered::Pending => Label::new("Rendering…")
+                    Rendered::Pending => Label::new(tr("preview.rendering"))
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .into_any_element(),
@@ -677,9 +681,12 @@ impl Render for Preview {
                         .border_color(cx.theme().border)
                         .gap_1()
                         .child(
-                            Label::new(format!("Couldn't render this {} block", key.language))
-                                .text_sm()
-                                .text_color(cx.theme().danger),
+                            Label::new(tr_with(
+                                "preview.render_failed",
+                                &[("language", &key.language)],
+                            ))
+                            .text_sm()
+                            .text_color(cx.theme().danger),
                         )
                         .child(
                             Label::new(error)

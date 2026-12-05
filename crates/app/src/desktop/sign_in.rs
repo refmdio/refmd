@@ -101,7 +101,7 @@ impl SignInView {
     fn begin(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let text = self.server.read(cx).value().to_string();
         if text.trim().is_empty() {
-            self.error = Some(tr("sign_in.enter_address").into());
+            self.error = Some(tr("sign_in.enter_address"));
             cx.notify();
             return;
         }
@@ -117,7 +117,7 @@ impl SignInView {
             }
         };
         let Some(options) = self.platform.options.clone() else {
-            self.error = Some(tr("sign_in.no_data_folder").into());
+            self.error = Some(tr("sign_in.no_data_folder"));
             cx.notify();
             return;
         };

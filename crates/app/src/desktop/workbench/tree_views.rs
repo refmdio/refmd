@@ -19,6 +19,7 @@ fn display_title(title: &str) -> SharedString {
 }
 use crate::desktop::backend::{describe, now};
 use crate::desktop::share::SharePanel;
+use crate::i18n::{tr, tr_with};
 
 impl Workbench {
     /// Shows a folder: its name, and moving or trashing it.
@@ -113,7 +114,7 @@ impl Workbench {
             .unwrap_or_default();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title(format!("Share “{name}”"))
+                .title(tr_with("tree.share_title", &[("name", &name)]))
                 .w(px(480.))
                 .child(panel.clone())
         });
@@ -150,7 +151,8 @@ impl Workbench {
             }
             false
         };
-        let mut choices: Vec<(Option<ItemId>, String)> = vec![(None, "Top level".to_owned())];
+        let mut choices: Vec<(Option<ItemId>, String)> =
+            vec![(None, tr("tree.top_level").to_string())];
         for folder in self
             .documents
             .iter()
@@ -169,7 +171,7 @@ impl Workbench {
         window.open_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
-                .title(format!("Move “{name}” to…"))
+                .title(tr_with("tree.move_title", &[("name", &name)]))
                 .w(px(420.))
                 .child(v_flex().gap_1().children(choices.iter().enumerate().map(
                     |(index, (parent, path))| {
@@ -235,12 +237,10 @@ impl Workbench {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(format!("Delete “{name}” permanently?"))
-                .description(
-                    "It's deleted for every member, with its history. This can't be undone.",
-                )
+                .title(tr_with("tree.purge_title", &[("name", &name)]))
+                .description(tr("tree.purge_hint"))
                 .confirm()
-                .ok_text("Delete Permanently")
+                .ok_text(tr("tree.purge"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
@@ -313,7 +313,7 @@ impl Workbench {
                     Button::new("share-document")
                         .ghost()
                         .small()
-                        .label("Share…")
+                        .label(tr("tree.share"))
                         .on_click(cx.listener(|this, _, window, cx| this.share_target(window, cx))),
                 )
             })
@@ -321,14 +321,14 @@ impl Workbench {
                 Button::new("attach-file")
                     .ghost()
                     .small()
-                    .label("Attach…")
+                    .label(tr("tree.attach"))
                     .on_click(cx.listener(|this, _, window, cx| this.attach_file(window, cx))),
             )
             .child(
                 Button::new("open-history")
                     .ghost()
                     .small()
-                    .label("History")
+                    .label(tr("history.title"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
             )
             .child(
@@ -336,9 +336,9 @@ impl Workbench {
                     .ghost()
                     .small()
                     .label(if self.extra.comments.is_some() {
-                        "Hide Comments"
+                        tr("tree.hide_comments")
                     } else {
-                        "Comments"
+                        tr("comments.title")
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx))),
             )
@@ -346,12 +346,16 @@ impl Workbench {
                 Button::new("toggle-preview")
                     .ghost()
                     .small()
-                    .label(if previewing { "Edit" } else { "Preview" })
+                    .label(if previewing {
+                        tr("tree.edit")
+                    } else {
+                        tr("tree.preview")
+                    })
                     .tooltip_with_action(
                         if previewing {
-                            "Edit the text"
+                            tr("tree.edit_tooltip")
                         } else {
-                            "Show the preview"
+                            tr("tree.preview_tooltip")
                         },
                         &crate::TogglePreview,
                         None,
@@ -362,7 +366,7 @@ impl Workbench {
                 Button::new("move-document")
                     .ghost()
                     .small()
-                    .label("Move…")
+                    .label(tr("tree.move"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.choose_move_target(window, cx)),
                     ),
@@ -371,7 +375,7 @@ impl Workbench {
                 Button::new("trash-document")
                     .ghost()
                     .small()
-                    .label("Move to Trash")
+                    .label(tr("tree.move_to_trash"))
                     .on_click(cx.listener(|this, _, window, cx| this.trash_target(window, cx))),
             )
     }
@@ -387,17 +391,19 @@ impl Workbench {
             .p_6()
             .gap_4()
             .child(
-                v_flex().gap_2().child(Label::new("Folder name")).child(
-                    Input::new(&self.extra.folder_name)
-                        .id("folder-name")
-                        .aria_label("Folder name"),
-                ),
+                v_flex()
+                    .gap_2()
+                    .child(Label::new(tr("tree.folder_name")))
+                    .child(
+                        Input::new(&self.extra.folder_name)
+                            .id("folder-name")
+                            .aria_label(tr("tree.folder_name")),
+                    ),
             )
             .child(
                 Label::new(match count {
-                    0 => "This folder is empty.".to_owned(),
-                    1 => "1 item".to_owned(),
-                    n => format!("{n} items"),
+                    0 => tr("tree.folder_empty").to_string(),
+                    n => crate::i18n::count("count.items", n),
                 })
                 .text_color(cx.theme().muted_foreground),
             )
@@ -406,22 +412,28 @@ impl Workbench {
                     .gap_2()
                     .child(
                         Button::new("folder-new-document")
-                            .label("New Document Here")
+                            .label(tr("tree.new_document_here"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_document(window, cx)),
                             ),
                     )
                     .child(
-                        Button::new("share-document").label("Share…").on_click(
-                            cx.listener(|this, _, window, cx| this.share_target(window, cx)),
-                        ),
+                        Button::new("share-document")
+                            .label(tr("tree.share"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.share_target(window, cx)),
+                            ),
                     )
-                    .child(Button::new("move-document").label("Move…").on_click(
-                        cx.listener(|this, _, window, cx| this.choose_move_target(window, cx)),
-                    ))
+                    .child(
+                        Button::new("move-document")
+                            .label(tr("tree.move"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_move_target(window, cx)
+                            })),
+                    )
                     .child(
                         Button::new("trash-document")
-                            .label("Move to Trash")
+                            .label(tr("tree.move_to_trash"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.trash_target(window, cx)),
                             ),
@@ -453,19 +465,17 @@ impl Workbench {
             .gap_2()
             .overflow_y_scroll()
             .child(
-                Label::new("Trash")
+                Label::new(tr("tree.trash"))
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                Label::new(
-                    "Items in the trash are deleted after the workspace's retention period.",
-                )
-                .text_sm()
-                .text_color(muted),
+                Label::new(tr("tree.trash_hint"))
+                    .text_sm()
+                    .text_color(muted),
             )
             .when(trashed.is_empty(), |this| {
-                this.child(Label::new("The trash is empty.").text_color(muted))
+                this.child(Label::new(tr("tree.trash_empty")).text_color(muted))
             })
             .children(trashed.into_iter().enumerate().map(|(index, document)| {
                 let resource = document.resource;
@@ -479,7 +489,7 @@ impl Workbench {
                     .child(
                         Button::new(("restore-document", index))
                             .small()
-                            .label("Restore")
+                            .label(tr("tree.restore"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.restore(ItemId::from(resource), window, cx)
                             })),
@@ -489,7 +499,7 @@ impl Workbench {
                             Button::new(("purge-document", index))
                                 .small()
                                 .ghost()
-                                .label("Delete Permanently")
+                                .label(tr("tree.purge"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.confirm_purge(
                                         ItemId::from(resource),

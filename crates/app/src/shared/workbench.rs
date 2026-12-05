@@ -23,6 +23,7 @@ use super::backend::{Backend, settle, settle_in};
 use super::editor::DocumentEditor;
 use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
 use super::text::display_title;
+use crate::i18n::{tr, tr_with};
 use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
 
 pub enum WorkbenchEvent {
@@ -185,7 +186,7 @@ impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
 
 impl<B: Hooks> Workbench<B> {
     pub fn new(backend: Rc<B>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search documents"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("workbench.search")));
         let name = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
@@ -299,10 +300,9 @@ impl<B: Hooks> Workbench<B> {
                 cx.notify();
             }
             BackendEvent::Warning(message) => window.push_notification(message, cx),
-            BackendEvent::Rejected(reason) => window.push_notification(
-                format!("The server didn't accept a change ({reason}). It was not saved."),
-                cx,
-            ),
+            BackendEvent::Rejected(reason) => {
+                window.push_notification(tr_with("workbench.rejected", &[("reason", &reason)]), cx)
+            }
             BackendEvent::InvitationAccepted {
                 email,
                 account,
@@ -430,7 +430,7 @@ impl<B: Hooks> Workbench<B> {
 
     pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace else {
-            window.push_notification("Create a workspace first.", cx);
+            window.push_notification(tr("workbench.create_workspace_first"), cx);
             return;
         };
         let reply = self.backend.create_document(
@@ -464,7 +464,7 @@ impl<B: Hooks> Workbench<B> {
 
     pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.is_none() {
-            window.push_notification("Create a workspace first.", cx);
+            window.push_notification(tr("workbench.create_workspace_first"), cx);
             return;
         }
         self.ask_name(Creating::Folder, window, cx);
@@ -481,29 +481,39 @@ impl<B: Hooks> Workbench<B> {
             name.focus(window, cx);
         });
         let (title, label, action) = match creating {
-            Creating::Workspace => ("New Workspace", "Workspace name", "Create Workspace"),
-            Creating::Folder => ("New Folder", "Folder name", "Create Folder"),
+            Creating::Workspace => (
+                tr("workbench.new_workspace"),
+                tr("workbench.workspace_name"),
+                tr("workbench.create_workspace"),
+            ),
+            Creating::Folder => (
+                tr("workbench.new_folder"),
+                tr("tree.folder_name"),
+                tr("workbench.create_folder"),
+            ),
         };
         let name = self.name.clone();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
-                .title(title)
+                .title(title.clone())
                 .w(px(420.))
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(Label::new(label))
-                        .child(Input::new(&name).id("name-input").aria_label(label)),
+                        .child(Label::new(label.clone()))
+                        .child(Input::new(&name).id("name-input").aria_label(label.clone())),
                 )
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(
+                            DialogClose::new().trigger(|button| button.label(tr("common.cancel"))),
+                        )
                         .child(
                             Button::new("create-named")
                                 .primary()
-                                .label(action)
+                                .label(action.clone())
                                 .on_click(move |_, window, cx| {
                                     this.update(cx, |this, cx| this.commit_name(window, cx))
                                         .ok();
@@ -519,7 +529,7 @@ impl<B: Hooks> Workbench<B> {
         };
         let name = self.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            window.push_notification("Enter a name.", cx);
+            window.push_notification(tr("workbench.enter_name"), cx);
             return;
         }
         let reply = match creating {
@@ -564,15 +574,14 @@ impl<B: Hooks> Workbench<B> {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title(format!("Sign out of {server}?"))
-                .description(
-                    "This device's copy of your notes and its keys are deleted. Changes not yet sent are lost.",
-                )
+                .title(tr_with("workbench.sign_out_title", &[("server", &server)]))
+                .description(tr("workbench.sign_out_hint"))
                 .confirm()
-                .ok_text("Sign Out")
+                .ok_text(tr("workbench.sign_out"))
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
-                    this.update(cx, |_, cx| cx.emit(WorkbenchEvent::SignedOut)).ok();
+                    this.update(cx, |_, cx| cx.emit(WorkbenchEvent::SignedOut))
+                        .ok();
                     true
                 })
         });
@@ -667,7 +676,7 @@ impl<B: Hooks> Workbench<B> {
                     });
                 if workspace.pending {
                     item = item.suffix(|_, cx| {
-                        Label::new("Not synced")
+                        Label::new(tr("workbench.not_synced"))
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                     });
@@ -686,8 +695,8 @@ impl<B: Hooks> Workbench<B> {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Plus)
-                    .tooltip("New Workspace")
-                    .accessibility_label("New Workspace")
+                    .tooltip(tr("workbench.new_workspace"))
+                    .accessibility_label(tr("workbench.new_workspace"))
                     .on_click(move |_, window, cx| {
                         this.update(cx, |this, cx| this.new_workspace(window, cx))
                             .ok();
@@ -706,8 +715,8 @@ impl<B: Hooks> Workbench<B> {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Folder)
-                            .tooltip_with_action("New Folder", &NewFolder, None)
-                            .accessibility_label("New Folder")
+                            .tooltip_with_action(tr("workbench.new_folder"), &NewFolder, None)
+                            .accessibility_label(tr("workbench.new_folder"))
                             .on_click(move |_, window, cx| {
                                 folder
                                     .update(cx, |this, cx| this.new_folder(window, cx))
@@ -719,8 +728,8 @@ impl<B: Hooks> Workbench<B> {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Plus)
-                            .tooltip_with_action("New Document", &NewDocument, None)
-                            .accessibility_label("New Document")
+                            .tooltip_with_action(tr("workbench.new_document"), &NewDocument, None)
+                            .accessibility_label(tr("workbench.new_document"))
                             .on_click(move |_, window, cx| {
                                 document
                                     .update(cx, |this, cx| this.new_document(window, cx))
@@ -738,17 +747,17 @@ impl<B: Hooks> Workbench<B> {
                         .small()
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).small())
-                        .aria_label("Search documents"),
+                        .aria_label(tr("workbench.search")),
                 ),
             )
             .child(
-                SidebarGroup::new("Workspaces")
+                SidebarGroup::new(tr("workbench.workspaces"))
                     .suffix(new_workspace)
                     .child(SidebarMenu::new().children(workspace_items)),
             );
         if self.workspace.is_some() {
             sidebar = sidebar.child(
-                SidebarGroup::new("Documents")
+                SidebarGroup::new(tr("workbench.documents"))
                     .suffix(document_actions)
                     .child(SidebarMenu::new().children(tree)),
             );
@@ -775,26 +784,29 @@ impl<B: Hooks> Workbench<B> {
             return view;
         }
         let this = cx.entity().downgrade();
-        let (title, description, button): (&str, &str, Option<(&str, bool)>) =
-            if self.workspaces.is_empty() {
-                (
-                    "No workspaces yet",
-                    "A workspace holds the documents you share with the same people.",
-                    Some(("New Workspace", true)),
-                )
-            } else if self.documents.is_empty() {
-                (
-                    "No documents yet",
-                    "Documents you and other members create appear here.",
-                    Some(("New Document", false)),
-                )
-            } else {
-                (
-                    "Select a document",
-                    "Choose a document in the sidebar to open it.",
-                    None,
-                )
-            };
+        let (title, description, button): (
+            SharedString,
+            SharedString,
+            Option<(SharedString, bool)>,
+        ) = if self.workspaces.is_empty() {
+            (
+                tr("workbench.no_workspaces"),
+                tr("workbench.no_workspaces_hint"),
+                Some((tr("workbench.new_workspace"), true)),
+            )
+        } else if self.documents.is_empty() {
+            (
+                tr("workbench.no_documents"),
+                tr("workbench.no_documents_hint"),
+                Some((tr("workbench.new_document"), false)),
+            )
+        } else {
+            (
+                tr("workbench.select_document"),
+                tr("workbench.select_document_hint"),
+                None,
+            )
+        };
         v_flex()
             .size_full()
             .items_center()
@@ -837,9 +849,8 @@ impl<B: Hooks> Workbench<B> {
             .overflow_y_scroll()
             .child(
                 Label::new(match count {
-                    0 => "No documents match.".to_owned(),
-                    1 => "1 document".to_owned(),
-                    n => format!("{n} documents"),
+                    0 => tr("workbench.no_matches").to_string(),
+                    n => crate::i18n::count("count.documents", n),
                 })
                 .text_sm()
                 .text_color(cx.theme().muted_foreground),
@@ -870,17 +881,10 @@ impl<B: Hooks> Workbench<B> {
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon, text) = match &self.status {
-            Status::Connecting => (IconName::LoaderCircle, "Connecting".to_owned()),
-            Status::Online => (IconName::CircleCheck, "Synced".to_owned()),
-            Status::Offline(_) => (
-                IconName::TriangleAlert,
-                "Offline. Changes are saved on this device and sent when the connection returns."
-                    .to_owned(),
-            ),
-            Status::SignedOut => (
-                IconName::CircleAlert,
-                "Signed out. Sign in again to sync.".to_owned(),
-            ),
+            Status::Connecting => (IconName::LoaderCircle, tr("status.connecting").to_string()),
+            Status::Online => (IconName::CircleCheck, tr("status.synced").to_string()),
+            Status::Offline(_) => (IconName::TriangleAlert, tr("status.offline").to_string()),
+            Status::SignedOut => (IconName::CircleAlert, tr("status.signed_out").to_string()),
         };
         h_flex()
             .id("status-bar")
@@ -910,15 +914,15 @@ impl<B: Hooks> Workbench<B> {
                     .ghost()
                     .xsmall()
                     .icon(IconName::SquareTerminal)
-                    .tooltip("Show All Commands")
-                    .accessibility_label("Show All Commands")
+                    .tooltip(tr("workbench.all_commands"))
+                    .accessibility_label(tr("workbench.all_commands"))
                     .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))),
             )
             .child(
                 Button::new("sign-out")
                     .ghost()
                     .xsmall()
-                    .label("Sign Out")
+                    .label(tr("workbench.sign_out"))
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_sign_out(window, cx))),
             )
     }
@@ -930,7 +934,7 @@ pub fn workspace_name(workspace: &WorkspaceItem) -> SharedString {
         .name
         .clone()
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "Unnamed workspace".to_owned())
+        .unwrap_or_else(|| tr("common.unnamed_workspace").to_string())
         .into()
 }
 
