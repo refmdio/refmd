@@ -259,3 +259,50 @@ fn a_guest_reopens_from_its_store_and_parses_link_urls() {
     assert_eq!(reopened.document_text(plan).unwrap(), "Hello");
     assert!(reopened.cursor().unwrap() > 0);
 }
+
+#[test]
+fn a_guest_trusts_only_a_log_its_link_secret_anchors() {
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, "Hello", 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let link = alice
+        .create_share_link(workspace, plan, ShareLevel::View, None, 5)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Someone who knows the link's identifiers but not its secret receives
+    // everything the link channel holds, yet nothing opens: no link keys
+    // open under a wrapping key derived from another secret.
+    let wrong = LinkSecret::new(workspace, link, [7; 32]);
+    let mut stranger = GuestEngine::create(store(), &wrong, ShareLevel::View, None).unwrap();
+    catch_up(&server, &mut stranger);
+    assert!(stranger.view().is_some());
+    assert!(!stranger.anchored());
+    assert!(stranger.documents().unwrap().is_empty());
+    assert!(stranger.shared_resource().is_none());
+    assert!(stranger.document_text(plan).unwrap().is_empty());
+
+    // A log of another workspace is never taken for the link's.
+    let other = LinkSecret::new(Id([9; 16]), link, [7; 32]);
+    let mut misled = GuestEngine::create(store(), &other, ShareLevel::View, None).unwrap();
+    misled
+        .ingest(&server.guest_batch(workspace, link, misled.certificate_hash(), 0))
+        .unwrap();
+    assert!(misled.view().is_none());
+
+    // The guest with the secret is anchored once its link keys open.
+    let mut guest = join(&mut server, &alice, workspace, link);
+    catch_up(&server, &mut guest);
+    assert!(guest.anchored());
+    assert_eq!(guest.document_text(plan).unwrap(), "Hello");
+}

@@ -476,6 +476,19 @@ the corresponding wrappings, and a client that moves a resource out removes
 them. The server therefore learns which resources each share link covers, but
 not the hierarchy of resources that no link covers.
 
+A guest has no account log of its own and receives the authorization log
+from the server, which knows the link's identifiers, its grant public key,
+and the guests' public keys, and could present a log of made-up members. The
+link secret is the guest's anchor: only holders of the secret can wrap keys
+under the link wrapping key. A guest therefore shows no resource and accepts
+no key delivery until link keys of its link, accepted in the log it holds,
+open under the wrapping key derived from the secret and match the key checks
+of their resource key items in that log. Because the log is a hash chain and
+the link keys refer to a state of it, the log up to that state is the
+workspace's own; key deliveries are then accepted only in it. A log whose
+first entry names another workspace than the link is never taken for the
+link's.
+
 A guest reads the shared resources through the link wrapping key. Later versions of
 the resource key are encrypted to every active guest's encryption key and, while
 the link still accepts new guests, under the link wrapping key. A guest with

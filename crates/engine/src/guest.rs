@@ -110,6 +110,11 @@ pub struct GuestEngine {
     encryption: kem::DecapsulationKey,
     accounts: BTreeMap<Id, AccountLog>,
     view: Option<WorkspaceView>,
+    /// Whether link keys of this link that open under the wrapping key
+    /// derived from the link secret, and match their key checks, are
+    /// accepted in the view. Until then the view may be one the server made
+    /// up, so nothing is shown and no key delivery is trusted.
+    anchored: bool,
 }
 
 impl GuestEngine {
@@ -174,6 +179,7 @@ impl GuestEngine {
             )?,
             accounts: BTreeMap::new(),
             view: None,
+            anchored: false,
             store,
         };
         guest.load()?;
@@ -202,6 +208,7 @@ impl GuestEngine {
         for (_, object) in self.objects_with_status(Status::Accepted, None)? {
             self.admit(&object);
         }
+        self.receive_keys()?;
         Ok(())
     }
 
@@ -255,8 +262,17 @@ impl GuestEngine {
         self.view.as_ref()
     }
 
+    /// Whether the view is anchored in link keys that only holders of the
+    /// link secret could have made (key hierarchy, section 7).
+    pub fn anchored(&self) -> bool {
+        self.anchored
+    }
+
     /// The resource the link shares.
     pub fn shared_resource(&self) -> Option<Id> {
+        if !self.anchored {
+            return None;
+        }
         self.view
             .as_ref()?
             .log()
@@ -336,7 +352,11 @@ impl GuestEngine {
                 })
                 .is_ok(),
             None => match object.parse() {
-                Ok(AnyObject::AuthorizationEntry(entry)) => {
+                // The log is the link's workspace's, whose identifier the
+                // link names.
+                Ok(AnyObject::AuthorizationEntry(entry))
+                    if entry.tbs.workspace == self.workspace =>
+                {
                     match WorkspaceView::create(&entry, self.accounts.clone()) {
                         Ok(view) => {
                             self.view = Some(view.for_guest());
@@ -351,6 +371,12 @@ impl GuestEngine {
     }
 
     fn evaluate(&mut self, object: &Object, changes: &mut Changes) -> Result<Status, Error> {
+        if self.view.is_none()
+            && let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse()
+            && entry.tbs.workspace != self.workspace
+        {
+            return Ok(Status::Rejected);
+        }
         if !self.admit(object) {
             return Ok(Status::Pending);
         }
@@ -358,11 +384,17 @@ impl GuestEngine {
             Ok(AnyObject::AuthorizationEntry(_) | AnyObject::GuestProfile(_)) => {
                 changes.workspaces.insert(self.workspace);
             }
-            Ok(AnyObject::UpdateBatch(batch)) if self.import(&batch)? => {
-                changes
-                    .documents
-                    .insert((self.workspace, batch.tbs.header.resource));
-            }
+            // A change that does not open is set aside; later ones are still
+            // read.
+            Ok(AnyObject::UpdateBatch(batch)) => match self.import(&batch) {
+                Ok(true) => {
+                    changes
+                        .documents
+                        .insert((self.workspace, batch.tbs.header.resource));
+                }
+                Ok(false) => {}
+                Err(_) => return Ok(Status::Rejected),
+            },
             _ => {}
         }
         Ok(Status::Accepted)
@@ -416,6 +448,7 @@ impl GuestEngine {
                 .map(|version| version.key_check)
         };
         let mut received: BTreeSet<Id> = BTreeSet::new();
+        let mut anchored = self.anchored;
         let mut store = |resource: Id, version: u64, key: &[u8; 32]| -> Result<(), Error> {
             if document::resource_key(connection, self.workspace, resource, version)?.is_none() {
                 document::store_resource_key(connection, self.workspace, resource, version, key)?;
@@ -434,12 +467,19 @@ impl GuestEngine {
                 if let Some(check) = key_check(item.resource, item.version)
                     && let Ok(key) = item.unwrap_key(self.workspace, &self.wrapping_key, &check)
                 {
+                    anchored = true;
                     store(item.resource, item.version, &key)?;
                 }
             }
         }
         let context = Context::new(view.log(), view.directory());
-        for (_, object) in self.objects_with_status(Status::Accepted, Some(24))? {
+        // Deliveries are trusted only in a view anchored by the link secret.
+        let deliveries = if anchored {
+            self.objects_with_status(Status::Accepted, Some(24))?
+        } else {
+            Vec::new()
+        };
+        for (_, object) in deliveries {
             let Ok(AnyObject::GuestKeyDelivery(delivery)) = object.parse() else {
                 continue;
             };
@@ -458,10 +498,15 @@ impl GuestEngine {
             }
         }
         let mut changes = Changes::default();
+        if anchored && !self.anchored {
+            changes.workspaces.insert(self.workspace);
+        }
+        self.anchored = anchored;
         for resource in received {
             for (_, object) in self.content_objects(resource)? {
                 if let Ok(AnyObject::UpdateBatch(batch)) = object.parse() {
-                    self.import(&batch)?;
+                    // A change that does not open stays unread.
+                    let _ = self.import(&batch);
                 }
             }
             changes.documents.insert((self.workspace, resource));
@@ -620,6 +665,9 @@ impl GuestEngine {
     /// The documents and folders of the link whose keys this guest holds,
     /// except those in the trash.
     pub fn documents(&self) -> Result<Vec<DocumentSummary>, Error> {
+        if !self.anchored {
+            return Ok(Vec::new());
+        }
         let mut statement = self.store.connection().prepare(
             "SELECT resource, title, kind, parent, trashed_at FROM documents
              WHERE workspace = ?1 AND kind != 'plugin-data'
@@ -678,6 +726,9 @@ impl GuestEngine {
 
     /// The body of a document as stored.
     pub fn document_text(&self, resource: Id) -> Result<String, Error> {
+        if !self.anchored {
+            return Ok(String::new());
+        }
         Ok(document::load(
             self.store.connection(),
             self.workspace,
