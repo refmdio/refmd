@@ -119,11 +119,15 @@ fn a_device_restores_the_account_with_the_recovery_key() {
 }
 
 /// A request for `device` with keys that an attacker holds.
-fn forged_request(account: refmd_protocol::wire::Id, device: refmd_protocol::wire::Id) -> Submission {
+fn forged_request(
+    account: refmd_protocol::wire::Id,
+    device: refmd_protocol::wire::Id,
+) -> Submission {
     use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
     use refmd_protocol::wire::{KemPublicKey, SignaturePublicKey};
     let signing = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
-    let encryption = kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
+    let encryption =
+        kem::DecapsulationKey::generate(KemSuite::MlKem1024HkdfSha384Aes256Gcm).unwrap();
     let request = EnrollmentRequest::new(
         account,
         device,
@@ -174,9 +178,15 @@ fn approval_certifies_exactly_the_request_whose_code_was_compared() {
         .clone();
     let keys = laptop.device_keys_only().unwrap();
     assert_eq!(certified.signing_key.0, keys.signing.verifying_key());
-    assert_eq!(certified.encryption_key.0, keys.encryption.encapsulation_key());
+    assert_eq!(
+        certified.encryption_key.0,
+        keys.encryption.encapsulation_key()
+    );
     server.sync(&mut laptop).unwrap();
-    assert_eq!(laptop.enrollment_progress(102).unwrap(), Enrolling::Enrolled);
+    assert_eq!(
+        laptop.enrollment_progress(102).unwrap(),
+        Enrolling::Enrolled
+    );
 }
 
 #[test]
@@ -233,7 +243,10 @@ fn a_reveal_must_come_from_a_full_device_of_the_account() {
     };
     assert!(server.submit(Scope::Account(account), &commitment));
     server.sync(&mut laptop).unwrap();
-    assert_eq!(laptop.enrollment_progress(100).unwrap(), Enrolling::WaitingForCode);
+    assert_eq!(
+        laptop.enrollment_progress(100).unwrap(),
+        Enrolling::WaitingForCode
+    );
     server.sync(&mut laptop).unwrap();
     let message = Submission {
         objects: vec![
@@ -248,7 +261,10 @@ fn a_reveal_must_come_from_a_full_device_of_the_account() {
     };
     assert!(server.submit(Scope::Account(account), &message));
     server.sync(&mut laptop).unwrap();
-    assert_eq!(laptop.enrollment_progress(101).unwrap(), Enrolling::WaitingForCode);
+    assert_eq!(
+        laptop.enrollment_progress(101).unwrap(),
+        Enrolling::WaitingForCode
+    );
 }
 
 #[test]
