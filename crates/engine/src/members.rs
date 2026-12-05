@@ -712,44 +712,70 @@ impl Engine {
         workspace: Id,
         changes: &mut crate::Changes,
     ) -> Result<(), Error> {
+        // Only what could not be read for lack of a key is read again: key
+        // batches of epochs whose key was missing, and update batches of
+        // resource versions whose key was missing.
         let mut objects = Vec::new();
         {
             let mut statement = self.store().connection().prepare(
-                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND object_type IN (19, 25) AND status = ?2 ORDER BY position",
+                "SELECT position, object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 AND unread = 1 ORDER BY position",
             )?;
-            let rows = statement.query_map(
-                params![workspace.0.to_vec(), crate::engine::Status::Accepted as i64],
-                |row| row.get::<_, Vec<u8>>(0),
-            )?;
+            let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?;
             for row in rows {
+                let (position, bytes) = row?;
                 if let Ok(object) =
-                    refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)
+                    refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&bytes)
                 {
-                    objects.push(object);
+                    objects.push((position, object));
                 }
             }
         }
-        let mut keyed = BTreeSet::new();
-        for object in objects {
-            match object.parse() {
-                Ok(AnyObject::ResourceKeys(keys)) => {
-                    for resource in self.receive_resource_keys(workspace, &keys)? {
-                        keyed.insert(resource);
-                    }
-                }
-                Ok(AnyObject::UpdateBatch(batch)) if keyed.contains(&batch.tbs.header.resource) => {
-                    let imported = self.receive_update_batch(workspace, &batch)?;
-                    if imported {
-                        changes
-                            .documents
-                            .insert((workspace, batch.tbs.header.resource));
-                    }
-                }
-                _ => {}
-            }
+        if objects.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.in_batch(|engine| {
+            for (position, object) in objects {
+                let unread = match object.parse() {
+                    Ok(AnyObject::ResourceKeys(keys)) => {
+                        if engine
+                            .workspace_key(workspace, keys.batch.tbs.epoch)?
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        for resource in engine.receive_resource_keys(workspace, &keys)? {
+                            changes.documents.insert((workspace, resource));
+                        }
+                        crate::engine::Unread::No
+                    }
+                    Ok(AnyObject::UpdateBatch(batch)) => {
+                        match engine.receive_update_batch(workspace, &batch) {
+                            Ok(crate::engine::Read::NeedsKey) => continue,
+                            Ok(crate::engine::Read::Imported) => {
+                                changes
+                                    .documents
+                                    .insert((workspace, batch.tbs.header.resource));
+                                crate::engine::Unread::No
+                            }
+                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                            Err(Error::Store(error)) => return Err(Error::Store(error)),
+                            Err(_) => crate::engine::Unread::Unreadable,
+                        }
+                    }
+                    _ => crate::engine::Unread::No,
+                };
+                engine.store().connection().execute(
+                    "UPDATE objects SET unread = ?1,
+                       reason = CASE WHEN ?1 = 2 THEN 'unreadable' ELSE reason END
+                     WHERE scope_kind = 1 AND scope_id = ?2 AND position = ?3",
+                    params![unread as i64, workspace.0.to_vec(), position],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Opens again the accepted workspace key deliveries of a workspace, for

@@ -4,7 +4,7 @@ mod schema;
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, Transaction};
+use rusqlite::{Connection, OpenFlags};
 use zeroize::Zeroizing;
 
 pub use schema::SCHEMA_VERSION;
@@ -122,14 +122,22 @@ impl Store {
     }
 
     /// Runs `body` in one transaction, which commits if it returns `Ok`.
+    /// Inside another transaction, it runs in a savepoint of it.
     pub fn transaction<T, E: From<rusqlite::Error>>(
         &mut self,
-        body: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+        body: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Result<T, E> {
-        let transaction = self.connection.transaction()?;
-        let value = body(&transaction)?;
-        transaction.commit()?;
-        Ok(value)
+        if self.connection.is_autocommit() {
+            let transaction = self.connection.transaction()?;
+            let value = body(&transaction)?;
+            transaction.commit()?;
+            Ok(value)
+        } else {
+            let savepoint = self.connection.savepoint()?;
+            let value = body(&savepoint)?;
+            savepoint.commit()?;
+            Ok(value)
+        }
     }
 
     /// The connection, for reads.

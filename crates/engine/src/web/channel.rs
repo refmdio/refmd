@@ -184,10 +184,19 @@ impl Client {
                     continue;
                 };
                 let ingested = engine.borrow_mut().ingest(scope, &batch);
-                if let Ok(changes) = ingested {
-                    let _ = sender.unbounded_send((scope, ScopeEvent::Ingested(changes)));
-                    if batch.caught_up {
-                        let _ = sender.unbounded_send((scope, ScopeEvent::CaughtUp));
+                match ingested {
+                    Ok(changes) => {
+                        let _ = sender.unbounded_send((scope, ScopeEvent::Ingested(changes)));
+                        if batch.caught_up {
+                            let _ = sender.unbounded_send((scope, ScopeEvent::CaughtUp));
+                        }
+                    }
+                    // The local store failed and kept nothing of the batch;
+                    // later batches would leave a gap, so the scope is
+                    // joined again from its cursor.
+                    Err(_) => {
+                        let _ = sender.unbounded_send((scope, ScopeEvent::Closed));
+                        break;
                     }
                 }
             }

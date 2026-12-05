@@ -143,6 +143,10 @@ impl Engine {
             .filter(|document| document.trashed.is_some())
             .map(|document| document.resource)
             .collect();
+        let parents: std::collections::BTreeMap<Id, Option<Id>> = all
+            .iter()
+            .map(|document| (document.resource, document.parent))
+            .collect();
         let in_trash = |document: &DocumentSummary| {
             let mut current = Some(document.resource);
             let mut steps = 0;
@@ -154,10 +158,7 @@ impl Engine {
                 if steps > 1024 {
                     return false;
                 }
-                current = all
-                    .iter()
-                    .find(|other| other.resource == id)
-                    .and_then(|other| other.parent);
+                current = parents.get(&id).copied().flatten();
             }
             false
         };
@@ -204,6 +205,7 @@ impl Engine {
 
     /// Searches the titles and bodies of every document on this device.
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
+        self.index_documents()?;
         let hits = if query.chars().count() < 3 {
             // The trigram index matches substrings of three or more
             // characters; shorter queries match titles only.
@@ -235,6 +237,19 @@ impl Engine {
                     .contains(&hit.resource)
             })
             .collect())
+    }
+
+    /// Indexes the documents changed since they were last indexed for
+    /// search, and returns how many it indexed. Searching does this first.
+    pub fn index_documents(&self) -> Result<usize, Error> {
+        crate::document::index_pending(self.store().connection(), None)
+    }
+
+    /// Indexes at most `limit` of the documents changed since they were last
+    /// indexed, for clients that index a few at a time while idle so that
+    /// searches stay fast. Returns how many it indexed.
+    pub fn index_some_documents(&self, limit: usize) -> Result<usize, Error> {
+        crate::document::index_pending(self.store().connection(), Some(limit))
     }
 
     fn search_titles(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
@@ -372,31 +387,46 @@ impl Engine {
     }
 
     /// Evaluates again, in order, the objects of a workspace that waited for
-    /// account logs or earlier objects, until no more are accepted.
+    /// account logs or earlier objects. It does nothing unless an account
+    /// record or an object that changes what the workspace accepts arrived
+    /// since the last time, and repeats only while such objects are accepted,
+    /// so that objects that stay pending are not verified again and again.
     pub fn retry_pending(&mut self, workspace: Id) -> Result<Changes, Error> {
-        let mut changes = Changes::default();
-        loop {
-            let pending = self.stored_objects_with_status(workspace, Status::Pending)?;
-            if pending.is_empty() {
-                break;
-            }
-            let mut progressed = false;
-            for (position, object) in pending {
-                let status =
-                    self.evaluate_scope_object(Scope::Workspace(workspace), &object, &mut changes)?;
-                if status != Status::Pending {
-                    progressed = true;
-                    self.store().connection().execute(
-                        "UPDATE objects SET status = ?1 WHERE scope_kind = 1 AND scope_id = ?2 AND position = ?3",
-                        params![status as i64, workspace.0.to_vec(), position as i64],
+        if self.retried.get(&workspace) == Some(&self.unblocked) {
+            return Ok(Changes::default());
+        }
+        self.in_batch(|engine| {
+            let mut changes = Changes::default();
+            loop {
+                let before = engine.unblocked;
+                let pending = engine.stored_objects_with_status(workspace, Status::Pending)?;
+                for (position, object) in pending {
+                    let evaluation = engine.evaluate_scope_object(
+                        Scope::Workspace(workspace),
+                        &object,
+                        &mut changes,
                     )?;
+                    if evaluation.status != Status::Pending {
+                        engine.store().connection().execute(
+                            "UPDATE objects SET status = ?1, reason = ?2, unread = ?3
+                             WHERE scope_kind = 1 AND scope_id = ?4 AND position = ?5",
+                            params![
+                                evaluation.status as i64,
+                                evaluation.reason,
+                                evaluation.unread as i64,
+                                workspace.0.to_vec(),
+                                position as i64
+                            ],
+                        )?;
+                    }
+                }
+                if engine.unblocked == before {
+                    break;
                 }
             }
-            if !progressed {
-                break;
-            }
-        }
-        Ok(changes)
+            engine.retried.insert(workspace, engine.unblocked);
+            Ok(changes)
+        })
     }
 
     fn stored_objects_with_status(

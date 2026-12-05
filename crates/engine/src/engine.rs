@@ -13,7 +13,7 @@ use refmd_protocol::keys::{
     WorkspaceEpoch, WorkspaceKeyContext, deliver_workspace_key, open_workspace_key, random_key,
     workspace_key_check, workspace_metadata_key,
 };
-use refmd_protocol::sync::{AnyObject, ObjectBatch, Submission, WorkspaceView};
+use refmd_protocol::sync::{AnyObject, ObjectBatch, Rejection, Submission, WorkspaceView};
 use refmd_protocol::wire::label::{aead, signature as label};
 use refmd_protocol::wire::ops::{encrypt, signed};
 use refmd_protocol::wire::{AuthorizationRef, Hash, Id, Signer, Timestamp, decode, encode};
@@ -31,6 +31,62 @@ pub enum Status {
     Pending = 0,
     Accepted = 1,
     Rejected = 2,
+}
+
+/// Whether the content of an accepted object has been read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub(crate) enum Unread {
+    /// Read, or nothing to read.
+    No = 0,
+    /// Waiting for a key this device does not hold yet; read again when one
+    /// arrives.
+    NeedsKey = 1,
+    /// Accepted by the authorization rules, but its content could not be
+    /// decrypted or imported; never read again.
+    Unreadable = 2,
+}
+
+/// The result of evaluating an object received from the server: its
+/// acceptance status, the reason it was not accepted, and whether its
+/// content was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Evaluation {
+    pub status: Status,
+    pub reason: Option<&'static str>,
+    pub unread: Unread,
+}
+
+impl Evaluation {
+    pub(crate) const ACCEPTED: Self = Self {
+        status: Status::Accepted,
+        reason: None,
+        unread: Unread::No,
+    };
+
+    fn pending(reason: &'static str) -> Self {
+        Self {
+            status: Status::Pending,
+            reason: Some(reason),
+            unread: Unread::No,
+        }
+    }
+
+    fn rejected(reason: &'static str) -> Self {
+        Self {
+            status: Status::Rejected,
+            reason: Some(reason),
+            unread: Unread::No,
+        }
+    }
+
+    fn read(unread: Unread) -> Self {
+        Self {
+            unread,
+            reason: (unread == Unread::Unreadable).then_some("unreadable"),
+            ..Self::ACCEPTED
+        }
+    }
 }
 
 /// What a change to the engine's state affects, so that views refresh only
@@ -74,6 +130,14 @@ pub struct Engine {
     /// still list them may yet be stale: a push the server queued before
     /// handling the restore arrives after it.
     pub(crate) restoring: BTreeMap<(Id, Id), u8>,
+    /// While a batch of objects is taken in, the documents its update batches
+    /// changed, stored once at its end.
+    batch_documents: Option<BTreeMap<(Id, Id), crate::document::Document>>,
+    /// Counts what can let a pending object be accepted: account records and
+    /// authorization entries, key batches, link keys, and guest certificates
+    /// accepted. Pending objects are evaluated again only when it changed.
+    pub(crate) unblocked: u64,
+    pub(crate) retried: BTreeMap<Id, u64>,
 }
 
 impl Engine {
@@ -85,10 +149,88 @@ impl Engine {
             accounts: BTreeMap::new(),
             workspaces: BTreeMap::new(),
             restoring: BTreeMap::new(),
+            batch_documents: None,
+            unblocked: 1,
+            retried: BTreeMap::new(),
         };
-        engine.load_accounts()?;
-        engine.load_workspaces()?;
+        engine.load_verified()?;
+        engine.mark_unread_once()?;
         Ok(engine)
+    }
+
+    /// Loads the account logs and workspace views from the records and
+    /// objects stored.
+    fn load_verified(&mut self) -> Result<(), Error> {
+        self.accounts.clear();
+        self.workspaces.clear();
+        self.load_accounts()?;
+        self.load_workspaces()
+    }
+
+    /// Records which accepted key batches and update batches could not be
+    /// read for lack of a key, for stores written before the store recorded
+    /// it, so that only those are read again when a key arrives.
+    fn mark_unread_once(&mut self) -> Result<(), Error> {
+        const MARKED: &str = "engine.unread-marked";
+        let connection = self.store.connection();
+        let marked = connection
+            .prepare("SELECT 1 FROM settings WHERE name = ?1")?
+            .exists([MARKED])?;
+        if marked {
+            return Ok(());
+        }
+        let mut unread = Vec::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT scope_id, position, object FROM objects
+                 WHERE scope_kind = 1 AND status = 1 AND object_type IN (19, 25)",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (workspace, position, bytes) = row?;
+                let Ok(workspace) = <[u8; 16]>::try_from(workspace.as_slice()).map(Id) else {
+                    continue;
+                };
+                let Ok(object) = decode::<refmd_protocol::sync::Object>(&bytes) else {
+                    continue;
+                };
+                let missing = match object.parse() {
+                    Ok(AnyObject::ResourceKeys(keys)) => self
+                        .workspace_key(workspace, keys.batch.tbs.epoch)?
+                        .is_none(),
+                    Ok(AnyObject::UpdateBatch(batch)) => crate::document::resource_key(
+                        connection,
+                        workspace,
+                        batch.tbs.header.resource,
+                        batch.tbs.header.key_version,
+                    )?
+                    .is_none(),
+                    _ => false,
+                };
+                if missing {
+                    unread.push((workspace, position));
+                }
+            }
+        }
+        self.store.transaction(|transaction| -> Result<(), Error> {
+            for (workspace, position) in &unread {
+                transaction.execute(
+                    "UPDATE objects SET unread = 1 WHERE scope_kind = 1 AND scope_id = ?1 AND position = ?2",
+                    params![workspace.0.to_vec(), position],
+                )?;
+            }
+            transaction.execute(
+                "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, x'01')",
+                [MARKED],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn store(&self) -> &Store {
@@ -120,7 +262,7 @@ impl Engine {
         scope: Scope,
         object: &refmd_protocol::sync::Object,
         changes: &mut Changes,
-    ) -> Result<Status, Error> {
+    ) -> Result<Evaluation, Error> {
         match scope {
             Scope::Account(account) => self.evaluate_account_object(account, object, changes),
             Scope::Workspace(workspace) => {
@@ -363,43 +505,100 @@ impl Engine {
     /// Stores and evaluates the objects of a batch received from the server
     /// for `scope`, then advances the scope's cursor (sync, section 4.1), and
     /// reports what changed.
+    ///
+    /// The batch is stored in one transaction, and a document that several of
+    /// its update batches change is loaded and stored once. An object whose
+    /// content cannot be read is recorded as such and the rest of the batch
+    /// is taken in; only a failure of the local store fails the batch, which
+    /// then leaves nothing stored and the cursor where it was.
     pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<Changes, Error> {
         let (kind, id) = scope.key();
-        let mut changes = Changes::default();
-        for stored in &batch.objects {
-            let status = match scope {
-                Scope::Account(account) => {
-                    self.evaluate_account_object(account, &stored.object, &mut changes)?
+        self.in_batch(|engine| {
+            let mut changes = Changes::default();
+            let mut last = None;
+            for stored in &batch.objects {
+                last = last.max(Some(stored.position));
+                let known = engine
+                    .store
+                    .connection()
+                    .prepare_cached(
+                        "SELECT 1 FROM objects WHERE scope_kind = ?1 AND scope_id = ?2 AND position = ?3",
+                    )?
+                    .exists(params![kind, id.to_vec(), stored.position as i64])?;
+                // An object delivered again, for example by a resource
+                // request, was taken in when it was first stored.
+                if known {
+                    continue;
                 }
-                Scope::Workspace(workspace) => {
-                    self.evaluate_workspace_object(workspace, &stored.object, &mut changes)?
-                }
-            };
-            let resource = object_resource(&stored.object);
-            self.store.transaction(|transaction| -> Result<(), Error> {
-                transaction.execute(
-                    "INSERT OR IGNORE INTO objects (scope_kind, scope_id, position, object_type, object, stored_at, resource, status)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
+                let evaluation = match scope {
+                    Scope::Account(account) => {
+                        engine.evaluate_account_object(account, &stored.object, &mut changes)?
+                    }
+                    Scope::Workspace(workspace) => {
+                        engine.evaluate_workspace_object(workspace, &stored.object, &mut changes)?
+                    }
+                };
+                engine
+                    .store
+                    .connection()
+                    .prepare_cached(
+                        "INSERT OR IGNORE INTO objects
+                           (scope_kind, scope_id, position, object_type, object, stored_at,
+                            resource, status, reason, unread)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    )?
+                    .execute(params![
                         kind,
                         id.to_vec(),
                         stored.position as i64,
                         stored.object.object_type.value(),
                         encode(&stored.object),
                         stored.stored as i64,
-                        resource.map(|resource| resource.0.to_vec()),
-                        status as i64
-                    ],
-                )?;
-                transaction.execute(
+                        object_resource(&stored.object).map(|resource| resource.0.to_vec()),
+                        evaluation.status as i64,
+                        evaluation.reason,
+                        evaluation.unread as i64
+                    ])?;
+            }
+            if let Some(last) = last {
+                engine.store.connection().execute(
                     "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (?1, ?2, ?3)
                      ON CONFLICT (scope_kind, scope_id) DO UPDATE SET position = max(position, excluded.position)",
-                    params![kind, id.to_vec(), stored.position as i64],
+                    params![kind, id.to_vec(), last as i64],
                 )?;
-                Ok(())
-            })?;
+            }
+            Ok(changes)
+        })
+    }
+
+    /// Runs `body` in one transaction in which update batches that change the
+    /// same document load and store it once. If the local store fails, the
+    /// transaction is rolled back and the verified state is loaded again from
+    /// the store, since `body` may have changed it in memory.
+    pub(crate) fn in_batch<T>(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.batch_documents.is_some() || !self.store.connection().is_autocommit() {
+            return body(self);
         }
-        Ok(changes)
+        self.store.connection().execute_batch("BEGIN IMMEDIATE")?;
+        self.batch_documents = Some(BTreeMap::new());
+        let result = body(self).and_then(|value| {
+            for ((workspace, resource), mut document) in
+                self.batch_documents.take().unwrap_or_default()
+            {
+                crate::document::save(self.store.connection(), workspace, resource, &mut document)?;
+            }
+            self.store.connection().execute_batch("COMMIT")?;
+            Ok(value)
+        });
+        self.batch_documents = None;
+        if result.is_err() {
+            let _ = self.store.connection().execute_batch("ROLLBACK");
+            self.load_verified()?;
+        }
+        result
     }
 
     /// The cursor of a scope: the last position stored locally.
@@ -422,7 +621,7 @@ impl Engine {
         account: Id,
         object: &refmd_protocol::sync::Object,
         changes: &mut Changes,
-    ) -> Result<Status, Error> {
+    ) -> Result<Evaluation, Error> {
         match object.parse() {
             Ok(AnyObject::AccountRecord(record)) => {
                 let before = self.accounts.get(&account).map(AccountLog::sequence);
@@ -430,13 +629,16 @@ impl Engine {
                 if self.accounts.get(&account).map(AccountLog::sequence) != before {
                     changes.accounts.insert(account);
                 }
-                Ok(status)
+                Ok(match status {
+                    Status::Rejected => Evaluation::rejected("invalid"),
+                    _ => Evaluation::ACCEPTED,
+                })
             }
             Ok(_) => {
                 changes.account_messages = true;
-                Ok(Status::Accepted)
+                Ok(Evaluation::ACCEPTED)
             }
-            Err(_) => Ok(Status::Rejected),
+            Err(_) => Ok(Evaluation::rejected("invalid")),
         }
     }
 
@@ -461,6 +663,7 @@ impl Engine {
             return Ok(Status::Rejected);
         }
         store_record(self.store.connection(), record)?;
+        self.unblocked += 1;
         if let Some(log) = self.accounts.get(&account).cloned() {
             for view in self.workspaces.values_mut() {
                 view.update_account(log.clone());
@@ -474,28 +677,58 @@ impl Engine {
         workspace: Id,
         object: &refmd_protocol::sync::Object,
         changes: &mut Changes,
-    ) -> Result<Status, Error> {
+    ) -> Result<Evaluation, Error> {
         let submission = Submission {
             objects: vec![object.clone()],
         };
         let admitted = match self.workspaces.get_mut(&workspace) {
-            Some(view) => view.apply(&submission).is_ok(),
+            Some(view) => view
+                .apply(&submission)
+                .map(|_| ())
+                .map_err(|(_, rejection)| rejection),
+            // Nothing of a workspace is accepted before its creation.
             None => match object.parse() {
-                Ok(AnyObject::AuthorizationEntry(entry)) => {
-                    match WorkspaceView::create(&entry, self.accounts.clone()) {
-                        Ok(view) => {
-                            self.workspaces.insert(workspace, view);
-                            true
-                        }
-                        Err(_) => false,
-                    }
+                Ok(AnyObject::AuthorizationEntry(entry))
+                    if matches!(entry.tbs.operation, Operation::CreateWorkspace(_)) =>
+                {
+                    WorkspaceView::create(&entry, self.accounts.clone()).map(|view| {
+                        self.workspaces.insert(workspace, view);
+                    })
                 }
-                _ => false,
+                Ok(_) => Err(Rejection::Pending),
+                Err(_) => Err(Rejection::Invalid),
             },
         };
-        if !admitted {
-            return Ok(Status::Pending);
+        match admitted {
+            Ok(()) => {}
+            // Objects that wait for account records or earlier objects, or
+            // entries that do not follow the last accepted one yet, are
+            // evaluated again later; the others never become acceptable.
+            Err(rejection @ (Rejection::Pending | Rejection::Conflict { .. })) => {
+                return Ok(Evaluation::pending(rejection.reason()));
+            }
+            Err(rejection) => return Ok(Evaluation::rejected(rejection.reason())),
         }
+        if matches!(object.object_type.value(), 16 | 19 | 21 | 22) {
+            self.unblocked += 1;
+        }
+        // Reading the content fails only for this object, unless the local
+        // store fails.
+        match self.read_content(workspace, object, changes) {
+            Ok(unread) => Ok(Evaluation::read(unread)),
+            Err(Error::Store(error)) => Err(Error::Store(error)),
+            Err(_) => Ok(Evaluation::read(Unread::Unreadable)),
+        }
+    }
+
+    /// Reads what an accepted object carries for this device: keys, and
+    /// changes of documents.
+    fn read_content(
+        &mut self,
+        workspace: Id,
+        object: &refmd_protocol::sync::Object,
+        changes: &mut Changes,
+    ) -> Result<Unread, Error> {
         match object.parse() {
             Ok(AnyObject::AuthorizationEntry(_)) => {
                 changes.workspaces.insert(workspace);
@@ -515,21 +748,30 @@ impl Engine {
                 }
             }
             Ok(AnyObject::ResourceKeys(keys)) => {
+                if self
+                    .workspace_key(workspace, keys.batch.tbs.epoch)?
+                    .is_none()
+                {
+                    return Ok(Unread::NeedsKey);
+                }
                 for resource in self.receive_resource_keys(workspace, &keys)? {
                     changes.documents.insert((workspace, resource));
                 }
             }
             Ok(AnyObject::UpdateBatch(batch)) => {
-                let imported = self.receive_update_batch(workspace, &batch)?;
-                if imported {
-                    changes
-                        .documents
-                        .insert((workspace, batch.tbs.header.resource));
+                match self.receive_update_batch(workspace, &batch)? {
+                    Read::Imported => {
+                        changes
+                            .documents
+                            .insert((workspace, batch.tbs.header.resource));
+                    }
+                    Read::Unchanged => {}
+                    Read::NeedsKey => return Ok(Unread::NeedsKey),
                 }
             }
             _ => {}
         }
-        Ok(Status::Accepted)
+        Ok(Unread::No)
     }
 
     /// Opens a workspace key delivered to this account and stores the key
@@ -808,19 +1050,20 @@ impl Engine {
         Ok(resources)
     }
 
-    /// Imports an admitted update batch of another sender.
+    /// Imports an admitted update batch of another sender. While a batch of
+    /// objects is taken in, the document is kept to be stored at its end.
     pub(crate) fn receive_update_batch(
         &mut self,
         workspace: Id,
         batch: &refmd_protocol::content::UpdateBatch,
-    ) -> Result<bool, Error> {
+    ) -> Result<Read, Error> {
         let header = &batch.tbs.header;
         // A device waiting to be added reads updates once it is added.
-        let Ok((_, own_certificate, _, _)) = self.identity() else {
-            return Ok(false);
+        let Some(own_certificate) = self.own_certificate()? else {
+            return Ok(Read::NeedsKey);
         };
         if header.signer.certificate == own_certificate {
-            return Ok(false);
+            return Ok(Read::Unchanged);
         }
         let Some(key) = crate::document::resource_key(
             self.store.connection(),
@@ -829,21 +1072,72 @@ impl Engine {
             header.key_version,
         )?
         else {
-            return Ok(false);
+            return Ok(Read::NeedsKey);
         };
         let Some(view) = self.workspaces.get(&workspace) else {
-            return Ok(false);
+            return Ok(Read::NeedsKey);
         };
         let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
-        let Ok(signer) = context.signer(&header.signer) else {
-            return Ok(false);
+        let signing_key = context
+            .signer(&header.signer)
+            .map_err(|_| Error::Internal("signer"))?
+            .signing_key
+            .clone();
+        let target = (workspace, header.resource);
+        let mut document = match self
+            .batch_documents
+            .as_mut()
+            .and_then(|documents| documents.remove(&target))
+        {
+            Some(document) => document,
+            None => crate::document::load(
+                self.store.connection(),
+                workspace,
+                header.resource,
+                &own_certificate,
+            )?,
         };
-        let signing_key = signer.signing_key.clone();
-        let connection = self.store.connection();
-        let mut document =
-            crate::document::load(connection, workspace, header.resource, &own_certificate)?;
-        crate::document::import(connection, &mut document, batch, &signing_key, &key)
+        let imported = crate::document::import_unsaved(&mut document, batch, &signing_key, &key);
+        match &mut self.batch_documents {
+            Some(documents) => {
+                documents.insert(target, document);
+            }
+            None => {
+                if matches!(imported, Ok(true)) {
+                    crate::document::save(
+                        self.store.connection(),
+                        workspace,
+                        header.resource,
+                        &mut document,
+                    )?;
+                }
+            }
+        }
+        Ok(if imported? {
+            Read::Imported
+        } else {
+            Read::Unchanged
+        })
     }
+
+    /// The hash of this device's certificate, once it has one.
+    pub(crate) fn own_certificate(&self) -> Result<Option<Hash>, Error> {
+        Ok(
+            secrets::get_fixed::<48>(self.store.connection(), name::DEVICE_CERTIFICATE)?
+                .map(|certificate| Hash(*certificate)),
+        )
+    }
+}
+
+/// What reading an update batch did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    Imported,
+    /// Nothing new, or a batch of this device.
+    Unchanged,
+    /// The resource key, the workspace, or this device's certificate is not
+    /// available yet.
+    NeedsKey,
 }
 
 impl Engine {
@@ -927,3 +1221,7 @@ fn store_record(connection: &Connection, record: &AccountRecord) -> rusqlite::Re
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "ingest_tests.rs"]
+mod tests;

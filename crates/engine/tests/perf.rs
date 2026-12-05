@@ -689,20 +689,21 @@ fn search_ten_thousand_documents() {
             .transaction(|transaction| -> Result<(), refmd_engine::Error> {
                 for (resource, title, kind, parent, body) in &rows {
                     transaction.execute(
-                        "INSERT INTO documents (workspace, resource, state, title, kind, parent)
-                         VALUES (?1, ?2, x'', ?3, ?4, ?5)",
+                        "INSERT INTO search (title, body, tags, workspace, resource)
+                         VALUES (?1, ?2, '', ?3, ?4)",
+                        rusqlite::params![title, body, workspace.0.to_vec(), resource.0.to_vec()],
+                    )?;
+                    transaction.execute(
+                        "INSERT INTO documents (workspace, resource, title, kind, parent, search_rowid)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         rusqlite::params![
                             workspace.0.to_vec(),
                             resource.0.to_vec(),
                             title,
                             kind,
-                            parent.map(|parent| parent.0.to_vec())
+                            parent.map(|parent| parent.0.to_vec()),
+                            transaction.last_insert_rowid()
                         ],
-                    )?;
-                    transaction.execute(
-                        "INSERT INTO search (title, body, tags, workspace, resource)
-                         VALUES (?1, ?2, '', ?3, ?4)",
-                        rusqlite::params![title, body, workspace.0.to_vec(), resource.0.to_vec()],
                     )?;
                 }
                 Ok(())

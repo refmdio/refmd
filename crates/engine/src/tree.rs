@@ -213,12 +213,11 @@ impl Engine {
         );
         let connection = self.store().connection();
         for resource in resources {
-            for table in ["documents", "resource_keys", "search"] {
-                connection.execute(
-                    &format!("DELETE FROM {table} WHERE workspace = ?1 AND resource = ?2"),
-                    params![workspace.0.to_vec(), resource.0.to_vec()],
-                )?;
-            }
+            crate::document::forget(connection, workspace, resource)?;
+            connection.execute(
+                "DELETE FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
+                params![workspace.0.to_vec(), resource.0.to_vec()],
+            )?;
         }
         Ok(())
     }

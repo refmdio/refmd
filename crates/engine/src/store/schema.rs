@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// The schema version that this client writes.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 const VERSION_1: &str = "
 CREATE TABLE settings (
@@ -167,40 +167,76 @@ CREATE TABLE opened_notifications (
 ) STRICT;
 ";
 
+/// Version 6: documents keep their collaborative state apart from their
+/// metadata, as a snapshot with the updates appended since, and their search
+/// entries are found by row identifier and indexed after the changes that
+/// mark them (storage, section 4.3).
+const VERSION_6: &str = "
+CREATE TABLE document_states (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    state BLOB NOT NULL,
+    PRIMARY KEY (workspace, resource)
+) STRICT;
+
+CREATE TABLE document_updates (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    sequence INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (workspace, resource, sequence)
+) STRICT;
+
+CREATE TABLE search_pending (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    PRIMARY KEY (workspace, resource)
+) STRICT;
+
+INSERT INTO document_states (workspace, resource, state)
+    SELECT workspace, resource, state FROM documents;
+ALTER TABLE documents DROP COLUMN state;
+ALTER TABLE documents ADD COLUMN search_rowid INTEGER;
+
+CREATE TEMP TABLE search_rows AS
+    SELECT rowid AS id, workspace, resource FROM search;
+CREATE INDEX temp.search_rows_by_resource ON search_rows (workspace, resource);
+UPDATE documents SET search_rowid = (
+    SELECT max(id) FROM search_rows
+    WHERE search_rows.workspace = documents.workspace
+      AND search_rows.resource = documents.resource
+);
+DROP TABLE temp.search_rows;
+INSERT INTO search_pending (workspace, resource)
+    SELECT workspace, resource FROM documents WHERE search_rowid IS NULL;
+
+-- Whether the content of a stored object could not be read for lack of a
+-- key, so that it is read again once the key arrives, and the reason an
+-- object was not accepted.
+ALTER TABLE objects ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX objects_unread ON objects (scope_id, position) WHERE unread = 1;
+";
+
+/// The statements that bring the schema from one version to the next.
+const STEPS: [&str; SCHEMA_VERSION as usize] = [
+    VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
+];
+
 /// Brings the schema to [`SCHEMA_VERSION`].
 pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
+    migrate_to(connection, SCHEMA_VERSION)
+}
+
+/// Brings the schema to `target`, one version per transaction.
+pub(super) fn migrate_to(connection: &mut Connection, target: u32) -> Result<(), StoreError> {
     let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > SCHEMA_VERSION {
         return Err(StoreError::NewerSchema(version));
     }
-    if version < 1 {
+    for next in (version + 1)..=target {
         let transaction = connection.transaction()?;
-        transaction.execute_batch(VERSION_1)?;
-        transaction.pragma_update(None, "user_version", 1)?;
-        transaction.commit()?;
-    }
-    if version < 2 {
-        let transaction = connection.transaction()?;
-        transaction.execute_batch(VERSION_2)?;
-        transaction.pragma_update(None, "user_version", 2)?;
-        transaction.commit()?;
-    }
-    if version < 3 {
-        let transaction = connection.transaction()?;
-        transaction.execute_batch(VERSION_3)?;
-        transaction.pragma_update(None, "user_version", 3)?;
-        transaction.commit()?;
-    }
-    if version < 4 {
-        let transaction = connection.transaction()?;
-        transaction.execute_batch(VERSION_4)?;
-        transaction.pragma_update(None, "user_version", 4)?;
-        transaction.commit()?;
-    }
-    if version < 5 {
-        let transaction = connection.transaction()?;
-        transaction.execute_batch(VERSION_5)?;
-        transaction.pragma_update(None, "user_version", 5)?;
+        transaction.execute_batch(STEPS[next as usize - 1])?;
+        transaction.pragma_update(None, "user_version", next)?;
         transaction.commit()?;
     }
     Ok(())

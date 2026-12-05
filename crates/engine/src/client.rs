@@ -212,11 +212,20 @@ impl Client {
                     .lock()
                     .map_err(|_| ())
                     .and_then(|mut engine| engine.ingest(scope, &batch).map_err(|_| ()));
-                if let Ok(changes) = ingested {
-                    let _ = sender.send((scope, ScopeEvent::Ingested(changes)));
-                    if batch.caught_up {
-                        let _ = caught_up_sender.send(true);
-                        let _ = sender.send((scope, ScopeEvent::CaughtUp));
+                match ingested {
+                    Ok(changes) => {
+                        let _ = sender.send((scope, ScopeEvent::Ingested(changes)));
+                        if batch.caught_up {
+                            let _ = caught_up_sender.send(true);
+                            let _ = sender.send((scope, ScopeEvent::CaughtUp));
+                        }
+                    }
+                    // The local store failed and kept nothing of the batch;
+                    // later batches would leave a gap, so the scope is
+                    // joined again from its cursor.
+                    Err(()) => {
+                        let _ = sender.send((scope, ScopeEvent::Closed));
+                        break;
                     }
                 }
             }

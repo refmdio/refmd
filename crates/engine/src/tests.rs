@@ -311,6 +311,8 @@ mod collaboration {
             "Hello world"
         );
 
+        // Changed documents are indexed before a search.
+        assert_eq!(alice.index_documents().unwrap(), 1);
         let hits = crate::document::search(alice.store().connection(), "lo wor").unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].2, "Plan");

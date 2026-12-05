@@ -63,10 +63,10 @@ changes. If the request is denied, the client tells the user what may be lost.
 | Secrets | Device signing and encryption key seeds; the account secrets with their generations; workspace keys by epoch; resource keys by version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret |
 | Counters | The sender counter of each base key and label (wire format, section 3.2); the next header sequence number of each resource |
 | Logs | The records of every account log and authorization log the client has verified, in their encodings, with the evaluated states |
-| Objects | Every object received, in its encoding, with its scope, position, type, resource, and acceptance result |
+| Objects | Every object received, in its encoding, with its scope, position, type, resource, acceptance result and the reason for it, and whether its content waits for a key or could not be read |
 | Cursors | The last stored position of each account and workspace scope |
-| Documents | The collaborative state of each document; its decrypted title, type, parent, tags, and trash state; links between documents |
-| Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer |
+| Documents | The collaborative state of each document, as a snapshot of the state with the changes appended since; its decrypted title, type, parent, tags, and trash state, apart from the state; links between documents |
+| Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
 | Outbox | Submissions that await the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
 | Device settings | Installed plugins and their grants, keyboard shortcuts, and the window layout |
@@ -76,32 +76,26 @@ memory.
 
 ## 5. Consistency
 
-- **Receiving.** The objects of one `ObjectBatch` and the cursor that follows
-  them are written in one transaction.
-- **Evaluating.** When a log grows, the client evaluates again the objects
-  that depend on it. When the set of accepted changes of a document changes,
-  for example because changes are discarded, the client rebuilds the document
-  from its base snapshot and its accepted changes. Otherwise it applies new
-  changes incrementally.
-- **Signing.** Allocating a header sequence number, reserving sender counter
-  values, signing, and adding the submission to the outbox happen in one
-  transaction, before the submission is sent. A crash therefore never reuses a
-  sequence number or a counter value. Counter values are reserved in blocks of
-  256, so that most encryptions need no write; a restarted client continues
-  after the last reserved block.
-- **Sending.** A submission leaves the outbox only when the server replies. A
-  rejected submission is evaluated again, as in sync, section 6.
-- **Conflicts.** A submission of authorization log entries is queued with its
-  intent: the change the user asked for, such as adding an account with a
-  role. After a `conflict`, the client keeps it queued until it has caught up
-  past the entry that took its place. If the log already holds the queued
-  entry, the reply was lost and the submission is removed. Otherwise the client
-  builds the change again on the new last entry, with new key deliveries and,
-  for removals, new keys. It checks the change against the new state before
-  replacing the queued submission in place, and drops and reports a change
-  that the new state no longer permits. `pending` and `quota` rejections stay
-  queued and are sent again. Any other rejection drops the submission and is
-  reported.
+- **Receiving.** The objects of one `ObjectBatch`, the documents they change,
+  and the cursor that follows them are written in one transaction; a document
+  that several changes of the batch touch is stored once. An object whose
+  content cannot be decrypted or imported is recorded as unreadable, and the
+  rest of the batch is taken in. If the database fails, nothing of the batch
+  is kept, and the client joins the scope again from its cursor.
+- **Evaluating.** An object that refers to an account log state or an
+  authorization state that the client does not hold yet waits, and is
+  evaluated again when an account log or the workspace's authorization state
+  grows. An object refused for any other reason is never evaluated again. A
+  change whose resource key the client does not hold yet waits for the key,
+  and only such changes are read again when a key arrives. When the set of
+  accepted changes of a document changes, for example because changes are
+  discarded, the client rebuilds the document from its base snapshot and its
+  accepted changes. Otherwise it applies new changes incrementally.
+- **Storing documents.** Each change of a document appends the operations it
+  added to the stored state; after 128 appended changes or 256 KiB, the state
+  is written again as one snapshot. Changing a document marks it for the
+  search index, which the client brings up to date a few documents at a time
+  when it has been idle for a second, and completely before a search.
 
 ## 6. Eviction
 

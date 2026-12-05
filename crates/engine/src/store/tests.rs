@@ -156,3 +156,69 @@ fn exports_to_a_new_encrypted_file() {
         Err(StoreError::WrongKey)
     ));
 }
+
+#[test]
+fn version_six_moves_document_states_and_keeps_search_entries() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("refmd.db");
+    let key = DatabaseKey::generate().unwrap();
+    {
+        // A store of schema version 4 with an indexed document and one whose
+        // entry is missing.
+        let mut connection = Connection::open(&path).unwrap();
+        connection.execute_batch(&key.pragma()).unwrap();
+        schema::migrate_to(&mut connection, 4).unwrap();
+        for (resource, title, indexed) in [(1u8, "Plan", true), (2, "Notes", false)] {
+            connection
+                .execute(
+                    "INSERT INTO documents (workspace, resource, state, title) VALUES (x'00', ?1, ?2, ?3)",
+                    rusqlite::params![vec![resource], vec![resource; 3], title],
+                )
+                .unwrap();
+            if indexed {
+                connection
+                    .execute(
+                        "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, 'body', '', x'00', ?2)",
+                        rusqlite::params![title, vec![resource]],
+                    )
+                    .unwrap();
+            }
+        }
+    }
+    let store = Store::open(&path, &key).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let connection = store.connection();
+    let state: Vec<u8> = connection
+        .query_row(
+            "SELECT state FROM document_states WHERE resource = x'01'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, vec![1; 3]);
+    let (title, rowid): (String, Option<i64>) = connection
+        .query_row(
+            "SELECT title, search_rowid FROM documents WHERE resource = x'01'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(title, "Plan");
+    let indexed: String = connection
+        .query_row(
+            "SELECT title FROM search WHERE rowid = ?1",
+            [rowid.unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexed, "Plan");
+    // The document without an entry waits to be indexed.
+    let pending: Vec<Vec<u8>> = connection
+        .prepare("SELECT resource FROM search_pending")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(pending, vec![vec![2]]);
+}

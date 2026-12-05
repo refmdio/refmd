@@ -96,6 +96,11 @@ impl Context {
 }
 
 /// Runs until the session stops.
+/// How long nothing happens before documents are indexed for search, and
+/// how many are indexed at a time, so that the engine is never held long.
+const INDEX_IDLE: Duration = Duration::from_secs(1);
+const INDEX_STEP: usize = 16;
+
 pub(super) async fn run(context: Context) {
     let mut attempt = 0usize;
     loop {
@@ -225,6 +230,9 @@ async fn joined_loop(
     let presence = context.presence.serve(context.engine.clone(), client);
     tokio::pin!(presence);
     let mut presence_done = false;
+    // Documents changed since they were indexed for search are indexed a few
+    // at a time once nothing happened for a second.
+    let mut index_after = INDEX_IDLE;
     loop {
         if catching_up.as_ref().is_some_and(BTreeSet::is_empty) {
             catching_up = None;
@@ -236,6 +244,7 @@ async fn joined_loop(
             () = &mut presence, if !presence_done => presence_done = true,
             _ = context.wake.notified() => {
                 flush_all(context, client, &mut joined, &sender).await?;
+                index_after = INDEX_IDLE;
             }
             Some((scope, event)) = events.recv() => {
                 if event == ScopeEvent::CaughtUp
@@ -244,6 +253,15 @@ async fn joined_loop(
                     waiting.remove(&scope);
                 }
                 handle(context, client, &mut joined, &sender, scope, event).await?;
+                index_after = INDEX_IDLE;
+            }
+            _ = tokio::time::sleep(index_after) => {
+                let indexed = context.engine()?.index_some_documents(INDEX_STEP)?;
+                index_after = if indexed == INDEX_STEP {
+                    Duration::from_millis(10)
+                } else {
+                    Duration::from_secs(3600)
+                };
             }
             changed = status.changed() => {
                 let Ok(now) = changed else {

@@ -347,6 +347,9 @@ async fn joined_loop(
     futures::pin_mut!(presence);
     // The scopes that have not caught up since the connection (re)started.
     let mut catching_up: Option<BTreeSet<Scope>> = Some(joined.keys().copied().collect());
+    // Documents changed since they were indexed for search are indexed a few
+    // at a time once nothing happened for a second.
+    let mut index_after = INDEX_IDLE;
     loop {
         if catching_up.as_ref().is_some_and(BTreeSet::is_empty) {
             catching_up = None;
@@ -358,6 +361,15 @@ async fn joined_loop(
             _ = signals.stop.next() => return Ok(Exit::Stopped),
             _ = signals.wake.next() => {
                 flush_all(context, client, &mut joined, &sender).await?;
+                index_after = INDEX_IDLE;
+            }
+            () = gloo_timers::future::sleep(index_after).fuse() => {
+                let indexed = context.with(|engine| engine.index_some_documents(INDEX_STEP))?;
+                index_after = if indexed == INDEX_STEP {
+                    Duration::from_millis(10)
+                } else {
+                    Duration::from_secs(3600)
+                };
             }
             event = events.next() => {
                 let Some((scope, event)) = event else {
@@ -369,6 +381,7 @@ async fn joined_loop(
                     waiting.remove(&scope);
                 }
                 handle(context, client, &mut joined, &sender, scope, event).await?;
+                index_after = INDEX_IDLE;
             }
             now = status.changed().fuse() => {
                 match now {
@@ -393,6 +406,11 @@ async fn joined_loop(
         }
     }
 }
+
+/// How long nothing happens before documents are indexed for search, and
+/// how many are indexed at a time, so that the engine is never held long.
+const INDEX_IDLE: Duration = Duration::from_secs(1);
+const INDEX_STEP: usize = 16;
 
 /// Waits on the account channel until another device adds this browser, or
 /// the recovery key does, then reconnects to join the account's workspaces.

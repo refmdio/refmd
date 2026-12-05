@@ -64,7 +64,7 @@ platform-keys = [
 ]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-rusqlite = { version = "0.43.0", default-features = false, features = ["ffi-sqlite-wasm-rs"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["cache", "ffi-sqlite-wasm-rs"] }
 sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen", "sqlcipher"] }
 # The web client (docs/storage.md, section 3): the database in the origin
 # private file system, keys wrapped with WebCrypto, and the server connection

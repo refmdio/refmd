@@ -21,7 +21,36 @@ pub struct Document {
     /// into update batches, with every other peer's operations, which this
     /// device never sends.
     sent: VersionVector,
+    /// What the local store holds of the document, once it holds it.
+    stored: Option<Stored>,
 }
+
+/// The stored form of a document (storage, section 4.3): a snapshot of its
+/// state, the updates appended since, and its metadata columns.
+struct Stored {
+    /// The version of the stored state with its appended updates.
+    version: VersionVector,
+    /// The number and size of the updates appended since the snapshot.
+    updates: u32,
+    update_bytes: usize,
+    /// The sequence number of the next appended update.
+    next: i64,
+    meta: Meta,
+}
+
+/// The metadata columns of a stored document.
+#[derive(Clone, PartialEq, Eq)]
+struct Meta {
+    title: String,
+    kind: String,
+    parent: Option<Id>,
+    trashed: Option<u64>,
+}
+
+/// The number and total size of appended updates after which the stored
+/// state is rewritten as one snapshot.
+const COMPACT_UPDATES: u32 = 128;
+const COMPACT_BYTES: usize = 256 * 1024;
 
 /// The container names of a document's collaborative state.
 const META: &str = "meta";
@@ -82,17 +111,44 @@ impl Document {
             doc,
             peer,
             sent: VersionVector::default(),
+            stored: None,
         })
     }
 
-    fn load(state: &[u8], peer: u64) -> Result<Self, Error> {
+    fn load(state: &[u8], updates: &[Vec<u8>], peer: u64) -> Result<Self, Error> {
         let doc = LoroDoc::from_snapshot(state).map_err(|_| Error::Internal("document state"))?;
+        if !updates.is_empty() {
+            doc.import_batch(updates)
+                .map_err(|_| Error::Internal("document updates"))?;
+        }
         doc.set_peer_id(peer)
             .map_err(|_| Error::Internal("peer id"))?;
         doc.set_record_timestamp(true);
         doc.set_change_merge_interval(120);
         let sent = doc.oplog_vv();
-        Ok(Self { doc, peer, sent })
+        let mut document = Self {
+            doc,
+            peer,
+            sent,
+            stored: None,
+        };
+        document.stored = Some(Stored {
+            version: document.doc.oplog_vv(),
+            updates: updates.len() as u32,
+            update_bytes: updates.iter().map(Vec::len).sum(),
+            next: 0,
+            meta: document.meta(),
+        });
+        Ok(document)
+    }
+
+    fn meta(&self) -> Meta {
+        Meta {
+            title: self.title(),
+            kind: self.kind(),
+            parent: self.parent(),
+            trashed: self.trashed(),
+        }
     }
 
     /// The changes of the document, as (peer, last operation counter,
@@ -308,7 +364,7 @@ impl Document {
         Ok(Some(update))
     }
 
-    fn snapshot(&self) -> Result<Vec<u8>, Error> {
+    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, Error> {
         self.doc
             .export(ExportMode::Snapshot)
             .map_err(|_| Error::Internal("snapshot"))
@@ -432,7 +488,7 @@ pub(crate) fn create(
         &submission,
         created,
     )?;
-    save(connection, workspace, resource, &document)?;
+    save(connection, workspace, resource, &mut document)?;
     Ok((resource, document))
 }
 
@@ -516,6 +572,25 @@ pub(crate) fn import(
     Ok(true)
 }
 
+/// Imports an accepted update batch of another sender without storing the
+/// document, for a caller that imports several and stores it once. Returns
+/// whether the batch brought operations.
+pub(crate) fn import_unsaved(
+    document: &mut Document,
+    batch: &UpdateBatch,
+    signing_key: &refmd_protocol::wire::SignaturePublicKey,
+    key: &[u8; 32],
+) -> Result<bool, Error> {
+    let header = &batch.tbs.header;
+    let update = open_update_batch(batch, signing_key, key)?;
+    let peer = crdt_peer(header.resource, &header.signer.certificate);
+    let before = document.doc.oplog_vv();
+    if !document.import_from(&update, peer)? {
+        return Ok(false);
+    }
+    Ok(document.doc.oplog_vv() != before)
+}
+
 /// Loads the document of a resource, or a new empty one.
 pub(crate) fn load(
     connection: &Connection,
@@ -523,54 +598,257 @@ pub(crate) fn load(
     resource: Id,
     certificate: &Hash,
 ) -> Result<Document, Error> {
-    let state: Option<Vec<u8>> = connection
-        .query_row(
-            "SELECT state FROM documents WHERE workspace = ?1 AND resource = ?2",
-            params![workspace.0.to_vec(), resource.0.to_vec()],
-            |row| row.get(0),
-        )
-        .optional()?;
     let peer = crdt_peer(resource, certificate);
-    match state {
-        Some(state) => Document::load(&state, peer),
+    match load_stored(connection, workspace, resource, peer)? {
+        Some(document) => Ok(document),
         None => Document::new(peer),
     }
 }
 
-/// Stores a document's state, its metadata, and its search entry.
-fn save(
+fn load_stored(
     connection: &Connection,
     workspace: Id,
     resource: Id,
-    document: &Document,
+    peer: u64,
+) -> Result<Option<Document>, Error> {
+    let key = params![workspace.0.to_vec(), resource.0.to_vec()];
+    let state: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT state FROM document_states WHERE workspace = ?1 AND resource = ?2",
+            key,
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    let mut statement = connection.prepare_cached(
+        "SELECT sequence, bytes FROM document_updates
+         WHERE workspace = ?1 AND resource = ?2 ORDER BY sequence",
+    )?;
+    let mut next = 0;
+    let mut updates = Vec::new();
+    for row in statement.query_map(key, |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })? {
+        let (sequence, bytes) = row?;
+        next = sequence + 1;
+        updates.push(bytes);
+    }
+    let mut document = Document::load(&state, &updates, peer)?;
+    if let Some(stored) = &mut document.stored {
+        stored.next = next;
+    }
+    Ok(Some(document))
+}
+
+/// Stores the changes of a document since it was loaded or last stored:
+/// a snapshot of a document the store does not hold yet, then appended
+/// updates, rewritten as one snapshot from time to time, and its metadata
+/// columns when they changed. Its search entry is brought up to date later
+/// (see [`index_pending`]).
+pub(crate) fn save(
+    connection: &Connection,
+    workspace: Id,
+    resource: Id,
+    document: &mut Document,
 ) -> Result<(), Error> {
-    let title = document.title();
-    let body = document.body().to_string();
-    connection.execute(
-        "INSERT INTO documents (workspace, resource, state, title, kind, parent, trashed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT (workspace, resource) DO UPDATE SET
-           state = excluded.state, title = excluded.title, kind = excluded.kind,
-           parent = excluded.parent, trashed_at = excluded.trashed_at",
-        params![
+    document.doc.commit();
+    let version = document.doc.oplog_vv();
+    let meta = document.meta();
+    let key = (workspace.0.to_vec(), resource.0.to_vec());
+    let (content_changed, meta_changed) = match &document.stored {
+        None => (true, true),
+        Some(stored) => (stored.version != version, stored.meta != meta),
+    };
+    if !content_changed && !meta_changed {
+        return Ok(());
+    }
+    if content_changed {
+        let compact = match &document.stored {
+            None => true,
+            Some(stored) => {
+                stored.updates + 1 >= COMPACT_UPDATES || stored.update_bytes >= COMPACT_BYTES
+            }
+        };
+        if compact {
+            write_snapshot(connection, workspace, resource, document)?;
+        } else if let Some(stored) = &mut document.stored {
+            let update = document
+                .doc
+                .export(ExportMode::updates(&stored.version))
+                .map_err(|_| Error::Internal("export"))?;
+            connection
+                .prepare_cached(
+                    "INSERT INTO document_updates (workspace, resource, sequence, bytes)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(params![key.0, key.1, stored.next, update])?;
+            stored.next += 1;
+            stored.updates += 1;
+            stored.update_bytes += update.len();
+            stored.version = version;
+        }
+    }
+    if meta_changed {
+        connection
+            .prepare_cached(
+                "INSERT INTO documents (workspace, resource, title, kind, parent, trashed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (workspace, resource) DO UPDATE SET
+                   title = excluded.title, kind = excluded.kind,
+                   parent = excluded.parent, trashed_at = excluded.trashed_at",
+            )?
+            .execute(params![
+                key.0,
+                key.1,
+                meta.title,
+                meta.kind,
+                meta.parent.map(|parent| parent.0.to_vec()),
+                meta.trashed.map(|time| time as i64)
+            ])?;
+        if let Some(stored) = &mut document.stored {
+            stored.meta = meta;
+        }
+    }
+    connection
+        .prepare_cached(
+            "INSERT OR IGNORE INTO search_pending (workspace, resource) VALUES (?1, ?2)",
+        )?
+        .execute(params![key.0, key.1])?;
+    Ok(())
+}
+
+/// Replaces the stored state of a document with one snapshot.
+fn write_snapshot(
+    connection: &Connection,
+    workspace: Id,
+    resource: Id,
+    document: &mut Document,
+) -> Result<(), Error> {
+    let key = params![workspace.0.to_vec(), resource.0.to_vec()];
+    connection
+        .prepare_cached(
+            "INSERT INTO document_states (workspace, resource, state) VALUES (?1, ?2, ?3)
+             ON CONFLICT (workspace, resource) DO UPDATE SET state = excluded.state",
+        )?
+        .execute(params![
             workspace.0.to_vec(),
             resource.0.to_vec(),
-            document.snapshot()?,
-            title,
-            document.kind(),
-            document.parent().map(|parent| parent.0.to_vec()),
-            document.trashed().map(|time| time as i64)
-        ],
-    )?;
-    connection.execute(
-        "DELETE FROM search WHERE workspace = ?1 AND resource = ?2",
-        params![workspace.0.to_vec(), resource.0.to_vec()],
-    )?;
-    connection.execute(
-        "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
-        params![title, body, workspace.0.to_vec(), resource.0.to_vec()],
-    )?;
+            document.snapshot()?
+        ])?;
+    connection
+        .prepare_cached("DELETE FROM document_updates WHERE workspace = ?1 AND resource = ?2")?
+        .execute(key)?;
+    let meta = match &document.stored {
+        Some(stored) => stored.meta.clone(),
+        // A document stored for the first time gets its metadata row with
+        // the rest of the first save.
+        None => Meta {
+            title: String::new(),
+            kind: String::new(),
+            parent: None,
+            trashed: None,
+        },
+    };
+    document.stored = Some(Stored {
+        version: document.doc.oplog_vv(),
+        updates: 0,
+        update_bytes: 0,
+        next: 0,
+        meta,
+    });
     Ok(())
+}
+
+/// Removes everything stored of a resource's document: its state, its
+/// metadata, and its search entry.
+pub(crate) fn forget(connection: &Connection, workspace: Id, resource: Id) -> rusqlite::Result<()> {
+    let key = params![workspace.0.to_vec(), resource.0.to_vec()];
+    let rowid: Option<Option<i64>> = connection
+        .query_row(
+            "SELECT search_rowid FROM documents WHERE workspace = ?1 AND resource = ?2",
+            key,
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(Some(rowid)) = rowid {
+        connection.execute("DELETE FROM search WHERE rowid = ?1", [rowid])?;
+    }
+    for table in [
+        "documents",
+        "document_states",
+        "document_updates",
+        "search_pending",
+    ] {
+        connection.execute(
+            &format!("DELETE FROM {table} WHERE workspace = ?1 AND resource = ?2"),
+            key,
+        )?;
+    }
+    Ok(())
+}
+
+/// Brings the search entries of documents changed since they were last
+/// indexed up to date. Saving a document only marks it, since indexing the
+/// whole text on every change would dominate the cost of editing.
+/// At most `limit` documents are indexed, if a limit is given; returns how
+/// many were.
+pub fn index_pending(connection: &Connection, limit: Option<usize>) -> Result<usize, Error> {
+    let pending: Vec<(Vec<u8>, Vec<u8>)> = {
+        let mut statement =
+            connection.prepare("SELECT workspace, resource FROM search_pending LIMIT ?1")?;
+        statement
+            .query_map([limit.map_or(-1, |limit| limit as i64)], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let transaction = connection
+        .is_autocommit()
+        .then(|| connection.unchecked_transaction())
+        .transpose()?;
+    for (workspace, resource) in &pending {
+        let key = params![workspace, resource];
+        let row: Option<Option<i64>> = connection
+            .query_row(
+                "SELECT search_rowid FROM documents WHERE workspace = ?1 AND resource = ?2",
+                key,
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(Some(rowid)) = row {
+            connection.execute("DELETE FROM search WHERE rowid = ?1", [rowid])?;
+        }
+        // A forgotten document has no row any more.
+        if row.is_some()
+            && let (Ok(workspace_id), Ok(resource_id)) = (
+                <[u8; 16]>::try_from(workspace.as_slice()),
+                <[u8; 16]>::try_from(resource.as_slice()),
+            )
+            && let Some(document) = load_stored(connection, Id(workspace_id), Id(resource_id), 0)?
+        {
+            connection.execute(
+                "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
+                params![document.title(), document.body().to_string(), workspace, resource],
+            )?;
+            connection.execute(
+                "UPDATE documents SET search_rowid = ?3 WHERE workspace = ?1 AND resource = ?2",
+                params![workspace, resource, connection.last_insert_rowid()],
+            )?;
+        }
+        connection.execute(
+            "DELETE FROM search_pending WHERE workspace = ?1 AND resource = ?2",
+            key,
+        )?;
+    }
+    if let Some(transaction) = transaction {
+        transaction.commit()?;
+    }
+    Ok(pending.len())
 }
 
 pub(crate) fn store_resource_key(
@@ -656,3 +934,7 @@ pub fn version(workspace: Id, resource: Id, version: u64) -> ResourceVersion {
         version,
     }
 }
+
+#[cfg(test)]
+#[path = "document_tests.rs"]
+mod tests;
