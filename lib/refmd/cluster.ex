@@ -1,0 +1,50 @@
+defmodule Refmd.Cluster do
+  @moduledoc """
+  Erlang distribution for a redundant deployment (`docs/operations.md`,
+  section 4). Releases start without distribution, so that no cookie,
+  including one built into an image, grants access to a node. When
+  `DNS_CLUSTER_QUERY` names the nodes, each node starts distribution here,
+  named by its address, with the `RELEASE_COOKIE` that every node shares.
+  """
+
+  require Logger
+
+  @doc "Starts distribution if the deployment is clustered and it is not running."
+  @spec start() :: :ok
+  def start do
+    query = Application.get_env(:refmd, :dns_cluster_query)
+
+    cond do
+      query in [nil, ""] or Node.alive?() ->
+        :ok
+
+      true ->
+        cookie =
+          System.get_env("RELEASE_COOKIE") ||
+            raise "RELEASE_COOKIE must be set when DNS_CLUSTER_QUERY is set"
+
+        address = System.get_env("REFMD_NODE_ADDRESS") || own_address()
+        {:ok, _} = Node.start(:"refmd@#{address}", name_domain: :longnames)
+        Node.set_cookie(String.to_atom(cookie))
+        Logger.info("Distribution started as #{Node.self()}")
+        :ok
+    end
+  end
+
+  # The first IPv4 address of a non-loopback interface that is up.
+  defp own_address do
+    {:ok, interfaces} = :inet.getifaddrs()
+
+    interfaces
+    |> Enum.flat_map(fn {_name, options} ->
+      if :up in Keyword.get(options, :flags, []) and
+           :loopback not in Keyword.get(options, :flags, []),
+         do: for({:addr, {_, _, _, _} = address} <- options, do: address),
+         else: []
+    end)
+    |> case do
+      [address | _] -> address |> :inet.ntoa() |> to_string()
+      [] -> raise "no network address found; set REFMD_NODE_ADDRESS"
+    end
+  end
+end

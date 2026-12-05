@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Refmd.Admin do
   @shortdoc "Administers the deployment (users, usage, retention)"
 
   @moduledoc """
-  Runs an administration command of `Refmd.Admin`, as `bin/admin` does in a
+  Runs an administration command of `Refmd.Admin`, as `bin/refmd eval 'Refmd.Release.admin()'` does in a
   release:
 
       mix refmd.admin users

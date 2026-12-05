@@ -16,12 +16,11 @@ ARG RUNNER_IMAGE="docker.io/debian:${DEBIAN_VERSION}"
 
 FROM ${BUILDER_IMAGE} AS builder
 
-# install build dependencies: a C toolchain for the NIF and SQLCipher, Clang
-# for the WebAssembly build of the web client, and fontTools for its font
-# subsets
+# install build dependencies: a C toolchain for the NIF and SQLCipher, and
+# Clang for the WebAssembly build of the web client
 RUN apt-get update \
   && apt-get install -y --no-install-recommends build-essential git curl ca-certificates clang \
-     cmake pkg-config perl python3 python3-fonttools python3-brotli \
+     cmake pkg-config perl \
   && rm -rf /var/lib/apt/lists/*
 
 # install Rust; the toolchain itself is pinned by rust-toolchain.toml
@@ -66,7 +65,6 @@ COPY lib lib
 RUN mix compile
 
 COPY assets assets
-COPY packaging/web-fonts.py packaging/
 
 # compile assets
 RUN mix assets.deploy
@@ -74,7 +72,6 @@ RUN mix assets.deploy
 # Changes to config/runtime.exs don't require recompiling the code
 COPY config/runtime.exs config/
 
-COPY rel rel
 RUN mix release
 
 # start a new build stage so that the final image will only contain
@@ -100,6 +97,10 @@ RUN chown nobody /app \
 
 # set runner ENV
 ENV MIX_ENV="prod"
+# The server starts with `bin/refmd start`; Erlang distribution stays off
+# unless the deployment is clustered (Refmd.Cluster).
+ENV PHX_SERVER=true
+ENV RELEASE_DISTRIBUTION=none
 
 # Only copy the final release from the build stage
 COPY --from=builder --chown=nobody:root /app/_build/${MIX_ENV}/rel/refmd ./
@@ -110,4 +111,4 @@ VOLUME /var/lib/refmd/storage
 EXPOSE 4000
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["/app/bin/server"]
+CMD ["/app/bin/refmd", "start"]

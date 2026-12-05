@@ -4,7 +4,10 @@ defmodule Refmd.Release do
 
       bin/refmd eval 'Refmd.Release.migrate()'
       bin/refmd eval 'Refmd.Release.gen_oauth_key()'
-      bin/refmd eval 'Refmd.Release.login_code("user@example.com")'
+      bin/refmd eval 'Refmd.Release.admin()' users
+
+  `gen_oauth_key/0` needs no configuration; the other commands need the
+  deployment's environment (`docs/operations.md`).
   """
 
   @app :refmd
@@ -29,6 +32,7 @@ defmodule Refmd.Release do
   @doc "Runs the database migrations."
   def migrate do
     Application.load(@app)
+    require_configuration()
 
     for repo <- Application.fetch_env!(@app, :ecto_repos) do
       {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :up, all: true))
@@ -51,6 +55,28 @@ defmodule Refmd.Release do
       {:error, :no_user} ->
         IO.puts(:stderr, "No user has the email address #{email}.")
         System.halt(1)
+    end
+  end
+
+  @doc """
+  Runs an administration command given as the arguments after the
+  expression, as `bin/refmd eval 'Refmd.Release.admin()' COMMAND ARGS...`,
+  and exits with its status (`Refmd.Admin`).
+  """
+  def admin do
+    Application.load(@app)
+    require_configuration()
+    {:ok, _} = Application.ensure_all_started(@app)
+    System.halt(Refmd.Admin.run(System.argv()))
+  end
+
+  # Commands other than the key generator need the deployment's
+  # configuration, which the runtime configuration reads only when
+  # DATABASE_URL is set.
+  defp require_configuration do
+    if Application.get_env(@app, Refmd.Repo)[:url] == nil do
+      IO.puts(:stderr, "DATABASE_URL and the deployment's other variables must be set.")
+      System.halt(1)
     end
   end
 

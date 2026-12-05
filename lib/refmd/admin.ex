@@ -1,16 +1,17 @@
 defmodule Refmd.Admin do
   @moduledoc """
   Administration of a deployment from the command line (requirement
-  F-ACCT-4), through the release's `bin/admin` script or `mix refmd.admin`.
+  F-ACCT-4), through `bin/refmd eval 'Refmd.Release.admin()' COMMAND` in a release or
+  `mix refmd.admin COMMAND`.
 
-      bin/admin users
-      bin/admin disable user@example.com
-      bin/admin enable user@example.com
-      bin/admin sign-out user@example.com
-      bin/admin create-user user@example.com
-      bin/admin login-code user@example.com
-      bin/admin usage
-      bin/admin retention
+      admin users
+      admin disable user@example.com
+      admin enable user@example.com
+      admin sign-out user@example.com
+      admin create-user user@example.com
+      admin login-code user@example.com
+      admin usage
+      admin retention
 
   Every command prints its result and exits with a nonzero status on failure.
   """

@@ -7,6 +7,8 @@ defmodule Refmd.Application do
 
   @impl true
   def start(_type, _args) do
+    :ok = Refmd.Cluster.start()
+
     children = [
       RefmdWeb.Telemetry,
       Refmd.Repo,

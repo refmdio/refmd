@@ -29,7 +29,7 @@ defmodule Refmd.AdminTest do
     assert capture_io(:stderr, fn -> assert Admin.run(["disable", "nobody@example.com"]) == 1 end) =~
              "No user"
 
-    assert capture_io(:stderr, fn -> assert Admin.run(["unknown"]) == 2 end) =~ "bin/admin users"
+    assert capture_io(:stderr, fn -> assert Admin.run(["unknown"]) == 2 end) =~ "admin users"
   end
 
   test "operators create users while registration needs an invitation" do

@@ -50,7 +50,11 @@ if config_env() == :dev do
     ]
 end
 
-if config_env() == :prod do
+# A release's one-off commands (`bin/refmd eval`) read the deployment's
+# configuration only when DATABASE_URL is set, so that the key generator runs
+# without any configuration.
+if config_env() == :prod and
+     (System.get_env("RELEASE_COMMAND") != "eval" or System.get_env("DATABASE_URL") != nil) do
   database_url =
     System.get_env("DATABASE_URL") ||
       raise """
