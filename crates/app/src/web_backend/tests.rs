@@ -485,6 +485,86 @@ fn settings_and_presence_go_through_the_worker() {
     assert!(backend.take_presence().is_none(), "taken once");
 }
 
+/// A preview chosen before the document's text arrives from the worker, as
+/// for a tab restored when the page opens, shows the text once it does, and
+/// follows later changes from others.
+#[gpui_kit::test]
+fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let (workspace, document) = (encode_id(&[1; 16]), encode_id(&[2; 16]));
+    {
+        let mut state = worker.0.borrow_mut();
+        state.workspaces.push(Workspace {
+            id: workspace.clone(),
+            name: Some("Notes".into()),
+            pending: false,
+        });
+        state.documents.insert(
+            workspace.clone(),
+            vec![Document {
+                id: document.clone(),
+                title: "Plan".into(),
+                kind: refmd_web_api::KIND_MARKDOWN.into(),
+                parent: None,
+                trashed: None,
+            }],
+        );
+        state
+            .texts
+            .insert((workspace.clone(), document.clone()), "# Plan\n".into());
+    }
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let resource = ItemId::decode(&document).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(resource, window, cx)
+        });
+        window.render_frame(cx);
+        window.click(("mode-Preview", 1u64), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let shown = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let preview = workbench.read(cx).active_tab()?.preview.clone()?;
+            let preview = preview.downcast::<crate::shared::preview::Preview>().ok()?;
+            Some(preview.read(cx).text().to_owned())
+        })
+    };
+    assert_eq!(shown(cx).as_deref(), Some("# Plan\n"));
+
+    let key = (workspace.clone(), document.clone());
+    worker
+        .0
+        .borrow_mut()
+        .texts
+        .insert(key.clone(), "# Plan\n\nShip it.\n".into());
+    backend.report(WorkerMessage::Changed {
+        workspaces: vec![workspace],
+        documents: vec![key],
+        accounts: Vec::new(),
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(cx).as_deref(), Some("# Plan\n\nShip it.\n"));
+}
+
 #[gpui_kit::test]
 fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     cx.update(|cx| {

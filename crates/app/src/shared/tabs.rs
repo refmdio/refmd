@@ -260,6 +260,10 @@ impl<B: Hooks> Workbench<B> {
                     }),
                     // The caret moves without an event.
                     cx.observe(&body, |this, _, cx| this.selection_moved(cx)),
+                    // The text arrives after the tab opens, and changes from
+                    // others are merged in later; a preview shown meanwhile
+                    // follows them.
+                    cx.observe(&editor, move |this, _, cx| this.follow_preview(key, cx)),
                     super::doclinks::watch(&body, window, cx),
                 ];
             self.editing.open.insert(
@@ -319,6 +323,18 @@ impl<B: Hooks> Workbench<B> {
             }
             Mode::Rendered => {}
         }
+    }
+
+    /// Shows the tab's current text in its preview, if it has one.
+    fn follow_preview(&mut self, key: TabKey, cx: &mut Context<Self>) {
+        let Some(open) = self.editing.open.get(&key) else {
+            return;
+        };
+        let Some(view) = open.preview.clone() else {
+            return;
+        };
+        let text: SharedString = open.editor.read(cx).body().read(cx).value();
+        B::update_markdown_view(&view, text, cx);
     }
 
     fn is_open_elsewhere(&self, document: Document, except: Option<TabKey>) -> bool {

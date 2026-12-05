@@ -53,7 +53,7 @@ enroll.compare_hint: "Check that your other device shows this code, then approve
 enroll.connecting: "Connecting to your other device…"
 enroll.added: "This device is added. Opening your notes…"
 enroll.offline: "This device is offline. It continues when the connection returns."
-enroll.waiting_hint: "On a device where you already use RefMD, open Account and choose Add a Device."
+enroll.waiting_hint: "On a device where you already use RefMD, open the Account menu, choose Account…, and then Add a device."
 common.recovery_key: "Recovery key"
 common.back: "Back"
 enroll.restore: "Restore account"

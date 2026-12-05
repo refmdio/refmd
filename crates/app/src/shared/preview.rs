@@ -220,8 +220,11 @@ impl Preview {
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.text = text.into();
-        cx.notify();
+        let text = text.into();
+        if text != self.text {
+            self.text = text;
+            cx.notify();
+        }
     }
 
     pub fn text(&self) -> &str {

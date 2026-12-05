@@ -68,6 +68,16 @@ a {
   gap: 2rem;
 }
 
+/* The stack's gap spaces its parts; paragraphs add no margins of their own. */
+.stack > p {
+  margin: 0;
+}
+
+/* A note that belongs to the paragraph before it. */
+.stack > p.muted {
+  margin-top: -1.25rem;
+}
+
 h1 {
   margin: 0;
   font-size: 1.5rem;
