@@ -87,6 +87,29 @@ defmodule RefmdWeb.EnrollmentTest do
     assert_request_pushed(1_000)
   end
 
+  test "a request after another one reaches the connected devices at once", %{
+    owner: owner,
+    requests: [first, second | _]
+  } do
+    # A new device asks, gives up, and another one asks: the second request
+    # is pushed like the first, without the existing device doing anything.
+    existing = join!(owner, %{"after" => 0, "full" => true})
+    assert_push "objects", {:binary, _caught_up}
+
+    for request <- [first, second] do
+      new_device = join!(owner, %{"after" => 0, "full" => false})
+      started = System.monotonic_time(:millisecond)
+      ref = push(new_device, "submit", {:binary, request})
+      assert_reply ref, :ok, %{positions: [_]}
+      assert_request_pushed(1_000)
+      assert System.monotonic_time(:millisecond) - started < 1_000
+      Process.unlink(new_device.channel_pid)
+      leave(new_device)
+    end
+
+    assert Process.alive?(existing.channel_pid)
+  end
+
   test "an expired request is withdrawn from every device", %{
     owner: owner,
     requests: [request | _]

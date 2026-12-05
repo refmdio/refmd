@@ -472,18 +472,6 @@ fn a_device_that_asks_to_join_is_approved_from_a_prompt(cx: &mut TestAppContext)
             window.find("enrollment-emoji").label(),
             Some(emoji_label(&emoji).as_str())
         );
-        // The seven emoji are one row with aligned tops, as on the new
-        // device, whatever their names' lengths.
-        let tops: Vec<_> = (0..7usize)
-            .map(|position| {
-                window
-                    .find(("enrollment-emoji-cell", position))
-                    .bounds()
-                    .origin
-                    .y
-            })
-            .collect();
-        assert!(tops.iter().all(|top| *top == tops[0]), "{tops:?}");
         window.click("enrollment-approve", cx);
     })
     .unwrap();
@@ -500,6 +488,100 @@ fn a_device_that_asks_to_join_is_approved_from_a_prompt(cx: &mut TestAppContext)
         Enrolling::Enrolled
     );
     assert!(cx.read(|cx| workbench.read(cx).enrollment_prompt.is_none()));
+}
+
+/// A new device that gives up and asks again, from scratch, leaves its first
+/// request open until it expires. The prompt shows the newer request at
+/// once, in place of the first, and approving it adds the device that waits;
+/// a prompt the user closed without deciding stays closed, and a newer
+/// request opens again (sync, section 11.2).
+#[gpui_kit::test]
+fn a_new_request_after_one_given_up_prompts_at_once(cx: &mut TestAppContext) {
+    use refmd_engine::Enrolling;
+    use std::time::{Duration, Instant};
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    let account = alice.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&alice);
+    let new_device = |shared: &Shared| {
+        let device = shared.engine();
+        device.lock().unwrap().prepare_device(account).unwrap();
+        shared.sync(&device);
+        device
+    };
+    let backend = Rc::new(shared.backend(&alice));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("enrollment-emoji")
+                .and_then(|emoji| emoji.label().map(str::to_owned))
+        })
+        .unwrap()
+    };
+    let deliver = |cx: &mut TestAppContext, event| {
+        let started = Instant::now();
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| workbench.on_event(event, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        started.elapsed()
+    };
+
+    let first = new_device(&shared);
+    let (first_emoji, event) = ask_to_join(&shared, &alice, &first);
+    deliver(cx, event);
+    assert_eq!(shown(cx), Some(emoji_label(&first_emoji)));
+
+    // The first device gives up; another asks. Its prompt replaces the
+    // first one at once.
+    drop(first);
+    let second = new_device(&shared);
+    let (second_emoji, event) = ask_to_join(&shared, &alice, &second);
+    assert!(deliver(cx, event) < Duration::from_secs(1));
+    assert_eq!(shown(cx), Some(emoji_label(&second_emoji)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("enrollment-approve", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    shared.sync(&alice);
+    shared.sync(&second);
+    assert_eq!(
+        second.lock().unwrap().enrollment_progress(3).unwrap(),
+        Enrolling::Enrolled
+    );
+
+    // A third device asks; the user closes its prompt without deciding.
+    let third = new_device(&shared);
+    let (third_emoji, event) = ask_to_join(&shared, &alice, &third);
+    deliver(cx, event.clone());
+    assert_eq!(shown(cx), Some(emoji_label(&third_emoji)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(cx), None);
+    deliver(cx, event);
+    assert_eq!(shown(cx), None, "a closed prompt stays closed");
+    // A fourth request opens again.
+    let fourth = new_device(&shared);
+    let (fourth_emoji, event) = ask_to_join(&shared, &alice, &fourth);
+    deliver(cx, event);
+    assert_eq!(shown(cx), Some(emoji_label(&fourth_emoji)));
 }
 
 #[gpui_kit::test]

@@ -301,8 +301,15 @@ pub struct Workbench<B: Hooks> {
     waiting_invitations: u32,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
-    /// The request to join the account shown in a dialog, if any.
-    pub enrollment_prompt: Option<Entity<super::enrollment::EnrollmentPromptView<B>>>,
+    /// The request to join the account shown in a dialog, if any: its
+    /// hash, and its view while the dialog holds it.
+    pub enrollment_prompt: Option<(
+        String,
+        WeakEntity<super::enrollment::EnrollmentPromptView<B>>,
+    )>,
+    /// The request whose prompt the user closed without deciding, which is
+    /// not shown again; a newer request is.
+    dismissed_prompt: Option<String>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -379,6 +386,7 @@ impl<B: Hooks> Workbench<B> {
             _events: events,
             subscriptions,
             enrollment_prompt: None,
+            dismissed_prompt: None,
         };
         workbench.refresh_lists(cx);
         window.focus(&workbench.focus, cx);
@@ -509,20 +517,53 @@ impl<B: Hooks> Workbench<B> {
     ) {
         use super::enrollment::{EnrollmentPromptView, PromptEvent};
         use super::theme_parts::protected_dialog;
-        if let Some(shown) = &self.enrollment_prompt {
-            let shown = shown.read(cx);
-            let open = prompts
-                .iter()
-                .any(|prompt| prompt.request == shown.request());
-            if open || shown.denied() {
-                return;
+        // The newest request is the one a person is asking with now: an
+        // older one may be left by a new device that gave up and asked
+        // again, and stays open until it expires (sync, section 11.2).
+        let newest = prompts.into_iter().last();
+        // The prompt still shown: its dialog holds its view, so a dialog the
+        // user closed has let it go.
+        let shown = match self.enrollment_prompt.take() {
+            Some((request, view)) => match view.upgrade() {
+                Some(view) => Some((request, view)),
+                None => {
+                    self.dismissed_prompt = Some(request);
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some((request, view)) = shown {
+            match &newest {
+                // A denial stays, with its offer to sign out everywhere.
+                _ if view.read(cx).denied() => {}
+                Some(newest) if newest.request == request => {}
+                // A newer request takes the place of the one shown.
+                Some(newest) => {
+                    let newest = newest.clone();
+                    let request = newest.request.clone();
+                    view.update(cx, |view, cx| view.show(newest, cx));
+                    self.enrollment_prompt = Some((request, view.downgrade()));
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
+                    return;
+                }
+                // Nothing is open any more.
+                None => {
+                    window.close_dialog(cx);
+                    return;
+                }
             }
-            self.enrollment_prompt = None;
-            window.close_dialog(cx);
+            self.enrollment_prompt = Some((request, view.downgrade()));
+            return;
         }
-        let Some(prompt) = prompts.into_iter().next() else {
+        let Some(prompt) = newest else {
             return;
         };
+        if self.dismissed_prompt.as_deref() == Some(prompt.request.as_str()) {
+            return;
+        }
         let backend = self.backend.clone();
         let workspaces = self.workspaces.clone();
         let view = cx.new(|_| EnrollmentPromptView::new(backend, prompt, workspaces));
@@ -534,7 +575,7 @@ impl<B: Hooks> Workbench<B> {
             }
         });
         self.subscriptions.push(subscription);
-        self.enrollment_prompt = Some(view.clone());
+        self.enrollment_prompt = Some((view.read(cx).request().to_owned(), view.downgrade()));
         window.open_dialog(
             cx,
             protected_dialog(move |dialog, _, _| {
@@ -818,9 +859,14 @@ impl<B: Hooks> Workbench<B> {
                                 DialogClose::new()
                                     .trigger(|button| button.label(tr("common.cancel"))),
                             )
-                            .child(DialogAction::new().child(
-                                Button::new("create-named").primary().label(action.clone()),
-                            )),
+                            .child(
+                                DialogAction::new().child(
+                                    Button::new("create-named")
+                                        .primary()
+                                        .w_full()
+                                        .label(action.clone()),
+                                ),
+                            ),
                     )
             }),
         );

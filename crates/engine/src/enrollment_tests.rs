@@ -520,3 +520,45 @@ fn a_new_device_refuses_a_certificate_of_other_keys() {
     ));
     assert!(!laptop.is_full_device().unwrap());
 }
+
+/// A device that asks again replaces its own request; a new device that
+/// asks after another gave up adds a request that comes after the one left
+/// open. The prompts list them in the order they were stored, so that the
+/// newest, the one a person asks with now, is last; approving it adds the
+/// device that waits (sync, section 11.2).
+#[test]
+fn asking_again_replaces_a_request_and_a_newer_one_comes_last() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+
+    // The same device asks again: one prompt, for its newer request.
+    let mut laptop = requesting(&mut server, account, "Laptop");
+    exchange(&mut server, &mut [&mut alice], &mut laptop);
+    let first = only_prompt(&alice);
+    laptop.request_enrollment("Laptop", 100).unwrap();
+    server.sync(&mut laptop).unwrap();
+    let again = exchange(&mut server, &mut [&mut alice], &mut laptop);
+    let replaced = only_prompt(&alice);
+    assert_ne!(replaced.request, first.request);
+    assert_eq!(replaced.emoji, again);
+
+    // The laptop gives up, its data deleted; a new device asks. The first
+    // request stays open, and the new one comes last.
+    drop(laptop);
+    let mut phone = requesting(&mut server, account, "Phone");
+    let emoji = exchange(&mut server, &mut [&mut alice], &mut phone);
+    let prompts = alice.enrollment_prompts(100).unwrap();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[0].request, replaced.request);
+    let newest = prompts.last().unwrap();
+    assert_eq!(newest.description, "Phone");
+    assert_eq!(newest.emoji, emoji);
+    alice
+        .approve_enrollment(newest.request, &emoji, DeviceAccess::Full, 101)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut phone).unwrap();
+    assert_eq!(phone.enrollment_progress(102).unwrap(), Enrolling::Enrolled);
+}

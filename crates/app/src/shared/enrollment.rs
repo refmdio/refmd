@@ -9,10 +9,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -197,32 +197,19 @@ pub fn emoji_row(id: &'static str, emoji: &[u8; 7], overlay: bool, cx: &App) -> 
         .p_3()
         .rounded(cx.theme().radius)
         .border_1()
-        // One row of seven, on both devices alike, so that the order is
-        // compared at a glance: the cells share the row's width, and their
-        // tops align however their names wrap.
         .child(
-            h_flex().justify_center().items_start().gap_1().children(
-                emoji
-                    .iter()
-                    .zip(names)
-                    .enumerate()
-                    .map(|(position, (index, name))| {
-                        v_flex()
-                            .id(("enrollment-emoji-cell", position))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(72.))
-                            .items_center()
-                            .gap_1()
-                            .child(img(emoji_image(*index)).size(px(40.)))
-                            .child(
-                                safe_text(name, SafeTone::Normal, cx)
-                                    .text_xs()
-                                    .text_center(),
-                            )
-                    }),
-            ),
+            h_flex()
+                .flex_wrap()
+                .justify_center()
+                .gap_2()
+                .children(emoji.iter().zip(names).map(|(index, name)| {
+                    v_flex()
+                        .w(px(64.))
+                        .items_center()
+                        .gap_1()
+                        .child(img(emoji_image(*index)).size(px(44.)))
+                        .child(safe_text(name, SafeTone::Normal, cx).text_xs())
+                })),
         )
         .into_any_element()
 }
@@ -273,6 +260,18 @@ impl<B: Manage> EnrollmentPromptView<B> {
 
     pub fn request(&self) -> &str {
         &self.prompt.request
+    }
+
+    /// Shows another request in place of this one, as when the new device
+    /// asked again: what was chosen for the earlier one does not carry over.
+    pub fn show(&mut self, prompt: EnrollmentPromptItem, cx: &mut Context<Self>) {
+        self.prompt = prompt;
+        self.limited = false;
+        self.chosen.clear();
+        self.edit = false;
+        self.busy = false;
+        self.error = None;
+        cx.notify();
     }
 
     pub fn denied(&self) -> bool {
@@ -345,38 +344,33 @@ impl<B: Manage> EnrollmentPromptView<B> {
     }
 
     fn render_access(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::shared::workbench::{segment, segmented};
         v_flex()
             .gap_2()
-            // A segmented choice, as elsewhere, on the protected surface's
-            // own colors.
             .child(
-                h_flex().child(
-                    segmented("access-choice", tr("enrollment.access"), cx)
-                        .bg(crate::shared::theme_parts::safe_colors(cx).muted)
-                        .child(
-                            segment(
-                                "access-full",
-                                tr("account.full_access_choice"),
-                                !self.limited,
-                            )
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("access-full")
+                            .small()
+                            .label(tr("account.full_access_choice"))
+                            .selected(!self.limited)
+                            .toggled(!self.limited)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.limited = false;
                                 cx.notify();
                             })),
-                        )
-                        .child(
-                            segment(
-                                "access-limited",
-                                tr("account.limited_access_choice"),
-                                self.limited,
-                            )
+                    )
+                    .child(
+                        Button::new("access-limited")
+                            .small()
+                            .label(tr("account.limited_access_choice"))
+                            .selected(self.limited)
+                            .toggled(self.limited)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.limited = true;
                                 cx.notify();
                             })),
-                        ),
-                ),
+                    ),
             )
             .child(
                 safe_text(
@@ -557,58 +551,5 @@ mod tests {
             let image = std::str::from_utf8(super::IMAGES[index]).unwrap();
             assert!(image.contains("<svg"), "{name} is an SVG image");
         }
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod row_tests {
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render,
-        Styled as _, TestAppContext, Window, WindowOptions, div, px,
-    };
-
-    /// The emoji row in a narrow space, as on a new device's screen.
-    struct Row;
-
-    impl Render for Row {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            // Short and long names: "Cat" and "Elephant", which wraps.
-            div()
-                .w(px(300.))
-                .child(super::emoji_row("row", &[1, 6, 1, 4, 1, 6, 1], false, cx))
-        }
-    }
-
-    /// The seven emoji stay one row, their tops aligned, when some names
-    /// wrap and others don't.
-    #[gpui_kit::test]
-    fn the_emoji_stay_one_row_with_aligned_tops(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Row))
-                .expect("open test window")
-        });
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let cells: Vec<Bounds<Pixels>> = (0..7usize)
-                .map(|position| window.find(("enrollment-emoji-cell", position)).bounds())
-                .collect();
-            let heights: Vec<Pixels> = cells.iter().map(|cell| cell.size.height).collect();
-            assert!(
-                heights.iter().any(|height| *height != heights[0]),
-                "{heights:?}"
-            );
-            assert!(
-                cells.iter().all(|cell| cell.origin.y == cells[0].origin.y),
-                "{cells:?}"
-            );
-            assert!(
-                cells
-                    .windows(2)
-                    .all(|pair| pair[0].origin.x < pair[1].origin.x)
-            );
-        })
-        .unwrap();
     }
 }
