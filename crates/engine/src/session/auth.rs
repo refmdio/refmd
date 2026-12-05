@@ -261,54 +261,90 @@ impl Authorization {
         Tokens::from_response(&response)
     }
 
+    /// Waits for the browser's request to the redirect address. Requests
+    /// without this sign-in's state, which any program on the computer can
+    /// send, are answered and otherwise ignored; connections are read
+    /// concurrently, each for at most a few seconds, so that a connection
+    /// that sends nothing holds up no other.
     async fn callback(&self) -> Result<Zeroizing<String>, AuthError> {
+        use futures::StreamExt as _;
+        use futures::stream::FuturesUnordered;
+
+        let mut reading = FuturesUnordered::new();
         loop {
-            let (mut socket, _) = self.listener.accept().await?;
-            let mut request = Vec::new();
-            let mut buffer = [0u8; 4096];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let read = socket.read(&mut buffer).await?;
-                if read == 0 || request.len() > 16 * 1024 {
-                    break;
+            tokio::select! {
+                accepted = self.listener.accept() => {
+                    let (socket, _) = accepted?;
+                    if reading.len() < MAX_CALLBACK_CONNECTIONS {
+                        reading.push(read_request(socket));
+                    }
                 }
-                request.extend_from_slice(&buffer[..read]);
+                Some((mut socket, target)) = reading.next(), if !reading.is_empty() => {
+                    let Some(target) = target else { continue };
+                    let Some(query) = target.strip_prefix("/oauth/callback?") else {
+                        let _ = respond(&mut socket, 404, "Not found").await;
+                        continue;
+                    };
+                    let params: Vec<(String, String)> =
+                        url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+                    let get = |name: &str| {
+                        params
+                            .iter()
+                            .find(|(key, _)| key == name)
+                            .map(|(_, value)| value.clone())
+                    };
+                    if get("state").as_deref() != Some(self.state.as_str()) {
+                        let _ = respond(&mut socket, 400, PAGE_FAILED).await;
+                        continue;
+                    }
+                    if let Some(error) = get("error") {
+                        let _ = respond(&mut socket, 400, PAGE_FAILED).await;
+                        return Err(AuthError::Denied(error));
+                    }
+                    let Some(code) = get("code") else {
+                        let _ = respond(&mut socket, 400, PAGE_FAILED).await;
+                        return Err(AuthError::Denied("no authorization code".into()));
+                    };
+                    let _ = respond(&mut socket, 200, PAGE_SIGNED_IN).await;
+                    return Ok(Zeroizing::new(code));
+                }
             }
-            let line = String::from_utf8_lossy(&request);
-            let target = line
-                .lines()
-                .next()
-                .and_then(|line| line.strip_prefix("GET "))
-                .and_then(|rest| rest.split(' ').next())
-                .unwrap_or("");
-            let Some(query) = target.strip_prefix("/oauth/callback?") else {
-                let _ = respond(&mut socket, 404, "Not found").await;
-                continue;
-            };
-            let params: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
-                .into_owned()
-                .collect();
-            let get = |name: &str| {
-                params
-                    .iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, value)| value.clone())
-            };
-            if let Some(error) = get("error") {
-                let _ = respond(&mut socket, 400, PAGE_FAILED).await;
-                return Err(AuthError::Denied(error));
-            }
-            if get("state").as_deref() != Some(self.state.as_str()) {
-                let _ = respond(&mut socket, 400, PAGE_FAILED).await;
-                return Err(AuthError::Denied("state mismatch".into()));
-            }
-            let Some(code) = get("code") else {
-                let _ = respond(&mut socket, 400, PAGE_FAILED).await;
-                return Err(AuthError::Denied("no authorization code".into()));
-            };
-            let _ = respond(&mut socket, 200, PAGE_SIGNED_IN).await;
-            return Ok(Zeroizing::new(code));
         }
     }
+}
+
+/// How many connections to the redirect address are read at once, and how
+/// long each may take to send its request.
+const MAX_CALLBACK_CONNECTIONS: usize = 16;
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Reads the request target of a connection to the redirect address, or
+/// `None` if it sends no request in time.
+async fn read_request(
+    mut socket: tokio::net::TcpStream,
+) -> (tokio::net::TcpStream, Option<String>) {
+    let read = async {
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.ok()?;
+            if read == 0 || request.len() > 16 * 1024 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let line = String::from_utf8_lossy(&request);
+        line.lines()
+            .next()
+            .and_then(|line| line.strip_prefix("GET "))
+            .and_then(|rest| rest.split(' ').next())
+            .map(str::to_owned)
+    };
+    let target = tokio::time::timeout(CALLBACK_READ_TIMEOUT, read)
+        .await
+        .ok()
+        .flatten();
+    (socket, target)
 }
 
 const PAGE_SIGNED_IN: &str = "<!doctype html><meta charset=utf-8><title>RefMD</title>\
@@ -565,23 +601,41 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn rejects_a_callback_with_another_state() {
-        let server = Server::parse("http://127.0.0.1:9").unwrap();
+    async fn ignores_forged_callbacks_and_stalled_connections() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(token_server(listener));
+        let server = Server::parse(&format!("http://127.0.0.1:{}", address.port())).unwrap();
         let authorization = Authorization::begin(&server, CLI_CLIENT).await.unwrap();
-        let redirect = Url::parse(authorization.url())
+        let query: std::collections::BTreeMap<_, _> = Url::parse(authorization.url())
             .unwrap()
             .query_pairs()
-            .find(|(key, _)| key == "redirect_uri")
-            .unwrap()
-            .1
-            .to_string();
-        tokio::spawn(async move {
-            let callback = Url::parse(&format!("{redirect}?code=abc&state=forged")).unwrap();
-            let _ = http::request("GET", &callback, &[], None).await;
+            .into_owned()
+            .collect();
+        let redirect = query["redirect_uri"].clone();
+        let state = query["state"].clone();
+        let port = Url::parse(&redirect).unwrap().port().unwrap();
+        let browser = tokio::spawn(async move {
+            // A connection that never sends a request.
+            let stalled = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            // Another program's requests, without this sign-in's state.
+            for forged in ["?code=abc&state=forged", "?error=access_denied"] {
+                let callback = Url::parse(&format!("{redirect}{forged}")).unwrap();
+                let response = http::request("GET", &callback, &[], None).await.unwrap();
+                assert_eq!(response.status, 400);
+            }
+            let callback = Url::parse(&format!("{redirect}?code=abc&state={state}")).unwrap();
+            let response = http::request("GET", &callback, &[], None).await.unwrap();
+            drop(stalled);
+            response.status
         });
-        assert!(matches!(
-            authorization.finish().await,
-            Err(AuthError::Denied(_))
-        ));
+        let tokens = tokio::time::timeout(Duration::from_secs(20), authorization.finish())
+            .await
+            .expect("the sign-in finishes")
+            .unwrap();
+        assert_eq!(tokens.refresh_token(), Some("refresh-2"));
+        assert_eq!(browser.await.unwrap(), 200);
     }
 }
