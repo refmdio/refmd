@@ -1,0 +1,229 @@
+//! Importing files the user picks in the browser, and exporting as a ZIP
+//! archive to download. The files go to and come from the engine worker.
+
+use std::rc::Rc;
+
+use refmd_web_api::{Call, Reply as Answer, TransferFile};
+
+use super::{Transport, WebBackend};
+use crate::shared::transfer::{ExportReport, ImportReport, Transfer};
+use crate::shared::{ItemId, Reply};
+
+impl<T: Transport> Transfer for WebBackend<T> {
+    fn import(
+        self: Rc<Self>,
+        workspace: ItemId,
+        parent: Option<ItemId>,
+        _window: &mut gpui_kit::Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Reply<Option<ImportReport>> {
+        Box::pin(async move {
+            let Some(files) = picker::pick_folder().await? else {
+                return Ok(None);
+            };
+            let call = Call::ImportFiles {
+                workspace: workspace.encode(),
+                parent: parent.map(|parent| parent.encode()),
+                files,
+            };
+            let answer = self.ask(call, |answer| match answer {
+                Answer::Imported {
+                    documents,
+                    folders,
+                    attachments,
+                    skipped,
+                } => Some(ImportReport {
+                    documents: documents as usize,
+                    folders: folders as usize,
+                    attachments: attachments as usize,
+                    skipped,
+                }),
+                _ => None,
+            });
+            answer.await.map(Some)
+        })
+    }
+
+    fn export(
+        self: Rc<Self>,
+        workspace: ItemId,
+        root: Option<ItemId>,
+        name: String,
+        _window: &mut gpui_kit::Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Reply<Option<ExportReport>> {
+        let call = Call::ExportTree {
+            workspace: workspace.encode(),
+            root: root.map(|root| root.encode()),
+        };
+        let answer = self.ask(call, |answer| match answer {
+            Answer::Exported {
+                files,
+                skipped,
+                missing_attachments,
+            } => Some((files, skipped, missing_attachments)),
+            _ => None,
+        });
+        Box::pin(async move {
+            let (files, skipped, missing) = answer.await?;
+            let entries = files
+                .iter()
+                .map(|file| {
+                    file.bytes()
+                        .map(|bytes| (file.path.join("/"), bytes))
+                        .ok_or_else(|| "The engine answered unexpectedly.".to_owned())
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let archive = super::zip::archive(&entries)?;
+            let file_name = format!("{}.zip", export_name(&name));
+            picker::download(&file_name, &archive)?;
+            Ok(Some(ExportReport {
+                files: entries.len(),
+                destination: crate::i18n::tr("transfer.download").to_string(),
+                skipped: skipped as usize,
+                missing_attachments: missing as usize,
+            }))
+        })
+    }
+}
+
+/// A file name valid on every platform, as the engine makes for exports.
+fn export_name(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|character| match character {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            character if character.is_control() => '_',
+            character => character,
+        })
+        .collect();
+    let name = name.trim().trim_end_matches('.').to_owned();
+    if name.is_empty() {
+        "Export".into()
+    } else {
+        name
+    }
+}
+
+/// Choosing files and downloading, through the browser.
+#[cfg(target_arch = "wasm32")]
+mod picker {
+    use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::{JsCast as _, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    use super::TransferFile;
+
+    /// The largest file sent to the worker, the limit of an attachment.
+    const MAX_FILE: f64 = 100.0 * 1024.0 * 1024.0;
+
+    fn get(target: &JsValue, name: &str) -> Result<JsValue, String> {
+        Reflect::get(target, &JsValue::from_str(name)).map_err(error)
+    }
+
+    fn set(target: &JsValue, name: &str, value: &JsValue) -> Result<(), String> {
+        Reflect::set(target, &JsValue::from_str(name), value)
+            .map(|_| ())
+            .map_err(error)
+    }
+
+    fn call(target: &JsValue, method: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
+        let function: Function = get(target, method)?.dyn_into().map_err(error)?;
+        let arguments: Array = arguments.iter().collect();
+        Reflect::apply(&function, target, &arguments).map_err(error)
+    }
+
+    fn error(value: JsValue) -> String {
+        value
+            .as_string()
+            .or_else(|| get(&value, "message").ok()?.as_string())
+            .unwrap_or_else(|| "The browser refused.".to_owned())
+    }
+
+    /// Lets the user pick a folder, such as an Obsidian vault, and reads its
+    /// files; `None` when the user cancels.
+    pub async fn pick_folder() -> Result<Option<Vec<TransferFile>>, String> {
+        let document = get(&js_sys::global(), "document")?;
+        let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
+        set(&input, "type", &JsValue::from_str("file"))?;
+        set(&input, "multiple", &JsValue::TRUE)?;
+        set(&input, "webkitdirectory", &JsValue::TRUE)?;
+        // Resolves when files are chosen, or the picker is closed.
+        let chosen = Promise::new(&mut |resolve, _| {
+            for event in ["change", "cancel"] {
+                let resolve = resolve.clone();
+                let listener = Closure::once_into_js(move || {
+                    resolve.call0(&JsValue::NULL).ok();
+                });
+                call(
+                    &input,
+                    "addEventListener",
+                    &[JsValue::from_str(event), listener],
+                )
+                .ok();
+            }
+        });
+        call(&input, "click", &[])?;
+        JsFuture::from(chosen).await.map_err(error)?;
+        let list = get(&input, "files")?;
+        let count = get(&list, "length")?.as_f64().unwrap_or(0.0) as u32;
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut files = Vec::new();
+        for index in 0..count {
+            let file = call(&list, "item", &[JsValue::from(index)])?;
+            if get(&file, "size")?.as_f64().unwrap_or(0.0) > MAX_FILE {
+                continue;
+            }
+            let path = get(&file, "webkitRelativePath")?
+                .as_string()
+                .filter(|path| !path.is_empty())
+                .or_else(|| get(&file, "name").ok()?.as_string())
+                .unwrap_or_default();
+            let buffer = JsFuture::from(Promise::from(call(&file, "arrayBuffer", &[])?))
+                .await
+                .map_err(error)?;
+            let bytes = Uint8Array::new(&buffer).to_vec();
+            files.push(TransferFile::new(
+                path.split('/').map(str::to_owned).collect(),
+                &bytes,
+            ));
+        }
+        Ok(Some(files))
+    }
+
+    /// Offers bytes as a file to download.
+    pub fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
+        let global = js_sys::global();
+        let parts = Array::of1(&Uint8Array::from(bytes));
+        let options = Object::new();
+        set(&options, "type", &JsValue::from_str("application/zip"))?;
+        let blob_class: Function = get(&global, "Blob")?.dyn_into().map_err(error)?;
+        let blob = Reflect::construct(&blob_class, &Array::of2(&parts, &options)).map_err(error)?;
+        let url_class = get(&global, "URL")?;
+        let url = call(&url_class, "createObjectURL", &[blob])?;
+        let document = get(&global, "document")?;
+        let link = call(&document, "createElement", &[JsValue::from_str("a")])?;
+        set(&link, "href", &url)?;
+        set(&link, "download", &JsValue::from_str(name))?;
+        call(&link, "click", &[])?;
+        call(&url_class, "revokeObjectURL", &[url])?;
+        Ok(())
+    }
+}
+
+/// Without a browser, as in tests, nothing is picked or downloaded.
+#[cfg(not(target_arch = "wasm32"))]
+mod picker {
+    use super::TransferFile;
+
+    pub async fn pick_folder() -> Result<Option<Vec<TransferFile>>, String> {
+        Ok(None)
+    }
+
+    pub fn download(_name: &str, _bytes: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+}

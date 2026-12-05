@@ -17,6 +17,7 @@ pub mod rendered;
 pub mod shortcuts;
 pub mod tabs;
 pub mod text;
+pub mod transfer;
 pub mod workbench;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

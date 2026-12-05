@@ -172,6 +172,8 @@ pub fn document_actions<T: Transport>(this: &WeakEntity<Bench<T>>) -> Vec<AnyEle
             })
             .into_any_element(),
         crate::shared::audit::audit_button(this),
+        crate::shared::transfer::import_button(this),
+        crate::shared::transfer::export_button(this),
     ]
 }
 

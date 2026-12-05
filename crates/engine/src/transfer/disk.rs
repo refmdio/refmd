@@ -44,6 +44,31 @@ impl DirectorySource {
         Ok(source)
     }
 
+    /// Like [`open`](Self::open), with a directory's own name as the first
+    /// segment of every path, so that importing a directory makes a folder of
+    /// it.
+    pub fn open_named(path: &Path) -> io::Result<Self> {
+        let mut source = Self::open(path)?;
+        if fs::metadata(path)?.is_dir() {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Imported")
+                .to_owned();
+            for (listed, _, _) in &mut source.files {
+                listed.insert(0, name.clone());
+            }
+            for (shown, _) in &mut source.skipped {
+                *shown = if shown.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}/{shown}")
+                };
+            }
+        }
+        Ok(source)
+    }
+
     fn walk(
         &mut self,
         directory: &Path,

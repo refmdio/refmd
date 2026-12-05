@@ -496,3 +496,94 @@ impl crate::shared::audit::Audit for Backend {
         Box::pin(futures::future::ready(result))
     }
 }
+
+/// Importing from and exporting to the file system.
+impl crate::shared::transfer::Transfer for Backend {
+    fn import(
+        self: std::rc::Rc<Self>,
+        workspace: crate::shared::ItemId,
+        parent: Option<crate::shared::ItemId>,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> crate::shared::Reply<Option<crate::shared::transfer::ImportReport>> {
+        use refmd_engine::transfer::disk::DirectorySource;
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some(crate::i18n::tr("transfer.import_prompt")),
+        });
+        Box::pin(async move {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return Ok(None);
+            };
+            let mut report = crate::shared::transfer::ImportReport::default();
+            for path in paths {
+                let mut source = DirectorySource::open_named(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                let summary = self
+                    .engine()
+                    .import_tree(
+                        Id::from(workspace),
+                        parent.map(Id::from),
+                        &mut source,
+                        false,
+                        now(),
+                    )
+                    .map_err(|error| describe(&error))?;
+                report.documents += summary.documents.len();
+                report.folders += summary.folders;
+                report.attachments += summary.attachments;
+                report.skipped.extend(summary.skipped);
+            }
+            self.changed();
+            Ok(Some(report))
+        })
+    }
+
+    fn export(
+        self: std::rc::Rc<Self>,
+        workspace: crate::shared::ItemId,
+        root: Option<crate::shared::ItemId>,
+        name: String,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> crate::shared::Reply<Option<crate::shared::transfer::ExportReport>> {
+        use refmd_engine::transfer::{disk, file_name};
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("transfer.export_prompt")),
+        });
+        Box::pin(async move {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return Ok(None);
+            };
+            let Some(chosen) = paths.into_iter().next() else {
+                return Ok(None);
+            };
+            let export = self
+                .engine()
+                .export_tree(Id::from(workspace), root.map(Id::from))
+                .map_err(|error| describe(&error))?;
+            // A new directory named after what is exported, so that the
+            // files do not mix with what is already there.
+            let base = file_name(&name);
+            let mut destination = chosen.join(&base);
+            let mut counter = 2;
+            while std::fs::symlink_metadata(&destination).is_ok() {
+                destination = chosen.join(format!("{base} ({counter})"));
+                counter += 1;
+            }
+            let written = disk::write_tree(&destination, &export.files, false)
+                .map_err(|error| error.to_string())?;
+            Ok(Some(crate::shared::transfer::ExportReport {
+                files: written.len(),
+                destination: destination.display().to_string(),
+                skipped: export.skipped.len(),
+                missing_attachments: export.missing_attachments,
+            }))
+        })
+    }
+}

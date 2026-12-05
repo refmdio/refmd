@@ -135,6 +135,20 @@ pub enum Call {
     AuditLog {
         workspace: String,
     },
+    /// Imports files the user picked, Markdown and the files it embeds,
+    /// beneath a folder or at the top level, answered with
+    /// [`Reply::Imported`].
+    ImportFiles {
+        workspace: String,
+        parent: Option<String>,
+        files: Vec<TransferFile>,
+    },
+    /// Exports a folder, a document, or with no root the whole workspace,
+    /// answered with [`Reply::Exported`].
+    ExportTree {
+        workspace: String,
+        root: Option<String>,
+    },
 
     // Members and invitations (sync, section 11.3).
     /// The members and roles of a workspace.
@@ -470,6 +484,28 @@ pub struct Hit {
     pub title: String,
 }
 
+/// A file of an import or an export: its path by segments, and its bytes
+/// in base64.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferFile {
+    pub path: Vec<String>,
+    pub data: String,
+}
+
+impl TransferFile {
+    pub fn new(path: Vec<String>, bytes: &[u8]) -> Self {
+        Self {
+            path,
+            data: base64ct::Base64::encode_string(bytes),
+        }
+    }
+
+    /// The file's bytes, if its data is valid base64.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        base64ct::Base64::decode_vec(&self.data).ok()
+    }
+}
+
 /// The audit log of a workspace (requirement F-ACCT-5), newest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditLog {
@@ -574,6 +610,20 @@ pub enum Reply {
     },
     AuditLog {
         log: AuditLog,
+    },
+    Imported {
+        documents: u32,
+        folders: u32,
+        attachments: u32,
+        /// Paths left out, with the reason.
+        skipped: Vec<(String, String)>,
+    },
+    Exported {
+        files: Vec<TransferFile>,
+        /// Documents of other types, which are left out.
+        skipped: u32,
+        /// Attachments not yet on this device.
+        missing_attachments: u32,
     },
     Invited {
         invited: Invited,

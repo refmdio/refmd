@@ -125,6 +125,49 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             change(|engine| engine.purge_document(workspace, resource))
         }
+        Call::ImportFiles {
+            workspace,
+            parent,
+            files,
+        } => {
+            let workspace = id(&workspace)?;
+            let parent = parent.as_deref().map(id).transpose()?;
+            let mut tree = crate::transfer::MemoryTree {
+                files: files
+                    .into_iter()
+                    .filter_map(|file| {
+                        Some(crate::transfer::TreeFile {
+                            bytes: file.bytes()?,
+                            path: file.path,
+                        })
+                    })
+                    .collect(),
+            };
+            let summary = with_engine(|engine| {
+                engine.import_tree(workspace, parent, &mut tree, false, now())
+            })?;
+            changed();
+            Ok(Reply::Imported {
+                documents: summary.documents.len() as u32,
+                folders: summary.folders as u32,
+                attachments: summary.attachments as u32,
+                skipped: summary.skipped,
+            })
+        }
+        Call::ExportTree { workspace, root } => {
+            let workspace = id(&workspace)?;
+            let root = root.as_deref().map(id).transpose()?;
+            let export = with_engine(|engine| engine.export_tree(workspace, root))?;
+            Ok(Reply::Exported {
+                files: export
+                    .files
+                    .into_iter()
+                    .map(|file| refmd_web_api::TransferFile::new(file.path, &file.bytes))
+                    .collect(),
+                skipped: export.skipped.len() as u32,
+                missing_attachments: export.missing_attachments as u32,
+            })
+        }
         Call::AuditLog { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| engine.audit_rows(workspace)).map(|log| Reply::AuditLog { log })
