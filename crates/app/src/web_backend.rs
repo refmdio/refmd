@@ -697,7 +697,6 @@ impl<T: Transport> Hooks for WebBackend<T> {
     }
 }
 
-mod audit;
 mod panels;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
