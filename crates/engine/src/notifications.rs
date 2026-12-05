@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use refmd_protocol::acceptance::{Context, Principal};
+use refmd_protocol::acceptance::{Context, OpenedComment, Principal, Verified};
 use refmd_protocol::account::AccountRecordBody;
 use refmd_protocol::content::{
-    NotificationBody, NotificationContext, NotificationType, notification_hash, open_notification,
-    seal_notification,
+    CommentBody, CommentEvent, CommentEventType, NotificationBody, NotificationContext,
+    NotificationType, notification_excerpt, notification_hash, open_comment_event,
+    open_notification, seal_notification,
 };
 use refmd_protocol::suite::{KemSuite, kem};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
@@ -26,8 +27,6 @@ const READ: &str = "notifications.read";
 /// How much later than the server stored it a sender may say it created a
 /// notification, for clocks that differ.
 const CLOCK_SKEW: u64 = 5 * 60 * 1000;
-/// The longest excerpt a notification carries.
-const EXCERPT: usize = 1024;
 
 /// How many notifications of one sender in one workspace are shown, newest
 /// first, so that a member or guest cannot bury the others under a flood.
@@ -114,12 +113,9 @@ fn collapse_received(items: Vec<NotificationItem>) -> Vec<NotificationItem> {
         .collect()
 }
 
+/// The excerpt a notification carries, as every client cuts it.
 fn excerpt(text: &str) -> Vec<u8> {
-    let mut end = text.len().min(EXCERPT);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.as_bytes()[..end].to_vec()
+    notification_excerpt(text.as_bytes())
 }
 
 /// The addresses a comment mentions: `@` followed by an email address.
@@ -493,6 +489,10 @@ impl Engine {
         })?;
         let mut opened: Vec<(Hash, Id, NotificationBody, Option<Id>, i64)> = Vec::new();
         let mut seen: BTreeSet<Hash> = BTreeSet::new();
+        // Notifications whose comment has not arrived stay unopened and are
+        // checked again later; each sender has at most MAX_PER_SENDER of them
+        // looked up per pass.
+        let mut waiting: BTreeMap<(Id, Hash), usize> = BTreeMap::new();
         for row in rows {
             let (scope, stored, bytes) = row?;
             let Ok(workspace) = <[u8; 16]>::try_from(scope.as_slice()).map(Id) else {
@@ -539,8 +539,34 @@ impl Engine {
             let Ok(body) = open_notification(&notification, signer.signing_key, key) else {
                 continue;
             };
+            let comment = match (body.kind, body.comment) {
+                (NotificationType::Mention | NotificationType::Reply, Some(comment)) => {
+                    let count = waiting
+                        .entry((workspace, context.signer.certificate))
+                        .or_default();
+                    if *count >= MAX_PER_SENDER {
+                        continue;
+                    }
+                    let post = self.comment_post(&checking, workspace, body.resource, comment)?;
+                    if post.is_none() {
+                        *count += 1;
+                    }
+                    post
+                }
+                _ => None,
+            };
+            let opened_comment = comment
+                .as_ref()
+                .map(|(event, body)| OpenedComment { event, body });
+            // A notification refused as pending stays unopened and is checked
+            // again in a later pass, when its comment may have arrived.
             if checking
-                .accept_notification_body(&notification, &body, view.resource_keys(&body.resource))
+                .accept_notification_body(
+                    &notification,
+                    &body,
+                    view.resource_keys(&body.resource),
+                    opened_comment,
+                )
                 .is_err()
             {
                 continue;
@@ -565,6 +591,53 @@ impl Engine {
             )?;
         }
         Ok(())
+    }
+
+    /// The `post` event of `comment` in `resource`, opened, if this device has
+    /// accepted it (key hierarchy, section 6.7).
+    fn comment_post(
+        &self,
+        checking: &Context<'_, Verified>,
+        workspace: Id,
+        resource: Id,
+        comment: Id,
+    ) -> Result<Option<(CommentEvent, CommentBody)>, Error> {
+        let connection = self.store().connection();
+        let mut statement = connection.prepare(
+            "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+             AND resource = ?2 AND object_type = 28 AND status = ?3 ORDER BY position",
+        )?;
+        let rows = statement.query_map(
+            params![
+                workspace.0.to_vec(),
+                resource.0.to_vec(),
+                crate::engine::Status::Accepted as i64
+            ],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
+        for row in rows {
+            let Ok(AnyObject::CommentEvent(event)) =
+                decode::<Object>(&row?).and_then(|object| object.parse())
+            else {
+                continue;
+            };
+            if event.tbs.comment != comment || event.tbs.kind != CommentEventType::Post {
+                continue;
+            }
+            let header = &event.tbs.header;
+            let Some(key) =
+                crate::document::resource_key(connection, workspace, resource, header.key_version)?
+            else {
+                continue;
+            };
+            let Ok(signer) = checking.signer(&header.signer) else {
+                continue;
+            };
+            if let Ok(Some(body)) = open_comment_event(&event, signer.signing_key, &key) {
+                return Ok(Some((event, body)));
+            }
+        }
+        Ok(None)
     }
 
     fn read_notifications(&self) -> Result<BTreeSet<String>, Error> {

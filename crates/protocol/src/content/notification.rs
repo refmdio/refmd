@@ -73,6 +73,22 @@ pub fn seal_notification(
     )
 }
 
+/// The longest excerpt a notification carries.
+pub const NOTIFICATION_EXCERPT: usize = 1024;
+
+/// The excerpt of a comment's text that a mention or reply carries: the text
+/// cut to at most 1024 bytes at a character boundary (key hierarchy, section
+/// 6.7). Text that is not UTF-8 is cut at 1024 bytes.
+pub fn notification_excerpt(text: &[u8]) -> Vec<u8> {
+    let mut end = text.len().min(NOTIFICATION_EXCERPT);
+    if let Ok(text) = core::str::from_utf8(text) {
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    text[..end].to_vec()
+}
+
 /// The SHA-384 hash of a notification's signed content, by which a client
 /// recognizes a notification delivered more than once.
 pub fn notification_hash(notification: &Notification) -> crate::wire::Hash {

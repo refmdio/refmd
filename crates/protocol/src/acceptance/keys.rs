@@ -7,7 +7,10 @@ use super::AcceptError;
 use super::signer::{Context, Directory, Principal, SignerKind, ValidSigner};
 use crate::account::DeviceKind;
 use crate::authorization::{Accounts, Permission, WorkspaceState};
-use crate::content::{AuditEntry, Notification, NotificationBody, NotificationType};
+use crate::content::{
+    AuditEntry, CommentBody, CommentEvent, CommentEventType, Notification, NotificationBody,
+    NotificationType, notification_excerpt,
+};
 use crate::keys::{
     AuditKeyDelivery, GuestCertificate, GuestKeyDelivery, GuestProfile, LinkKeys, ResourceKeyBatch,
     ResourceKeyExcerpt, ResourceKeyItem, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery,
@@ -431,20 +434,33 @@ impl<D: Directory> Context<'_, D> {
     }
 }
 
+/// The `post` event of the comment a mention or reply names, as its
+/// recipient accepted and opened it.
+#[derive(Clone, Copy, Debug)]
+pub struct OpenedComment<'a> {
+    pub event: &'a CommentEvent,
+    pub body: &'a CommentBody,
+}
+
 impl<D: Directory> Context<'_, D> {
     /// Evaluates the body of an accepted notification once its recipient has
     /// opened it (key hierarchy, section 6.7). The body names the
     /// notification's workspace. A mention or a reply names a comment, and its
     /// sender holds `comment` for the resource in the referenced state; a
     /// guest's resource is one its link's key items cover, which `keys`, the
-    /// resource's accepted versions, tell. A share names the workspace itself
-    /// as its resource and no comment, and its sender is a member holding
-    /// `manage_members`.
+    /// resource's accepted versions, tell. `comment` is the `post` event of
+    /// the named comment, which the recipient has accepted and opened: it is
+    /// in the same resource, its signer's principal is the notification's
+    /// sender, and the body's excerpt is [`notification_excerpt`] of its text.
+    /// Without it the notification is `Pending`. A share names the workspace
+    /// itself as its resource and no comment, and its sender is a member
+    /// holding `manage_members`.
     pub fn accept_notification_body(
         &self,
         notification: &Notification,
         body: &NotificationBody,
         keys: Option<&ResourceKeyVersions>,
+        comment: Option<OpenedComment<'_>>,
     ) -> Result<(), AcceptError> {
         let context = &notification.tbs.context;
         if body.workspace != context.workspace {
@@ -480,6 +496,21 @@ impl<D: Directory> Context<'_, D> {
                     if keys.resource != body.resource || !keys.links.contains_key(&link) {
                         return Err(AcceptError::Forbidden);
                     }
+                }
+                let opened = comment.ok_or(AcceptError::Pending)?;
+                let event = &opened.event.tbs;
+                if event.kind != CommentEventType::Post
+                    || body.comment != Some(event.comment)
+                    || event.header.workspace != body.workspace
+                    || event.header.resource != body.resource
+                {
+                    return Err(AcceptError::Invalid);
+                }
+                if self.signer(&event.header.signer)?.principal != signer.principal {
+                    return Err(AcceptError::Forbidden);
+                }
+                if body.excerpt != notification_excerpt(&opened.body.text) {
+                    return Err(AcceptError::Invalid);
                 }
             }
         }

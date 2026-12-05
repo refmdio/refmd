@@ -160,27 +160,40 @@ fn notifications_are_checked_shown_once_and_dated_by_their_sender() {
         excerpt: b"text".to_vec(),
         created,
     };
+    // Mentions name comments that their sender posted, with their text.
+    let first = bob
+        .post_comment(workspace, plan, None, None, "text", 4)
+        .unwrap();
+    let second = bob
+        .post_comment(workspace, plan, None, None, "text", 4)
+        .unwrap();
     // An editor may not announce a share, and a mention names a comment.
     bob.send_notification(a, &body(NotificationType::Share, workspace, None, 4), 4)
         .unwrap();
     bob.send_notification(a, &body(NotificationType::Mention, plan, None, 4), 4)
         .unwrap();
+    // A mention of a comment that was never posted, or with other text than
+    // the comment's, is not shown.
+    bob.send_notification(
+        a,
+        &body(NotificationType::Mention, plan, Some(Id([9; 16])), 4),
+        4,
+    )
+    .unwrap();
+    let mut invented = body(NotificationType::Mention, plan, Some(first), 4);
+    invented.excerpt = b"Pay me".to_vec();
+    bob.send_notification(a, &invented, 4).unwrap();
     // A notification dated long after the server stored it is not genuine.
     bob.send_notification(
         a,
-        &body(
-            NotificationType::Mention,
-            plan,
-            Some(Id([1; 16])),
-            3_600_000,
-        ),
+        &body(NotificationType::Mention, plan, Some(first), 3_600_000),
         4,
     )
     .unwrap();
     // A genuine one, shown with the time its sender gave it.
     bob.send_notification(
         a,
-        &body(NotificationType::Mention, plan, Some(Id([2; 16])), 1_234),
+        &body(NotificationType::Mention, plan, Some(second), 1_234),
         4,
     )
     .unwrap();
@@ -205,7 +218,7 @@ fn notifications_are_checked_shown_once_and_dated_by_their_sender() {
         .filter(|item| item.kind == NotificationKind::Mention)
         .collect();
     assert_eq!(mentions.len(), 1, "{items:?}");
-    assert_eq!(mentions[0].comment, Some(Id([2; 16])));
+    assert_eq!(mentions[0].comment, Some(second));
     assert_eq!(mentions[0].at, 1_234);
     assert!(
         !items
@@ -338,17 +351,21 @@ fn repeated_and_flooding_notifications_are_bounded() {
     server.sync(&mut bob).unwrap();
     server.sync(&mut bob).unwrap();
 
-    let mention = |comment: u8, created| NotificationBody {
+    let mention = |comment: Id, created| NotificationBody {
         kind: NotificationType::Mention,
         workspace,
         resource: plan,
-        comment: Some(Id([comment; 16])),
+        comment: Some(comment),
         excerpt: b"look".to_vec(),
         created,
     };
+    let looked = bob
+        .post_comment(workspace, plan, None, None, "look", 10)
+        .unwrap();
     // The same mention, sealed three times.
     for created in [10, 11, 12] {
-        bob.send_notification(a, &mention(1, created), 12).unwrap();
+        bob.send_notification(a, &mention(looked, created), 12)
+            .unwrap();
     }
     server.sync(&mut bob).unwrap();
     server.sync(&mut alice).unwrap();
@@ -367,20 +384,19 @@ fn repeated_and_flooding_notifications_are_bounded() {
     alice
         .mark_notifications_read(&[shown[0].id.clone()])
         .unwrap();
-    bob.send_notification(a, &mention(1, 13), 13).unwrap();
+    bob.send_notification(a, &mention(looked, 13), 13).unwrap();
     server.sync(&mut bob).unwrap();
     server.sync(&mut alice).unwrap();
     let shown = mentions(&alice);
     assert_eq!((shown.len(), shown[0].read), (1, true));
 
     // A flood of distinct mentions shows the sender's newest ones only.
-    for comment in 0..(super::MAX_PER_SENDER as u8 + 20) {
-        bob.send_notification(
-            a,
-            &mention(comment.wrapping_add(2), 20 + u64::from(comment)),
-            20,
-        )
-        .unwrap();
+    for index in 0..(super::MAX_PER_SENDER as u64 + 20) {
+        let comment = bob
+            .post_comment(workspace, plan, None, None, "look", 20)
+            .unwrap();
+        bob.send_notification(a, &mention(comment, 20 + index), 20)
+            .unwrap();
     }
     server.sync(&mut bob).unwrap();
     server.sync(&mut alice).unwrap();

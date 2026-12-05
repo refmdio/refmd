@@ -427,7 +427,8 @@ body created more than five minutes after the server stored it is discarded.
 Before showing a notification, the client checks its body against its sender
 in the referenced authorization state: a share comes from a member holding
 `manage_members` and names the workspace, and a mention or reply names a
-comment in a resource on which the sender holds `comment`. A client shows only the
+comment that the sender posted in a resource on which it holds `comment`, with
+that comment's excerpt. A client shows only the
 notifications it can open with its account encryption key, which restricted
 devices do not hold.
 
@@ -437,6 +438,11 @@ authorization state:
 
 - a mention or a reply names a comment, and its sender holds `comment` for
   the resource; a guest's resource is one that its link's key items cover;
+  the client has accepted the comment's `post` event in that resource, signed
+  for the same principal as the notification; and the excerpt is that post's
+  text cut as above. Until the post event arrives the notification waits
+  unopened, and a client looks for at most 100 waiting notifications of each
+  sender at a time;
 - a share names the workspace itself and no comment, and its sender is a
   member holding `manage_members`.
 

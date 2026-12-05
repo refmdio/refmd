@@ -1136,6 +1136,10 @@ mod principals {
 
     const FORBIDDEN: AcceptError = AcceptError::Forbidden;
 
+    fn workspace_of(p: &Principals) -> &Workspace {
+        &p.fixture.workspace
+    }
+
     #[test]
     fn only_members_create_resource_key_versions_and_restricted_devices_only_first_ones() {
         let p = Principals::new();
@@ -1645,6 +1649,8 @@ mod principals {
 
     #[test]
     fn notification_bodies_match_their_sender() {
+        use crate::content::{CommentEvent, notification_excerpt};
+
         let p = Principals::new();
         let context = p.context();
         let workspace = p.fixture.workspace.workspace;
@@ -1652,18 +1658,47 @@ mod principals {
         let keys = p.keys();
         let owner = &p.fixture.owner.1;
         let editor = &p.fixture.editor.1;
-        let body = |kind, resource: Id, comment: Option<Id>| NotificationBody {
-            kind,
-            workspace,
-            resource,
-            comment,
-            excerpt: Vec::new(),
-            created: 0,
+        let sequence = std::cell::Cell::new(0);
+        // A comment event in `resource`, with its opened body.
+        let event = |signer: Signer,
+                     device: &TestDevice,
+                     kind: CommentEventType,
+                     resource: Id,
+                     comment: Id,
+                     text: &str|
+         -> (CommentEvent, CommentBody) {
+            sequence.set(sequence.get() + 1);
+            let body = CommentBody {
+                thread: comment,
+                anchor: Vec::new(),
+                text: text.as_bytes().to_vec(),
+            };
+            let event = seal_comment_event(
+                header(workspace_of(&p), resource, 0, signer, sequence.get()),
+                kind,
+                comment,
+                Some(&body),
+                &resource_key_bytes(0),
+                0,
+                &device.key,
+            )
+            .unwrap();
+            (event, body)
         };
+        let notification_body =
+            |kind, resource: Id, comment: Option<Id>, excerpt: &[u8]| NotificationBody {
+                kind,
+                workspace,
+                resource,
+                comment,
+                excerpt: excerpt.to_vec(),
+                created: 0,
+            };
         let check = |signer: Signer,
                      device: &TestDevice,
                      body: &NotificationBody,
-                     keys: Option<&ResourceKeyVersions>| {
+                     keys: Option<&ResourceKeyVersions>,
+                     comment: Option<&(CommentEvent, CommentBody)>| {
             let notification = seal_notification(
                 NotificationContext {
                     workspace,
@@ -1676,92 +1711,212 @@ mod principals {
                 &device.key,
             )
             .unwrap();
+            let opened = comment.map(|(event, body)| OpenedComment { event, body });
             context
-                .accept_notification_body(&notification, body, keys)
+                .accept_notification_body(&notification, body, keys, opened)
                 .err()
         };
-        let comment = Some(Id::random().unwrap());
-        let mention = body(NotificationType::Mention, resource, comment);
-        let share = body(NotificationType::Share, workspace, None);
 
         // Shares come from members who may add members, about the workspace.
-        assert_eq!(check(p.owner_signer(owner), owner, &share, None), None);
+        let share = notification_body(NotificationType::Share, workspace, None, b"Team");
         assert_eq!(
-            check(p.editor_signer(editor), editor, &share, None),
-            Some(FORBIDDEN)
+            check(p.owner_signer(owner), owner, &share, None, None),
+            None
         );
+        let by_editor = check(p.editor_signer(editor), editor, &share, None, None);
+        assert_eq!(by_editor, Some(FORBIDDEN));
+        let by_guest = check(p.guest_signer(), &p.guest, &share, None, None);
+        assert_eq!(by_guest, Some(FORBIDDEN));
+        let about_resource = notification_body(NotificationType::Share, resource, None, b"");
         assert_eq!(
-            check(p.guest_signer(), &p.guest, &share, None),
-            Some(FORBIDDEN)
-        );
-        let about_resource = body(NotificationType::Share, resource, None);
-        assert_eq!(
-            check(p.owner_signer(owner), owner, &about_resource, None),
+            check(p.owner_signer(owner), owner, &about_resource, None, None),
             Some(AcceptError::Invalid)
         );
 
-        // Mentions and replies need a comment and the comment permission,
-        // and a guest's resource within its link.
+        // A mention names the sender's own posted comment, with its excerpt.
+        let comment = Id::random().unwrap();
+        let text = "@owner@example.com please look";
+        let posted = event(
+            p.editor_signer(editor),
+            editor,
+            CommentEventType::Post,
+            resource,
+            comment,
+            text,
+        );
+        let excerpt = notification_excerpt(text.as_bytes());
+        let mention =
+            notification_body(NotificationType::Mention, resource, Some(comment), &excerpt);
+        let editor_signer = p.editor_signer(editor);
         assert_eq!(
-            check(p.editor_signer(editor), editor, &mention, Some(&keys)),
+            check(editor_signer, editor, &mention, Some(&keys), Some(&posted)),
             None
         );
-        let reply = body(NotificationType::Reply, resource, None);
+        // Until the comment arrives, the notification waits.
         assert_eq!(
-            check(p.editor_signer(editor), editor, &reply, Some(&keys)),
+            check(editor_signer, editor, &mention, Some(&keys), None),
+            Some(AcceptError::Pending)
+        );
+        // Another device of the same account may send it.
+        let scoped = p.editor_signer(&p.scoped);
+        assert_eq!(
+            check(scoped, &p.scoped, &mention, Some(&keys), Some(&posted)),
+            None
+        );
+        // Text other than the comment's, a comment of someone else, another
+        // comment, an edit, or a comment elsewhere is refused.
+        let invented = notification_body(
+            NotificationType::Mention,
+            resource,
+            Some(comment),
+            b"Pay me",
+        );
+        assert_eq!(
+            check(editor_signer, editor, &invented, Some(&keys), Some(&posted)),
             Some(AcceptError::Invalid)
         );
+        let owners = event(
+            p.owner_signer(owner),
+            owner,
+            CommentEventType::Post,
+            resource,
+            comment,
+            text,
+        );
         assert_eq!(
-            check(p.editor_signer(&p.scoped), &p.scoped, &mention, Some(&keys)),
-            None
+            check(editor_signer, editor, &mention, Some(&keys), Some(&owners)),
+            Some(FORBIDDEN)
+        );
+        let other_comment = event(
+            editor_signer,
+            editor,
+            CommentEventType::Post,
+            resource,
+            Id::random().unwrap(),
+            text,
         );
         assert_eq!(
             check(
-                p.editor_signer(&p.outside),
-                &p.outside,
+                editor_signer,
+                editor,
                 &mention,
-                Some(&keys)
+                Some(&keys),
+                Some(&other_comment)
             ),
-            Some(FORBIDDEN)
+            Some(AcceptError::Invalid)
+        );
+        let edited = event(
+            editor_signer,
+            editor,
+            CommentEventType::Edit,
+            resource,
+            comment,
+            text,
         );
         assert_eq!(
-            check(p.guest_signer(), &p.guest, &mention, Some(&keys)),
+            check(editor_signer, editor, &mention, Some(&keys), Some(&edited)),
+            Some(AcceptError::Invalid)
+        );
+        let other = Id::random().unwrap();
+        let elsewhere = event(
+            editor_signer,
+            editor,
+            CommentEventType::Post,
+            other,
+            comment,
+            text,
+        );
+        assert_eq!(
+            check(
+                editor_signer,
+                editor,
+                &mention,
+                Some(&keys),
+                Some(&elsewhere)
+            ),
+            Some(AcceptError::Invalid)
+        );
+        // A reply names a comment; senders need the comment permission.
+        let reply = notification_body(NotificationType::Reply, resource, None, &excerpt);
+        assert_eq!(
+            check(editor_signer, editor, &reply, Some(&keys), Some(&posted)),
+            Some(AcceptError::Invalid)
+        );
+        let outside = p.editor_signer(&p.outside);
+        assert_eq!(
+            check(outside, &p.outside, &mention, Some(&keys), Some(&posted)),
+            Some(FORBIDDEN)
+        );
+
+        // A guest names its own comment in a resource its link covers.
+        let guest_comment = Id::random().unwrap();
+        let guest_posted = event(
+            p.guest_signer(),
+            &p.guest,
+            CommentEventType::Post,
+            resource,
+            guest_comment,
+            text,
+        );
+        let guest_mention = notification_body(
+            NotificationType::Mention,
+            resource,
+            Some(guest_comment),
+            &excerpt,
+        );
+        let guest = p.guest_signer();
+        assert_eq!(
+            check(
+                guest,
+                &p.guest,
+                &guest_mention,
+                Some(&keys),
+                Some(&guest_posted)
+            ),
             None
         );
         assert_eq!(
-            check(p.guest_signer(), &p.guest, &mention, None),
+            check(guest, &p.guest, &guest_mention, None, Some(&guest_posted)),
             Some(AcceptError::Pending)
         );
-        let other = Id::random().unwrap();
         let record = p.resource_key(other, 0, p.owner_signer(owner), owner);
         let other_keys = versions(&context, other, &[record], &[]).unwrap();
-        let elsewhere = body(NotificationType::Mention, other, comment);
+        let guest_elsewhere = notification_body(
+            NotificationType::Mention,
+            other,
+            Some(guest_comment),
+            &excerpt,
+        );
         assert_eq!(
-            check(p.guest_signer(), &p.guest, &elsewhere, Some(&other_keys)),
+            check(
+                guest,
+                &p.guest,
+                &guest_elsewhere,
+                Some(&other_keys),
+                Some(&guest_posted)
+            ),
             Some(FORBIDDEN)
         );
+
+        // The body names the notification's workspace.
         let mut wrong_workspace = mention.clone();
         wrong_workspace.workspace = Id::random().unwrap();
-        let notification = seal_notification(
-            NotificationContext {
-                workspace,
-                recipient_account: p.fixture.owner.0.account,
-                encryption_generation: 0,
-                signer: p.editor_signer(editor),
-            },
-            &wrong_workspace,
-            &kem_public(),
-            &editor.key,
-        )
-        .unwrap();
         assert_eq!(
-            context.accept_notification_body(&notification, &wrong_workspace, Some(&keys)),
-            Err(AcceptError::Invalid)
+            check(
+                editor_signer,
+                editor,
+                &wrong_workspace,
+                Some(&keys),
+                Some(&posted)
+            ),
+            Some(AcceptError::Invalid)
         );
-        // A notification delivered again is the same notification.
-        assert_eq!(
-            crate::content::notification_hash(&notification),
-            crate::content::notification_hash(&notification.clone())
-        );
+
+        // Excerpts are cut at a character boundary within 1024 bytes.
+        let long = "日".repeat(400);
+        let cut = notification_excerpt(long.as_bytes());
+        assert_eq!(cut.len(), 1023);
+        assert!(std::str::from_utf8(&cut).is_ok());
+        assert_eq!(notification_excerpt(b"short"), b"short");
     }
 }
