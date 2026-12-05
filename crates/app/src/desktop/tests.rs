@@ -64,9 +64,22 @@ fn sign_in_checks_the_server_address(cx: &mut TestAppContext) {
         })
     };
 
+    // The address field has focus when the screen opens, so the address can
+    // be typed at once.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("server-address").visible());
+        window.input("x", cx);
+    })
+    .unwrap();
+    let typed = cx.read(|cx| {
+        app.read(cx)
+            .sign_in()
+            .map(|view| view.read(cx).server_text(cx))
+    });
+    assert_eq!(typed.as_deref(), Some("x"));
+    cx.update_window(handle, |_, window, cx| {
+        window.press("backspace", cx);
         window.click("sign-in", cx);
     })
     .unwrap();

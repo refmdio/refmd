@@ -4,7 +4,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -125,10 +125,8 @@ pub fn open_devices<T: Transport>(
     });
     this.subscriptions.push(subscription);
     this.extra.devices = Some(panel.clone());
-    let title = tr_with(
-        "account.sheet_title",
-        &[("server", &this.backend.label_text())],
-    );
+    let host = crate::shared::workbench::server_host(&this.backend.label_text());
+    let title = tr_with("account.sheet_title", &[("server", &host)]);
     window.open_sheet(cx, move |sheet, _, _| {
         sheet
             .title(title.clone())
@@ -328,31 +326,38 @@ pub fn open_history<T: Transport>(
 /// The choice of the interface's language: the browser's, or one of the
 /// interface's.
 pub fn language_choice(store: super::LanguageStore) -> AnyElement {
-    use crate::i18n::Language;
-    use gpui_kit::component::Selectable as _;
-    let current = (store.chosen)();
-    let options = std::iter::once((None, tr("language.system"))).chain(
-        Language::all()
-            .into_iter()
-            .map(|language| (Some(language), SharedString::from(language.name()))),
-    );
-    h_flex()
-        .id("language-choice")
-        .gap_1()
-        .flex_wrap()
-        .justify_center()
-        .children(options.enumerate().map(|(index, (choice, label))| {
-            Button::new(("language-option", index))
-                .xsmall()
-                .ghost()
-                .label(label)
-                .selected(current == choice)
+    LanguageChoice { store }.into_any_element()
+}
+
+#[derive(IntoElement)]
+struct LanguageChoice {
+    store: super::LanguageStore,
+}
+
+impl RenderOnce for LanguageChoice {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::i18n::Language;
+        let store = self.store;
+        let current = (store.chosen)();
+        let options = std::iter::once((None, tr("language.system"))).chain(
+            Language::all()
+                .into_iter()
+                .map(|language| (Some(language), SharedString::from(language.name()))),
+        );
+        crate::shared::workbench::segmented("language-choice", tr("language.label"), cx).children(
+            options.enumerate().map(|(index, (choice, label))| {
+                crate::shared::workbench::segment(
+                    ("language-option", index),
+                    label,
+                    current == choice,
+                )
                 .on_click(move |_, _, cx| {
                     (store.choose)(choice, cx);
                     cx.refresh_windows();
                 })
-        }))
-        .into_any_element()
+            }),
+        )
+    }
 }
 
 /// The web client's commands in the account menu: its account and devices,

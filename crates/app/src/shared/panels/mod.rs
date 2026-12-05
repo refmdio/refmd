@@ -8,7 +8,6 @@ pub mod sharing;
 pub mod trash;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex};
 use gpui_kit::*;
 
@@ -28,7 +27,8 @@ pub fn offline_notice(connected: bool, cx: &App) -> Option<AnyElement> {
                 gpui_kit::component::Icon::new(IconName::TriangleAlert)
                     .text_color(cx.theme().warning),
             )
-            .child(Label::new(message).text_sm())
+            // The message wraps within the panel's width.
+            .child(div().flex_1().min_w_0().text_sm().child(message))
             .into_any_element()
     })
 }

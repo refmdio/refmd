@@ -687,7 +687,8 @@ impl Workbench {
             return;
         };
         panel.update(cx, |panel, cx| panel.refresh(cx));
-        let title = tr_with("account.sheet_title", &[("server", self.backend.label())]);
+        let host = crate::shared::workbench::server_host(self.backend.label());
+        let title = tr_with("account.sheet_title", &[("server", &host)]);
         window.open_sheet(cx, move |sheet, _, _| {
             sheet
                 .title(title.clone())

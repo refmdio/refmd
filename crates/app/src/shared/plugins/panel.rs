@@ -708,7 +708,6 @@ impl PluginsPanel {
                     )
                     .child(
                         Switch::new(SharedString::from(format!("plugin-enabled-{index}")))
-                            .label(tr("plugins.on"))
                             .accessibility_label(tr_with(
                                 "plugins.turn_on",
                                 &[("name", &plugin.name())],
@@ -949,27 +948,18 @@ impl Render for PluginsPanel {
             .min_w_0()
             .gap_3()
             .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        Label::new(tr("plugins.hint"))
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        Button::new("install-plugin")
-                            .small()
-                            .label(tr("plugins.install_file"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.choose_file(window, cx)),
-                            ),
-                    ),
+                Label::new(tr("plugins.hint"))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
             )
+            // The two ways to install: from an address, typed here, or from
+            // a file, picked from the system's file dialog.
             .child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w(px(200.)).child(
                             Input::new(&self.address)
                                 .id("plugin-address")
                                 .aria_label(tr("plugins.address")),
@@ -977,7 +967,6 @@ impl Render for PluginsPanel {
                     )
                     .child(
                         Button::new("install-from-address")
-                            .small()
                             .label(tr("plugins.install_address"))
                             .loading(self.downloading)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -985,6 +974,13 @@ impl Render for PluginsPanel {
                                 this.download(&address, window, cx)
                             })),
                     ),
+            )
+            .child(
+                h_flex().child(
+                    Button::new("install-plugin")
+                        .label(tr("plugins.install_file"))
+                        .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
+                ),
             )
             .when_some(self.message.clone(), |this, (message, error)| {
                 this.child(

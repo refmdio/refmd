@@ -1360,6 +1360,32 @@ pub fn list_row(
         )
 }
 
+/// A segmented control: a group of mutually exclusive choices drawn as one
+/// track, such as the language or the appearance, or a pane's view. Add
+/// the choices with [`segment`].
+pub fn segmented(id: impl Into<ElementId>, label: SharedString, cx: &App) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(label)
+        .flex_wrap()
+        .gap_0p5()
+        .p_0p5()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().muted)
+}
+
+/// One choice of a [`segmented`] control.
+pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Button {
+    use gpui_kit::component::Selectable as _;
+    Button::new(id)
+        .ghost()
+        .small()
+        .label(label.into())
+        .selected(selected)
+        .toggled(selected)
+}
+
 /// The heading of a section of a panel, sheet, or screen, which assistive
 /// technology lists and navigates by (WCAG 1.3.1, 2.4.6).
 pub fn section_heading(id: &'static str, text: SharedString) -> Stateful<Div> {

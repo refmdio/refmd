@@ -45,18 +45,18 @@ fn mode_id(mode: Mode) -> &'static str {
 }
 
 /// The choice of light, dark, or the system's appearance.
-fn mode_choice(mode: Mode) -> impl IntoElement {
-    h_flex()
-        .id("appearance-mode")
-        .gap_1()
-        .flex_wrap()
-        .children(Mode::ALL.into_iter().map(|option| {
-            Button::new(mode_id(option))
-                .small()
-                .label(mode_label(option))
-                .selected(mode == option)
+fn mode_choice(mode: Mode, cx: &App) -> impl IntoElement {
+    h_flex().child(
+        crate::shared::workbench::segmented("appearance-mode", tr("appearance.label"), cx)
+            .children(Mode::ALL.into_iter().map(|option| {
+                crate::shared::workbench::segment(
+                    mode_id(option),
+                    mode_label(option),
+                    mode == option,
+                )
                 .on_click(move |_, window, cx| Appearance::choose_mode(option, Some(window), cx))
-        }))
+            })),
+    )
 }
 
 /// The most issues of a stylesheet the details list.
@@ -709,7 +709,7 @@ impl Render for AppearancePanel {
                 .test_support()
                 .gap_3()
                 .child(section_heading("heading-appearance", tr("appearance.label")).text_sm())
-                .child(mode_choice(Appearance::mode(cx)));
+                .child(mode_choice(Appearance::mode(cx), cx));
         }
         self.ensure_form(window, cx);
         let mode = Appearance::mode(cx);
@@ -749,7 +749,7 @@ impl Render for AppearancePanel {
             .test_support()
             .gap_3()
             .child(section_heading("heading-appearance", tr("appearance.label")).text_sm())
-            .child(mode_choice(mode))
+            .child(mode_choice(mode, cx))
             .child(section_heading("heading-theme", tr("theme.label")).text_sm())
             .child(
                 v_flex()

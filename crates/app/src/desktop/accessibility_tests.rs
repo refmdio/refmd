@@ -420,10 +420,6 @@ fn text_and_controls_have_enough_contrast_in_both_themes(cx: &mut TestAppContext
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Targets of other modules still below 24 pixels, to be enlarged by their
-/// owners.
-const SMALL_TARGETS_PENDING: [&str; 2] = ["Import Markdown Files", "Export as Markdown Files"];
-
 /// Controls a pointer reaches are at least 24 by 24 pixels (WCAG 2.5.8);
 /// at 320 pixels wide, at 640, and with text at twice its size, every
 /// control stays inside the window without scrolling sideways (1.4.10,
@@ -492,7 +488,7 @@ fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
                     // A text field's target is its box, around the text the
                     // node covers.
                     let field = matches!(role, Role::TextInput | Role::MultilineTextInput);
-                    if !zoomed && !field && !SMALL_TARGETS_PENDING.contains(&label.as_str()) {
+                    if !zoomed && !field {
                         assert!(
                             bounds.size.width >= gpui_kit::px(24.)
                                 && bounds.size.height >= gpui_kit::px(24.),

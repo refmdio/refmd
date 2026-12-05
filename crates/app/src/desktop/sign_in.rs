@@ -100,6 +100,12 @@ impl SignInView {
         self.error.as_ref()
     }
 
+    /// What the server address field holds.
+    #[cfg(test)]
+    pub fn server_text(&self, cx: &App) -> String {
+        self.server.read(cx).value().to_string()
+    }
+
     /// Starts signing in: opens the server's sign-in page in the browser.
     fn begin(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let text = self.server.read(cx).value().to_string();

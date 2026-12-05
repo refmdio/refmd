@@ -2,9 +2,8 @@
 //! for its script is installed (requirement 2.6).
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -200,23 +199,23 @@ impl Render for PreferencesPanel {
                 .text_sm(),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(
-                        options
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (choice, label))| {
-                                Button::new(("language-option", index))
-                                    .small()
-                                    .label(label)
-                                    .selected(self.choice == choice)
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.choose(choice, cx)),
-                                    )
-                            }),
-                    ),
+                h_flex().child(
+                    crate::shared::workbench::segmented(
+                        "language-choice",
+                        tr("language.label"),
+                        cx,
+                    )
+                    .children(options.into_iter().enumerate().map(
+                        |(index, (choice, label))| {
+                            crate::shared::workbench::segment(
+                                ("language-option", index),
+                                label,
+                                self.choice == choice,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose(choice, cx)))
+                        },
+                    )),
+                ),
             )
             .when_some(self.missing_font, |this, font| {
                 this.child(
