@@ -44,7 +44,10 @@ defmodule RefmdWeb.Router do
     pipe_through [:browser, :page]
 
     get "/login", LoginController, :new
+    post "/login/continue", LoginController, :continue
+    get "/login/password", LoginController, :password_form
     post "/login/password", LoginController, :password
+    get "/register", LoginController, :register_form
     post "/register", LoginController, :register
     post "/login/code/request", LoginController, :request_code
     get "/login/code", LoginController, :code_form

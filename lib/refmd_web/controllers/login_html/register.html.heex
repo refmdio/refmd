@@ -1,0 +1,63 @@
+<Layouts.app flash={@flash} languages={@languages}>
+  <.header>
+    {gettext("Create your RefMD account")}
+    <:subtitle :if={@registration == :invite_only}>
+      {gettext("On this server, only invited email addresses can create an account.")}
+    </:subtitle>
+  </.header>
+
+  <.form :if={@password?} for={%{}} action={~p"/register"}>
+    <.input
+      id="register-email"
+      name="email"
+      type="email"
+      label={gettext("Email")}
+      value={@email}
+      autocomplete="username"
+      autofocus
+      required
+    />
+    <.input
+      id="register-password"
+      name="password"
+      type="password"
+      label={gettext("Password")}
+      value=""
+      autocomplete="new-password"
+      minlength="12"
+      hint={gettext("At least 12 characters.")}
+      required
+    />
+    <.input
+      id="register-password-confirmation"
+      name="password_confirmation"
+      type="password"
+      label={gettext("Confirm password")}
+      value=""
+      autocomplete="new-password"
+      minlength="12"
+      required
+    />
+    <.button variant="primary">{gettext("Create account")}</.button>
+  </.form>
+
+  <%!-- Without passwords, the first sign-in code creates the account. --%>
+  <.form :if={!@password?} for={%{}} action={~p"/login/code/request"}>
+    <.input
+      id="register-email"
+      name="email"
+      type="email"
+      label={gettext("Email")}
+      value={@email}
+      autocomplete="email"
+      hint={gettext("We email you a code that creates your account.")}
+      autofocus
+      required
+    />
+    <.button variant="primary">{gettext("Email me a code")}</.button>
+  </.form>
+
+  <:footer>
+    {gettext("Already have an account?")} <a href={~p"/login"}>{gettext("Sign in")}</a>
+  </:footer>
+</Layouts.app>

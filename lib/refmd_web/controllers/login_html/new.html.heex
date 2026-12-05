@@ -1,105 +1,44 @@
-<Layouts.app flash={@flash} locale={@locale}>
-  <div class="stack">
-    <.header>{gettext("Sign in to RefMD")}</.header>
+<Layouts.app flash={@flash} languages={@languages}>
+  <.header>{gettext("Sign in to RefMD")}</.header>
 
-    <.form :if={:password in @methods} for={%{}} as={:login} action={~p"/login/password"}>
-      <.input
-        id="sign-in-email"
-        name="email"
-        type="email"
-        label={gettext("Email")}
-        value=""
-        autocomplete="username"
-        autofocus
-        required
-      />
-      <.input
-        id="sign-in-password"
-        name="password"
-        type="password"
-        label={gettext("Password")}
-        value=""
-        autocomplete="current-password"
-        required
-      />
-      <.button variant="primary">{gettext("Sign in")}</.button>
-    </.form>
+  <.form
+    :if={:password in @methods or :email_code in @methods}
+    for={%{}}
+    action={~p"/login/continue"}
+  >
+    <.input
+      id="sign-in-email"
+      name="email"
+      type="email"
+      label={gettext("Email")}
+      value={@email}
+      autocomplete="username"
+      autofocus
+      required
+    />
+    <.button variant="primary">{gettext("Continue")}</.button>
+  </.form>
 
-    <section
-      :if={:email_code in @methods or :passkey in @methods or :oidc in @methods}
-      class="alternatives"
-      aria-label={gettext("Other ways to sign in")}
-    >
-      <p :if={:password in @methods} class="divider"><span>{gettext("or")}</span></p>
-
-      <.form :if={:email_code in @methods} for={%{}} action={~p"/login/code/request"}>
-        <.input
-          id="code-email"
-          name="email"
-          type="email"
-          label={gettext("Email")}
-          value=""
-          autocomplete="email"
-          aria-describedby="code-email-help"
-          required
-        />
-        <p id="code-email-help" class="help">
-          {gettext("We email you a one-time code to sign in with.")}
-        </p>
-        <.button>{gettext("Email me a code")}</.button>
-      </.form>
-
-      <%!-- Passkeys are used from the web client, which calls WebAuthn and
-           returns to this sign-in's destination afterwards. --%>
-      <.button :if={:passkey in @methods} href="/?passkey=1">
-        {gettext("Sign in with a passkey")}
-      </.button>
-
-      <.button :if={:oidc in @methods} href="/auth/user/oidc">
-        {gettext("Sign in with your organization")}
-      </.button>
-    </section>
-
-    <section
-      :if={:password in @methods and @registration == :open}
-      class="separate"
-      aria-labelledby="register-heading"
-    >
-      <h2 id="register-heading">{gettext("Create an account")}</h2>
-      <.form for={%{}} action={~p"/register"}>
-        <.input
-          id="register-email"
-          name="email"
-          type="email"
-          label={gettext("Email")}
-          value=""
-          autocomplete="username"
-          required
-        />
-        <.input
-          id="register-password"
-          name="password"
-          type="password"
-          label={gettext("Password")}
-          value=""
-          autocomplete="new-password"
-          minlength="12"
-          aria-describedby="register-password-help"
-          required
-        />
-        <p id="register-password-help" class="help">{gettext("At least 12 characters.")}</p>
-        <.input
-          id="register-password-confirmation"
-          name="password_confirmation"
-          type="password"
-          label={gettext("Confirm password")}
-          value=""
-          autocomplete="new-password"
-          minlength="12"
-          required
-        />
-        <.button>{gettext("Create account")}</.button>
-      </.form>
-    </section>
+  <div
+    :if={:passkey in @methods or :oidc in @methods}
+    class="alternatives"
+    role="group"
+    aria-label={gettext("Other ways to sign in")}
+  >
+    <p :if={:password in @methods or :email_code in @methods} class="divider">
+      <span>{gettext("or")}</span>
+    </p>
+    <%!-- Passkeys are used from the web client, which calls WebAuthn and
+         returns to this sign-in's destination afterwards. --%>
+    <.button :if={:passkey in @methods} href="/?passkey=1">
+      {gettext("Sign in with a passkey")}
+    </.button>
+    <.button :if={:oidc in @methods} href="/auth/user/oidc">
+      {gettext("Sign in with your organization")}
+    </.button>
   </div>
+
+  <:footer :if={:password in @methods or :email_code in @methods}>
+    {gettext("New to RefMD?")} <a href={~p"/register"}>{gettext("Create an account")}</a>
+  </:footer>
 </Layouts.app>

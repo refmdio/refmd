@@ -24,6 +24,17 @@ defmodule RefmdWeb.LocaleTest do
     unknown = build_conn() |> get("/login?locale=xx")
     assert html_response(unknown, 200) =~ "Sign in to RefMD"
     refute Map.has_key?(unknown.resp_cookies, "refmd_locale")
+    # Choosing the system's language forgets the choice.
+    system =
+      build_conn()
+      |> put_req_header("accept-language", "ja")
+      |> put_req_cookie("refmd_locale", "en")
+      |> get("/login?locale=system")
+
+    assert html_response(system, 200) =~ "RefMD にサインイン"
+    assert %{"refmd_locale" => %{max_age: 0}} = system.resp_cookies
+    assert system.resp_body =~ ~r/href="\/login\?locale=system"[^>]*aria-current="true"/
+
     regional = build_conn() |> get("/login?locale=ja-JP")
     assert html_response(regional, 200) =~ "RefMD にサインイン"
   end

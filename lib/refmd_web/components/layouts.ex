@@ -12,27 +12,39 @@ defmodule RefmdWeb.Layouts do
   embed_templates "layouts/*"
 
   @doc """
-  Renders a server page with its flash messages. `locale` adds links to the
-  page in each interface language at the trailing end of the header.
+  Renders a server page: its content in a narrow column in the middle of the
+  window, with the flash messages above it and, from `footer`, a line under
+  it, such as a link to the other of signing in and creating an account.
+  `languages`, from `RefmdWeb.Plugs.Locale`, adds a choice of the interface
+  language at the bottom of the window, as in the clients.
   """
   attr :flash, :map, required: true
-  attr :locale, :string, default: nil
+  attr :languages, :list, default: nil
   slot :inner_block, required: true
+  slot :footer
 
   def app(assigns) do
     ~H"""
-    <header class="site">
-      <a href="/">RefMD</a>
-      <nav :if={@locale} aria-label={gettext("Language")} class="languages">
-        <a href="?locale=en" lang="en" aria-current={@locale == "en" && "true"}>English</a>
-        <a href="?locale=ja" lang="ja" aria-current={@locale == "ja" && "true"}>日本語</a>
-      </nav>
-    </header>
-    <.flash kind={:info} flash={@flash} />
-    <.flash kind={:error} flash={@flash} />
-    <main class="page">
-      {render_slot(@inner_block)}
-    </main>
+    <div class="shell">
+      <main class="page">
+        <.flash kind={:info} flash={@flash} />
+        <.flash kind={:error} flash={@flash} />
+        {render_slot(@inner_block)}
+        <p :for={footer <- @footer} class="aside">{render_slot(footer)}</p>
+      </main>
+      <footer :if={@languages} class="site-footer">
+        <nav aria-label={gettext("Language")} class="segmented">
+          <a
+            :for={language <- @languages}
+            href={language.url}
+            lang={language.lang}
+            aria-current={language.current && "true"}
+          >
+            {language.label}
+          </a>
+        </nav>
+      </footer>
+    </div>
     """
   end
 end

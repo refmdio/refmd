@@ -1,9 +1,10 @@
 defmodule Mix.Tasks.Refmd.WebFonts do
-  @shortdoc "Builds the font subsets the web client loads on demand"
+  @shortdoc "Builds the web client's font subsets and the server pages' fonts"
 
   @moduledoc """
-  Builds the font subsets the web client loads on demand (docs/technology.md,
-  section 3.2) into `priv/static/fonts/web`:
+  Copies the clients' bundled IBM Plex Sans to `priv/static/fonts` for the
+  server's own pages, and builds the font subsets the web client loads on
+  demand (docs/technology.md, section 3.2) into `priv/static/fonts/web`:
 
       mix refmd.web_fonts [--require]
 
@@ -59,6 +60,7 @@ defmodule Mix.Tasks.Refmd.WebFonts do
   @impl true
   def run(args) do
     {options, _, _} = OptionParser.parse(args, strict: [require: :boolean])
+    copy_page_fonts()
 
     case build() do
       :ok ->
@@ -72,6 +74,21 @@ defmodule Mix.Tasks.Refmd.WebFonts do
             "warning: the web client's fonts were not built (#{reason}); it shows Latin text only"
           )
         end
+    end
+  end
+
+  # The server's own pages use the clients' bundled face, served as
+  # `/fonts/ibm-plex-sans-*.ttf` (priv/static/css/pages.css).
+  @page_fonts [
+    {"crates/app/assets/fonts/IBMPlexSans-Regular.ttf", "ibm-plex-sans-regular.ttf"},
+    {"crates/app/assets/fonts/IBMPlexSans-SemiBold.ttf", "ibm-plex-sans-semibold.ttf"}
+  ]
+
+  defp copy_page_fonts do
+    File.mkdir_p!("priv/static/fonts")
+
+    for {source, name} <- @page_fonts do
+      File.cp!(source, Path.join("priv/static/fonts", name))
     end
   end
 

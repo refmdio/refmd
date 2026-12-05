@@ -10,22 +10,79 @@ defmodule RefmdWeb.LoginController do
   alias Refmd.Accounts.{LoginCodes, Methods, User}
   alias RefmdWeb.Session
 
+  # Signing in asks for the email address first, then for a password or a
+  # code; creating an account is a page of its own. Neither step tells
+  # whether an address has an account.
+
   def new(conn, params) do
     conn
     |> Session.put_return_to(params["return_to"])
     |> render(:new,
       methods: Methods.enabled(),
-      registration: Methods.registration(),
+      email: params["email"] || "",
       page_title: gettext("Sign in")
     )
   end
 
-  def password(conn, %{"email" => email, "password" => password}) do
-    with true <- Methods.enabled?(:password),
-         {:ok, user} <- sign_in_with_password(email, password) do
-      signed_in(conn, user)
+  def continue(conn, %{"email" => email}) when is_binary(email) and email != "" do
+    cond do
+      Methods.enabled?(:password) ->
+        redirect(conn, to: ~p"/login/password?#{%{email: email}}")
+
+      Methods.enabled?(:email_code) ->
+        request_code(conn, %{"email" => email})
+
+      true ->
+        failed(conn, gettext("Signing in with an email address is not available."))
+    end
+  end
+
+  def continue(conn, _params), do: redirect(conn, to: ~p"/login")
+
+  def password_form(conn, %{"email" => email}) when is_binary(email) and email != "" do
+    if Methods.enabled?(:password) do
+      render(conn, :password,
+        email: email,
+        email_code?: Methods.enabled?(:email_code),
+        page_title: gettext("Enter your password")
+      )
     else
-      _ -> failed(conn, gettext("The email address or password is not correct."))
+      redirect(conn, to: ~p"/login")
+    end
+  end
+
+  def password_form(conn, _params), do: redirect(conn, to: ~p"/login")
+
+  def password(conn, %{"email" => email, "password" => password}) do
+    if Methods.enabled?(:password) do
+      case sign_in_with_password(email, password) do
+        {:ok, user} ->
+          signed_in(conn, user)
+
+        :error ->
+          failed(
+            conn,
+            gettext("The email address or password is not correct."),
+            ~p"/login/password?#{%{email: email}}"
+          )
+      end
+    else
+      redirect(conn, to: ~p"/login")
+    end
+  end
+
+  def register_form(conn, params) do
+    methods = Methods.enabled()
+
+    if :password in methods or :email_code in methods do
+      render(conn, :register,
+        email: params["email"] || "",
+        password?: :password in methods,
+        registration: Methods.registration(),
+        page_title: gettext("Create account")
+      )
+    else
+      failed(conn, gettext("Creating an account is not available on this server."))
     end
   end
 
@@ -47,8 +104,8 @@ defmodule RefmdWeb.LoginController do
       |> put_flash(:info, gettext("Enter the code we sent to confirm your email address."))
       |> redirect(to: ~p"/login/code?#{%{email: email}}")
     else
-      {:error, error} -> failed(conn, registration_error(error))
-      _ -> failed(conn, gettext("Registration with a password is not available."))
+      {:error, error} -> failed(conn, registration_error(error), ~p"/register?#{%{email: email}}")
+      _ -> failed(conn, gettext("Registration with a password is not available."), ~p"/register")
     end
   end
 
@@ -60,12 +117,11 @@ defmodule RefmdWeb.LoginController do
     |> redirect(to: ~p"/login/code?#{%{email: email}}")
   end
 
-  def code_form(conn, params) do
-    render(conn, :code,
-      email: params["email"] || "",
-      page_title: gettext("Enter your login code")
-    )
+  def code_form(conn, %{"email" => email}) when is_binary(email) and email != "" do
+    render(conn, :code, email: email, page_title: gettext("Enter your sign-in code"))
   end
+
+  def code_form(conn, _params), do: redirect(conn, to: ~p"/login")
 
   def code(conn, %{"email" => email, "code" => code}) do
     case LoginCodes.verify(email, code) do

@@ -57,6 +57,7 @@ fn failure(error: &str) -> String {
 
 enum Screen {
     Starting,
+    /// Signed out: the page is going to the server's sign-in page.
     SignedOut,
     NeedsAccount {
         creating: bool,
@@ -302,7 +303,10 @@ impl WebShell {
                     }
                     Ok(Reply::Started {
                         start: Start::SignedOut,
-                    }) => Screen::SignedOut,
+                    }) => {
+                        bridge::sign_in();
+                        Screen::SignedOut
+                    }
                     Ok(Reply::Started {
                         start: Start::NeedsAccount,
                     }) => Screen::NeedsAccount { creating: false },
@@ -470,6 +474,7 @@ impl WebShell {
                     this._subscriptions.clear();
                     this._plugin_tasks = None;
                     this.screen = Screen::SignedOut;
+                    bridge::sign_in();
                     cx.notify();
                 }
             });
@@ -581,6 +586,7 @@ impl WebShell {
                     self.screen = Screen::SignedOut;
                     self._subscriptions.clear();
                     self._plugin_tasks = None;
+                    bridge::sign_in();
                     cx.notify();
                 }
                 WorkerMessage::Status { status } => {
@@ -700,28 +706,21 @@ impl Render for WebShell {
         // The screens before the notes open offer the choice of language.
         let choose = matches!(
             self.screen,
-            Screen::SignedOut
-                | Screen::Passkey { .. }
+            Screen::Passkey { .. }
                 | Screen::NeedsAccount { .. }
                 | Screen::OtherDevice
                 | Screen::OpenElsewhere
                 | Screen::Failed(_)
         );
         let screen = match &self.screen {
-            Screen::Starting => v_flex()
+            // Signed out, the page is on its way to the server's sign-in
+            // page, the one place where users sign in.
+            Screen::Starting | Screen::SignedOut => v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
                 .bg(cx.theme().background)
                 .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
-                .into_any_element(),
-            Screen::SignedOut => panel(&tr("sign_in.title"), &tr("web.sign_in_hint"), cx)
-                .child(
-                    Button::new("sign-in")
-                        .primary()
-                        .label(tr("web.sign_in"))
-                        .on_click(|_, _, _| bridge::sign_in()),
-                )
                 .into_any_element(),
             Screen::NeedsAccount { creating } => {
                 panel(&tr("web.create_title"), &tr("web.create_hint"), cx)

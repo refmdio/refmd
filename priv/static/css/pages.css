@@ -1,31 +1,58 @@
-/* The server's own pages: sign-in, login codes, consent, and errors. */
+/* The server's own pages: signing in, creating an account, login codes,
+   consent, and errors. They follow the clients' look: GPUI Kit's default
+   theme, IBM Plex Sans, and its sizes, in light and dark. */
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/ibm-plex-sans-regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("/fonts/ibm-plex-sans-semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light dark;
-  --text: #1f2328;
-  --muted: #59636e;
+  --font: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", "Hiragino Sans",
+    "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", sans-serif;
   --background: #ffffff;
-  --surface: #f6f8fa;
-  --border: #818b98;
-  --accent: #0969da;
-  --accent-text: #ffffff;
-  --error: #b3261e;
-  --error-surface: #fde7e9;
-  --info-surface: #ddf4ff;
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans JP", sans-serif;
+  --foreground: #0a0a0a;
+  --muted: #737373;
+  --border: #e5e5e5;
+  --input: #8f8f8f;
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --primary-hover: #404040;
+  --secondary: #f5f5f5;
+  --secondary-active: #e5e5e5;
+  --ring: #0a0a0a;
+  --danger: #b91c1c;
+  --danger-surface: #fef2f2;
+  --radius: 6px;
+  --radius-lg: 8px;
+  --control: 2.25rem;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --text: #f0f6fc;
-    --muted: #9198a1;
-    --background: #0d1117;
-    --surface: #151b23;
-    --border: #656c76;
-    --accent: #4493f8;
-    --accent-text: #0d1117;
-    --error: #ff7b72;
-    --error-surface: #3d1a1d;
-    --info-surface: #0c2d4a;
+    --background: #0a0a0a;
+    --foreground: #fafafa;
+    --muted: #a3a3a3;
+    --border: #262626;
+    --input: #6e6e6e;
+    --primary: #fafafa;
+    --primary-foreground: #171717;
+    --primary-hover: #d4d4d4;
+    --secondary: #1c1c1c;
+    --secondary-active: #2e2e2e;
+    --ring: #fafafa;
+    --danger: #f87171;
+    --danger-surface: #2a0f0f;
   }
 }
 
@@ -35,129 +62,86 @@
 
 body {
   margin: 0;
-  color: var(--text);
+  font: 400 1rem/1.5 var(--font);
+  color: var(--foreground);
   background: var(--background);
 }
 
 a {
-  color: var(--accent);
-}
-
-.site {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 1rem;
-  font-weight: 600;
-}
-
-.site > a {
   color: inherit;
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* The window: the content in the middle, the language choice at the
+   bottom. */
+.shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 1.5rem 1rem;
 }
 
 .page {
-  max-width: 24rem;
-  margin: 3rem auto;
-  padding: 0 1rem;
-}
-
-.stack {
-  display: grid;
-  gap: 2rem;
-}
-
-/* The stack's gap spaces its parts; paragraphs add no margins of their own. */
-.stack > p {
-  margin: 0;
-}
-
-/* A note that belongs to the paragraph before it. */
-.stack > p.muted {
-  margin-top: -1.25rem;
+  flex: 1;
+  width: 100%;
+  max-width: 22rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1.5rem;
+  padding-block: 2rem;
 }
 
 h1 {
   margin: 0;
-  font-size: 1.5rem;
-  line-height: 1.3;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 h2 {
   margin: 0;
-  font-size: 1.25rem;
-  line-height: 1.3;
-}
-
-.subtitle,
-.muted {
-  margin: 0.25rem 0 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.languages {
-  display: flex;
-  gap: 1rem;
-  font-size: 0.875rem;
-  font-weight: 400;
-}
-
-.languages a {
-  display: inline-block;
-  min-height: 24px;
-  line-height: 24px;
-}
-
-.languages a[aria-current="true"] {
+  font-size: 1rem;
   font-weight: 600;
-  text-decoration: none;
-  color: var(--text);
 }
 
+p {
+  margin: 0;
+}
+
+.subtitle {
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.subtitle a {
+  color: var(--foreground);
+}
+
+.muted {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+/* Forms. */
 form {
   display: grid;
   gap: 1rem;
 }
 
-section {
-  display: grid;
-  gap: 1rem;
-}
-
-/* A second, independent path, such as creating an account. */
-.separate {
-  padding-top: 2rem;
-  border-top: 1px solid var(--border);
-}
-
-.help {
-  margin: -0.75rem 0 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-/* The word between alternatives, centered on a hairline. */
-.divider {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.divider::before,
-.divider::after {
-  content: "";
-  flex: 1;
-  border-top: 1px solid var(--border);
-}
-
 .field {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.375rem;
 }
 
 .field label {
@@ -165,70 +149,174 @@ section {
   font-weight: 600;
 }
 
-.field input,
-.field select,
-.field textarea {
+.field input {
   width: 100%;
-  min-height: 2.5rem;
-  padding: 0.5rem 0.75rem;
+  height: var(--control);
+  padding: 0 0.75rem;
   font: inherit;
-  color: var(--text);
+  color: var(--foreground);
   background: var(--background);
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.hint {
+  font-size: 0.8125rem;
+  color: var(--muted);
 }
 
 .field .error {
-  margin: 0;
-  color: var(--error);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
+  color: var(--danger);
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Buttons: one primary action per page, outline for other ways, ghost for a
+   quiet alternative. */
 .button {
   display: inline-flex;
-  width: 100%;
-  min-height: 2.5rem;
   align-items: center;
   justify-content: center;
-  padding: 0.5rem 1rem;
+  width: 100%;
+  min-height: var(--control);
+  padding: 0.375rem 1rem;
   font: inherit;
-  font-weight: 600;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
   text-decoration: none;
-  cursor: pointer;
+  color: var(--foreground);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
 }
 
 .button.primary {
-  color: var(--accent-text);
-  background: var(--accent);
-  border-color: var(--accent);
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+
+.button.primary:hover {
+  background: var(--primary-hover);
+}
+
+.button.outline {
+  background: var(--background);
+  border-color: var(--input);
+}
+
+.button.outline:hover,
+.button.ghost:hover {
+  background: var(--secondary);
+}
+
+.button.outline:active,
+.button.ghost:active {
+  background: var(--secondary-active);
+}
+
+.alternatives {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.divider {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  border-top: 1px solid var(--border);
 }
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
 }
 
-:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
+.actions form {
+  display: block;
 }
 
+.actions .button {
+  width: auto;
+}
+
+/* The line under a page's content, such as the other of signing in and
+   creating an account. */
+.aside {
+  font-size: 0.875rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+.aside a {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+/* Messages after an action. */
 .alert {
-  max-width: 24rem;
-  margin: 1rem auto;
   padding: 0.75rem 1rem;
-  border-radius: 0.375rem;
-  background: var(--info-surface);
+  font-size: 0.875rem;
+  background: var(--secondary);
+  border-radius: var(--radius);
 }
 
 .alert.error {
-  background: var(--error-surface);
+  color: var(--danger);
+  background: var(--danger-surface);
 }
 
-.alert p {
-  margin: 0;
+/* The interface language, as a segmented control like the clients'. */
+.site-footer {
+  padding-top: 1rem;
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--secondary);
+  border-radius: var(--radius-lg);
+}
+
+.segmented a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  padding: 0 0.625rem;
+  font-size: 0.8125rem;
+  text-decoration: none;
+  border-radius: var(--radius);
+}
+
+.segmented a:hover {
+  background: var(--secondary-active);
+}
+
+.segmented a[aria-current="true"] {
+  font-weight: 600;
+  background: var(--background);
+  box-shadow: 0 0 0 1px var(--border);
 }

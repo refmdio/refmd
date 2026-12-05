@@ -6,14 +6,22 @@ defmodule RefmdWeb.Plugs.Locale do
   cookie, then the browser's `accept-language`, then English. Adding a
   language is adding its translations (`mix gettext.merge priv/gettext
   --locale LANG`); tags match exactly (`pt-BR`) or by their primary language
-  (`ja-JP` for `ja`).
+  (`ja-JP` for `ja`). `locale=system` forgets the choice.
+
+  Assigns `locale`, the language in use, and `languages`, the choices a page
+  offers: the system's language and each supported one, with the page's
+  address in it.
   """
 
   @behaviour Plug
 
+  use Gettext, backend: RefmdWeb.Gettext
   import Plug.Conn
 
   @cookie "refmd_locale"
+
+  # Each language's name in that language.
+  @names %{"en" => "English", "ja" => "日本語"}
 
   @doc "The supported languages: those with translations, English first."
   def locales do
@@ -30,6 +38,9 @@ defmodule RefmdWeb.Plugs.Locale do
 
     {locale, conn} =
       case conn.query_params do
+        %{"locale" => "system"} ->
+          {accepted(conn) || "en", delete_resp_cookie(conn, @cookie)}
+
         %{"locale" => requested} when is_binary(requested) ->
           case supported(requested) do
             nil ->
@@ -48,7 +59,41 @@ defmodule RefmdWeb.Plugs.Locale do
       end
 
     Gettext.put_locale(RefmdWeb.Gettext, locale)
-    assign(conn, :locale, locale)
+
+    conn
+    |> assign(:locale, locale)
+    |> assign(:languages, languages(conn, chosen(conn)))
+  end
+
+  # The language the user chose, or "system" for none.
+  defp chosen(conn) do
+    case conn.query_params do
+      %{"locale" => "system"} ->
+        "system"
+
+      %{"locale" => requested} when is_binary(requested) ->
+        supported(requested) || supported(conn.cookies[@cookie]) || "system"
+
+      _ ->
+        supported(conn.cookies[@cookie]) || "system"
+    end
+  end
+
+  defp languages(conn, chosen) do
+    system = %{
+      choice: "system",
+      label: gettext("System"),
+      lang: nil
+    }
+
+    [system | Enum.map(locales(), &%{choice: &1, label: Map.get(@names, &1, &1), lang: &1})]
+    |> Enum.map(fn language ->
+      query = conn.query_params |> Map.put("locale", language.choice) |> URI.encode_query()
+
+      language
+      |> Map.put(:url, conn.request_path <> "?" <> query)
+      |> Map.put(:current, language.choice == chosen)
+    end)
   end
 
   # A supported language for a tag: the exact tag (`pt_BR` for `pt-BR`), or

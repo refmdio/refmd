@@ -31,6 +31,7 @@ refmd-*.tar
 # The web client's font subsets and official plugins (mix refmd.web_fonts,
 # mix refmd.web_plugins).
 /priv/static/fonts/web/
+/priv/static/fonts/ibm-plex-sans-*.ttf
 /priv/static/plugins/web/
 
 # Ignore digested assets cache.

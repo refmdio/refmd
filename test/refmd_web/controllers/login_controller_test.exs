@@ -10,30 +10,81 @@ defmodule RefmdWeb.LoginControllerTest do
     conn |> post(~p"/api/socket-token") |> json_response(200)
   end
 
-  test "shows the enabled login methods", %{conn: conn} do
+  test "signing in asks for the address first, then for a password or a code", %{conn: conn} do
     html = conn |> get(~p"/login") |> html_response(200)
     assert html =~ "Sign in to RefMD"
-    assert html =~ "Email me a code"
+    assert html =~ ~s(action="/login/continue")
+    assert html =~ ~s(href="/register")
+    refute html =~ ~s(type="password")
     refute html =~ "Sign in with your organization"
+
+    # The next step does not tell whether the address has an account.
+    for email <- ["nobody@example.com", "ada@example.com"] do
+      conn = post(build_conn(), ~p"/login/continue", %{"email" => email})
+      assert redirected_to(conn) == "/login/password?" <> URI.encode_query(%{email: email})
+    end
+
+    page =
+      build_conn()
+      |> get(~p"/login/password?#{%{email: "ada@example.com"}}")
+      |> html_response(200)
+
+    # The address goes with the password for password managers, and a code
+    # is the way for those who forgot the password.
+    assert page =~
+             ~r/<input[^>]*name="email"[^>]*value="ada@example.com"[^>]*autocomplete="username"/s
+
+    assert page =~ ~s(autocomplete="current-password")
+    assert page =~ ~s(formaction="/login/code/request")
+    assert page =~ ~s(href="/login?email=ada%40example.com")
+
+    # Without an address, the steps start over.
+    assert build_conn() |> get(~p"/login/password") |> redirected_to() == "/login"
+    assert build_conn() |> get(~p"/login/code") |> redirected_to() == "/login"
+  end
+
+  test "creating an account is a page of its own", %{conn: conn} do
+    page = conn |> get(~p"/register?#{%{email: "new@example.com"}}") |> html_response(200)
+    assert page =~ ~r/<title[^>]*>Create account — RefMD<\/title>/
+    assert page =~ ~s(action="/register")
+    assert page =~ ~s(value="new@example.com")
+    assert page =~ ~s(autocomplete="new-password")
+    assert page =~ ~s(aria-describedby="register-password-hint")
+    assert page =~ ~s(href="/login")
+    refute page =~ "/login/continue"
   end
 
   test "server pages run no scripts and send passkey users to the web client", %{conn: conn} do
     conn = get(conn, ~p"/login")
     [policy] = get_resp_header(conn, "content-security-policy")
     assert policy =~ "script-src 'none'"
+    assert policy =~ "font-src 'self'"
     assert policy =~ "frame-ancestors 'none'"
     page = html_response(conn, 200)
     refute page =~ "<script"
     assert page =~ ~s(href="/?passkey=1")
     assert page =~ ~r/<title[^>]*>Sign in — RefMD<\/title>/
-    assert length(Regex.scan(~r/<h1>/, page)) == 1
 
-    # Every field has its own id, which its label names.
-    ids = Regex.scan(~r/<input[^>]* id="([^"]+)"/, page, capture: :all_but_first)
-    assert ids == Enum.uniq(ids)
+    for path <- [
+          ~p"/login",
+          ~p"/login/password?#{%{email: "a@example.com"}}",
+          ~p"/login/code?#{%{email: "a@example.com"}}",
+          ~p"/register"
+        ] do
+      page = build_conn() |> get(path) |> html_response(200)
+      assert length(Regex.scan(~r/<h1>/, page)) == 1, path
 
-    for [id] <- ids do
-      assert page =~ ~s(for="#{id}"), id
+      # Every visible field has its own id, which its label names.
+      ids = Regex.scan(~r/<input[^>]* id="([^"]+)"/, page, capture: :all_but_first)
+      assert ids == Enum.uniq(ids), path
+
+      for [id] <- ids do
+        assert page =~ ~s(for="#{id}"), "#{path} #{id}"
+      end
+
+      # The language can be chosen on every step, keeping its address.
+      assert page =~ "locale=system", path
+      assert page =~ "locale=ja", path
     end
   end
 
@@ -67,7 +118,7 @@ defmodule RefmdWeb.LoginControllerTest do
         "password" => "correct horse battery"
       })
 
-    assert redirected_to(unconfirmed) == "/login"
+    assert redirected_to(unconfirmed) =~ "/login/password?"
 
     conn =
       post(conn |> recycle(), ~p"/login/code", %{"email" => "ada@example.com", "code" => code})
@@ -83,7 +134,7 @@ defmodule RefmdWeb.LoginControllerTest do
       build_conn()
       |> post(~p"/login/password", %{"email" => "ada@example.com", "password" => "wrong password"})
 
-    assert redirected_to(conn) == "/login"
+    assert redirected_to(conn) == "/login/password?email=ada%40example.com"
 
     conn =
       build_conn()
@@ -138,7 +189,7 @@ defmodule RefmdWeb.LoginControllerTest do
         "password" => "squatter password"
       })
 
-    assert redirected_to(squatter) == "/login"
+    assert redirected_to(squatter) =~ "/login/password?"
   end
 
   test "a failed registration never carries the password back", %{conn: conn} do
@@ -174,7 +225,7 @@ defmodule RefmdWeb.LoginControllerTest do
         "password_confirmation" => "short"
       })
 
-    assert redirected_to(conn) == "/login"
+    assert redirected_to(conn) == "/register?email=short%40example.com"
     message = Phoenix.Flash.get(conn.assigns.flash, :error)
     assert message =~ "at least 12 characters"
     refute message =~ "short"
@@ -246,7 +297,7 @@ defmodule RefmdWeb.LoginControllerTest do
       }
 
       conn = post(conn, ~p"/register", Map.put(params, "email", "stranger@example.com"))
-      assert redirected_to(conn) == "/login"
+      assert redirected_to(conn) =~ "/register?"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "invitation"
 
       {:ok, _} =

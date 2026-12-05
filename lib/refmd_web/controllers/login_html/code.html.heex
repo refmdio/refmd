@@ -1,31 +1,31 @@
-<Layouts.app flash={@flash}>
-  <div class="stack">
-    <.header>
-      {gettext("Enter your login code")}
-      <:subtitle>{gettext("The code from the email works for 15 minutes.")}</:subtitle>
-    </.header>
+<Layouts.app flash={@flash} languages={@languages}>
+  <.header>
+    {gettext("Enter your sign-in code")}
+    <:subtitle>
+      {gettext("We sent it to %{email}. It works for 15 minutes.", email: @email)}
+    </:subtitle>
+  </.header>
 
-    <.form for={%{}} action={~p"/login/code"}>
-      <.input
-        id="code-email"
-        name="email"
-        type="email"
-        label={gettext("Email")}
-        value={@email}
-        autocomplete="email"
-        required
-      />
-      <.input
-        name="code"
-        type="text"
-        label={gettext("Code")}
-        value=""
-        inputmode="numeric"
-        autocomplete="one-time-code"
-        autofocus
-        required
-      />
-      <.button variant="primary">{gettext("Sign in")}</.button>
-    </.form>
-  </div>
+  <.form for={%{}} action={~p"/login/code"}>
+    <input type="hidden" name="email" value={@email} />
+    <.input
+      id="sign-in-code"
+      name="code"
+      type="text"
+      label={gettext("Code")}
+      value=""
+      inputmode="numeric"
+      autocomplete="one-time-code"
+      autofocus
+      required
+    />
+    <.button variant="primary">{gettext("Sign in")}</.button>
+    <.button variant="ghost" formaction={~p"/login/code/request"} formnovalidate>
+      {gettext("Send a new code")}
+    </.button>
+  </.form>
+
+  <:footer>
+    <a href={~p"/login?#{%{email: @email}}"}>{gettext("Use another email address")}</a>
+  </:footer>
 </Layouts.app>

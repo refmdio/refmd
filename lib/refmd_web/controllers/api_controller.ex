@@ -99,7 +99,8 @@ defmodule RefmdWeb.ApiController do
           # workspaces invite it.
           case Refmd.RateLimit.hit("invitation:email:" <> email, 60 * 60 * 1000, 5) do
             {:allow, _} ->
-              Accounts.Email.invitation(email, url(~p"/login")) |> Refmd.Mailer.deliver()
+              Accounts.Email.invitation(email, url(~p"/register?#{%{email: email}}"))
+              |> Refmd.Mailer.deliver()
 
             {:deny, _} ->
               :ok

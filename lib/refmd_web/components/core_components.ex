@@ -23,17 +23,21 @@ defmodule RefmdWeb.CoreComponents do
     """
   end
 
-  @doc "Renders a button, or a link styled as one when `href` is given."
-  attr :rest, :global, include: ~w(href name value disabled type)
-  attr :variant, :string, default: nil, doc: "\"primary\" for the main action"
+  @doc """
+  Renders a button, or a link styled as one when `href` is given: `primary`
+  for the page's one main action, `outline` (the default) for others, and
+  `ghost` for a quiet alternative.
+  """
+  attr :rest, :global, include: ~w(href name value disabled type formaction formnovalidate)
+  attr :variant, :string, default: "outline", values: ~w(primary outline ghost)
   slot :inner_block, required: true
 
   def button(assigns) do
     ~H"""
-    <a :if={@rest[:href]} class={["button", @variant == "primary" && "primary"]} {@rest}>
+    <a :if={@rest[:href]} class={["button", @variant]} {@rest}>
       {render_slot(@inner_block)}
     </a>
-    <button :if={!@rest[:href]} class={["button", @variant == "primary" && "primary"]} {@rest}>
+    <button :if={!@rest[:href]} class={["button", @variant]} {@rest}>
       {render_slot(@inner_block)}
     </button>
     """
@@ -46,6 +50,7 @@ defmodule RefmdWeb.CoreComponents do
   attr :value, :any, default: nil
   attr :type, :string, default: "text"
   attr :errors, :list, default: []
+  attr :hint, :string, default: nil, doc: "help shown under the field and read with it"
 
   attr :rest, :global,
     include:
@@ -63,8 +68,10 @@ defmodule RefmdWeb.CoreComponents do
         type={@type}
         value={Phoenix.HTML.Form.normalize_value(@type, @value)}
         aria-invalid={@errors != [] && "true"}
+        aria-describedby={@hint && "#{@id}-hint"}
         {@rest}
       />
+      <p :if={@hint} id={"#{@id}-hint"} class="hint">{@hint}</p>
       <p :for={error <- @errors} class="error">{error}</p>
     </div>
     """

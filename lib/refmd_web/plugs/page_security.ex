@@ -28,6 +28,7 @@ defmodule RefmdWeb.Plugs.PageSecurity do
           "default-src 'none'",
           "script-src 'none'",
           "style-src 'self'",
+          "font-src 'self'",
           "img-src 'self' data:",
           Enum.join(["form-action 'self'" | form_targets], " "),
           "base-uri 'none'",

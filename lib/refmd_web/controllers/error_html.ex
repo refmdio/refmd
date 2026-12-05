@@ -41,12 +41,11 @@ defmodule RefmdWeb.ErrorHTML do
     <link rel="stylesheet" href="/css/pages.css">
     </head>
     <body>
-    <header class="site"><a href="/">RefMD</a></header>
-    <main class="page"><div class="stack">
+    <div class="shell"><main class="page">
     <header><h1>#{escape.(title)}</h1></header>
     <p>#{escape.(message)}</p>
-    <p><a href="/login">#{escape.(gettext("Back to sign-in"))}</a></p>
-    </div></main>
+    <p class="aside"><a href="/login">#{escape.(gettext("Back to sign-in"))}</a></p>
+    </main></div>
     </body>
     </html>
     """)
