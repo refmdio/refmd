@@ -308,6 +308,8 @@ mod offline_tests;
 #[cfg(test)]
 mod plugin_tests;
 #[cfg(test)]
+mod sharing_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod transfer_tests;

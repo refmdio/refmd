@@ -110,8 +110,23 @@ pub struct LinkItem {
     pub resource: ItemId,
     pub level: ShareLevel,
     pub expires: Option<u64>,
+    /// How many guests may join through it, if limited.
+    pub guest_limit: Option<u32>,
+    /// For a guest invitation, the name its creator gave the guest.
+    pub invitee_name: Option<String>,
     /// Whether this device holds the link's secret, and so can show its URL.
     pub has_secret: bool,
+}
+
+/// What a new share link allows besides its level (F-SHARE-2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkSettings {
+    /// When it stops opening, in milliseconds since 1970.
+    pub expires: Option<u64>,
+    /// How many guests may join through it.
+    pub guest_limit: Option<u32>,
+    /// A guest invitation: the name of its one guest, which members read.
+    pub invitee_name: Option<String>,
 }
 
 /// The share links of a workspace.
@@ -213,6 +228,22 @@ pub trait Manage: Backend {
         _expires: Option<u64>,
     ) -> Reply<(ItemId, Option<String>)> {
         unsupported()
+    }
+    /// Creates a share link with an expiry, a guest limit, or as a guest
+    /// invitation, and returns it with its URL. Clients that cannot limit
+    /// guests make only links with an expiry.
+    fn create_share_link_with(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        level: ShareLevel,
+        settings: LinkSettings,
+    ) -> Reply<(ItemId, Option<String>)> {
+        if settings.guest_limit.is_none() && settings.invitee_name.is_none() {
+            self.create_share_link(workspace, resource, level, settings.expires)
+        } else {
+            unsupported()
+        }
     }
     fn share_link_url(&self, _workspace: ItemId, _link: ItemId) -> Reply<Option<String>> {
         unsupported()

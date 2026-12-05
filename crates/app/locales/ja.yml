@@ -629,3 +629,23 @@ theme.install_address: "アドレスからインストール…"
 theme.install: "インストール"
 theme.working: "処理しています…"
 command.use_default_theme: "標準のテーマを使う"
+
+# How long a new link opens.
+share.expires: "有効期限"
+share.expires_never: "なし"
+share.expires_day: "1 日後"
+share.expires_week: "7 日後"
+share.expires_month: "30 日後"
+share.expires_at: "期限 %{time}"
+# How many guests may join through a link; empty for no limit.
+share.guest_limit: "ゲストの上限"
+share.guest_limit_none: "上限なし"
+share.guest_limit_invalid: "ゲストの数を 1〜%{max} の範囲で入力するか、空欄にしてください。"
+# A guest invitation: a link for one guest, named by the member.
+share.invitee: "名前を指定してゲストを 1 人招待"
+share.invitee_placeholder: "任意"
+share.invitee_hint: "このリンクから参加できるのはこのゲストだけです。名前はメンバーには表示され、サーバーには知られません。"
+share.create_invitation: "招待を作成"
+share.invitation_for: "%{name} への招待"
+share.up_to_guests.one: "ゲスト %{count} 人まで"
+share.up_to_guests.other: "ゲスト %{count} 人まで"

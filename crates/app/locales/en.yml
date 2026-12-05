@@ -631,3 +631,23 @@ theme.install_address: "Install from an address…"
 theme.install: "Install"
 theme.working: "Working…"
 command.use_default_theme: "Use the default theme"
+
+# How long a new link opens.
+share.expires: "Expires"
+share.expires_never: "Never"
+share.expires_day: "In 1 Day"
+share.expires_week: "In 7 Days"
+share.expires_month: "In 30 Days"
+share.expires_at: "expires %{time}"
+# How many guests may join through a link; empty for no limit.
+share.guest_limit: "Guest limit"
+share.guest_limit_none: "No limit"
+share.guest_limit_invalid: "Enter a number of guests from 1 to %{max}, or leave it empty."
+# A guest invitation: a link for one guest, named by the member.
+share.invitee: "Invite one guest by name"
+share.invitee_placeholder: "Optional"
+share.invitee_hint: "Only this guest can join through the link. Members see the name; the server doesn't."
+share.create_invitation: "Create Invitation"
+share.invitation_for: "invitation for %{name}"
+share.up_to_guests.one: "up to %{count} guest"
+share.up_to_guests.other: "up to %{count} guests"

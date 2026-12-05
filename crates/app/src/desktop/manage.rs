@@ -11,8 +11,9 @@ use super::backend::{Backend, describe, now};
 use crate::shared::comments::{Comment, CommentThread, Comments};
 use crate::shared::history::{DocumentVersion, History, Versions};
 use crate::shared::manage::{
-    AddingDevice, DayRange, DeviceItem, InvitationItem, Invited, LinkItem, Links, Manage,
-    MemberItem, Members, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY, WorkspaceSettings,
+    AddingDevice, DayRange, DeviceItem, InvitationItem, Invited, LinkItem, LinkSettings, Links,
+    Manage, MemberItem, Members, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY,
+    WorkspaceSettings,
 };
 use crate::shared::{DocumentItem, ItemId, Reply};
 
@@ -277,6 +278,8 @@ impl Manage for Backend {
                 resource: link.resource.into(),
                 level: shared_level(link.level),
                 expires: link.expires,
+                guest_limit: link.guest_limit,
+                invitee_name: link.invitee_name,
                 has_secret: link.has_secret,
             })
             .collect();
@@ -293,17 +296,36 @@ impl Manage for Backend {
         level: ShareLevel,
         expires: Option<u64>,
     ) -> Reply<(ItemId, Option<String>)> {
+        let settings = LinkSettings {
+            expires,
+            ..LinkSettings::default()
+        };
+        self.create_share_link_with(workspace, resource, level, settings)
+    }
+
+    fn create_share_link_with(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        level: ShareLevel,
+        settings: LinkSettings,
+    ) -> Reply<(ItemId, Option<String>)> {
         if let Err(error) = self.require_connection() {
             return answer(Err(error));
         }
+        let options = refmd_engine::LinkOptions {
+            expires: settings.expires,
+            guest_limit: settings.guest_limit,
+            invitee_name: settings.invitee_name,
+        };
         let result = {
             let mut engine = self.engine();
             engine
-                .create_share_link(
+                .create_share_link_with(
                     workspace.into(),
                     resource.into(),
                     engine_level(level),
-                    expires,
+                    options,
                     now(),
                 )
                 .and_then(|link| {

@@ -1,11 +1,13 @@
 //! Sharing a document or folder by link: creating links with a permission
-//! level, copying their URLs, and revoking them; and publishing a document as
-//! a plaintext web page (sync, sections 8.4 and 9).
+//! level, an expiry, and a guest limit, or as an invitation for one named
+//! guest; copying their URLs and revoking them; and publishing a document as
+//! a plaintext web page (F-SHARE-2, F-SHARE-4; sync, sections 8.4 and 9).
 
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
@@ -14,9 +16,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{LinkItem, Manage, ShareLevel};
+use crate::shared::manage::{LinkItem, LinkSettings, Manage, ShareLevel};
 use crate::shared::model::ItemId;
 
 const LEVELS: [(ShareLevel, &str); 3] = [
@@ -25,6 +27,17 @@ const LEVELS: [(ShareLevel, &str); 3] = [
     (ShareLevel::Edit, "share.can_edit"),
 ];
 
+/// How long a new link opens: never ending, or a number of days.
+const EXPIRIES: [(Option<u64>, &str); 4] = [
+    (None, "share.expires_never"),
+    (Some(1), "share.expires_day"),
+    (Some(7), "share.expires_week"),
+    (Some(30), "share.expires_month"),
+];
+
+/// The most guests a link may admit.
+const MAX_GUESTS: u32 = 10_000;
+
 pub struct SharingPanel<B: Manage> {
     backend: Rc<B>,
     workspace: ItemId,
@@ -32,6 +45,11 @@ pub struct SharingPanel<B: Manage> {
     links: Vec<LinkItem>,
     can_share: bool,
     level: usize,
+    expiry: usize,
+    /// The guest limit and the invited guest's name of a new link, made
+    /// when the panel is first drawn.
+    guest_limit: Option<Entity<InputState>>,
+    invitee: Option<Entity<InputState>>,
     message: Option<(SharedString, bool)>,
     /// Whether this account may publish the document.
     can_publish: bool,
@@ -54,6 +72,9 @@ impl<B: Manage> SharingPanel<B> {
             links: Vec::new(),
             can_share: false,
             level: 0,
+            expiry: 0,
+            guest_limit: None,
+            invitee: None,
             message: None,
             can_publish: false,
             published: None,
@@ -135,11 +156,62 @@ impl<B: Manage> SharingPanel<B> {
         }
     }
 
-    fn create(&mut self, cx: &mut Context<Self>) {
+    /// Chooses how long a new link opens, by its index in the choices.
+    pub fn set_expiry(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.expiry = index.min(EXPIRIES.len() - 1);
+        cx.notify();
+    }
+
+    /// The settings of a new link from the fields, or the message saying
+    /// what to correct.
+    fn settings(&self, cx: &App) -> Result<LinkSettings, SharedString> {
+        let text = |input: &Option<Entity<InputState>>| {
+            input
+                .as_ref()
+                .map(|input| input.read(cx).value().trim().to_owned())
+                .unwrap_or_default()
+        };
+        let invitee_name = Some(text(&self.invitee)).filter(|name| !name.is_empty());
+        let limit = text(&self.guest_limit);
+        let guest_limit = if invitee_name.is_some() || limit.is_empty() {
+            None
+        } else {
+            match limit.parse::<u32>() {
+                Ok(limit) if (1..=MAX_GUESTS).contains(&limit) => Some(limit),
+                _ => {
+                    return Err(tr_with(
+                        "share.guest_limit_invalid",
+                        &[("max", &MAX_GUESTS.to_string())],
+                    ));
+                }
+            }
+        };
+        let expires = EXPIRIES[self.expiry]
+            .0
+            .map(|days| super::super::text::now_millis() + days * 86_400_000);
+        Ok(LinkSettings {
+            expires,
+            guest_limit,
+            invitee_name,
+        })
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let level = LEVELS[self.level].0;
-        let reply = self
-            .backend
-            .create_share_link(self.workspace, self.resource, level, None);
+        let settings = match self.settings(cx) {
+            Ok(settings) => settings,
+            Err(message) => {
+                self.message = Some((message, true));
+                cx.notify();
+                return;
+            }
+        };
+        for input in [&self.guest_limit, &self.invitee].into_iter().flatten() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let reply =
+            self.backend
+                .create_share_link_with(self.workspace, self.resource, level, settings);
         settle(self, cx, reply, |this, result, cx| {
             this.message = Some(match result {
                 Ok((_, url)) => {
@@ -194,8 +266,23 @@ impl<B: Manage> SharingPanel<B> {
 }
 
 impl<B: Manage> Render for SharingPanel<B> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let guest_limit = self
+            .guest_limit
+            .get_or_insert_with(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder(tr("share.guest_limit_none")))
+            })
+            .clone();
+        let invitee = self
+            .invitee
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(tr("share.invitee_placeholder"))
+                })
+            })
+            .clone();
+        let inviting = !invitee.read(cx).value().trim().is_empty();
         v_flex()
             .id("share-panel")
             .test_support()
@@ -217,6 +304,7 @@ impl<B: Manage> Render for SharingPanel<B> {
                             .iter()
                             .find(|(level, _)| *level == link.level)
                             .map_or_else(|| tr("share.shared"), |(_, label)| tr(label));
+                        let level = describe_link(link, level);
                         h_flex()
                             .id(("share-link", index))
                             .gap_2()
@@ -267,12 +355,59 @@ impl<B: Manage> Render for SharingPanel<B> {
                                     }))
                             }),
                         ))
+                        .child(Label::new(tr("share.expires")).text_sm())
+                        .child(h_flex().id("share-expiry").gap_1().flex_wrap().children(
+                            EXPIRIES.iter().enumerate().map(|(index, (_, label))| {
+                                Button::new(("share-expiry-option", index))
+                                    .small()
+                                    .label(tr(label))
+                                    .selected(self.expiry == index)
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.set_expiry(index, cx)
+                                        }),
+                                    )
+                            }),
+                        ))
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(Label::new(tr("share.invitee")).text_sm())
+                                .child(
+                                    Input::new(&invitee)
+                                        .id("share-invitee")
+                                        .aria_label(tr("share.invitee")),
+                                )
+                                .child(
+                                    Label::new(tr("share.invitee_hint"))
+                                        .text_xs()
+                                        .text_color(muted),
+                                ),
+                        )
+                        .when(!inviting, |this| {
+                            this.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(Label::new(tr("share.guest_limit")).text_sm())
+                                    .child(
+                                        Input::new(&guest_limit)
+                                            .id("share-guest-limit")
+                                            .aria_label(tr("share.guest_limit")),
+                                    ),
+                            )
+                        })
                         .child(
                             h_flex().justify_end().child(
                                 Button::new("create-link")
                                     .primary()
-                                    .label(tr("share.create_link"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                                    .label(if inviting {
+                                        tr("share.create_invitation")
+                                    } else {
+                                        tr("share.create_link")
+                                    })
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
+                                    ),
                             ),
                         ),
                 )
@@ -330,4 +465,29 @@ impl<B: Manage> Render for SharingPanel<B> {
                 )
             })
     }
+}
+
+/// A link as the list shows it: an invitation names its guest; others give
+/// their level, expiry, and guest limit.
+fn describe_link(link: &LinkItem, level: SharedString) -> SharedString {
+    let mut parts: Vec<String> = Vec::new();
+    match &link.invitee_name {
+        Some(name) => parts.push(tr_with("share.invitation_for", &[("name", name)]).to_string()),
+        None => {
+            if let Some(limit) = link.guest_limit {
+                parts.push(crate::i18n::count("share.up_to_guests", limit as usize));
+            }
+        }
+    }
+    parts.insert(0, level.to_string());
+    if let Some(expires) = link.expires {
+        parts.push(
+            tr_with(
+                "share.expires_at",
+                &[("time", &super::super::text::format_time(expires))],
+            )
+            .to_string(),
+        );
+    }
+    parts.join(" · ").into()
 }

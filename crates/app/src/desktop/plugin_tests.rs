@@ -31,7 +31,9 @@ fn sample_module() -> Option<Vec<u8>> {
 
 /// Runs the interface until `done`; plugins answer on their own threads.
 fn settle(cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool) {
-    for _ in 0..500 {
+    // A minute of real time, for machines busy with other tests.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         cx.run_until_parked();
         if done(cx) {
             return;
