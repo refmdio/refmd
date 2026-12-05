@@ -13,6 +13,22 @@ publish.workspace = true
 base64ct = { version = "1.8.3", features = ["alloc"] }
 serde = { version = "1.0.229", features = ["derive"] }
 
+# The program that builds the web client's font subsets (src/web_fonts.rs),
+# run by `mix refmd.web_fonts`; the page never links it.
+allsorts = { version = "0.17.0", default-features = false, features = ["flate2_rust"], optional = true }
+encoding_rs = { version = "0.8.44", optional = true }
+flate2 = { version = "1.1.11", optional = true }
+serde_json = { version = "1.0.154", optional = true }
+sha2 = { version = "0.10.9", optional = true }
+
+[features]
+web-fonts = ["dep:allsorts", "dep:encoding_rs", "dep:flate2", "dep:serde_json", "dep:sha2"]
+
+[[bin]]
+name = "web-fonts"
+path = "src/web_fonts.rs"
+required-features = ["web-fonts"]
+
 [dev-dependencies]
 serde_json = "1.0.154"
 

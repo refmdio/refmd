@@ -163,8 +163,8 @@ limit in requirements section 2.3). They are loaded on demand:
 - The initial download carries a font for Latin text only.
 - Fonts for large scripts, such as Noto Sans JP for Japanese, are split at
   build time into subsets by Unicode range, each of a few tens to a few
-  hundred kilobytes, as OpenType files that the server compresses with
-  Brotli. A manifest lists each subset's file, its SHA-384 hash, and its
+  hundred kilobytes, as OpenType files that the server sends compressed. A
+  manifest lists each subset's file, its SHA-384 hash, and its
   ranges, and is part of the initial download.
 - Before laying out text, the client finds the code points that no loaded
   font covers, fetches the subsets that cover them from the client's own
@@ -182,17 +182,18 @@ with the client.
 The Japanese font is Noto Sans JP Regular from Noto CJK release Sans2.004
 (the region subset `Sans/SubsetOTF/JP`), under the SIL Open Font License 1.1,
 whose text is served beside the subsets as `/fonts/web/OFL.txt`; the bundled
-Latin font is IBM Plex Sans under the same license. `packaging/web-fonts.py`
-builds the subsets with fontTools as part of `mix assets.build` and
-`mix assets.deploy`: it downloads the release's font and license, checks them
-against their SHA-256 hashes, and leaves out the code points IBM Plex Sans
+Latin font is IBM Plex Sans under the same license. `mix refmd.web_fonts`
+builds the subsets as part of `mix assets.build` and `mix assets.deploy`: it
+downloads the release's font and license and checks them against their
+SHA-256 hashes, and the `web-fonts` program of the `refmd-web-api` crate
+subsets the font with allsorts, leaving out the code points IBM Plex Sans
 already covers. The rest is split, the most needed first, into the characters
 of the interface's Japanese messages, which load as soon as the interface is
 in Japanese; kana, punctuation, symbols, and full-width forms; the kanji of
 JIS X 0208 level 1 and then level 2, as the most frequent; and everything
-else, in subsets of 600 code points, about 90 to 300 KB each and 4.3 MB in
+else, in subsets of 600 code points, about 90 to 300 KB each and 4.7 MB in
 all. Each subset is named by the first half of its SHA-384 hash and stored
-compressed with Brotli and gzip in `priv/static/fonts/web/`, which the server
+with a gzip copy in `priv/static/fonts/web/`, which the server
 serves at `/fonts/web/<hash>.otf` as immutable. The client's build embeds the
 manifest from there, or from `REFMD_WEB_FONTS`; without it the client shows
 Latin text only. Han characters take their Japanese shapes, the only ones

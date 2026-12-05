@@ -121,11 +121,11 @@ defmodule Refmd.MixProject do
         "compile",
         "tailwind refmd",
         "esbuild refmd",
-        "cmd python3 packaging/web-fonts.py",
+        "refmd.web_fonts",
         "rekindle.build web"
       ],
       "assets.deploy": [
-        "cmd python3 packaging/web-fonts.py --require",
+        "refmd.web_fonts --require",
         "rekindle.build web --release",
         "tailwind refmd --minify",
         "esbuild refmd --minify",
