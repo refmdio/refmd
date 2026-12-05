@@ -2,7 +2,7 @@
 //! comments, history, attachments, the preview, the account, and the views of
 //! folders and the trash.
 
-use crate::shared::theme_parts::{protected_sheet, sheet_part};
+use crate::shared::theme_parts::{dialog_sheet, focus_sheet, protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -473,15 +473,22 @@ impl Workbench {
     ) -> Entity<super::preferences::PreferencesPanel> {
         let panel = cx.new(super::preferences::PreferencesPanel::new);
         let shown = panel.clone();
+        // The sheet is a dialog named by its title, and takes focus.
+        let sheet_focus = cx.focus_handle();
+        let content_focus = sheet_focus.clone();
         window.open_sheet(
             cx,
             sheet_part(move |sheet, _, _| {
-                sheet
-                    .title(tr("preferences.title"))
-                    .size(px(400.))
-                    .child(shown.clone())
+                dialog_sheet(
+                    sheet,
+                    tr("preferences.title"),
+                    px(400.),
+                    &content_focus,
+                    shown.clone(),
+                )
             }),
         );
+        focus_sheet(&sheet_focus, window, cx);
         panel
     }
 
@@ -511,15 +518,22 @@ impl Workbench {
             return;
         };
         panel.update(cx, |panel, cx| panel.refresh(window, cx));
+        // The sheet is a dialog named by its title, and takes focus.
+        let sheet_focus = cx.focus_handle();
+        let content_focus = sheet_focus.clone();
         window.open_sheet(
             cx,
             protected_sheet(move |sheet, _, _| {
-                sheet
-                    .title(tr("plugins.title"))
-                    .size(px(480.))
-                    .child(panel.clone())
+                dialog_sheet(
+                    sheet,
+                    tr("plugins.title"),
+                    px(480.),
+                    &content_focus,
+                    panel.clone(),
+                )
             }),
         );
+        focus_sheet(&sheet_focus, window, cx);
     }
 
     /// The selected workspace, as the engine names it.
@@ -583,15 +597,16 @@ impl Workbench {
             .find(|summary| summary.workspace == workspace)
             .map(workspace_name)
             .unwrap_or_default();
+        // The sheet is a dialog named by its title, and takes focus.
+        let sheet_focus = cx.focus_handle();
+        let content_focus = sheet_focus.clone();
         window.open_sheet(
             cx,
             protected_sheet(move |sheet, _, _| {
-                sheet
-                    .title(name.clone())
-                    .size(px(440.))
-                    .child(panel.clone())
+                dialog_sheet(sheet, name.clone(), px(440.), &content_focus, panel.clone())
             }),
         );
+        focus_sheet(&sheet_focus, window, cx);
     }
 
     /// The account panel, once opened.
@@ -618,15 +633,22 @@ impl Workbench {
         panel.update(cx, |panel, cx| panel.refresh(cx));
         let host = crate::shared::workbench::server_host(self.backend.label());
         let title = tr_with("account.sheet_title", &[("server", &host)]);
+        // The sheet is a dialog named by its title, and takes focus.
+        let sheet_focus = cx.focus_handle();
+        let content_focus = sheet_focus.clone();
         window.open_sheet(
             cx,
             protected_sheet(move |sheet, _, _| {
-                sheet
-                    .title(title.clone())
-                    .size(px(420.))
-                    .child(panel.clone())
+                dialog_sheet(
+                    sheet,
+                    title.clone(),
+                    px(420.),
+                    &content_focus,
+                    panel.clone(),
+                )
             }),
         );
+        focus_sheet(&sheet_focus, window, cx);
     }
 
     /// The preview of the open document, while it is shown.
@@ -763,15 +785,22 @@ impl Workbench {
         });
         self.subscriptions.push(subscription);
         self.extra.history = Some(panel.clone());
+        // The sheet is a dialog named by its title, and takes focus.
+        let sheet_focus = cx.focus_handle();
+        let content_focus = sheet_focus.clone();
         window.open_sheet(
             cx,
             sheet_part(move |sheet, _, _| {
-                sheet
-                    .title(tr("history.title"))
-                    .size(px(440.))
-                    .child(panel.clone())
+                dialog_sheet(
+                    sheet,
+                    tr("history.title"),
+                    px(440.),
+                    &content_focus,
+                    panel.clone(),
+                )
             }),
         );
+        focus_sheet(&sheet_focus, window, cx);
     }
 
     /// Switches the open document between its text and its preview.

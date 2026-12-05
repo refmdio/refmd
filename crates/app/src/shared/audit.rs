@@ -3,8 +3,8 @@
 //! verified, such as members and share links, with operations on documents
 //! that members' clients reported in encrypted entries.
 
-use crate::shared::theme_parts::sheet_part;
 use crate::shared::theme_parts::{Themed as _, panel_chain};
+use crate::shared::theme_parts::{dialog_sheet, focus_sheet, sheet_part};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -164,15 +164,22 @@ pub fn open_audit<B: Audit>(
     use gpui_kit::component::WindowExt as _;
     let panel = cx.new(|cx| AuditPanel::new(backend, workspace, window, cx));
     let shown = panel.clone();
+    // The sheet is a dialog named by its title, and takes focus.
+    let sheet_focus = cx.focus_handle();
+    let content_focus = sheet_focus.clone();
     window.open_sheet(
         cx,
         sheet_part(move |sheet, _, _| {
-            sheet
-                .title(tr("audit.title"))
-                .size(px(520.))
-                .child(shown.clone())
+            dialog_sheet(
+                sheet,
+                tr("audit.title"),
+                px(520.),
+                &content_focus,
+                shown.clone(),
+            )
         }),
     );
+    focus_sheet(&sheet_focus, window, cx);
     panel
 }
 

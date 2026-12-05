@@ -1271,6 +1271,40 @@ where
     move |sheet, window, cx| build(sheet, window, cx).themed(&chain(&["window", "sheet"]), cx)
 }
 
+/// The content of a sheet as assistive technology meets it: a dialog named
+/// by the sheet's title, which takes focus when the sheet opens (see
+/// [`focus_sheet`]). GPUI Kit's sheets have no role or name and keep focus
+/// on themselves, so that a screen reader said only the window's name
+/// (WCAG 4.1.2, 2.4.3). Sets the sheet's title and width too.
+pub fn dialog_sheet(
+    sheet: Sheet,
+    title: impl Into<SharedString>,
+    width: Pixels,
+    focus: &FocusHandle,
+    content: impl IntoElement,
+) -> Sheet {
+    let title: SharedString = title.into();
+    sheet.title(title.clone()).size(width).child(
+        div()
+            .id("sheet-dialog")
+            .role(Role::Dialog)
+            .aria_label(title)
+            .test_support()
+            .track_focus(focus)
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(content),
+    )
+}
+
+/// Moves focus into a sheet just opened with [`dialog_sheet`], after the
+/// sheet took it for itself; closing the sheet returns it as before.
+pub fn focus_sheet(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
+    let focus = focus.clone();
+    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+}
+
 /// The chain of a protected dialog: it takes no rule that could hide, move,
 /// or fade it (themes section 8).
 fn protected_dialog_chain() -> Chain {

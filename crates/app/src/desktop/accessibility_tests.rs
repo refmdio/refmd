@@ -896,3 +896,39 @@ fn the_sidebar_trees_work_from_the_keyboard_and_focus_lands(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+/// A sheet is a dialog named by its title, and takes focus when it opens;
+/// closing it returns focus (WCAG 4.1.2, 2.4.3). Orca said only the
+/// window's name when one opened.
+#[gpui_kit::test]
+fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, _engine) = local_backend();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_notifications(window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let sheet = window.find("sheet-dialog");
+        assert_eq!(sheet.role(), Some(Role::Dialog));
+        assert_eq!(
+            sheet.label(),
+            Some(&*crate::i18n::tr("notifications.title"))
+        );
+        assert_eq!(sheet.focused(), Some(true));
+    })
+    .unwrap();
+}

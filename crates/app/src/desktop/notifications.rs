@@ -2,8 +2,8 @@
 //! security events, newest first, with unread ones marked; opening one goes
 //! to what it is about.
 
-use crate::shared::theme_parts::sheet_part;
 use crate::shared::theme_parts::{Themed as _, panel_chain};
+use crate::shared::theme_parts::{dialog_sheet, focus_sheet, sheet_part};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -323,15 +323,22 @@ impl Workbench {
         self.subscriptions.push(subscription);
         self.extra.unread.set((None, 0));
         let sheet_panel = panel.clone();
+        // The sheet is a dialog named by its title, and takes focus.
+        let sheet_focus = cx.focus_handle();
+        let content_focus = sheet_focus.clone();
         window.open_sheet(
             cx,
             sheet_part(move |sheet, _, _| {
-                sheet
-                    .title(tr("notifications.title"))
-                    .size(px(420.))
-                    .child(sheet_panel.clone())
+                dialog_sheet(
+                    sheet,
+                    tr("notifications.title"),
+                    px(420.),
+                    &content_focus,
+                    sheet_panel.clone(),
+                )
             }),
         );
+        focus_sheet(&sheet_focus, window, cx);
         panel
     }
 }

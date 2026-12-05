@@ -1,7 +1,7 @@
 //! The views of the document tree beyond the editor: a selected folder, the
 //! trash, and choosing where to move a document or folder.
 
-use crate::shared::theme_parts::sheet_part;
+use crate::shared::theme_parts::{dialog_sheet, focus_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
@@ -103,15 +103,22 @@ impl Workbench {
             .map(|document| display_title(&document.title))
             .unwrap_or_default();
         // A sheet, as on the web: sharing has many fields and a list.
+        // The sheet is a dialog named by its title, and takes focus.
+        let sheet_focus = cx.focus_handle();
+        let content_focus = sheet_focus.clone();
         window.open_sheet(
             cx,
             sheet_part(move |sheet, _, _| {
-                sheet
-                    .title(tr_with("tree.share_title", &[("name", &name)]))
-                    .size(px(420.))
-                    .child(panel.clone())
+                dialog_sheet(
+                    sheet,
+                    tr_with("tree.share_title", &[("name", &name)]),
+                    px(420.),
+                    &content_focus,
+                    panel.clone(),
+                )
             }),
         );
+        focus_sheet(&sheet_focus, window, cx);
     }
 
     /// The share panel, once opened.
