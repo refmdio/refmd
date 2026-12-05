@@ -25,6 +25,16 @@ defmodule RefmdWeb.LoginControllerTest do
     page = html_response(conn, 200)
     refute page =~ "<script"
     assert page =~ ~s(href="/?passkey=1")
+    assert page =~ ~r/<title[^>]*>Sign in — RefMD<\/title>/
+    assert length(Regex.scan(~r/<h1>/, page)) == 1
+
+    # Every field has its own id, which its label names.
+    ids = Regex.scan(~r/<input[^>]* id="([^"]+)"/, page, capture: :all_but_first)
+    assert ids == Enum.uniq(ids)
+
+    for [id] <- ids do
+      assert page =~ ~s(for="#{id}"), id
+    end
   end
 
   defp sent_code do

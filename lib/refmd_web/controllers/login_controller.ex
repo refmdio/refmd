@@ -13,7 +13,11 @@ defmodule RefmdWeb.LoginController do
   def new(conn, params) do
     conn
     |> Session.put_return_to(params["return_to"])
-    |> render(:new, methods: Methods.enabled(), registration: Methods.registration())
+    |> render(:new,
+      methods: Methods.enabled(),
+      registration: Methods.registration(),
+      page_title: gettext("Sign in")
+    )
   end
 
   def password(conn, %{"email" => email, "password" => password}) do
@@ -57,7 +61,10 @@ defmodule RefmdWeb.LoginController do
   end
 
   def code_form(conn, params) do
-    render(conn, :code, email: params["email"] || "")
+    render(conn, :code,
+      email: params["email"] || "",
+      page_title: gettext("Enter your login code")
+    )
   end
 
   def code(conn, %{"email" => email, "code" => code}) do

@@ -31,6 +31,7 @@ defmodule RefmdWeb.ConsentController do
     |> RefmdWeb.Plugs.PageSecurity.apply_policy()
     |> assign(:locale, Gettext.get_locale(RefmdWeb.Gettext))
     |> render(:ask,
+      page_title: gettext("Allow access"),
       client: Map.get(@clients, params["client_id"], params["client_id"] || ""),
       port: redirect.port,
       digest: digest,

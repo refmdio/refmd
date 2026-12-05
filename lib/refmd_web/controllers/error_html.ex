@@ -1,38 +1,54 @@
 defmodule RefmdWeb.ErrorHTML do
   @moduledoc """
-  This module is invoked by your endpoint in case of errors on HTML requests.
-
-  See config/config.exs.
+  Error pages for HTML requests: complete pages in the interface language,
+  with a title, the server's stylesheet, and a way back, and no scripts.
   """
+
   use RefmdWeb, :html
 
-  # If you want to customize your error pages,
-  # uncomment the embed_templates/1 call below
-  # and add pages to the error directory:
-  #
-  #   * lib/refmd_web/controllers/error_html/404.html.heex
-  #   * lib/refmd_web/controllers/error_html/500.html.heex
-  #
-  # embed_templates "error_html/*"
-
-  # The default is to render a plain text page based on
-  # the template name. For example, "404.html" becomes
-  # "Not Found".
   # A form submitted from a page whose session has changed, for example after
-  # signing out in another tab or a server restart, fails CSRF protection.
-  # The page tells the user what to do instead of only "Forbidden".
+  # signing out in another tab or a server restart, fails CSRF protection, so
+  # the 403 page tells the user what to do.
   def render("403.html", _assigns) do
-    Phoenix.HTML.raw("""
-    <!doctype html>
-    <html><head><meta charset="utf-8"><title>RefMD</title></head>
-    <body style="font: 16px/1.5 system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem">
-    <p>#{gettext("This page has expired. Go back, reload the page, and try again.")}</p>
-    <p><a href="/login">#{gettext("Back to sign-in")}</a></p>
-    </body></html>
-    """)
+    page(
+      gettext("Page expired"),
+      gettext("This page has expired. Go back, reload the page, and try again.")
+    )
+  end
+
+  def render("404.html", _assigns) do
+    page(gettext("Not found"), gettext("This page does not exist."))
   end
 
   def render(template, _assigns) do
-    Phoenix.Controller.status_message_from_template(template)
+    page(
+      Phoenix.Controller.status_message_from_template(template),
+      gettext("Something went wrong. Try again in a moment.")
+    )
+  end
+
+  defp page(title, message) do
+    locale = Gettext.get_locale(RefmdWeb.Gettext)
+    escape = &(&1 |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string())
+
+    Phoenix.HTML.raw("""
+    <!doctype html>
+    <html lang="#{escape.(locale)}">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>#{escape.(title)} — RefMD</title>
+    <link rel="stylesheet" href="/css/pages.css">
+    </head>
+    <body>
+    <header class="site"><a href="/">RefMD</a></header>
+    <main class="page"><div class="stack">
+    <header><h1>#{escape.(title)}</h1></header>
+    <p>#{escape.(message)}</p>
+    <p><a href="/login">#{escape.(gettext("Back to sign-in"))}</a></p>
+    </div></main>
+    </body>
+    </html>
+    """)
   end
 end

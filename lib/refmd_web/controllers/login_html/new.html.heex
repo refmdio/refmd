@@ -8,6 +8,7 @@
 
     <.form :if={:password in @methods} for={%{}} as={:login} action={~p"/login/password"}>
       <.input
+        id="sign-in-email"
         name="email"
         type="email"
         label={gettext("Email")}
@@ -16,6 +17,7 @@
         required
       />
       <.input
+        id="sign-in-password"
         name="password"
         type="password"
         label={gettext("Password")}
@@ -28,10 +30,12 @@
 
     <.form :if={:email_code in @methods} for={%{}} action={~p"/login/code/request"}>
       <.input
+        id="code-email"
         name="email"
         type="email"
         label={gettext("Email a one-time code")}
         value=""
+        autocomplete="email"
         required
       />
       <.button>{gettext("Send a code")}</.button>
@@ -52,8 +56,9 @@
       for={%{}}
       action={~p"/register"}
     >
-      <.header>{gettext("Create an account")}</.header>
+      <h2>{gettext("Create an account")}</h2>
       <.input
+        id="register-email"
         name="email"
         type="email"
         label={gettext("Email")}
@@ -62,6 +67,7 @@
         required
       />
       <.input
+        id="register-password"
         name="password"
         type="password"
         label={gettext("Password (at least 12 characters)")}
@@ -71,6 +77,7 @@
         required
       />
       <.input
+        id="register-password-confirmation"
         name="password_confirmation"
         type="password"
         label={gettext("Confirm password")}

@@ -3,7 +3,15 @@
     <.header>{gettext("Enter your login code")}</.header>
 
     <.form for={%{}} action={~p"/login/code"}>
-      <.input name="email" type="email" label={gettext("Email")} value={@email} required />
+      <.input
+        id="code-email"
+        name="email"
+        type="email"
+        label={gettext("Email")}
+        value={@email}
+        autocomplete="email"
+        required
+      />
       <.input
         name="code"
         type="text"
