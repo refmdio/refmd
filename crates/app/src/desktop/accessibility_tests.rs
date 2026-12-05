@@ -708,3 +708,62 @@ fn view_modes_say_which_is_on(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// The window names the open document by its title, also after the title
+/// is changed (WCAG 2.4.2): Orca read the old name before.
+#[gpui_kit::test]
+fn the_window_title_follows_a_renamed_document(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Draft", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert_eq!(visual.window_title().as_deref(), Some("Draft — RefMD"));
+    cx.update_window(handle, |_, window, cx| {
+        let title = workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .title_input()
+            .clone();
+        title.update(cx, |title, cx| title.focus(window, cx));
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Plan", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert_eq!(visual.window_title().as_deref(), Some("Plan — RefMD"));
+}

@@ -276,30 +276,36 @@ impl<B: Hooks> Workbench<B> {
             let view = kind
                 .clone()
                 .and_then(|kind| self.type_view(tab.document(), &kind, cx));
-            let subscriptions =
-                vec![
-                    cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
-                        match event {
-                            EditorEvent::Saved => {
-                                this.refresh_lists(cx);
-                                this.refresh_others(editor, window, cx);
-                                if this.editor.as_ref() == Some(editor) {
-                                    this.plugins_follow_document(true, window, cx);
-                                }
-                            }
-                            EditorEvent::Failed(message) => {
-                                crate::shared::workbench::notify(window, message.clone(), cx)
+            let subscriptions = vec![
+                cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
+                    match event {
+                        EditorEvent::Saved => {
+                            this.refresh_lists(cx);
+                            this.refresh_others(editor, window, cx);
+                            if this.editor.as_ref() == Some(editor) {
+                                this.plugins_follow_document(true, window, cx);
+                                // The window names the document by the
+                                // title just saved (WCAG 2.4.2).
+                                let title = editor.read(cx).title_input().read(cx).value();
+                                window.set_window_title(&format!(
+                                    "{} — RefMD",
+                                    display_title(&title)
+                                ));
                             }
                         }
-                    }),
-                    // The caret moves without an event.
-                    cx.observe(&body, |this, _, cx| this.selection_moved(cx)),
-                    // The text arrives after the tab opens, and changes from
-                    // others are merged in later; a preview shown meanwhile
-                    // follows them.
-                    cx.observe(&editor, move |this, _, cx| this.follow_preview(key, cx)),
-                    super::doclinks::watch(&body, window, cx),
-                ];
+                        EditorEvent::Failed(message) => {
+                            crate::shared::workbench::notify(window, message.clone(), cx)
+                        }
+                    }
+                }),
+                // The caret moves without an event.
+                cx.observe(&body, |this, _, cx| this.selection_moved(cx)),
+                // The text arrives after the tab opens, and changes from
+                // others are merged in later; a preview shown meanwhile
+                // follows them.
+                cx.observe(&editor, move |this, _, cx| this.follow_preview(key, cx)),
+                super::doclinks::watch(&body, window, cx),
+            ];
             self.editing.open.insert(
                 key,
                 OpenTab {
