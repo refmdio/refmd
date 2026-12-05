@@ -818,14 +818,9 @@ impl<B: Hooks> Workbench<B> {
                                 DialogClose::new()
                                     .trigger(|button| button.label(tr("common.cancel"))),
                             )
-                            .child(
-                                DialogAction::new().child(
-                                    Button::new("create-named")
-                                        .primary()
-                                        .w_full()
-                                        .label(action.clone()),
-                                ),
-                            ),
+                            .child(DialogAction::new().child(
+                                Button::new("create-named").primary().label(action.clone()),
+                            )),
                     )
             }),
         );
