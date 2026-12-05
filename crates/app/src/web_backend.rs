@@ -913,6 +913,13 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
+    fn skipped_objects(&self) -> Reply<u64> {
+        self.ask(Call::SkippedObjects, |answer| match answer {
+            Answer::SkippedObjects { count } => Some(count),
+            _ => None,
+        })
+    }
+
     fn set_display_name(&self, name: String) -> Reply<()> {
         if let Some(refused) = self.offline() {
             return refused;

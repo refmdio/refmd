@@ -2612,3 +2612,111 @@ fn an_incompatible_store_is_removed_after_confirming(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Signing in to an account whose data on this device, without a profile,
+/// was written by an incompatible version shows the same screen as opening
+/// it, and removes the data after the confirmation.
+#[gpui_kit::test]
+fn signing_in_to_an_incompatible_store_offers_its_removal(cx: &mut TestAppContext) {
+    use refmd_engine::session::{Profile, Server, SessionError};
+    use refmd_engine::store::StoreError;
+    use refmd_engine::{Error, Id};
+
+    init(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryKeyStorage::default());
+    let options = SessionOptions {
+        paths: Paths::at(directory.path()),
+        keys: keys.clone(),
+        client: auth::DESKTOP_CLIENT,
+    };
+    let server = Server::parse("https://refmd.test").unwrap();
+    let account = Id([4; 16]);
+    let path = options.paths.database(&server, &account);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let key =
+        refmd_engine::keystore::load_or_create(keys.as_ref(), &Paths::key_name(&server, &account))
+            .unwrap();
+    drop(Store::open(&path, &key).unwrap());
+    let platform = Platform {
+        options: Some(options.clone()),
+        default_server: String::new(),
+    };
+    let (handle, app) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| RefmdApp::new(platform, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    // No profile: the sign-in screen. Signing in finds the account's data
+    // unreadable.
+    let sign_in = cx.read(|cx| app.read(cx).sign_in().cloned()).unwrap();
+    cx.update(|cx| {
+        sign_in.update(cx, |view, cx| {
+            view.open_failed(
+                SessionError::Engine(Error::Store(StoreError::Incompatible)),
+                Some(Profile {
+                    server: server.origin(),
+                    account,
+                }),
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("remove-local-data", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!path.exists());
+    assert!(cx.read(|cx| app.read(cx).sign_in().is_some()));
+}
+
+/// The Account sheet says when objects from the server could not be read
+/// by this version, and how many.
+#[gpui_kit::test]
+fn the_account_sheet_tells_of_skipped_objects(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let open = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            gpui_kit::component::WindowExt::close_sheet(window, cx);
+            workbench.update(cx, |workbench, cx| workbench.open_account(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("skipped-objects")
+                .and_then(|notice| notice.label().map(str::to_owned))
+        })
+        .unwrap()
+    };
+    assert_eq!(open(cx), None, "nothing skipped, nothing said");
+    engine
+        .lock()
+        .unwrap()
+        .set_device_setting("skipped-objects", Some(&3u64.to_be_bytes()))
+        .unwrap();
+    assert_eq!(engine.lock().unwrap().skipped_objects().unwrap(), 3);
+    let notice = open(cx).expect("a notice");
+    assert!(notice.contains("3 items"), "{notice}");
+}

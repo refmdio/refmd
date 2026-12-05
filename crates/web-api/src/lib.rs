@@ -407,6 +407,9 @@ pub enum Call {
         device: String,
         recovery_key: Option<String>,
     },
+    /// How many objects from the server this browser skipped for their
+    /// unknown type, answered with [`Reply::SkippedObjects`].
+    SkippedObjects,
     /// Removes this browser's data and key of an account whose data cannot
     /// be read ([`Start::Incompatible`]), answered with [`Reply::Done`].
     RemoveLocalData {
@@ -979,6 +982,10 @@ pub enum AuditKind {
 pub enum Reply {
     Started {
         start: Start,
+    },
+    /// Objects skipped for their unknown type ([`Call::SkippedObjects`]).
+    SkippedObjects {
+        count: u64,
     },
     /// The account was created; the recovery key is shown once.
     AccountCreated {

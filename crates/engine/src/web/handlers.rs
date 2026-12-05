@@ -458,6 +458,11 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             Ok(Reply::Done)
         }
         Call::SignOutEverywhere => sign_out_everywhere().await,
+        Call::SkippedObjects => with_engine(|engine| {
+            Ok(Reply::SkippedObjects {
+                count: engine.skipped_objects()?,
+            })
+        }),
         Call::MemberDisplayName => Ok(Reply::MemberDisplayName {
             name: with_engine(|engine| engine.own_display_name())?,
         }),

@@ -657,6 +657,14 @@ impl Manage for Backend {
         self.change(move |engine| engine.set_display_name(&name, now()))
     }
 
+    fn skipped_objects(&self) -> Reply<u64> {
+        answer(
+            self.engine()
+                .skipped_objects()
+                .map_err(|error| describe(&error)),
+        )
+    }
+
     fn can_sign_out_everywhere(&self) -> bool {
         self.api().is_some()
     }

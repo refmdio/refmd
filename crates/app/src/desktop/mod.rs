@@ -204,12 +204,19 @@ impl RefmdApp {
     ) {
         let platform = self.platform.clone();
         let view = cx.new(|cx| SignInView::new(platform, server, notice, window, cx));
-        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
-            let SignInEvent::Ready(session) = event;
-            if let Some(session) = session.borrow_mut().take() {
-                this.show_session(session, window, cx);
-            }
-        });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                SignInEvent::Ready(session) => {
+                    if let Some(session) = session.borrow_mut().take() {
+                        this.show_session(session, window, cx);
+                    }
+                }
+                SignInEvent::Incompatible(profile) => {
+                    if let Some(options) = this.platform.options.clone() {
+                        this.show_incompatible(options, profile.clone(), window, cx);
+                    }
+                }
+            });
         self._subscriptions = vec![subscription];
         self.screen = Screen::SignIn(view);
         cx.notify();

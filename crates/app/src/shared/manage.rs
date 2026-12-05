@@ -391,6 +391,12 @@ pub trait Manage: Backend {
         unsupported()
     }
 
+    /// How many objects from the server this device skipped because this
+    /// version of RefMD does not know their type.
+    fn skipped_objects(&self) -> Reply<u64> {
+        unsupported()
+    }
+
     /// Sets the name this account publishes to its workspaces.
     fn set_display_name(&self, _name: String) -> Reply<()> {
         unsupported()

@@ -335,6 +335,15 @@ impl SignedIn {
         self.account
     }
 
+    /// The profile of the user's account on this server, if the user has
+    /// created one.
+    pub fn profile(&self) -> Option<Profile> {
+        self.account.map(|account| Profile {
+            server: self.server.origin(),
+            account,
+        })
+    }
+
     /// Whether this device holds the user's account.
     pub fn has_account_here(&self) -> bool {
         self.account

@@ -54,6 +54,8 @@ pub struct AccountPanel<B: Manage> {
     /// The outcome of adding a passkey, and whether it failed.
     passkey: Option<(SharedString, bool)>,
     adding_passkey: bool,
+    /// How many objects from the server this device could not read.
+    skipped: u64,
 }
 
 impl<B: Manage> EventEmitter<AccountEvent> for AccountPanel<B> {}
@@ -80,6 +82,7 @@ impl<B: Manage> AccountPanel<B> {
             signing_out: false,
             passkey: None,
             adding_passkey: false,
+            skipped: 0,
         };
         panel.refresh(cx);
         panel
@@ -192,6 +195,11 @@ impl<B: Manage> AccountPanel<B> {
             if let Ok(devices) = result {
                 this.devices = devices;
             }
+            cx.notify();
+        });
+        let reply = self.backend.skipped_objects();
+        settle(self, cx, reply, |this, result, cx| {
+            this.skipped = result.unwrap_or(0);
             cx.notify();
         });
         let reply = self.backend.workspaces();
@@ -531,6 +539,20 @@ impl<B: Manage> Render for AccountPanel<B> {
             .themed(&panel_chain(true), cx)
             .test_support()
             .children(super::offline_notice(self.backend.connected(), cx))
+            // Objects from the server that this version could not read.
+            .when(self.skipped > 0, |this| {
+                let text = crate::i18n::count("account.skipped_objects", self.skipped as usize);
+                this.child(
+                    div()
+                        .id("skipped-objects")
+                        .role(Role::Note)
+                        .aria_label(SharedString::from(text.clone()))
+                        .test_support()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(text),
+                )
+            })
             .w_full()
             .min_w_0()
             .gap_4()

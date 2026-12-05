@@ -268,6 +268,7 @@ impl Worker {
             Call::Attachment { .. } => Answer::Attachment {
                 data: Some(refmd_web_api::encode_bytes(b"hello")),
             },
+            Call::SkippedObjects => Answer::SkippedObjects { count: 2 },
             other => return Err(format!("unsupported request: {other:?}")),
         })
     }
@@ -1557,4 +1558,20 @@ fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
         assert_eq!(sheet.focused(), Some(true));
     })
     .unwrap();
+}
+
+#[test]
+fn skipped_objects_are_asked_of_the_worker() {
+    use crate::shared::manage::Manage as _;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    assert_eq!(
+        futures::executor::block_on(backend.skipped_objects()).unwrap(),
+        2
+    );
+    assert_eq!(
+        worker.0.borrow().requests.last(),
+        Some(&Call::SkippedObjects)
+    );
 }

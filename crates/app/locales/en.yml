@@ -872,3 +872,7 @@ incompatible.text: "This device's data was written by an incompatible version of
 incompatible.remove: "Remove this device's data"
 incompatible.confirm_title: "Remove this device's data?"
 incompatible.confirm_text: "Everything RefMD keeps on this device for this account is deleted. Your account, your other devices, and what the server keeps stay. Then sign in and add this device to your account again."
+
+# Objects from the server whose type this version does not know.
+account.skipped_objects.one: "Some data from the server couldn't be read by this version of RefMD (%{count} item). Update RefMD to read it."
+account.skipped_objects.other: "Some data from the server couldn't be read by this version of RefMD (%{count} items). Update RefMD to read it."

@@ -870,3 +870,6 @@ incompatible.text: "このデバイスのデータは互換性のないバージ
 incompatible.remove: "このデバイスのデータを削除"
 incompatible.confirm_title: "このデバイスのデータを削除しますか？"
 incompatible.confirm_text: "RefMD がこのデバイスに保存しているこのアカウントのデータをすべて削除します。アカウント、ほかのデバイス、サーバー上のデータは残ります。その後サインインし、このデバイスをアカウントにもう一度追加してください。"
+
+# Objects from the server whose type this version does not know.
+account.skipped_objects.other: "サーバーからのデータの一部を、このバージョンの RefMD では読み取れませんでした（%{count} 件）。読み取るには RefMD を更新してください。"

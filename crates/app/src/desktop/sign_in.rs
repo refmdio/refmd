@@ -27,6 +27,9 @@ pub type ReadySession = Rc<RefCell<Option<Session>>>;
 
 pub enum SignInEvent {
     Ready(ReadySession),
+    /// The account's data on this device was written by an incompatible
+    /// version of RefMD; it must be removed before signing in again.
+    Incompatible(refmd_engine::session::Profile),
 }
 
 enum Step {
@@ -185,19 +188,13 @@ impl SignInView {
             self.refocus = true;
             self.step = Step::CreateAccount(Rc::new(RefCell::new(Some(signed_in))));
         } else if signed_in.has_account_here() {
+            let profile = signed_in.profile();
             match signed_in.open() {
                 Ok(session) => {
                     cx.emit(SignInEvent::Ready(Rc::new(RefCell::new(Some(session)))));
                     return;
                 }
-                Err(error) => {
-                    self.refocus = true;
-                    self.step = Step::Server;
-                    self.error = Some(tr_with(
-                        "sign_in.open_failed",
-                        &[("error", &error.to_string())],
-                    ));
-                }
+                Err(error) => self.open_failed(error, profile, cx),
             }
         } else {
             // The account's keys are on another device, which adds this one.
@@ -216,6 +213,30 @@ impl SignInView {
                 }
             }
         }
+        cx.notify();
+    }
+
+    /// The account's data on this device did not open: data written by an
+    /// incompatible version is offered for removal, other failures are
+    /// shown.
+    pub(crate) fn open_failed(
+        &mut self,
+        error: SessionError,
+        profile: Option<refmd_engine::session::Profile>,
+        cx: &mut Context<Self>,
+    ) {
+        if error.is_incompatible_store()
+            && let Some(profile) = profile
+        {
+            cx.emit(SignInEvent::Incompatible(profile));
+            return;
+        }
+        self.refocus = true;
+        self.step = Step::Server;
+        self.error = Some(tr_with(
+            "sign_in.open_failed",
+            &[("error", &error.to_string())],
+        ));
         cx.notify();
     }
 
