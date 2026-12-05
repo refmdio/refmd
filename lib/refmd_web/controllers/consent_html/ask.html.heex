@@ -1,5 +1,5 @@
 <Layouts.app flash={@flash}>
-  <div class="mx-auto max-w-sm space-y-6">
+  <div class="stack">
     <.header>{gettext("Allow %{client} to use your account?", client: @client)}</.header>
     <p>
       {gettext(
@@ -7,21 +7,21 @@
         client: @client
       )}
     </p>
-    <p :if={@port} class="text-sm opacity-75">
+    <p :if={@port} class="muted">
       {gettext("It is waiting on local port %{port}.", port: @port)}
     </p>
-    <div class="flex gap-3">
+    <div class="actions">
       <.form for={%{}} action={~p"/oauth/consent"}>
         <input type="hidden" name="digest" value={@digest} />
         <input type="hidden" name="return_to" value={@return_to} />
         <input type="hidden" name="decision" value="approve" />
-        <.button class="btn btn-primary">{gettext("Allow")}</.button>
+        <.button variant="primary">{gettext("Allow")}</.button>
       </.form>
       <.form for={%{}} action={~p"/oauth/consent"}>
         <input type="hidden" name="digest" value={@digest} />
         <input type="hidden" name="return_to" value={@return_to} />
         <input type="hidden" name="decision" value="deny" />
-        <.button class="btn">{gettext("Deny")}</.button>
+        <.button>{gettext("Deny")}</.button>
       </.form>
     </div>
   </div>

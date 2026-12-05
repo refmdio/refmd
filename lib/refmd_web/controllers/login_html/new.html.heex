@@ -1,7 +1,7 @@
 <Layouts.app flash={@flash}>
-  <div class="mx-auto max-w-sm space-y-8">
+  <div class="stack">
     <.header>{gettext("Sign in to RefMD")}</.header>
-    <nav aria-label={gettext("Language")} class="flex gap-3 text-sm">
+    <nav aria-label={gettext("Language")} class="languages">
       <a href="?locale=en" lang="en" aria-current={@locale == "en" && "true"}>English</a>
       <a href="?locale=ja" lang="ja" aria-current={@locale == "ja" && "true"}>日本語</a>
     </nav>
@@ -23,7 +23,7 @@
         autocomplete="current-password"
         required
       />
-      <.button class="btn btn-primary w-full">{gettext("Sign in")}</.button>
+      <.button variant="primary">{gettext("Sign in")}</.button>
     </.form>
 
     <.form :if={:email_code in @methods} for={%{}} action={~p"/login/code/request"}>
@@ -34,11 +34,11 @@
         value=""
         required
       />
-      <.button class="btn w-full">{gettext("Send a code")}</.button>
+      <.button>{gettext("Send a code")}</.button>
     </.form>
 
     <div :if={:passkey in @methods}>
-      <button id="passkey-sign-in" type="button" class="btn w-full">
+      <button id="passkey-sign-in" type="button" class="button">
         {gettext("Sign in with a passkey")}
       </button>
       <script nonce={@csp_nonce}>
@@ -75,7 +75,7 @@
     </div>
 
     <div :if={:oidc in @methods}>
-      <a class="btn w-full" href="/auth/user/oidc">{gettext("Sign in with your organization")}</a>
+      <a class="button" href="/auth/user/oidc">{gettext("Sign in with your organization")}</a>
     </div>
 
     <.form
@@ -110,7 +110,7 @@
         minlength="12"
         required
       />
-      <.button class="btn w-full">{gettext("Create account")}</.button>
+      <.button>{gettext("Create account")}</.button>
     </.form>
   </div>
 </Layouts.app>

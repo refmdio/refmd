@@ -1,0 +1,173 @@
+/* The server's own pages: sign-in, login codes, consent, and errors. */
+:root {
+  color-scheme: light dark;
+  --text: #1f2328;
+  --muted: #59636e;
+  --background: #ffffff;
+  --surface: #f6f8fa;
+  --border: #818b98;
+  --accent: #0969da;
+  --accent-text: #ffffff;
+  --error: #b3261e;
+  --error-surface: #fde7e9;
+  --info-surface: #ddf4ff;
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans JP", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #f0f6fc;
+    --muted: #9198a1;
+    --background: #0d1117;
+    --surface: #151b23;
+    --border: #656c76;
+    --accent: #4493f8;
+    --accent-text: #0d1117;
+    --error: #ff7b72;
+    --error-surface: #3d1a1d;
+    --info-surface: #0c2d4a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--background);
+}
+
+a {
+  color: var(--accent);
+}
+
+.site {
+  padding: 1rem 1.5rem;
+  font-weight: 600;
+}
+
+.site a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.page {
+  max-width: 24rem;
+  margin: 3rem auto;
+  padding: 0 1rem;
+}
+
+.stack {
+  display: grid;
+  gap: 2rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.3;
+}
+
+.subtitle,
+.muted {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.languages {
+  display: flex;
+  gap: 1rem;
+  font-size: 0.875rem;
+}
+
+.languages a[aria-current="true"] {
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--text);
+}
+
+form {
+  display: grid;
+  gap: 1rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.field label {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.field .error {
+  margin: 0;
+  color: var(--error);
+  font-size: 0.875rem;
+}
+
+.button {
+  display: inline-flex;
+  width: 100%;
+  min-height: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 1rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button.primary {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.actions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.alert {
+  max-width: 24rem;
+  margin: 1rem auto;
+  padding: 0.75rem 1rem;
+  border-radius: 0.375rem;
+  background: var(--info-surface);
+}
+
+.alert.error {
+  background: var(--error-surface);
+}
+
+.alert p {
+  margin: 0;
+}

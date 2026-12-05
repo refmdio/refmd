@@ -1,5 +1,5 @@
 <Layouts.app flash={@flash}>
-  <div class="mx-auto max-w-sm space-y-8">
+  <div class="stack">
     <.header>{gettext("Enter your login code")}</.header>
 
     <.form for={%{}} action={~p"/login/code"}>
@@ -13,7 +13,7 @@
         autocomplete="one-time-code"
         required
       />
-      <.button class="btn btn-primary w-full">{gettext("Sign in")}</.button>
+      <.button variant="primary">{gettext("Sign in")}</.button>
     </.form>
   </div>
 </Layouts.app>

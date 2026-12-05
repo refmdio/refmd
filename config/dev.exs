@@ -28,10 +28,7 @@ config :refmd, RefmdWeb.Endpoint,
   code_reloader: true,
   debug_errors: true,
   secret_key_base: "mHBh3wuVtkgATxP35KlmNuN4HpqR5aEsqTlh29GHsZLFuQurU9eILiFMQaeu1hA8",
-  watchers: [
-    esbuild: {Esbuild, :install_and_run, [:refmd, ~w(--sourcemap=inline --watch)]},
-    tailwind: {Tailwind, :install_and_run, [:refmd, ~w(--watch)]}
-  ]
+  watchers: []
 
 # ## SSL Support
 #
