@@ -164,10 +164,11 @@ impl Render for NotificationsPanel {
             .test_support()
             .w_full()
             .min_w_0()
-            .gap_2()
+            .gap_1()
             .child(
                 h_flex()
                     .justify_between()
+                    .items_center()
                     .child(
                         Label::new(match unread {
                             0 => tr("notifications.none_unread").to_string(),
@@ -197,57 +198,67 @@ impl Render for NotificationsPanel {
                 let security = item.workspace.is_none();
                 let description = self.describe(&item);
                 let opened = item.clone();
-                v_flex()
+                let unread = !item.read;
+                // A list of rows rather than boxes: a dot marks the unread,
+                // which also read in the semibold weight, and each row's
+                // command sits beside what it opens.
+                h_flex()
                     .id(("notification", index))
-                    .gap_1()
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
+                    .role(Role::Group)
+                    .aria_label(if unread {
+                        tr_with("notifications.unread_named", &[("text", &description)])
+                    } else {
+                        SharedString::from(description.clone())
+                    })
+                    .gap_2()
+                    .py_2()
+                    .items_start()
+                    .border_b_1()
                     .border_color(cx.theme().border)
-                    .when(!item.read, |this| this.bg(cx.theme().secondary))
+                    .child(div().w_2().pt(px(7.)).flex_none().when(unread, |this| {
+                        this.child(div().size_2().rounded_full().bg(cx.theme().primary))
+                    }))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(
-                                Label::new(description).text_sm().when(!item.read, |label| {
-                                    label.font_weight(FontWeight::SEMIBOLD)
-                                }),
-                            ))
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                Label::new(description)
+                                    .text_sm()
+                                    .when(unread, |label| label.font_weight(FontWeight::SEMIBOLD)),
+                            )
+                            .when(
+                                !item.excerpt.is_empty() && !security && item.comment.is_some(),
+                                |this| {
+                                    this.child(
+                                        Label::new(format!("“{}”", item.excerpt))
+                                            .text_sm()
+                                            .text_color(muted),
+                                    )
+                                },
+                            )
+                            .when(security, |this| {
+                                this.child(
+                                    Label::new(tr("notifications.security_hint"))
+                                        .text_xs()
+                                        .text_color(muted),
+                                )
+                            })
                             .child(Label::new(format_time(item.at)).text_xs().text_color(muted)),
                     )
-                    .when(
-                        !item.excerpt.is_empty() && !security && item.comment.is_some(),
-                        |this| {
-                            this.child(
-                                Label::new(format!("“{}”", item.excerpt))
-                                    .text_sm()
-                                    .text_color(muted),
-                            )
-                        },
-                    )
-                    .when(security, |this| {
-                        this.child(
-                            Label::new(tr("notifications.security_hint"))
-                                .text_xs()
-                                .text_color(muted),
-                        )
-                    })
                     .child(
-                        h_flex().justify_end().child(
-                            Button::new(("open-notification", index))
-                                .ghost()
-                                .small()
-                                .label(if security {
-                                    tr("notifications.show_devices")
-                                } else {
-                                    tr("common.open")
-                                })
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.open(opened.clone(), cx)
-                                    }),
-                                ),
-                        ),
+                        Button::new(("open-notification", index))
+                            .ghost()
+                            .small()
+                            .label(if security {
+                                tr("notifications.show_devices")
+                            } else {
+                                tr("common.open")
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.open(opened.clone(), cx)),
+                            ),
                     )
             }))
     }
