@@ -1,0 +1,134 @@
+defmodule Mix.Tasks.Refmd.WebPlugins do
+  @shortdoc "Publishes the official plugins the web client runs"
+
+  @moduledoc """
+  Publishes the official plugins the web client runs (docs/plugins.md,
+  section 7), the Mermaid and mathematics renderers, into
+  `priv/static/plugins/web`:
+
+      mix refmd.web_plugins [--require]
+
+  Builds them from `plugins/` for wasm32-unknown-unknown, names each module
+  by the first half of its SHA-384 hash beside a gzip copy, and writes
+  `manifest.json` with each plugin's identifier, file, hash, size, and the
+  manifest from the module's `refmd-plugin` section, so that the client knows
+  the plugins' contributions before it downloads them. The client embeds the
+  manifest at build time. When the plugins can't be built it warns and leaves
+  diagrams and formulas unrendered, unless `--require` is given.
+  """
+
+  use Mix.Task
+
+  @packages ["refmd-plugin-mermaid", "refmd-plugin-math"]
+  @built "plugins/target/wasm32-unknown-unknown/release"
+  @out "priv/static/plugins/web"
+
+  @impl true
+  def run(args) do
+    {options, _, _} = OptionParser.parse(args, strict: [require: :boolean])
+
+    case publish() do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        if options[:require] do
+          Mix.raise("The official plugins were not published: #{reason}")
+        else
+          Mix.shell().error(
+            "warning: the official plugins were not published (#{reason}); " <>
+              "the web client renders no diagrams or formulas"
+          )
+        end
+    end
+  end
+
+  defp publish do
+    with :ok <- build(),
+         {:ok, entries} <- entries() do
+      File.mkdir_p!(@out)
+
+      files =
+        Enum.flat_map(entries, fn {entry, module} ->
+          File.write!(Path.join(@out, entry.file), module)
+          File.write!(Path.join(@out, entry.file <> ".gz"), :zlib.gzip(module))
+          [entry.file, entry.file <> ".gz"]
+        end)
+
+      manifest = %{plugins: Enum.map(entries, fn {entry, _} -> entry end)}
+      File.write!(Path.join(@out, "manifest.json"), Jason.encode!(manifest))
+
+      for name <- File.ls!(@out), name not in ["manifest.json" | files] do
+        File.rm!(Path.join(@out, name))
+      end
+
+      :ok
+    end
+  end
+
+  defp build do
+    args =
+      ~w(build --release --quiet --target wasm32-unknown-unknown) ++
+        Enum.flat_map(@packages, &["-p", &1])
+
+    case System.cmd("cargo", args, cd: "plugins", stderr_to_stdout: true, into: IO.stream()) do
+      {_, 0} -> :ok
+      {_, status} -> {:error, "cargo exited with status #{status}"}
+    end
+  rescue
+    error in ErlangError -> {:error, "cargo could not run: #{Exception.message(error)}"}
+  end
+
+  defp entries do
+    Enum.reduce_while(@packages, {:ok, []}, fn package, {:ok, entries} ->
+      path = Path.join(@built, String.replace(package, "-", "_") <> ".wasm")
+
+      with {:ok, module} <- File.read(path),
+           {:ok, manifest} <- manifest_of(module) do
+        digest = :crypto.hash(:sha384, module)
+        hex = Base.encode16(digest, case: :lower)
+
+        entry = %{
+          id: manifest["id"],
+          file: binary_part(hex, 0, 32) <> ".wasm",
+          sha384: hex,
+          size: byte_size(module),
+          manifest: manifest
+        }
+
+        {:cont, {:ok, entries ++ [{entry, module}]}}
+      else
+        {:error, reason} -> {:halt, {:error, "#{path}: #{inspect(reason)}"}}
+      end
+    end)
+  end
+
+  # The JSON of a module's `refmd-plugin` custom section.
+  defp manifest_of(<<"\0asm", _version::binary-size(4), sections::binary>>),
+    do: find_manifest(sections)
+
+  defp manifest_of(_module), do: {:error, :not_a_module}
+
+  defp find_manifest(<<>>), do: {:error, :no_manifest}
+
+  defp find_manifest(<<id, rest::binary>>) do
+    {size, rest} = leb128(rest)
+    <<contents::binary-size(^size), rest::binary>> = rest
+
+    with 0 <- id,
+         {length, named} <- leb128(contents),
+         <<name::binary-size(^length), json::binary>> when name == "refmd-plugin" <- named do
+      Jason.decode(json)
+    else
+      _ -> find_manifest(rest)
+    end
+  end
+
+  defp leb128(binary, shift \\ 0, value \\ 0)
+
+  defp leb128(<<1::1, bits::7, rest::binary>>, shift, value),
+    do: leb128(rest, shift + 7, value + Bitwise.bsl(bits, shift))
+
+  defp leb128(<<0::1, bits::7, rest::binary>>, shift, value),
+    do: {value + Bitwise.bsl(bits, shift), rest}
+end

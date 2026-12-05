@@ -34,7 +34,7 @@ pub struct Bridge {
 }
 
 /// The URL of a worker built with the application.
-fn worker_url(name: &str) -> Result<String, String> {
+pub(super) fn worker_url(name: &str) -> Result<String, String> {
     let workers = js_sys::Reflect::get(
         &js_sys::global(),
         &js_sys::Symbol::for_("rekindle.workers").into(),

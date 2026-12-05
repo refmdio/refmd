@@ -375,7 +375,7 @@ theme, keyboard operation, and accessibility.
 
 | Resource | Limit | Desktop | Web |
 | --- | --- | --- | --- |
-| Memory | 256 MiB per instance | Store limits in Wasmtime | An imported memory with a maximum size |
+| Memory | 256 MiB per instance | Store limits in Wasmtime | The module's memory declared with a maximum of at most 256 MiB, which the browser enforces |
 | CPU time | 2 s per request, 10 s per background task, not counting time spent in host functions | Epoch interruption in Wasmtime, with the deadline restored after each host function | Termination of the plugin's worker, with the timer paused during host functions |
 | Renderer output | 4 MiB of SVG | Checked by the client | Checked by the client |
 | Host calls | 10,000 per request | Counted by the client | Counted by the client |
@@ -436,6 +436,30 @@ The desktop client hosts plugins as follows:
 - Each enabled plugin runs on its own thread, started on its first request and
   restarted when its grants or settings change. Background tasks run while a
   workbench window is open.
+
+The web client hosts plugins as follows:
+
+- Each plugin runs in a dedicated worker of its own (`refmd_plugins::worker`),
+  started when the plugin is first needed. The page gives it the module, with
+  its memory's declared maximum lowered to 256 MiB
+  (`refmd_plugins::browser`), and the plugin's grants; the worker checks
+  every host call with the same dispatcher as the desktop.
+- A host call returns before the plugin continues, so the worker waits for
+  the page's answers on a shared buffer, which needs the page to be
+  cross-origin isolated. The worker answers `time.now` and `network.fetch`
+  itself, the latter with a synchronous request that the browser sends
+  without cookies to other origins and only to servers that allow it by
+  CORS; requests to the client's own origin are refused. The page answers
+  `document.get` for documents given in the request, and `not_found` for
+  the other host functions, which the web client does not provide yet.
+- A request runs out of CPU time when the page's timer, paused while host
+  calls run, fires first: the page terminates the worker and starts a new one
+  for the next request.
+- The official renderers are published by `mix refmd.web_plugins` at
+  `/plugins/web/{hash}.wasm`, named by their SHA-384 hashes, with a manifest
+  of their contributions that the client embeds when it is built. The
+  client fetches a module when a block first needs it and checks it against
+  its hash; the browser and the service worker keep it.
 
 What both clients do with contributions, apart from running plugins, is in
 `crates/app/src/shared/plugins`: reading contributions from manifests, views,

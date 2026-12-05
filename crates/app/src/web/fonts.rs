@@ -77,7 +77,7 @@ fn load(fonts: Rc<RefCell<Fonts>>, subset: usize, cx: &mut App) {
         (file.to_owned(), sha384.to_owned())
     };
     cx.spawn(async move |cx| {
-        let result = fetch(&file, &sha384).await;
+        let result = fetch_verified(&format!("{PATH}{file}"), &sha384).await;
         cx.update(|cx| {
             let mut state = fonts.borrow_mut();
             match result.and_then(|bytes| {
@@ -102,14 +102,15 @@ fn load(fonts: Rc<RefCell<Fonts>>, subset: usize, cx: &mut App) {
     .detach();
 }
 
-async fn fetch(file: &str, sha384: &str) -> Result<Vec<u8>, String> {
+/// Fetches a file from this origin and checks it against its SHA-384 hash,
+/// given in hexadecimal.
+pub async fn fetch_verified(path: &str, sha384: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("no window")?;
-    let response: web_sys::Response =
-        JsFuture::from(window.fetch_with_str(&format!("{PATH}{file}")))
-            .await
-            .map_err(|error| format!("{error:?}"))?
-            .dyn_into()
-            .map_err(|_| "not a response")?;
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str(path))
+        .await
+        .map_err(|error| format!("{error:?}"))?
+        .dyn_into()
+        .map_err(|_| "not a response")?;
     if !response.ok() {
         return Err(format!("status {}", response.status()));
     }

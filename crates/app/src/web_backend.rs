@@ -40,12 +40,20 @@ pub struct WebBackend<T: Transport> {
     language: std::cell::Cell<Option<LanguageStore>>,
     /// Whether the worker last reported that it is online.
     connected: std::cell::Cell<bool>,
+    /// The client's plugins, and the renderings of its renderer plugins.
+    plugins: RefCell<Option<crate::shared::plugins::Host>>,
+    renderer: RefCell<Option<std::sync::Arc<dyn crate::shared::preview::BlockRenderer>>>,
     /// How the client adds a passkey to the account, if it can.
     passkeys: std::cell::Cell<Option<AddPasskey>>,
 }
 
 /// How a client adds a passkey to the account.
 pub type AddPasskey = fn() -> Reply<()>;
+
+thread_local! {
+    /// The languages of fenced blocks the renderer plugins draw.
+    static RENDERED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
 
 /// How the client keeps the user's choice of the interface's language.
 #[derive(Clone, Copy)]
@@ -76,6 +84,8 @@ impl<T: Transport> WebBackend<T> {
             presence: RefCell::new(Some(presence)),
             language: std::cell::Cell::new(None),
             connected: std::cell::Cell::new(connected),
+            plugins: RefCell::new(None),
+            renderer: RefCell::new(None),
             passkeys: std::cell::Cell::new(None),
         }
     }
@@ -83,6 +93,19 @@ impl<T: Transport> WebBackend<T> {
     /// Lets the account sheet add passkeys with `add`.
     pub fn set_passkeys(&self, add: AddPasskey) {
         self.passkeys.set(Some(add));
+    }
+
+    /// Lets the interface use the client's plugins, and draw previews with
+    /// its renderers, which render the blocks of `languages`.
+    pub fn set_plugins(
+        &self,
+        host: crate::shared::plugins::Host,
+        renderer: std::sync::Arc<dyn crate::shared::preview::BlockRenderer>,
+        languages: Vec<String>,
+    ) {
+        *self.plugins.borrow_mut() = Some(host);
+        *self.renderer.borrow_mut() = Some(renderer);
+        RENDERED.with(|rendered| *rendered.borrow_mut() = languages);
     }
 
     /// Refuses a change that needs the server while it can't be reached:
@@ -375,6 +398,10 @@ impl<T: Transport> Backend for WebBackend<T> {
 
     fn connected(&self) -> bool {
         self.connected.get()
+    }
+
+    fn plugin_host(&self) -> Option<crate::shared::plugins::Host> {
+        self.plugins.borrow().clone()
     }
 
     fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
@@ -852,6 +879,35 @@ impl<T: Transport> WebBackend<T> {
 }
 
 impl<T: Transport> Hooks for WebBackend<T> {
+    /// The preview, with the blocks the renderer plugins draw.
+    fn markdown_view(
+        backend: &Rc<Self>,
+        text: SharedString,
+        _workspace: ItemId,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> Option<gpui_kit::AnyView> {
+        use gpui_kit::AppContext as _;
+        let renderer = backend.renderer.borrow().clone()?;
+        Some(
+            cx.new(|cx| crate::shared::preview::Preview::new(text, renderer, cx))
+                .into(),
+        )
+    }
+
+    fn update_markdown_view(view: &gpui_kit::AnyView, text: SharedString, cx: &mut gpui_kit::App) {
+        if let Ok(preview) = view.clone().downcast::<crate::shared::preview::Preview>() {
+            preview.update(cx, |preview, cx| preview.set_text(text, cx));
+        }
+    }
+
+    /// Rendered editing draws the blocks the renderer plugins draw as the
+    /// preview does.
+    fn renders_block(source: &str) -> bool {
+        crate::shared::preview::fenced_language(source)
+            .is_some_and(|language| RENDERED.with(|rendered| rendered.borrow().contains(&language)))
+    }
+
     type Extra = panels::WebPanels<T>;
 
     fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) -> Self::Extra {
@@ -915,7 +971,6 @@ mod references;
 mod transfer;
 mod zip;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod fork_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

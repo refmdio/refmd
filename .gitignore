@@ -28,8 +28,10 @@ refmd-*.tar
 # Ignore assets that are produced by build tools.
 /priv/static/assets/
 
-# The web client's font subsets (packaging/web-fonts.py).
+# The web client's font subsets and official plugins (mix refmd.web_fonts,
+# mix refmd.web_plugins).
 /priv/static/fonts/web/
+/priv/static/plugins/web/
 
 # Ignore digested assets cache.
 /priv/static/cache_manifest.json

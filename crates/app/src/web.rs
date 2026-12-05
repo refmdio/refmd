@@ -11,6 +11,7 @@ mod fonts;
 mod guest;
 mod guest_comments;
 mod passkeys;
+mod plugins;
 
 use std::rc::Rc;
 
@@ -83,6 +84,8 @@ pub struct WebShell {
     /// The latest connection state, which the workbench shows when it opens.
     status: Status,
     persistence_requested: bool,
+    /// The plugins of the page, started with the first workbench.
+    plugins: Option<Rc<plugins::WebPlugins>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -97,6 +100,7 @@ impl WebShell {
             screen: Screen::Starting,
             status: Status::Connecting,
             persistence_requested: false,
+            plugins: None,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -331,6 +335,14 @@ impl WebShell {
         ));
         backend.set_language_store(LANGUAGE_STORE);
         backend.set_passkeys(|| Box::pin(passkeys::register()));
+        let plugins = self
+            .plugins
+            .get_or_insert_with(plugins::WebPlugins::new)
+            .clone();
+        plugins.set_backend(&backend);
+        let renderers = plugins::WebRenderers::start(&plugins);
+        let languages = renderers.languages();
+        backend.set_plugins(plugins, renderers, languages);
         let view = cx.new(|cx| Workbench::new(backend.clone(), window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {

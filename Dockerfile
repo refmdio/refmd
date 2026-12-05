@@ -52,6 +52,8 @@ RUN mix deps.compile
 # the Rust workspace: the protocol core, the NIF, and the clients
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY crates crates
+# the official plugins, which the web client fetches when it needs them
+COPY plugins plugins
 COPY native native
 RUN rustup show active-toolchain || rustup toolchain install
 

@@ -47,14 +47,16 @@ config :phoenix,
   gzippable_exts: ~w(.js .map .css .txt .text .html .json .svg .eot .ttf .wasm)
 
 # The web client runs its engine in a dedicated worker (docs/storage.md,
-# section 3).
+# section 3), and each plugin in a worker of its own (docs/plugins.md,
+# section 6).
 config :refmd, Rekindle,
   plugin: Rekindle.Plugin.GPUI,
   targets: [
     web: [
       profiles: [dev: "dev", release: "web-release"],
       workers: [
-        store: [package: "refmd-engine", binary: "web-worker", features: ["web-worker"]]
+        store: [package: "refmd-engine", binary: "web-worker", features: ["web-worker"]],
+        plugin: [package: "refmd-plugins", binary: "plugin-worker", features: ["plugin-worker"]]
       ]
     ],
     desktop: []

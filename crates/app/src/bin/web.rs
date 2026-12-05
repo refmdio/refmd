@@ -120,6 +120,23 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+/// The embedded icons, and the bundled font where GPUI's SVG renderer looks
+/// for it to draw the text of diagrams.
+struct WebAssets;
+
+impl gpui_kit::AssetSource for WebAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" {
+            return Ok(Some(Cow::Borrowed(IBM_PLEX_SANS)));
+        }
+        WebIcons.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+        WebIcons.list(path)
+    }
+}
+
 thread_local! {
     static APPLICATION: OnceCell<gpui_kit::ApplicationHandle> = const { OnceCell::new() };
 }
@@ -129,7 +146,7 @@ pub fn start() {
     gpui_kit::platform::web_init();
 
     let application = gpui_kit::platform::single_threaded_web()
-        .with_assets(WebIcons)
+        .with_assets(WebAssets)
         .run_embedded(|cx| {
             cx.text_system()
                 .add_fonts(vec![Cow::Borrowed(IBM_PLEX_SANS)])

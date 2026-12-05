@@ -6,6 +6,9 @@
 //! worker waits for on a shared buffer, since a plugin's call returns only
 //! with its answer.
 //!
+//! The worker says `{kind: "loaded"}` once it listens; messages sent before
+//! then may be lost.
+//!
 //! Messages from the page:
 //! - `{kind: "start", plugin, grants, module, channel}`: instantiates the
 //!   module, already limited by [`crate::browser::limit_memory`], with the
@@ -98,6 +101,7 @@ pub fn start() -> Result<(), JsValue> {
     });
     scope().set_onmessage(Some(handler.as_ref().unchecked_ref()));
     handler.forget();
+    post(&[("kind", "loaded".into())]);
     Ok(())
 }
 

@@ -698,3 +698,46 @@ fn passkeys_are_added_where_the_client_can() {
     });
     assert!(futures::executor::block_on(backend.add_passkey()).is_err());
 }
+
+#[test]
+fn plugins_render_the_blocks_of_their_languages() {
+    use crate::shared::Backend as _;
+    use crate::shared::workbench::Hooks as _;
+
+    struct NoPlugins;
+    impl crate::shared::plugins::PluginHost for NoPlugins {
+        fn installed(&self) -> Vec<crate::shared::plugins::PluginInfo> {
+            Vec::new()
+        }
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> crate::shared::plugins::PluginReply {
+            Box::pin(futures::future::ready(Err(
+                refmd_plugins::PluginError::failed("no plugins"),
+            )))
+        }
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker, "https://refmd.example", Status::Online);
+    assert!(backend.plugin_host().is_none());
+    assert!(!WebBackend::<Memory>::renders_block("```mermaid\ngraph TD"));
+    backend.set_plugins(
+        Rc::new(NoPlugins),
+        std::sync::Arc::new(crate::shared::preview::NoRenderer),
+        vec!["mermaid".to_owned()],
+    );
+    assert!(backend.plugin_host().is_some());
+    assert!(WebBackend::<Memory>::renders_block("```mermaid\ngraph TD"));
+    assert!(!WebBackend::<Memory>::renders_block(
+        "```rust\nfn main() {}"
+    ));
+}
