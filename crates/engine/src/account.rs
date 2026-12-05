@@ -87,6 +87,7 @@ pub fn create_account(store: &mut Store, created: Timestamp) -> Result<CreatedAc
             signing_key: SignaturePublicKey(device.signing.verifying_key()),
             encryption_key: KemPublicKey(device.encryption.encapsulation_key()),
             kind: DeviceKind::Full,
+            name: Vec::new(),
         }),
         &mut log,
     )?;

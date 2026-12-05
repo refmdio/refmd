@@ -89,6 +89,7 @@ impl TestAccount {
             signing_key: public(&key),
             encryption_key: kem_public(),
             kind,
+            name: Vec::new(),
         };
         let certification = self.certification.clone_key();
         let certificate = self.push(

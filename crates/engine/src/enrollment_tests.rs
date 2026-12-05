@@ -134,6 +134,11 @@ fn a_device_that_asks_to_join_is_added_after_the_emoji_match() {
     };
     assert_eq!(named(&alice).as_deref(), Some("Firefox on Linux"));
     assert_eq!(named(&laptop).as_deref(), Some("Firefox on Linux"));
+    // The certificate carries the name, so it stays after the request is
+    // deleted.
+    let log = alice.account_log(&account).unwrap();
+    let certificate = &log.device(&prompt.device).unwrap().certificate;
+    assert_eq!(certificate.name, b"Firefox on Linux");
 }
 
 #[test]
@@ -483,6 +488,7 @@ fn a_new_device_refuses_a_certificate_of_other_keys() {
                     keys.encryption.encapsulation_key(),
                 ),
                 kind: DeviceKind::Full,
+                name: Vec::new(),
             }),
         ),
     )

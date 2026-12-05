@@ -65,7 +65,13 @@ pub struct DeviceCertificate {
     pub signing_key: SignaturePublicKey,
     pub encryption_key: KemPublicKey,
     pub kind: DeviceKind,
+    /// How the device described itself when it asked to join the account;
+    /// empty if it did not. Nothing verifies it.
+    pub name: Vec<u8>,
 }
+
+/// The longest device name a certificate carries, in bytes.
+pub const DEVICE_NAME: usize = 255;
 
 /// `DeviceRevocation`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +210,7 @@ impl Encode for DeviceCertificate {
                 writer.vector(U16_MAX, scope);
             }
         }
+        writer.opaque(DEVICE_NAME as u64, &self.name);
     }
 }
 
@@ -217,11 +224,13 @@ impl Decode for DeviceCertificate {
             2 => DeviceKind::Restricted(reader.vector(0, U16_MAX)?),
             other => return Err(Error::InvalidEnumeration(other)),
         };
+        let name = reader.opaque(0, DEVICE_NAME as u64)?.to_vec();
         Ok(Self {
             device,
             signing_key,
             encryption_key,
             kind,
+            name,
         })
     }
 }

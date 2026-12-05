@@ -102,6 +102,7 @@ impl Builder {
             signing_key: public(&key),
             encryption_key: KemPublicKey(kem_key().encapsulation_key()),
             kind,
+            name: Vec::new(),
         };
         (certificate, key)
     }
@@ -124,6 +125,7 @@ impl Builder {
             signing_key: public(key),
             encryption_key: KemPublicKey(kem_key().encapsulation_key()),
             kind,
+            name: Vec::new(),
         };
         let record = self.certified(
             label::DEVICE_CERTIFICATE,
@@ -787,4 +789,21 @@ fn safety_numbers_do_not_depend_on_the_order() {
         number,
         safety_number((first.0, &first.1), (Id([3; 16]), &second.1))
     );
+}
+
+#[test]
+fn device_certificates_carry_a_bounded_name() {
+    let certificate = DeviceCertificate {
+        device: Id([1; 16]),
+        signing_key: public(&signing_key()),
+        encryption_key: KemPublicKey(kem_key().encapsulation_key()),
+        kind: DeviceKind::Full,
+        name: "Firefox on Linux".as_bytes().to_vec(),
+    };
+    assert_eq!(
+        decode::<DeviceCertificate>(&encode(&certificate)).unwrap(),
+        certificate
+    );
+    // The name has a one-byte length, so it cannot exceed 255 bytes.
+    assert_eq!(DEVICE_NAME, 255);
 }

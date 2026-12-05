@@ -138,8 +138,10 @@ step to the transcript:
 
 The description a request carries, such as "Firefox on Linux", is shown as
 what the new device says about itself; the server sees it, and nothing
-verifies it. Devices show it as the device's name in the list of the account's
-devices while they hold the request.
+verifies it. The approving device records it as the name in the new device's
+certificate, from which devices show it in the list of the account's devices.
+Devices certified before certificates carried names show a short form of their
+identifier.
 
 **With the recovery key.** The new device derives the recovery key pair,
 retrieves and decrypts the recovery backup, checks that its contents match the

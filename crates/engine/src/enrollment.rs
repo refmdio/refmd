@@ -148,8 +148,8 @@ pub struct DeviceSummary {
     /// may edit in them.
     pub scope: Vec<Id>,
     pub edit: bool,
-    /// How the device described itself when it asked to join, if this
-    /// device has its request; nothing verifies it.
+    /// How the device described itself when it asked to join, as its
+    /// certificate records it; nothing verifies it.
     pub name: Option<String>,
 }
 
@@ -206,7 +206,8 @@ impl Engine {
         };
         let this =
             secrets::get_fixed::<16>(self.store().connection(), name::DEVICE_ID)?.map(|id| Id(*id));
-        // The descriptions of the requests whose keys were certified.
+        // Devices certified before certificates carried names are named by
+        // their requests, while this device holds them.
         let requests: Vec<EnrollmentRequest> = self
             .account_objects(account)?
             .into_iter()
@@ -216,6 +217,10 @@ impl Engine {
             })
             .collect();
         let name_of = |certificate: &DeviceCertificate| {
+            let named = String::from_utf8_lossy(&certificate.name).into_owned();
+            if !named.trim().is_empty() {
+                return Some(named);
+            }
             requests
                 .iter()
                 .rev()
@@ -504,6 +509,9 @@ impl Engine {
                     signing_key: request.signing_key.clone(),
                     encryption_key: request.encryption_key.clone(),
                     kind,
+                    // The name stays with the device after its request is
+                    // deleted.
+                    name: request.description.clone(),
                 }),
             ),
         )?;
@@ -669,6 +677,7 @@ impl Engine {
                     signing_key: SignaturePublicKey(keys.signing.verifying_key()),
                     encryption_key: KemPublicKey(keys.encryption.encapsulation_key()),
                     kind: DeviceKind::Full,
+                    name: Vec::new(),
                 }),
             ),
         )?;

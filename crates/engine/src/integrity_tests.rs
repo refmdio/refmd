@@ -168,6 +168,7 @@ fn a_second_account_record_at_an_accepted_sequence_number_is_a_fork() {
                 signing_key: SignaturePublicKey(signing.verifying_key()),
                 encryption_key: KemPublicKey(encryption.encapsulation_key()),
                 kind: DeviceKind::Full,
+                name: Vec::new(),
             }),
         ),
     )

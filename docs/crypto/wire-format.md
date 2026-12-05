@@ -229,6 +229,8 @@ struct {
         case full:       struct {};
         case restricted: ScopeEntry scope<0..2^16-1>;
     };
+    opaque name<0..255>;                /* the description of the device's
+                                           EnrollmentRequest; may be empty */
 } DeviceCertificate;
 
 struct { Id device; Hash certificate; } DeviceRevocation;
