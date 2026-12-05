@@ -329,6 +329,8 @@ impl StyleReport {
 /// A parsed stylesheet.
 #[derive(Clone, Debug, Default)]
 pub struct Stylesheet {
+    /// Distinguishes stylesheets, for caches of computed styles.
+    id: u64,
     rules: Vec<Rule>,
     /// Rules by the name of the part their selectors style: (rule,
     /// selector).
@@ -804,7 +806,9 @@ impl Stylesheet {
                     .push((rule_index, selector_index));
             }
         }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             rules,
             by_name,
             report,
@@ -813,6 +817,12 @@ impl Stylesheet {
 
     pub fn report(&self) -> &StyleReport {
         &self.report
+    }
+
+    /// The stylesheet's identity, distinct from every other parsed in this
+    /// run.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Whether a rule styles parts named `name`.

@@ -1,6 +1,7 @@
 //! Signing in to a server through the system browser, and creating the
 //! account on this device the first time.
 
+use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -318,16 +319,15 @@ impl SignInView {
         v_flex()
             .gap_4()
             .child(heading(tr("sign_in.recovery_title")))
-            .child(muted(tr("sign_in.recovery_hint"), cx))
+            .child(safe_text(tr("sign_in.recovery_hint"), SafeTone::Muted, cx))
             .child(
-                div()
+                // The recovery key: a protected part (themes section 8).
+                protected_surface(false, cx)
                     .id("recovery-key")
                     .p_3()
                     .rounded(cx.theme().radius)
                     .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().muted)
-                    .font_family(cx.theme().mono_font_family.clone())
+                    .font_family(PINNED_MONO)
                     .child(key.to_owned()),
             )
             .child(
@@ -409,12 +409,14 @@ impl Render for SignInView {
                 self.render_recovery(&key, stored, cx)
             }
         };
-        v_flex()
+        // Sign-in is a protected part (themes section 8): its colors and face
+        // are the client's own, legible whatever the theme.
+        protected_surface(false, cx)
+            .flex()
+            .flex_col()
             .size_full()
             .items_center()
             .justify_center()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
             .child(div().w(px(440.)).max_w_full().p_6().child(content))
             .child(
                 div()

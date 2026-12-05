@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use super::appearance::Appearance;
 use super::contrast::{contrast_ratio, with_contrast};
-use super::theme_style::{Part, PartStyle, States};
+use super::theme_style::{Part, PartStyle, States, Stylesheet};
 use super::theme_values::{
     Align, Background, BorderStyle, Cursor, Display, FlexDirection, FlexWrap, FontFamily, Length,
     LineHeight, Overflow, Position, TextAlign, TextDecoration,
@@ -81,6 +81,7 @@ pub fn within(parent: &[PartName], part: PartName) -> Chain {
 #[derive(Default)]
 struct StyleCache {
     styles: RefCell<HashMap<(Chain, bool), Rc<PartStyle>>>,
+    plugin_styles: RefCell<HashMap<PluginKey, Rc<PartStyle>>>,
     fonts: RefCell<Option<HashSet<String>>>,
     adjustments: RefCell<Vec<RuleAdjustment>>,
 }
@@ -151,6 +152,97 @@ fn strip_for_protected(style: &mut PartStyle) {
 pub fn invalidate(cx: &mut App) {
     cx.set_global(StyleCache::default());
 }
+
+/// A plugin's part: its name and attributes, such as `variant`.
+pub type PluginPart = (SharedString, Vec<(SharedString, SharedString)>);
+
+/// The key of a plugin part's computed style.
+type PluginKey = (Chain, Vec<PluginPart>, Option<u64>, bool);
+
+/// The style of the last of a plugin view's parts (themes section 10):
+/// `chain` is the client's parts down to `plugin-view[id]`, `parts` the
+/// plugin's own below it, by name with their attributes. The plugin's
+/// stylesheet applies first, then the theme's rules (the values of its
+/// settings among their variables); colors are measured, and raised when
+/// the user enforces the minimum contrast, as for the client's parts.
+/// Plugin views hold no protected parts.
+pub fn plugin_style_of(
+    chain: &[PartName],
+    parts: &[PluginPart],
+    plugin_sheet: Option<&Stylesheet>,
+    cx: &App,
+) -> Rc<PartStyle> {
+    let theme_sheet = Appearance::stylesheet(cx).filter(|sheet| !sheet.is_empty());
+    let plugin_sheet = plugin_sheet.filter(|sheet| !sheet.is_empty());
+    if (theme_sheet.is_none() && plugin_sheet.is_none()) || parts.is_empty() {
+        return Rc::new(PartStyle::default());
+    }
+    let dark = cx.theme_mode_is_dark();
+    let key: PluginKey = (
+        chain.to_vec(),
+        parts.to_vec(),
+        plugin_sheet.map(Stylesheet::id),
+        dark,
+    );
+    if let Some(cache) = cx.try_global::<StyleCache>()
+        && let Some(style) = cache.plugin_styles.borrow().get(&key)
+    {
+        return style.clone();
+    }
+    let attributes: Vec<Vec<(&str, &str)>> = chain
+        .iter()
+        .map(|part| {
+            part.attributes
+                .iter()
+                .map(|(name, value)| (*name, value.as_ref()))
+                .collect()
+        })
+        .chain(parts.iter().map(|(_, attributes)| {
+            attributes
+                .iter()
+                .map(|(name, value)| (name.as_ref(), value.as_ref()))
+                .collect()
+        }))
+        .collect();
+    let names: Vec<(&str, States)> = chain
+        .iter()
+        .map(|part| (part.name, part.states))
+        .chain(parts.iter().map(|(name, _)| (name.as_ref(), States::NONE)))
+        .collect();
+    let all: Vec<Part> = names
+        .iter()
+        .zip(&attributes)
+        .map(|((name, states), attributes)| Part::new(name).states(*states).attributes(attributes))
+        .collect();
+    let variables = Appearance::variables(cx);
+    let mut style = plugin_sheet
+        .map(|sheet| sheet.style(&all, dark, &variables))
+        .unwrap_or_default();
+    if let Some(theme) = &theme_sheet {
+        style.overlay(&theme.style(&all, dark, &variables));
+    }
+    let apply = Appearance::enforce_contrast(cx);
+    let shortfall = check_contrast(&mut style, chain, apply, cx);
+    let style = Rc::new(style);
+    if let Some(cache) = cx.try_global::<StyleCache>() {
+        if let Some(ratio) = shortfall {
+            let adjustment = RuleAdjustment {
+                part: PLUGIN_PART,
+                ratio,
+                applied: apply,
+            };
+            let mut adjustments = cache.adjustments.borrow_mut();
+            if !adjustments.contains(&adjustment) {
+                adjustments.push(adjustment);
+            }
+        }
+        cache.plugin_styles.borrow_mut().insert(key, style.clone());
+    }
+    style
+}
+
+/// The name under which shortfalls in plugin views are listed.
+const PLUGIN_PART: &str = "plugin-view";
 
 /// The colors of rules the contrast check adjusted so far.
 pub fn adjustments(cx: &App) -> Vec<RuleAdjustment> {
@@ -790,6 +882,18 @@ pub const NOT_APPLIED_YET: [&str; 5] = [
     "presence-selection",
 ];
 
+/// The chain of a panel, such as members, sharing, or comments, in a sheet;
+/// `protected` for a panel that shows codes, safety numbers, or permission
+/// prompts (themes section 8).
+pub fn panel_chain(protected: bool) -> Chain {
+    let panel = PartName::new("panel");
+    vec![
+        PartName::new("window"),
+        PartName::new("sheet"),
+        if protected { panel.protected() } else { panel },
+    ]
+}
+
 /// The chain of an editor in a mode, as `editor[mode="…"]` in a pane.
 pub fn editor_chain(mode: &'static str) -> Chain {
     vec![
@@ -967,6 +1071,203 @@ pub fn protected_surface(overlay: bool, cx: &App) -> Div {
         })
         .text_color(foreground)
         .border_color(colors.border)
+        .font_family(PINNED_SANS)
+}
+
+/// The faces protected surfaces are drawn with, from the client's binary,
+/// whatever the theme names (themes section 8). Theme fonts cannot take
+/// their names (`shared::theme_fonts`).
+pub const PINNED_SANS: &str = "IBM Plex Sans";
+pub const PINNED_MONO: &str = "IBM Plex Mono";
+
+/// Adds the pinned faces to the text system. The web client adds them when
+/// it starts (`bin/web.rs`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn add_pinned_faces(cx: &mut App) {
+    let _ = cx.text_system().add_fonts(vec![
+        std::borrow::Cow::Borrowed(
+            include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf").as_slice(),
+        ),
+        std::borrow::Cow::Borrowed(
+            include_bytes!("../../assets/fonts/IBMPlexSans-SemiBold.ttf").as_slice(),
+        ),
+        std::borrow::Cow::Borrowed(
+            include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf").as_slice(),
+        ),
+    ]);
+}
+
+/// The tone of text on a protected surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SafeTone {
+    Normal,
+    Muted,
+    Danger,
+}
+
+/// Text for a protected surface, in [`safe_colors`] and the pinned face:
+/// for the titles, descriptions, and codes of protected dialogs, whose own
+/// text would take the theme's colors.
+pub fn safe_text(
+    text: impl Into<SharedString>,
+    tone: SafeTone,
+    cx: &App,
+) -> gpui_kit::component::label::Label {
+    let colors = safe_colors(cx);
+    let color = match tone {
+        SafeTone::Normal => colors.popover_foreground,
+        SafeTone::Muted => colors.muted_foreground,
+        SafeTone::Danger => colors.danger,
+    };
+    gpui_kit::component::label::Label::new(text)
+        .text_color(color)
+        .font_family(PINNED_SANS)
+}
+
+/// A code to compare or copy on a protected surface, in the pinned
+/// monospace face.
+pub fn safe_code(text: impl Into<SharedString>, cx: &App) -> gpui_kit::component::label::Label {
+    gpui_kit::component::label::Label::new(text)
+        .text_color(safe_colors(cx).popover_foreground)
+        .font_family(PINNED_MONO)
+}
+
+type Dialog = gpui_kit::component::dialog::Dialog;
+type AlertDialog = gpui_kit::component::dialog::AlertDialog;
+type Sheet = gpui_kit::component::sheet::Sheet;
+
+/// Wraps the builder of a dialog so that the dialog takes the theme's rules
+/// for `dialog` (themes section 4.3): `window.open_dialog(cx,
+/// dialog_part(move |dialog, window, cx| …))`.
+pub fn dialog_part<F>(build: F) -> impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static
+where
+    F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+{
+    move |dialog, window, cx| build(dialog, window, cx).themed(&chain(&["window", "dialog"]), cx)
+}
+
+/// Wraps the builder of a confirmation the same way.
+pub fn alert_part<F>(
+    build: F,
+) -> impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static
+where
+    F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
+{
+    move |alert, window, cx| build(alert, window, cx).themed(&chain(&["window", "dialog"]), cx)
+}
+
+/// Wraps the builder of a sheet so that it takes the rules for `sheet`.
+pub fn sheet_part<F>(build: F) -> impl Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static
+where
+    F: Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static,
+{
+    move |sheet, window, cx| build(sheet, window, cx).themed(&chain(&["window", "sheet"]), cx)
+}
+
+/// The chain of a protected dialog: it takes no rule that could hide, move,
+/// or fade it (themes section 8).
+fn protected_dialog_chain() -> Chain {
+    vec![PartName::new("window"), PartName::new("dialog").protected()]
+}
+
+/// Wraps the builder of a protected confirmation (themes section 8): it is
+/// drawn in [`safe_colors`] and the pinned face, its buttons too, and takes
+/// no rule that could hide, move, or fade it. Its title and description
+/// should be [`safe_text`]. With `danger`, its OK button is the danger one.
+pub fn protected_alert<F>(
+    danger: bool,
+    build: F,
+) -> impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static
+where
+    F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
+{
+    use gpui_kit::component::button::ButtonVariant;
+    move |alert, window, cx| {
+        let colors = safe_colors(cx);
+        let (ok, cancel) = safe_variants(danger, cx);
+        build(alert, window, cx)
+            .themed(&protected_dialog_chain(), cx)
+            .bg(Hsla {
+                a: 1.,
+                ..colors.popover
+            })
+            .text_color(colors.popover_foreground)
+            .font_family(PINNED_SANS)
+            .ok_variant(ButtonVariant::Custom(ok))
+            .cancel_variant(ButtonVariant::Custom(cancel))
+    }
+}
+
+/// Wraps the builder of a protected dialog: drawn in [`safe_colors`] and
+/// the pinned face, taking no rule that could hide, move, or fade it. Its
+/// content should be a [`protected_surface`] and its buttons [`safe_button`].
+pub fn protected_dialog<F>(build: F) -> impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static
+where
+    F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+{
+    move |dialog, window, cx| {
+        let colors = safe_colors(cx);
+        build(dialog, window, cx)
+            .themed(&protected_dialog_chain(), cx)
+            .bg(Hsla {
+                a: 1.,
+                ..colors.popover
+            })
+            .text_color(colors.popover_foreground)
+            .font_family(PINNED_SANS)
+    }
+}
+
+/// Wraps the builder of a protected sheet, as [`protected_dialog`].
+pub fn protected_sheet<F>(build: F) -> impl Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static
+where
+    F: Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static,
+{
+    move |sheet, window, cx| {
+        let colors = safe_colors(cx);
+        build(sheet, window, cx)
+            .themed(
+                &[PartName::new("window"), PartName::new("sheet").protected()],
+                cx,
+            )
+            .bg(Hsla {
+                a: 1.,
+                ..colors.popover
+            })
+            .text_color(colors.popover_foreground)
+            .font_family(PINNED_SANS)
+    }
+}
+
+/// The OK and Cancel button colors of a protected confirmation.
+fn safe_variants(
+    danger: bool,
+    cx: &App,
+) -> (
+    gpui_kit::component::button::ButtonCustomVariant,
+    gpui_kit::component::button::ButtonCustomVariant,
+) {
+    use gpui_kit::component::button::ButtonCustomVariant;
+    let colors = safe_colors(cx);
+    let ok = if danger {
+        ButtonCustomVariant::new(cx)
+            .color(colors.danger)
+            .foreground(colors.danger_foreground)
+            .hover(colors.danger_hover)
+            .active(colors.danger_active)
+    } else {
+        ButtonCustomVariant::new(cx)
+            .color(colors.primary)
+            .foreground(colors.primary_foreground)
+            .hover(colors.primary_hover)
+            .active(colors.primary_active)
+    };
+    let cancel = ButtonCustomVariant::new(cx)
+        .color(colors.secondary)
+        .foreground(colors.secondary_foreground)
+        .hover(colors.secondary_hover)
+        .active(colors.secondary_active);
+    (ok, cancel)
 }
 
 /// What a button of a protected surface does.
@@ -1222,6 +1523,57 @@ mod tests {
             assert!(contrast_ratio(colors.popover_foreground, gpui_kit::white()) >= TEXT);
             // The theme itself is left as it is.
             assert!(contrast_ratio(Theme::global(cx).foreground, gpui_kit::white()) < TEXT);
+            // Protected surfaces draw with the bundled face, whatever the
+            // theme names; no theme font can take its name.
+            let mut surface = super::protected_surface(true, cx);
+            assert_eq!(
+                gpui_kit::Styled::style(&mut surface)
+                    .text
+                    .font_family
+                    .as_ref()
+                    .map(|family| family.as_ref()),
+                Some(super::PINNED_SANS)
+            );
+            assert!(super::super::theme_fonts::reserved(super::PINNED_SANS));
+            assert!(super::super::theme_fonts::reserved(super::PINNED_MONO));
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn plugin_parts_take_the_plugin_sheet_then_the_theme(cx: &mut TestAppContext) {
+        use super::super::theme_style::{Stylesheet, Vocabulary};
+        use super::plugin_style_of;
+        with_style(
+            r#"plugin-view[id="org.example.kanban"] card { color: #123456 }"#,
+            cx,
+        )
+        .await;
+        let plugin = Stylesheet::parse_for_plugin(
+            r#"plugin-view[id="org.example.kanban"] card[variant="badge"] { border-radius: 9px; color: #654321 }
+               sidebar { display: none }"#,
+            &Vocabulary::version(1),
+            "org.example.kanban",
+        );
+        cx.update(|cx| {
+            let chain = vec![
+                PartName::new("window"),
+                PartName::new("plugin-view").attribute("id", "org.example.kanban"),
+            ];
+            let parts = vec![("card".into(), vec![("variant".into(), "badge".into())])];
+            let style = plugin_style_of(&chain, &parts, Some(&plugin), cx);
+            // The plugin's radius, and the theme's color over the plugin's.
+            assert_eq!(style.border_radius, Some([9.; 4]));
+            let expected = super::super::theme_values::parse_color("#123456");
+            assert_eq!(style.color, expected);
+            // Computed once.
+            let again = plugin_style_of(&chain, &parts, Some(&plugin), cx);
+            assert!(Rc::ptr_eq(&style, &again));
+            // The plugin's sheet reaches nothing of the client's.
+            assert!(
+                style_of(&[PartName::new("window"), PartName::new("sidebar")], cx)
+                    .display
+                    .is_none()
+            );
         });
     }
 

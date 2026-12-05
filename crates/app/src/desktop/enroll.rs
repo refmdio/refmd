@@ -2,6 +2,7 @@
 //! it, showing the code to compare, or restores the account with the
 //! recovery key.
 
+use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -116,9 +117,10 @@ impl EnrollView {
         match &self.progress {
             Enrolling::Compare { code } => v_flex()
                 .gap_3()
-                .child(Label::new(tr("enroll.compare_hint")))
+                .child(safe_text(tr("enroll.compare_hint"), SafeTone::Normal, cx))
                 .child(
-                    div()
+                    // A code to compare: a protected part (themes section 8).
+                    protected_surface(false, cx)
                         .id("enrollment-code")
                         .role(Role::Status)
                         .aria_label(SharedString::from(code.clone()))
@@ -126,9 +128,8 @@ impl EnrollView {
                         .p_3()
                         .rounded(cx.theme().radius)
                         .border_1()
-                        .border_color(cx.theme().border)
                         .text_2xl()
-                        .font_family(cx.theme().mono_font_family.clone())
+                        .font_family(PINNED_MONO)
                         .child(code.clone()),
                 )
                 .into_any_element(),

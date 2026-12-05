@@ -1,6 +1,7 @@
 //! Moving the open document or the shown folder into another folder, and
 //! moving it to the trash, from the document menu of either client.
 
+use crate::shared::theme_parts::dialog_part;
 use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::*;
 
@@ -97,29 +98,34 @@ pub fn choose_move_target<B: Backend + Hooks>(
         .find(|document| document.resource == target)
         .map(|document| display_title(&document.title))
         .unwrap_or_default();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let this = this.clone();
-        dialog
-            .title(tr_with("tree.move_title", &[("name", &name)]))
-            .w(px(420.))
-            .child(v_flex().gap_1().children(choices.iter().enumerate().map(
-                |(index, (parent, path))| {
-                    let this = this.clone();
-                    let parent = *parent;
-                    crate::shared::workbench::list_row(
-                        ("move-target", index),
-                        Some(gpui_kit::component::IconName::Folder),
-                        path.clone(),
-                        None,
-                        cx,
-                    )
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| move_target(this, target, parent, window, cx))
+    window.open_dialog(
+        cx,
+        dialog_part(move |dialog, _, cx| {
+            let this = this.clone();
+            dialog
+                .title(tr_with("tree.move_title", &[("name", &name)]))
+                .w(px(420.))
+                .child(v_flex().gap_1().children(choices.iter().enumerate().map(
+                    |(index, (parent, path))| {
+                        let this = this.clone();
+                        let parent = *parent;
+                        crate::shared::workbench::list_row(
+                            ("move-target", index),
+                            Some(gpui_kit::component::IconName::Folder),
+                            path.clone(),
+                            None,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                move_target(this, target, parent, window, cx)
+                            })
                             .ok();
-                    })
-                },
-            )))
-    });
+                        })
+                    },
+                )))
+        }),
+    );
 }
 
 /// Moves a resource into a folder, or to the top level.

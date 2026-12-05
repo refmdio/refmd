@@ -3,6 +3,7 @@
 //! preview; the commands that act on them, the command palette, the
 //! keyboard shortcuts, and the carets of others.
 
+use crate::shared::theme_parts::dialog_part;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -754,88 +755,92 @@ impl<B: Hooks> Workbench<B> {
                     .map(|action| (SharedString::from(action.title()), Entry::Plugin(action))),
             )
             .collect();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let query = state.read(cx).query(cx).to_string();
-            let mut scored: Vec<Scored<'_, B>> = entries
-                .iter()
-                .enumerate()
-                .filter_map(|(order, entry)| {
-                    commands::fuzzy_match(&query, &entry.0).map(|(score, _)| (score, order, entry))
-                })
-                .collect();
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            let found: Vec<(SharedString, Entry<B>)> = scored
-                .into_iter()
-                .map(|(_, _, entry)| entry.clone())
-                .collect();
-            let keymap = this
-                .upgrade()
-                .map(|this| this.read(cx).editing.keymap.clone())
-                .unwrap_or_default();
-            let items = found.iter().map(|(title, entry)| {
-                let title = title.clone();
-                let keystroke = match entry {
-                    Entry::Command(command) => keymap
-                        .shortcut(*command)
-                        .and_then(|shortcut| commands::keystroke(&shortcut)),
-                    Entry::Plugin(_) | Entry::Client(_) => None,
-                };
-                CommandItem::new().label(title.clone()).child(move |_, _| {
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap_4()
-                        .child(Label::new(title.clone()))
-                        .when_some(keystroke.clone(), |row, keystroke| {
-                            row.child(Kbd::new(keystroke))
-                        })
-                })
-            });
-            let confirm_this = this.clone();
-            let cancel_this = this.clone();
-            let (previous, cancel_previous) = (previous.clone(), previous.clone());
-            let confirmed = found.clone();
-            dialog
-                .title(tr("tabs.commands"))
-                .w(px(520.))
-                .themed(&chain(&["window", "dialog"]), cx)
-                .child(
-                    Palette::new(&state)
-                        .themed(&chain(&["window", "dialog", "command-palette"]), cx)
-                        .placeholder(tr("tabs.type_command"))
-                        .filterable(false)
-                        .items(items)
-                        .on_query(|_, window, _| window.refresh())
-                        .on_confirm(move |path, window, cx| {
-                            let Some((_, entry)) = confirmed.get(path.row).cloned() else {
-                                return;
-                            };
-                            window.close_dialog(cx);
-                            confirm_this
-                                .update(cx, |this, cx| {
-                                    this.return_focus(previous.clone(), window, cx);
-                                    match entry {
-                                        Entry::Command(command) => {
-                                            this.run_command(command, window, cx)
+        window.open_dialog(
+            cx,
+            dialog_part(move |dialog, _, cx| {
+                let query = state.read(cx).query(cx).to_string();
+                let mut scored: Vec<Scored<'_, B>> = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(order, entry)| {
+                        commands::fuzzy_match(&query, &entry.0)
+                            .map(|(score, _)| (score, order, entry))
+                    })
+                    .collect();
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                let found: Vec<(SharedString, Entry<B>)> = scored
+                    .into_iter()
+                    .map(|(_, _, entry)| entry.clone())
+                    .collect();
+                let keymap = this
+                    .upgrade()
+                    .map(|this| this.read(cx).editing.keymap.clone())
+                    .unwrap_or_default();
+                let items = found.iter().map(|(title, entry)| {
+                    let title = title.clone();
+                    let keystroke = match entry {
+                        Entry::Command(command) => keymap
+                            .shortcut(*command)
+                            .and_then(|shortcut| commands::keystroke(&shortcut)),
+                        Entry::Plugin(_) | Entry::Client(_) => None,
+                    };
+                    CommandItem::new().label(title.clone()).child(move |_, _| {
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .gap_4()
+                            .child(Label::new(title.clone()))
+                            .when_some(keystroke.clone(), |row, keystroke| {
+                                row.child(Kbd::new(keystroke))
+                            })
+                    })
+                });
+                let confirm_this = this.clone();
+                let cancel_this = this.clone();
+                let (previous, cancel_previous) = (previous.clone(), previous.clone());
+                let confirmed = found.clone();
+                dialog
+                    .title(tr("tabs.commands"))
+                    .w(px(520.))
+                    .themed(&chain(&["window", "dialog"]), cx)
+                    .child(
+                        Palette::new(&state)
+                            .themed(&chain(&["window", "dialog", "command-palette"]), cx)
+                            .placeholder(tr("tabs.type_command"))
+                            .filterable(false)
+                            .items(items)
+                            .on_query(|_, window, _| window.refresh())
+                            .on_confirm(move |path, window, cx| {
+                                let Some((_, entry)) = confirmed.get(path.row).cloned() else {
+                                    return;
+                                };
+                                window.close_dialog(cx);
+                                confirm_this
+                                    .update(cx, |this, cx| {
+                                        this.return_focus(previous.clone(), window, cx);
+                                        match entry {
+                                            Entry::Command(command) => {
+                                                this.run_command(command, window, cx)
+                                            }
+                                            Entry::Plugin(action) => {
+                                                this.run_plugin_action(action, window, cx)
+                                            }
+                                            Entry::Client(run) => run(this, window, cx),
                                         }
-                                        Entry::Plugin(action) => {
-                                            this.run_plugin_action(action, window, cx)
-                                        }
-                                        Entry::Client(run) => run(this, window, cx),
-                                    }
-                                })
-                                .ok();
-                        })
-                        .on_cancel(move |window, cx| {
-                            window.close_dialog(cx);
-                            cancel_this
-                                .update(cx, |this, cx| {
-                                    this.return_focus(cancel_previous.clone(), window, cx)
-                                })
-                                .ok();
-                        }),
-                )
-        });
+                                    })
+                                    .ok();
+                            })
+                            .on_cancel(move |window, cx| {
+                                window.close_dialog(cx);
+                                cancel_this
+                                    .update(cx, |this, cx| {
+                                        this.return_focus(cancel_previous.clone(), window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    )
+            }),
+        );
     }
 
     /// Opens a list to choose from by typing: the workspaces, or the
@@ -854,62 +859,66 @@ impl<B: Hooks> Workbench<B> {
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
         let this = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let query = state.read(cx).query(cx).to_string();
-            let mut found: Vec<(i32, usize, &(SharedString, SharedString, ItemId))> = entries
-                .iter()
-                .enumerate()
-                .filter_map(|(order, entry)| {
-                    commands::fuzzy_match(&query, &entry.0).map(|(score, _)| (score, order, entry))
-                })
-                .collect();
-            found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            let chosen: Vec<ItemId> = found.iter().map(|(_, _, entry)| entry.2).collect();
-            let items = found.iter().map(|(_, _, (name, detail, _))| {
-                let (name, detail) = (name.clone(), detail.clone());
-                CommandItem::new().label(name.clone()).child(move |_, cx| {
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap_4()
-                        .child(Label::new(name.clone()))
-                        .child(
-                            Label::new(detail.clone())
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                })
-            });
-            let (choose, this, cancel_this) = (choose.clone(), this.clone(), this.clone());
-            let (previous, cancel_previous) = (previous.clone(), previous.clone());
-            dialog.title(title.clone()).w(px(520.)).child(
-                Palette::new(&state)
-                    .placeholder(placeholder.clone())
-                    .filterable(false)
-                    .items(items)
-                    .on_query(|_, window, _| window.refresh())
-                    .on_confirm(move |path, window, cx| {
-                        let Some(item) = chosen.get(path.row).copied() else {
-                            return;
-                        };
-                        window.close_dialog(cx);
-                        let choose = choose.clone();
-                        this.update(cx, |this, cx| {
-                            this.return_focus(previous.clone(), window, cx);
-                            choose(this, item, window, cx)
-                        })
-                        .ok();
+        window.open_dialog(
+            cx,
+            dialog_part(move |dialog, _, cx| {
+                let query = state.read(cx).query(cx).to_string();
+                let mut found: Vec<(i32, usize, &(SharedString, SharedString, ItemId))> = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(order, entry)| {
+                        commands::fuzzy_match(&query, &entry.0)
+                            .map(|(score, _)| (score, order, entry))
                     })
-                    .on_cancel(move |window, cx| {
-                        window.close_dialog(cx);
-                        cancel_this
-                            .update(cx, |this, cx| {
-                                this.return_focus(cancel_previous.clone(), window, cx)
+                    .collect();
+                found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                let chosen: Vec<ItemId> = found.iter().map(|(_, _, entry)| entry.2).collect();
+                let items = found.iter().map(|(_, _, (name, detail, _))| {
+                    let (name, detail) = (name.clone(), detail.clone());
+                    CommandItem::new().label(name.clone()).child(move |_, cx| {
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .gap_4()
+                            .child(Label::new(name.clone()))
+                            .child(
+                                Label::new(detail.clone())
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                    })
+                });
+                let (choose, this, cancel_this) = (choose.clone(), this.clone(), this.clone());
+                let (previous, cancel_previous) = (previous.clone(), previous.clone());
+                dialog.title(title.clone()).w(px(520.)).child(
+                    Palette::new(&state)
+                        .placeholder(placeholder.clone())
+                        .filterable(false)
+                        .items(items)
+                        .on_query(|_, window, _| window.refresh())
+                        .on_confirm(move |path, window, cx| {
+                            let Some(item) = chosen.get(path.row).copied() else {
+                                return;
+                            };
+                            window.close_dialog(cx);
+                            let choose = choose.clone();
+                            this.update(cx, |this, cx| {
+                                this.return_focus(previous.clone(), window, cx);
+                                choose(this, item, window, cx)
                             })
                             .ok();
-                    }),
-            )
-        });
+                        })
+                        .on_cancel(move |window, cx| {
+                            window.close_dialog(cx);
+                            cancel_this
+                                .update(cx, |this, cx| {
+                                    this.return_focus(cancel_previous.clone(), window, cx)
+                                })
+                                .ok();
+                        }),
+                )
+            }),
+        );
     }
 
     /// Makes text and controls larger or smaller by `step` pixels of the
@@ -1039,12 +1048,15 @@ impl<B: Hooks> Workbench<B> {
         let keymap = self.editing.keymap.clone();
         let view = cx.new(|cx| ShortcutsView::new(this, keymap, cx));
         self.editing.shortcuts = Some(view.downgrade());
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(tr("command.keyboard_shortcuts"))
-                .w(px(560.))
-                .child(view.clone())
-        });
+        window.open_dialog(
+            cx,
+            dialog_part(move |dialog, _, _| {
+                dialog
+                    .title(tr("command.keyboard_shortcuts"))
+                    .w(px(560.))
+                    .child(view.clone())
+            }),
+        );
     }
 
     /// Saves the layout after a short pause.

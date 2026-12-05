@@ -3,6 +3,7 @@
 //! guest; copying their URLs and revoking them; and publishing a document as
 //! a plaintext web page (F-SHARE-2, F-SHARE-4; sync, sections 8.4 and 9).
 
+use crate::shared::theme_parts::{SafeTone, Themed as _, panel_chain, protected_alert, safe_text};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -238,18 +239,21 @@ impl<B: Manage> SharingPanel<B> {
 
     fn confirm_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(tr("share.publish_title"))
-                .description(tr("share.publish_hint"))
-                .confirm()
-                .ok_text(tr("share.publish"))
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.publish(false, cx)).ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            protected_alert(false, move |alert, _, cx| {
+                let this = this.clone();
+                alert
+                    .title(safe_text(tr("share.publish_title"), SafeTone::Normal, cx))
+                    .description(safe_text(tr("share.publish_hint"), SafeTone::Muted, cx))
+                    .confirm()
+                    .ok_text(tr("share.publish"))
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.publish(false, cx)).ok();
+                        true
+                    })
+            }),
+        );
     }
 
     fn revoke(&mut self, link: ItemId, cx: &mut Context<Self>) {
@@ -284,6 +288,7 @@ impl<B: Manage> Render for SharingPanel<B> {
         let inviting = !invitee.read(cx).value().trim().is_empty();
         v_flex()
             .id("share-panel")
+            .themed(&panel_chain(false), cx)
             .test_support()
             .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()

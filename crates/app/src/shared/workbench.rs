@@ -3,6 +3,7 @@
 //! them, search across documents, and the connection's state. Each client
 //! adds its own panels through [`Hooks`].
 
+use crate::shared::theme_parts::{alert_part, dialog_part};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -643,40 +644,44 @@ impl<B: Hooks> Workbench<B> {
         };
         let name = self.name.clone();
         let this = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            // The dialog's own confirmation runs the creation, which closes
-            // the dialog once it succeeds and keeps it open with the name
-            // otherwise.
-            dialog
-                .title(title.clone())
-                .w(px(420.))
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.commit_name(window, cx))
-                        .ok();
-                    false
-                })
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(Label::new(label.clone()).text_sm())
-                        .child(Input::new(&name).id("name-input").aria_label(label.clone())),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            DialogClose::new().trigger(|button| button.label(tr("common.cancel"))),
-                        )
-                        .child(
-                            DialogAction::new().child(
-                                Button::new("create-named")
-                                    .primary()
-                                    .w_full()
-                                    .label(action.clone()),
+        window.open_dialog(
+            cx,
+            dialog_part(move |dialog, _, _| {
+                let this = this.clone();
+                // The dialog's own confirmation runs the creation, which closes
+                // the dialog once it succeeds and keeps it open with the name
+                // otherwise.
+                dialog
+                    .title(title.clone())
+                    .w(px(420.))
+                    .on_ok(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.commit_name(window, cx))
+                            .ok();
+                        false
+                    })
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(Label::new(label.clone()).text_sm())
+                            .child(Input::new(&name).id("name-input").aria_label(label.clone())),
+                    )
+                    .footer(
+                        DialogFooter::new()
+                            .child(
+                                DialogClose::new()
+                                    .trigger(|button| button.label(tr("common.cancel"))),
+                            )
+                            .child(
+                                DialogAction::new().child(
+                                    Button::new("create-named")
+                                        .primary()
+                                        .w_full()
+                                        .label(action.clone()),
+                                ),
                             ),
-                        ),
-                )
-        });
+                    )
+            }),
+        );
     }
 
     fn commit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -727,20 +732,23 @@ impl<B: Hooks> Workbench<B> {
     fn confirm_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let server = self.backend.label();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(tr_with("workbench.sign_out_title", &[("server", &server)]))
-                .description(tr("workbench.sign_out_hint"))
-                .confirm()
-                .ok_text(tr("workbench.sign_out"))
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |_, cx| cx.emit(WorkbenchEvent::SignedOut))
-                        .ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                alert
+                    .title(tr_with("workbench.sign_out_title", &[("server", &server)]))
+                    .description(tr("workbench.sign_out_hint"))
+                    .confirm()
+                    .ok_text(tr("workbench.sign_out"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |_, cx| cx.emit(WorkbenchEvent::SignedOut))
+                            .ok();
+                        true
+                    })
+            }),
+        );
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1211,7 +1219,7 @@ impl<B: Hooks> Render for Workbench<B> {
                 search.set_placeholder(tr("workbench.search"), window, cx)
             });
         }
-        let element = h_flex()
+        let element = v_flex()
             .id("workbench")
             .track_focus(&self.focus)
             .key_context("Workbench")
@@ -1234,7 +1242,6 @@ impl<B: Hooks> Render for Workbench<B> {
             .min_w_0()
             .h_full()
             .child(announcer(cx))
-            .child(self.forks.clone())
             .child(div().flex_1().min_h_0().child(self.render_main(cx)))
             .child(self.render_status(cx));
         let element = B::actions(element, cx)
@@ -1243,14 +1250,25 @@ impl<B: Hooks> Render for Workbench<B> {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .themed(&chain(&["window"]), cx)
-            .children(area_layer(&chain(&["window"]), window, cx));
+            .children(area_layer(&chain(&["window"]), window, cx))
+            // The warning that history has forked spans the window above
+            // everything else, which the window's own rules cannot rearrange,
+            // so that no other part can squeeze or cover it (themes section 8).
+            .child(self.forks.clone());
         if !narrow {
-            return element.child(self.render_sidebar(window, cx)).child(main);
+            return element.child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_sidebar(window, cx))
+                    .child(main),
+            );
         }
         let open = self.sidebar_open;
         element.child(
             v_flex()
-                .size_full()
+                .w_full()
                 .child(
                     h_flex()
                         .px_2()
@@ -1292,7 +1310,9 @@ impl<B: Hooks> Render for Workbench<B> {
                         .flex()
                         .child(main)
                         .into_any_element()
-                }),
+                })
+                .flex_1()
+                .min_h_0(),
         )
     }
 }

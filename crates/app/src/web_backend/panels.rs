@@ -2,6 +2,7 @@
 //! and devices sheets, the trash, and the open document's comments, history,
 //! and attachments.
 
+use crate::shared::theme_parts::{protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _};
@@ -79,12 +80,17 @@ pub fn open_members<T: Transport>(
         .find(|summary| summary.workspace == workspace)
         .map(workspace_name)
         .unwrap_or_default();
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(name.clone())
-            .size(px(440.))
-            .child(panel.clone())
-    });
+    // The members sheet shows safety numbers: a protected part (themes
+    // section 8).
+    window.open_sheet(
+        cx,
+        protected_sheet(move |sheet, _, _| {
+            sheet
+                .title(name.clone())
+                .size(px(440.))
+                .child(panel.clone())
+        }),
+    );
 }
 
 /// Opens the sharing sheet of the open document.
@@ -110,12 +116,15 @@ pub fn open_sharing<T: Transport>(
     let panel = cx.new(|cx| SharingPanel::new(backend, workspace, resource, cx));
     this.extra.sharing = Some(panel.clone());
     let title = tr_with("tree.share_title", &[("name", &title)]);
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(title.clone())
-            .size(px(420.))
-            .child(panel.clone())
-    });
+    window.open_sheet(
+        cx,
+        sheet_part(move |sheet, _, _| {
+            sheet
+                .title(title.clone())
+                .size(px(420.))
+                .child(panel.clone())
+        }),
+    );
 }
 
 /// Opens the devices sheet of the account.
@@ -135,12 +144,15 @@ pub fn open_devices<T: Transport>(
     this.extra.devices = Some(panel.clone());
     let host = crate::shared::workbench::server_host(&this.backend.label_text());
     let title = tr_with("account.sheet_title", &[("server", &host)]);
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(title.clone())
-            .size(px(420.))
-            .child(panel.clone())
-    });
+    window.open_sheet(
+        cx,
+        protected_sheet(move |sheet, _, _| {
+            sheet
+                .title(title.clone())
+                .size(px(420.))
+                .child(panel.clone())
+        }),
+    );
 }
 
 /// Shows the trash of the selected workspace.
@@ -325,12 +337,15 @@ pub fn open_history<T: Transport>(
     });
     this.subscriptions.push(subscription);
     this.extra.history = Some(panel.clone());
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(tr("history.title"))
-            .size(px(440.))
-            .child(panel.clone())
-    });
+    window.open_sheet(
+        cx,
+        sheet_part(move |sheet, _, _| {
+            sheet
+                .title(tr("history.title"))
+                .size(px(440.))
+                .child(panel.clone())
+        }),
+    );
 }
 
 /// The choice of the interface's language: the browser's, or one of the
@@ -411,13 +426,16 @@ pub fn account_menu<T: Transport>(
 /// Opens the sheet of the interface's language and appearance.
 pub fn open_language(store: super::LanguageStore, window: &mut Window, cx: &mut App) {
     let appearance = cx.new(crate::shared::appearance_view::AppearancePanel::new);
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(tr("language.label"))
-            .size(px(360.))
-            .child(language_choice(store))
-            .child(appearance.clone())
-    });
+    window.open_sheet(
+        cx,
+        sheet_part(move |sheet, _, _| {
+            sheet
+                .title(tr("language.label"))
+                .size(px(360.))
+                .child(language_choice(store))
+                .child(appearance.clone())
+        }),
+    );
 }
 
 /// Opens the plugins sheet: the installed plugins, what each may do, and
@@ -444,12 +462,15 @@ pub fn open_plugins<T: Transport>(
         return;
     };
     panel.update(cx, |panel, cx| panel.refresh(window, cx));
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(tr("plugins.title"))
-            .size(px(480.))
-            .child(panel.clone())
-    });
+    window.open_sheet(
+        cx,
+        protected_sheet(move |sheet, _, _| {
+            sheet
+                .title(tr("plugins.title"))
+                .size(px(480.))
+                .child(panel.clone())
+        }),
+    );
 }
 
 /// The trash, while it is shown.

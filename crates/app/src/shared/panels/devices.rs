@@ -2,6 +2,11 @@
 //! by comparing codes, with full or limited access, and removing a device
 //! (key hierarchy, sections 2.5 and 2.6).
 
+use crate::shared::theme_parts::alert_part;
+use crate::shared::theme_parts::{
+    PINNED_MONO, SafeButton, SafeTone, Themed as _, panel_chain, protected_surface, safe_button,
+    safe_text,
+};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -219,20 +224,23 @@ impl<B: Manage> AccountPanel<B> {
 
     fn confirm_sign_out_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(tr("account.sign_out_all_title"))
-                .description(tr("account.sign_out_all_hint"))
-                .confirm()
-                .ok_text(tr("account.sign_out_all"))
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.sign_out_everywhere(cx))
-                        .ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                alert
+                    .title(tr("account.sign_out_all_title"))
+                    .description(tr("account.sign_out_all_hint"))
+                    .confirm()
+                    .ok_text(tr("account.sign_out_all"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.sign_out_everywhere(cx))
+                            .ok();
+                        true
+                    })
+            }),
+        );
     }
 
     fn sign_out_everywhere(&mut self, cx: &mut Context<Self>) {
@@ -485,8 +493,7 @@ impl<B: Manage> AccountPanel<B> {
 
     fn render_adding(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let cancel = Button::new("cancel-adding")
-            .ghost()
+        let cancel = safe_button(Button::new("cancel-adding"), SafeButton::Secondary, cx)
             .label(tr("common.cancel"))
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         match &self.adding {
@@ -506,9 +513,10 @@ impl<B: Manage> AccountPanel<B> {
             AddingDevice::Confirm { code } => v_flex()
                 .w_full()
                 .gap_3()
-                .child(Label::new(tr("account.check_code")))
+                .child(safe_text(tr("account.check_code"), SafeTone::Normal, cx))
                 .child(
-                    div()
+                    // A code to compare: a protected part (themes section 8).
+                    protected_surface(true, cx)
                         .id("adding-code")
                         .role(Role::Status)
                         .aria_label(SharedString::from(code.clone()))
@@ -516,16 +524,14 @@ impl<B: Manage> AccountPanel<B> {
                         .p_3()
                         .rounded(cx.theme().radius)
                         .border_1()
-                        .border_color(cx.theme().border)
                         .text_2xl()
-                        .font_family(cx.theme().mono_font_family.clone())
+                        .font_family(PINNED_MONO)
                         .child(code.clone()),
                 )
                 .child(self.render_access(cx))
                 .child(
                     h_flex().justify_end().gap_2().child(cancel).child(
-                        Button::new("approve-device")
-                            .primary()
+                        safe_button(Button::new("approve-device"), SafeButton::Primary, cx)
                             .label(tr("account.codes_match"))
                             .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
                     ),
@@ -552,6 +558,9 @@ impl<B: Manage> Render for AccountPanel<B> {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .id("account-panel")
+            // Holds codes, safety numbers, or permission prompts: a protected
+            // part (themes section 8).
+            .themed(&panel_chain(true), cx)
             .test_support()
             .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()

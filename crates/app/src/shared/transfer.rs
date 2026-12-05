@@ -9,6 +9,7 @@
 //! chooses one. A Markdown document can also be exported with a plugin's
 //! export format, which makes one file.
 
+use crate::shared::theme_parts::{SafeTone, dialog_part, protected_alert, safe_text};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -315,39 +316,42 @@ fn choose_import_format<B: Hooks + Transfer>(
         }
     });
     let title = tr_with("transfer.choose_format", &[("name", &name)]);
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let muted = cx.theme().muted_foreground;
-        let mut footer = DialogFooter::new()
-            .child(DialogClose::new().trigger(|button| button.label(tr("transfer.skip"))));
-        for (index, processor) in candidates.iter().enumerate() {
-            let (go_on, chosen) = (go_on.clone(), processor.clone());
-            footer = footer.child(
-                div().size_full().child(
-                    Button::new(SharedString::from(format!("import-format-{index}")))
-                        .w_full()
-                        .label(processor.title.trim_end_matches('…').to_owned())
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            go_on(Some(chosen.clone()), window, cx);
-                        }),
-                ),
-            );
-        }
-        let skip = go_on.clone();
-        dialog
-            .title(title.clone())
-            .w(px(460.))
-            .on_cancel(move |_, window, cx| {
-                skip(None, window, cx);
-                true
-            })
-            .child(
-                Label::new(tr("transfer.choose_format_hint"))
-                    .text_sm()
-                    .text_color(muted),
-            )
-            .footer(footer)
-    });
+    window.open_dialog(
+        cx,
+        dialog_part(move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let mut footer = DialogFooter::new()
+                .child(DialogClose::new().trigger(|button| button.label(tr("transfer.skip"))));
+            for (index, processor) in candidates.iter().enumerate() {
+                let (go_on, chosen) = (go_on.clone(), processor.clone());
+                footer = footer.child(
+                    div().size_full().child(
+                        Button::new(SharedString::from(format!("import-format-{index}")))
+                            .w_full()
+                            .label(processor.title.trim_end_matches('…').to_owned())
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                go_on(Some(chosen.clone()), window, cx);
+                            }),
+                    ),
+                );
+            }
+            let skip = go_on.clone();
+            dialog
+                .title(title.clone())
+                .w(px(460.))
+                .on_cancel(move |_, window, cx| {
+                    skip(None, window, cx);
+                    true
+                })
+                .child(
+                    Label::new(tr("transfer.choose_format_hint"))
+                        .text_sm()
+                        .text_color(muted),
+                )
+                .footer(footer)
+        }),
+    );
 }
 
 /// Asks before exporting, since the files are not encrypted.
@@ -379,38 +383,45 @@ pub fn confirm_export<B: Hooks + Transfer>(
     }
     let this = cx.entity().downgrade();
     let title = tr_with("transfer.export_title", &[("name", &name)]);
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let this = this.clone();
-        let name = name.clone();
-        alert
-            .title(title.clone())
-            .description(tr("transfer.export_hint"))
-            .confirm()
-            .ok_text(tr("transfer.export_confirm"))
-            .on_ok(move |_, window, cx| {
-                let name = name.clone();
-                this.update(cx, |this, cx| {
-                    let reply = this
-                        .backend
-                        .clone()
-                        .export(workspace, root, name, window, cx);
-                    super::backend::settle_in(this, window, cx, reply, |_, result, window, cx| {
-                        match result {
-                            Ok(Some(report)) => {
-                                window.push_notification(export_message(&report), cx)
-                            }
-                            Ok(None) => {}
-                            Err(error) => window.push_notification(
-                                tr_with("transfer.export_failed", &[("error", &error)]),
-                                cx,
-                            ),
-                        }
-                    });
+    window.open_alert_dialog(
+        cx,
+        protected_alert(false, move |alert, _, cx| {
+            let this = this.clone();
+            let name = name.clone();
+            alert
+                .title(safe_text(title.clone(), SafeTone::Normal, cx))
+                .description(safe_text(tr("transfer.export_hint"), SafeTone::Muted, cx))
+                .confirm()
+                .ok_text(tr("transfer.export_confirm"))
+                .on_ok(move |_, window, cx| {
+                    let name = name.clone();
+                    this.update(cx, |this, cx| {
+                        let reply = this
+                            .backend
+                            .clone()
+                            .export(workspace, root, name, window, cx);
+                        super::backend::settle_in(
+                            this,
+                            window,
+                            cx,
+                            reply,
+                            |_, result, window, cx| match result {
+                                Ok(Some(report)) => {
+                                    window.push_notification(export_message(&report), cx)
+                                }
+                                Ok(None) => {}
+                                Err(error) => window.push_notification(
+                                    tr_with("transfer.export_failed", &[("error", &error)]),
+                                    cx,
+                                ),
+                            },
+                        );
+                    })
+                    .ok();
+                    true
                 })
-                .ok();
-                true
-            })
-    });
+        }),
+    );
 }
 
 /// Asks how to export a Markdown document, after saying that the result is
@@ -425,57 +436,62 @@ fn choose_export_format<B: Hooks + Transfer>(
 ) {
     let this = cx.entity().downgrade();
     let title = tr_with("transfer.export_title_any", &[("name", &name)]);
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let muted = cx.theme().muted_foreground;
-        let mut footer = DialogFooter::new()
-            .child(DialogClose::new().trigger(|button| button.label(tr("common.cancel"))));
-        for (index, processor) in formats.iter().enumerate() {
-            let (this, processor) = (this.clone(), processor.clone());
+    window.open_dialog(
+        cx,
+        dialog_part(move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let mut footer = DialogFooter::new()
+                .child(DialogClose::new().trigger(|button| button.label(tr("common.cancel"))));
+            for (index, processor) in formats.iter().enumerate() {
+                let (this, processor) = (this.clone(), processor.clone());
+                footer = footer.child(
+                    div().size_full().child(
+                        Button::new(SharedString::from(format!("export-format-{index}")))
+                            .w_full()
+                            .label(processor.title.clone())
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let processor = processor.clone();
+                                this.update(cx, |this, cx| {
+                                    this.export_document(processor, window, cx)
+                                })
+                                .ok();
+                            }),
+                    ),
+                );
+            }
+            let (this, name) = (this.clone(), name.clone());
             footer = footer.child(
                 div().size_full().child(
-                    Button::new(SharedString::from(format!("export-format-{index}")))
+                    Button::new("export-markdown")
+                        .primary()
                         .w_full()
-                        .label(processor.title.clone())
+                        .label(tr("transfer.export_markdown"))
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
-                            let processor = processor.clone();
-                            this.update(cx, |this, cx| this.export_document(processor, window, cx))
-                                .ok();
+                            let name = name.clone();
+                            this.update(cx, |this, cx| {
+                                let reply = this
+                                    .backend
+                                    .clone()
+                                    .export(workspace, root, name, window, cx);
+                                super::backend::settle_in(this, window, cx, reply, report_export);
+                            })
+                            .ok();
                         }),
                 ),
             );
-        }
-        let (this, name) = (this.clone(), name.clone());
-        footer = footer.child(
-            div().size_full().child(
-                Button::new("export-markdown")
-                    .primary()
-                    .w_full()
-                    .label(tr("transfer.export_markdown"))
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let name = name.clone();
-                        this.update(cx, |this, cx| {
-                            let reply = this
-                                .backend
-                                .clone()
-                                .export(workspace, root, name, window, cx);
-                            super::backend::settle_in(this, window, cx, reply, report_export);
-                        })
-                        .ok();
-                    }),
-            ),
-        );
-        dialog
-            .title(title.clone())
-            .w(px(480.))
-            .child(
-                Label::new(tr("transfer.export_hint"))
-                    .text_sm()
-                    .text_color(muted),
-            )
-            .footer(footer)
-    });
+            dialog
+                .title(title.clone())
+                .w(px(480.))
+                .child(
+                    Label::new(tr("transfer.export_hint"))
+                        .text_sm()
+                        .text_color(muted),
+                )
+                .footer(footer)
+        }),
+    );
 }
 
 fn report_export<B: Hooks>(

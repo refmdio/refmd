@@ -3,6 +3,8 @@
 //! verified, such as members and share links, with operations on documents
 //! that members' clients reported in encrypted entries.
 
+use crate::shared::theme_parts::sheet_part;
+use crate::shared::theme_parts::{Themed as _, panel_chain};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -162,12 +164,15 @@ pub fn open_audit<B: Audit>(
     use gpui_kit::component::WindowExt as _;
     let panel = cx.new(|cx| AuditPanel::new(backend, workspace, window, cx));
     let shown = panel.clone();
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(tr("audit.title"))
-            .size(px(520.))
-            .child(shown.clone())
-    });
+    window.open_sheet(
+        cx,
+        sheet_part(move |sheet, _, _| {
+            sheet
+                .title(tr("audit.title"))
+                .size(px(520.))
+                .child(shown.clone())
+        }),
+    );
     panel
 }
 
@@ -286,6 +291,7 @@ impl<B: Audit> Render for AuditPanel<B> {
         let filtered = self.filter.is_some();
         v_flex()
             .id("audit-panel")
+            .themed(&panel_chain(false), cx)
             .test_support()
             .w_full()
             .gap_3()

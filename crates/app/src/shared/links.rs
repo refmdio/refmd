@@ -14,6 +14,7 @@
 //!   other servers are not fetched, since fetching them would tell those
 //!   servers who reads the document and when.
 
+use crate::shared::theme_parts::alert_part;
 use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
@@ -172,19 +173,22 @@ pub fn activate_with(
 
 /// Asks before opening an address outside the application.
 fn confirm(url: String, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let url = url.clone();
-        alert
-            .title(tr("links.open_title"))
-            .description(tr_with("links.open_description", &[("url", &url)]))
-            .confirm()
-            .ok_text(tr("links.open"))
-            .cancel_text(tr("common.cancel"))
-            .on_ok(move |_, _, cx| {
-                cx.open_url(&url);
-                true
-            })
-    });
+    window.open_alert_dialog(
+        cx,
+        alert_part(move |alert, _, _| {
+            let url = url.clone();
+            alert
+                .title(tr("links.open_title"))
+                .description(tr_with("links.open_description", &[("url", &url)]))
+                .confirm()
+                .ok_text(tr("links.open"))
+                .cancel_text(tr("common.cancel"))
+                .on_ok(move |_, _, cx| {
+                    cx.open_url(&url);
+                    true
+                })
+        }),
+    );
 }
 
 /// Applies the link and image policy to a view of content.

@@ -3,6 +3,7 @@
 //! in use, installing themes from a file or an address, and an installed
 //! theme's details, updates, and removal (F-APP-4, themes section 9).
 
+use crate::shared::theme_parts::{SafeTone, protected_alert, safe_text};
 use std::collections::HashMap;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -191,32 +192,39 @@ impl AppearancePanel {
         self.status = Status::None;
         cx.notify();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let bytes = bytes.clone();
-            let source = source.clone();
-            alert
-                .title(tr_with("theme.replace_title", &[("name", &name)]))
-                .description(tr("theme.replace_text"))
-                .confirm()
-                .ok_text(tr("theme.replace_ok"))
-                .cancel_text(tr("common.cancel"))
-                .on_ok(move |_, window, cx| {
-                    let bytes = bytes.clone();
-                    let source = source.clone();
-                    this.update(cx, |this, cx| {
-                        this.status = Status::Working;
-                        cx.notify();
-                        cx.spawn_in(window, async move |this, cx| {
-                            let result = Appearance::install(bytes, source, true, cx).await;
-                            let _ = this.update(cx, |this, cx| this.report(result, cx));
+        window.open_alert_dialog(
+            cx,
+            protected_alert(true, move |alert, _, cx| {
+                let this = this.clone();
+                let bytes = bytes.clone();
+                let source = source.clone();
+                alert
+                    .title(safe_text(
+                        tr_with("theme.replace_title", &[("name", &name)]),
+                        SafeTone::Normal,
+                        cx,
+                    ))
+                    .description(safe_text(tr("theme.replace_text"), SafeTone::Muted, cx))
+                    .confirm()
+                    .ok_text(tr("theme.replace_ok"))
+                    .cancel_text(tr("common.cancel"))
+                    .on_ok(move |_, window, cx| {
+                        let bytes = bytes.clone();
+                        let source = source.clone();
+                        this.update(cx, |this, cx| {
+                            this.status = Status::Working;
+                            cx.notify();
+                            cx.spawn_in(window, async move |this, cx| {
+                                let result = Appearance::install(bytes, source, true, cx).await;
+                                let _ = this.update(cx, |this, cx| this.report(result, cx));
+                            })
+                            .detach();
                         })
-                        .detach();
+                        .ok();
+                        true
                     })
-                    .ok();
-                    true
-                })
-        });
+            }),
+        );
     }
 
     fn install_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -318,25 +326,32 @@ impl AppearancePanel {
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let id = theme.id.clone();
-            alert
-                .title(tr_with("theme.uninstall_title", &[("name", &theme.name)]))
-                .description(tr("theme.uninstall_text"))
-                .confirm()
-                .ok_text(tr("theme.uninstall_ok"))
-                .cancel_text(tr("common.cancel"))
-                .on_ok(move |_, _, cx| {
-                    Appearance::uninstall(&id, cx);
-                    this.update(cx, |this, cx| {
-                        this.status = Status::None;
-                        cx.notify();
+        window.open_alert_dialog(
+            cx,
+            protected_alert(true, move |alert, _, cx| {
+                let this = this.clone();
+                let id = theme.id.clone();
+                alert
+                    .title(safe_text(
+                        tr_with("theme.uninstall_title", &[("name", &theme.name)]),
+                        SafeTone::Normal,
+                        cx,
+                    ))
+                    .description(safe_text(tr("theme.uninstall_text"), SafeTone::Muted, cx))
+                    .confirm()
+                    .ok_text(tr("theme.uninstall_ok"))
+                    .cancel_text(tr("common.cancel"))
+                    .on_ok(move |_, _, cx| {
+                        Appearance::uninstall(&id, cx);
+                        this.update(cx, |this, cx| {
+                            this.status = Status::None;
+                            cx.notify();
+                        })
+                        .ok();
+                        true
                     })
-                    .ok();
-                    true
-                })
-        });
+            }),
+        );
     }
 
     /// Makes the stateful controls of the settings of the theme in use, when

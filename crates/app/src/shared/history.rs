@@ -2,6 +2,7 @@
 //! version, and restoring it. Each client answers [`History`]: the desktop
 //! from its engine, the web client from its engine worker.
 
+use crate::shared::theme_parts::{Themed as _, panel_chain};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -212,6 +213,7 @@ impl<B: History> Render for HistoryPanel<B> {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .id("history-panel")
+            .themed(&panel_chain(false), cx)
             .test_support()
             .w_full()
             .min_w_0()

@@ -2,6 +2,7 @@
 //! (F-ORG-3), in a sheet opened from above the document. The sheet also
 //! copies a link to the document, to paste into another one.
 
+use crate::shared::theme_parts::sheet_part;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -378,12 +379,15 @@ pub fn open_details<B: Hooks + References>(
     })
     .detach();
     let heading = tr_with("tags.sheet_title", &[("title", &display_title(&title))]);
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .title(heading.clone())
-            .size(px(380.))
-            .child(details.clone())
-    });
+    window.open_sheet(
+        cx,
+        sheet_part(move |sheet, _, _| {
+            sheet
+                .title(heading.clone())
+                .size(px(380.))
+                .child(details.clone())
+        }),
+    );
 }
 
 /// The Tags and Links command above the open document.

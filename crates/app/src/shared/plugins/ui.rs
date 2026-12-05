@@ -3,6 +3,7 @@
 //! documents of their types in tabs, panes beside the editor, decorations
 //! over its text, and the caret after text they insert.
 
+use crate::shared::theme_parts::dialog_part;
 use futures::future::LocalBoxFuture;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
@@ -213,9 +214,12 @@ impl<B: Hooks> Workbench<B> {
                         });
                         this.watch_view(&shown, cx);
                         this.plugins.dialog = Some(shown.clone());
-                        window.open_dialog(cx, move |dialog, _, _| {
-                            dialog.title(title.clone()).w(px(520.)).child(shown.clone())
-                        });
+                        window.open_dialog(
+                            cx,
+                            dialog_part(move |dialog, _, _| {
+                                dialog.title(title.clone()).w(px(520.)).child(shown.clone())
+                            }),
+                        );
                     }
                     Ok(_) => {}
                     Err(error) => crate::shared::workbench::notify(

@@ -260,21 +260,11 @@ pub fn with_contrast(color: Hsla, backgrounds: &[Hsla], ratio: f32) -> Hsla {
     }
 }
 
-/// The tokens that security warnings, confirmations, and codes are drawn
-/// with: they keep their contrast in every theme (themes section 8).
-pub const PROTECTED_TOKENS: [&str; 11] = [
-    "foreground",
-    "muted.foreground",
-    "popover.foreground",
-    "primary.foreground",
-    "secondary.foreground",
-    "danger.background",
-    "danger.foreground",
-    "warning.background",
-    "caret",
-    "input.border",
-    "ring",
-];
+/// The tokens kept at the minimum contrast in every theme (themes section
+/// 8): the focus ring, which GPUI Kit's controls draw from the theme, also
+/// on protected surfaces, where everything else draws its own colors
+/// (`shared::theme_parts::safe_colors`).
+pub const PROTECTED_TOKENS: [&str; 1] = ["ring"];
 
 /// The colors of `colors` adjusted to the rules, with the adjustments. With
 /// `all`, every color that falls short is raised; otherwise only those of

@@ -2,6 +2,8 @@
 //! security events, newest first, with unread ones marked; opening one goes
 //! to what it is about.
 
+use crate::shared::theme_parts::sheet_part;
+use crate::shared::theme_parts::{Themed as _, panel_chain};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -153,6 +155,7 @@ impl Render for NotificationsPanel {
         let items = self.items.clone();
         v_flex()
             .id("notifications-panel")
+            .themed(&panel_chain(false), cx)
             .test_support()
             .w_full()
             .min_w_0()
@@ -302,12 +305,15 @@ impl Workbench {
         self.subscriptions.push(subscription);
         self.extra.unread.set((None, 0));
         let sheet_panel = panel.clone();
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title(tr("notifications.title"))
-                .size(px(420.))
-                .child(sheet_panel.clone())
-        });
+        window.open_sheet(
+            cx,
+            sheet_part(move |sheet, _, _| {
+                sheet
+                    .title(tr("notifications.title"))
+                    .size(px(420.))
+                    .child(sheet_panel.clone())
+            }),
+        );
         panel
     }
 }

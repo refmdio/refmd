@@ -3,6 +3,7 @@
 //! comments (key hierarchy, section 6.4). Each client answers [`Comments`]:
 //! the desktop from its engine, the web client from its engine worker.
 
+use crate::shared::theme_parts::{PartName, Themed as _, panel_chain, within};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -258,6 +259,7 @@ impl<B: Comments> Render for CommentsPanel<B> {
             .collect();
         v_flex()
             .id("comments")
+            .themed(&panel_chain(false), cx)
             .test_support()
             .w(px(320.))
             .h_full()
@@ -318,6 +320,10 @@ impl<B: Comments> Render for CommentsPanel<B> {
                                 let deletable = comment.mine && !comment.deleted;
                                 v_flex()
                                     .id(("comment", index * 1000 + position))
+                                    .themed(
+                                        &within(&panel_chain(false), PartName::new("comment")),
+                                        cx,
+                                    )
                                     .gap_1()
                                     .child(
                                         h_flex()

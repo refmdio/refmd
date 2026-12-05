@@ -295,23 +295,27 @@ limited only where a theme could otherwise harm the user:
   client's own interface.
 - **Make styles take unbounded work.** `var()` substitution has a budget per
   value and per part (section 4.1).
-- **Hide or disguise what protects the user.** Rules cannot hide, cover,
-  move, resize, fade, or change the text size and family of: the warning that
-  history has forked, verification codes and safety numbers, device
-  enrollment codes, the recovery key, plugins' permission and network
-  prompts, the warnings before a document is exported or published as plain
-  text, sign-in and consent, and the confirmations to replace or uninstall a
-  theme. Nor of the window that holds them. Their colors, and the design
-  tokens they are drawn with (text on backgrounds, primary and danger
-  buttons, warnings, input borders, and focus rings), always keep the
-  contrast of requirement 2.5. Otherwise a theme could hide a security
-  warning or fake a confirmation.
+- **Hide or disguise what protects the user.** The warning that history has
+  forked, verification codes and safety numbers, device enrollment codes, the
+  recovery key, plugins' permission and network prompts and the sheets that
+  hold them, the warnings before a document is exported or published as
+  plain text, sign-in, and the confirmations to replace or uninstall a theme
+  are drawn in colors of their own: the theme's colors, raised to the
+  contrast of requirement 2.5, and in the faces the client bundles, which no
+  theme font can replace. Rules cannot hide, cover, move, resize, fade, or
+  change the text of these parts, nor of the window that holds the fork
+  warning, which spans the window above everything else and is painted
+  last. The focus ring, which the client's controls draw from the design
+  tokens on these parts as well, is kept at 3:1 in every theme. Otherwise a
+  theme could hide a security warning or fake a confirmation.
 
 The client measures the contrast of every theme's colors and of the colors
 its rules set, against the backgrounds they are drawn on (4.5:1 for text,
 3:1 for large text, borders of controls, and focus indicators), and lists
 the shortfalls in the theme's details. With the appearance setting
 "Enforce minimum contrast", off by default, it raises them for any theme.
+Apart from the protected parts and the focus ring, a theme's colors are used
+as the theme gives them.
 The built-in themes meet these ratios.
 
 A theme that makes the interface hard to use can always be turned off: the

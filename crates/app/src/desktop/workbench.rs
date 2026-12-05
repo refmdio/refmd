@@ -2,6 +2,7 @@
 //! comments, history, attachments, the preview, the account, and the views of
 //! folders and the trash.
 
+use crate::shared::theme_parts::{alert_part, protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -490,12 +491,15 @@ impl Workbench {
     ) -> Entity<super::preferences::PreferencesPanel> {
         let panel = cx.new(super::preferences::PreferencesPanel::new);
         let shown = panel.clone();
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title(tr("preferences.title"))
-                .size(px(400.))
-                .child(shown.clone())
-        });
+        window.open_sheet(
+            cx,
+            sheet_part(move |sheet, _, _| {
+                sheet
+                    .title(tr("preferences.title"))
+                    .size(px(400.))
+                    .child(shown.clone())
+            }),
+        );
         panel
     }
 
@@ -525,12 +529,15 @@ impl Workbench {
             return;
         };
         panel.update(cx, |panel, cx| panel.refresh(window, cx));
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title(tr("plugins.title"))
-                .size(px(480.))
-                .child(panel.clone())
-        });
+        window.open_sheet(
+            cx,
+            protected_sheet(move |sheet, _, _| {
+                sheet
+                    .title(tr("plugins.title"))
+                    .size(px(480.))
+                    .child(panel.clone())
+            }),
+        );
     }
 
     /// The selected workspace, as the engine names it.
@@ -559,46 +566,49 @@ impl Workbench {
             .map(workspace_name)
             .unwrap_or_default();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let invitation = invitation.clone();
-            alert
-                .title(tr_with(
-                    "invitations.joined",
-                    &[("email", &invitation.email)],
-                ))
-                .description(tr_with(
-                    "invitations.add_prompt",
-                    &[("workspace", &workspace), ("code", &code)],
-                ))
-                .confirm()
-                .ok_text(tr("members.add_to_workspace"))
-                .cancel_text(tr("common.not_now"))
-                .on_ok(move |_, window, cx| {
-                    let invitation = invitation.clone();
-                    this.update(cx, |this, cx| {
-                        if let Err(error) = this.backend.require_connection() {
-                            crate::shared::workbench::notify(window, error, cx);
-                            return;
-                        }
-                        let result =
-                            this.backend
-                                .engine()
-                                .settle_invitation(&invitation, true, now());
-                        match result {
-                            Ok(()) => {
-                                this.backend.changed();
-                                this.refresh_lists(cx);
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                let invitation = invitation.clone();
+                alert
+                    .title(tr_with(
+                        "invitations.joined",
+                        &[("email", &invitation.email)],
+                    ))
+                    .description(tr_with(
+                        "invitations.add_prompt",
+                        &[("workspace", &workspace), ("code", &code)],
+                    ))
+                    .confirm()
+                    .ok_text(tr("members.add_to_workspace"))
+                    .cancel_text(tr("common.not_now"))
+                    .on_ok(move |_, window, cx| {
+                        let invitation = invitation.clone();
+                        this.update(cx, |this, cx| {
+                            if let Err(error) = this.backend.require_connection() {
+                                crate::shared::workbench::notify(window, error, cx);
+                                return;
                             }
-                            Err(error) => {
-                                crate::shared::workbench::notify(window, describe(&error), cx)
+                            let result =
+                                this.backend
+                                    .engine()
+                                    .settle_invitation(&invitation, true, now());
+                            match result {
+                                Ok(()) => {
+                                    this.backend.changed();
+                                    this.refresh_lists(cx);
+                                }
+                                Err(error) => {
+                                    crate::shared::workbench::notify(window, describe(&error), cx)
+                                }
                             }
-                        }
+                        })
+                        .ok();
+                        true
                     })
-                    .ok();
-                    true
-                })
-        });
+            }),
+        );
     }
 
     /// The members panel, once opened.
@@ -657,12 +667,15 @@ impl Workbench {
             .find(|summary| summary.workspace == workspace)
             .map(workspace_name)
             .unwrap_or_default();
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title(name.clone())
-                .size(px(440.))
-                .child(panel.clone())
-        });
+        window.open_sheet(
+            cx,
+            protected_sheet(move |sheet, _, _| {
+                sheet
+                    .title(name.clone())
+                    .size(px(440.))
+                    .child(panel.clone())
+            }),
+        );
     }
 
     /// The account panel, once opened.
@@ -689,12 +702,15 @@ impl Workbench {
         panel.update(cx, |panel, cx| panel.refresh(cx));
         let host = crate::shared::workbench::server_host(self.backend.label());
         let title = tr_with("account.sheet_title", &[("server", &host)]);
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title(title.clone())
-                .size(px(420.))
-                .child(panel.clone())
-        });
+        window.open_sheet(
+            cx,
+            protected_sheet(move |sheet, _, _| {
+                sheet
+                    .title(title.clone())
+                    .size(px(420.))
+                    .child(panel.clone())
+            }),
+        );
     }
 
     /// The preview of the open document, while it is shown.
@@ -831,12 +847,15 @@ impl Workbench {
         });
         self.subscriptions.push(subscription);
         self.extra.history = Some(panel.clone());
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title(tr("history.title"))
-                .size(px(440.))
-                .child(panel.clone())
-        });
+        window.open_sheet(
+            cx,
+            sheet_part(move |sheet, _, _| {
+                sheet
+                    .title(tr("history.title"))
+                    .size(px(440.))
+                    .child(panel.clone())
+            }),
+        );
     }
 
     /// Switches the open document between its text and its preview.

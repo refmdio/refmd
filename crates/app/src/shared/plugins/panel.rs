@@ -6,6 +6,7 @@
 //! and how it lists workspaces and recommendations, downloads modules, and
 //! lets the user pick a module file.
 
+use crate::shared::theme_parts::{SafeTone, Themed as _, panel_chain, protected_alert, safe_text};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -224,26 +225,37 @@ impl PluginsPanel {
             let name = plugin.name();
             let id = plugin.manifest.id.clone();
             let this = cx.entity().downgrade();
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let this = this.clone();
-                let (id, capability) = (id.clone(), capability.clone());
-                alert
-                    .title(tr_with("plugins.exposes_title", &[("name", &name)]))
-                    .description(tr_with(
-                        "plugins.exposes_hint",
-                        &[("name", &name), ("origins", &origins.join(", "))],
-                    ))
-                    .confirm()
-                    .ok_text(tr("plugins.grant"))
-                    .ok_variant(ButtonVariant::Danger)
-                    .on_ok(move |_, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.apply_grant(&id, capability.clone(), true, cx)
+            window.open_alert_dialog(
+                cx,
+                protected_alert(true, move |alert, _, cx| {
+                    let this = this.clone();
+                    let (id, capability) = (id.clone(), capability.clone());
+                    alert
+                        .title(safe_text(
+                            tr_with("plugins.exposes_title", &[("name", &name)]),
+                            SafeTone::Normal,
+                            cx,
+                        ))
+                        .description(safe_text(
+                            tr_with(
+                                "plugins.exposes_hint",
+                                &[("name", &name), ("origins", &origins.join(", "))],
+                            ),
+                            SafeTone::Muted,
+                            cx,
+                        ))
+                        .confirm()
+                        .ok_text(tr("plugins.grant"))
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.apply_grant(&id, capability.clone(), true, cx)
+                            })
+                            .ok();
+                            true
                         })
-                        .ok();
-                        true
-                    })
-            });
+                }),
+            );
             return;
         }
         self.apply_grant(&plugin.manifest.id, capability, granted, cx);
@@ -521,38 +533,41 @@ impl PluginsPanel {
             (title, description, action)
         };
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let candidate = candidate.clone();
-            let alert = alert
-                .title(title.clone())
-                .description(description.clone())
-                .confirm()
-                .ok_text(action.clone());
-            let alert = if replacing {
-                alert.ok_variant(ButtonVariant::Danger)
-            } else {
-                alert
-            };
-            alert.on_ok(move |_, window, cx| {
-                let candidate: Candidate = candidate.clone();
-                this.update(cx, |this, cx| {
-                    let result = if replacing {
-                        this.admin.registry().replace(candidate);
-                        Ok(())
-                    } else {
-                        this.admin.registry().install(candidate)
-                    };
-                    this.message = Some(match result {
-                        Ok(()) => (tr("common.done"), false),
-                        Err(error) => (error.into(), true),
-                    });
-                    this.refresh(window, cx);
+        window.open_alert_dialog(
+            cx,
+            protected_alert(replacing, move |alert, _, cx| {
+                let this = this.clone();
+                let candidate = candidate.clone();
+                let alert = alert
+                    .title(safe_text(title.clone(), SafeTone::Normal, cx))
+                    .description(safe_text(description.clone(), SafeTone::Muted, cx))
+                    .confirm()
+                    .ok_text(action.clone());
+                let alert = if replacing {
+                    alert.ok_variant(ButtonVariant::Danger)
+                } else {
+                    alert
+                };
+                alert.on_ok(move |_, window, cx| {
+                    let candidate: Candidate = candidate.clone();
+                    this.update(cx, |this, cx| {
+                        let result = if replacing {
+                            this.admin.registry().replace(candidate);
+                            Ok(())
+                        } else {
+                            this.admin.registry().install(candidate)
+                        };
+                        this.message = Some(match result {
+                            Ok(()) => (tr("common.done"), false),
+                            Err(error) => (error.into(), true),
+                        });
+                        this.refresh(window, cx);
+                    })
+                    .ok();
+                    true
                 })
-                .ok();
-                true
-            })
-        });
+            }),
+        );
     }
 
     /// Removes a plugin after the user confirmed it in its card.
@@ -942,6 +957,9 @@ impl Render for PluginsPanel {
         let plugins = self.plugins.clone();
         v_flex()
             .id("plugins-panel")
+            // Holds codes, safety numbers, or permission prompts: a protected
+            // part (themes section 8).
+            .themed(&panel_chain(true), cx)
             .test_support()
             .w_full()
             .min_w_0()

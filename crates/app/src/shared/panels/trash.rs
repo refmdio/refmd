@@ -2,6 +2,8 @@
 //! them permanently for every member, one by one or by emptying the trash
 //! (F-ORG-5; sync, section 8.4).
 
+use crate::shared::theme_parts::alert_part;
+use crate::shared::theme_parts::{Themed as _, panel_chain};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -85,20 +87,23 @@ impl<B: Manage> TrashView<B> {
     fn confirm_purge(&mut self, item: DocumentItem, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let title = tr_with("tree.purge_title", &[("name", &display_title(&item.title))]);
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let resource = item.resource;
-            alert
-                .title(title.clone())
-                .description(tr("tree.purge_hint"))
-                .confirm()
-                .ok_text(tr("tree.purge"))
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.purge(resource, cx)).ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                let resource = item.resource;
+                alert
+                    .title(title.clone())
+                    .description(tr("tree.purge_hint"))
+                    .confirm()
+                    .ok_text(tr("tree.purge"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.purge(resource, cx)).ok();
+                        true
+                    })
+            }),
+        );
     }
 
     /// The items to delete to empty the trash: those not beneath a folder
@@ -118,19 +123,22 @@ impl<B: Manage> TrashView<B> {
     pub fn confirm_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let description = crate::i18n::count("tree.empty_trash_hint", self.items.len());
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(tr("tree.empty_trash_title"))
-                .description(description.clone())
-                .confirm()
-                .ok_text(tr("tree.empty_trash"))
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.empty(cx)).ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                alert
+                    .title(tr("tree.empty_trash_title"))
+                    .description(description.clone())
+                    .confirm()
+                    .ok_text(tr("tree.empty_trash"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.empty(cx)).ok();
+                        true
+                    })
+            }),
+        );
     }
 
     /// Deletes everything in the trash for every member.
@@ -174,6 +182,7 @@ impl<B: Manage> Render for TrashView<B> {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .id("trash")
+            .themed(&panel_chain(false), cx)
             .test_support()
             .size_full()
             .p_6()

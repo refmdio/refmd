@@ -3,6 +3,10 @@
 //! removing members, leaving, and the workspace's settings (sync, section
 //! 11.3).
 
+use crate::shared::theme_parts::alert_part;
+use crate::shared::theme_parts::{
+    PINNED_MONO, SafeTone, Themed as _, panel_chain, protected_surface, safe_text,
+};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -321,9 +325,17 @@ impl<B: Manage> MembersPanel<B> {
             .unwrap_or_else(|| tr("members.unavailable").to_string());
         v_flex()
             .gap_2()
-            .child(Label::new(tr_with("members.compare_safety", &[("email", email)])).text_sm())
             .child(
-                div()
+                safe_text(
+                    tr_with("members.compare_safety", &[("email", email)]),
+                    SafeTone::Normal,
+                    cx,
+                )
+                .text_sm(),
+            )
+            .child(
+                // A safety number: a protected part (themes section 8).
+                protected_surface(true, cx)
                     .id("safety-number")
                     .role(Role::Status)
                     .aria_label(SharedString::from(code.clone()))
@@ -331,8 +343,7 @@ impl<B: Manage> MembersPanel<B> {
                     .p_2()
                     .rounded(cx.theme().radius)
                     .border_1()
-                    .border_color(cx.theme().border)
-                    .font_family(cx.theme().mono_font_family.clone())
+                    .font_family(PINNED_MONO)
                     .child(code),
             )
             .into_any_element()
@@ -485,34 +496,37 @@ impl<B: Manage> MembersPanel<B> {
         let name = self.display_name(&member);
         let this = cx.entity().downgrade();
         let leaving = member.you;
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let member = member.clone();
-            let (title, description, action) = if leaving {
-                (
-                    tr("members.leave_title"),
-                    tr("members.leave_hint"),
-                    tr("members.leave"),
-                )
-            } else {
-                (
-                    tr_with("members.remove_title", &[("name", &name)]),
-                    tr("members.remove_hint"),
-                    tr("common.remove"),
-                )
-            };
-            alert
-                .title(title)
-                .description(description)
-                .confirm()
-                .ok_text(action)
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let member = member.clone();
-                    this.update(cx, |this, cx| this.remove(member, cx)).ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                let member = member.clone();
+                let (title, description, action) = if leaving {
+                    (
+                        tr("members.leave_title"),
+                        tr("members.leave_hint"),
+                        tr("members.leave"),
+                    )
+                } else {
+                    (
+                        tr_with("members.remove_title", &[("name", &name)]),
+                        tr("members.remove_hint"),
+                        tr("common.remove"),
+                    )
+                };
+                alert
+                    .title(title)
+                    .description(description)
+                    .confirm()
+                    .ok_text(action)
+                    .ok_variant(ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        let member = member.clone();
+                        this.update(cx, |this, cx| this.remove(member, cx)).ok();
+                        true
+                    })
+            }),
+        );
     }
 
     fn render_selected(&self, member: &MemberItem, cx: &mut Context<Self>) -> AnyElement {
@@ -600,6 +614,9 @@ impl<B: Manage> Render for MembersPanel<B> {
         let roles = self.roles.clone();
         v_flex()
             .id("members-panel")
+            // Holds codes, safety numbers, or permission prompts: a protected
+            // part (themes section 8).
+            .themed(&panel_chain(true), cx)
             .test_support()
             .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()

@@ -4,14 +4,17 @@
 //! after an explicit confirmation, which means trusting the history the
 //! server shows now.
 
+use crate::shared::theme_parts::{
+    SafeButton, SafeTone, protected_alert, protected_dialog, protected_surface, safe_button,
+    safe_colors, safe_text,
+};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::backend::{Backend, settle, settle_in};
@@ -175,22 +178,29 @@ impl<B: Backend> ForkBanner<B> {
         let this = cx.entity().downgrade();
         let forks = self.forks.clone();
         let names = self.names.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let muted = cx.theme().muted_foreground;
-            let items = forks.iter().enumerate().map(|(index, fork)| {
-                let [place, observed, held] = describe(fork, &names);
-                let this = this.clone();
-                let scope = fork.scope;
-                v_flex()
-                    .gap_1()
-                    .child(Label::new(place).font_weight(FontWeight::SEMIBOLD))
-                    .child(Label::new(observed).text_sm())
-                    .child(Label::new(held).text_sm().text_color(muted))
-                    .child(
-                        h_flex().justify_end().child(
-                            Button::new(SharedString::from(format!("fork-dismiss-{index}")))
+        window.open_dialog(
+            cx,
+            protected_dialog(move |dialog, _, cx| {
+                let muted = safe_colors(cx).muted_foreground;
+                let items = forks.iter().enumerate().map(|(index, fork)| {
+                    let [place, observed, held] = describe(fork, &names);
+                    let this = this.clone();
+                    let scope = fork.scope;
+                    v_flex()
+                        .gap_1()
+                        .child(Label::new(place).font_weight(FontWeight::SEMIBOLD))
+                        .child(Label::new(observed).text_sm())
+                        .child(Label::new(held).text_sm().text_color(muted))
+                        .child(
+                            h_flex().justify_end().child(
+                                safe_button(
+                                    Button::new(SharedString::from(format!(
+                                        "fork-dismiss-{index}"
+                                    ))),
+                                    SafeButton::Danger,
+                                    cx,
+                                )
                                 .small()
-                                .danger()
                                 .label(tr("forks.dismiss"))
                                 .on_click(move |_, window, cx| {
                                     this.update(cx, |banner, cx| {
@@ -198,16 +208,21 @@ impl<B: Backend> ForkBanner<B> {
                                     })
                                     .ok();
                                 }),
+                            ),
+                        )
+                });
+                dialog
+                    .title(safe_text(tr("forks.dialog_title"), SafeTone::Normal, cx))
+                    .child(
+                        protected_surface(true, cx).child(
+                            v_flex()
+                                .gap_4()
+                                .child(Label::new(tr("forks.dialog_text")).text_sm())
+                                .children(items),
                         ),
                     )
-            });
-            dialog.title(tr("forks.dialog_title")).child(
-                v_flex()
-                    .gap_4()
-                    .child(Label::new(tr("forks.dialog_text")).text_sm())
-                    .children(items),
-            )
-        });
+            }),
+        );
     }
 
     /// Asks before dismissing a fork, which means trusting the history the
@@ -215,20 +230,23 @@ impl<B: Backend> ForkBanner<B> {
     fn confirm_dismiss(&mut self, scope: ForkScope, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         window.close_dialog(cx);
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(tr("forks.confirm_title"))
-                .description(tr("forks.confirm_text"))
-                .confirm()
-                .ok_text(tr("forks.confirm_ok"))
-                .cancel_text(tr("common.cancel"))
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |banner, cx| banner.dismiss(scope, window, cx))
-                        .ok();
-                    true
-                })
-        });
+        window.open_alert_dialog(
+            cx,
+            protected_alert(true, move |alert, _, cx| {
+                let this = this.clone();
+                alert
+                    .title(safe_text(tr("forks.confirm_title"), SafeTone::Normal, cx))
+                    .description(safe_text(tr("forks.confirm_text"), SafeTone::Muted, cx))
+                    .confirm()
+                    .ok_text(tr("forks.confirm_ok"))
+                    .cancel_text(tr("common.cancel"))
+                    .on_ok(move |_, window, cx| {
+                        this.update(cx, |banner, cx| banner.dismiss(scope, window, cx))
+                            .ok();
+                        true
+                    })
+            }),
+        );
     }
 
     fn dismiss(&mut self, scope: ForkScope, window: &mut Window, cx: &mut Context<Self>) {
@@ -247,21 +265,38 @@ impl<B: Backend> Render for ForkBanner<B> {
         if self.forks.is_empty() {
             return div().id("forks").into_any_element();
         }
-        h_flex()
+        // A protected part (themes section 8): drawn in colors and a face
+        // that themes cannot change, and painted after everything around it,
+        // so that no part a theme positions can cover it.
+        let colors = safe_colors(cx);
+        let banner = protected_surface(false, cx)
             .id("forks")
             .test_support()
             .w_full()
             .p_2()
             .gap_2()
+            .flex()
+            .flex_row()
             .items_center()
-            .child(div().flex_1().min_w_0().child(
-                Alert::error("fork-alert", tr("forks.banner_text")).title(tr("forks.banner_title")),
-            ))
+            .border_1()
+            .border_color(colors.danger)
             .child(
-                Button::new("fork-review")
+                div()
+                    .id("fork-alert")
+                    .role(Role::Alert)
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        v_flex()
+                            .child(safe_text(tr("forks.banner_title"), SafeTone::Danger, cx))
+                            .child(safe_text(tr("forks.banner_text"), SafeTone::Normal, cx)),
+                    ),
+            )
+            .child(
+                safe_button(Button::new("fork-review"), SafeButton::Primary, cx)
                     .label(tr("forks.review"))
                     .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
-            )
-            .into_any_element()
+            );
+        deferred(banner).with_priority(1).into_any_element()
     }
 }
