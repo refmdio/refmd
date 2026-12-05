@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -45,6 +45,7 @@ pub struct RecommendationsPanel<B: Manage> {
     hash: Entity<InputState>,
     message: Option<(SharedString, bool)>,
     downloading: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl<B: Manage> RecommendationsPanel<B> {
@@ -59,6 +60,17 @@ impl<B: Manage> RecommendationsPanel<B> {
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/plugin.wasm"));
         let hash =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("recommend.hash_placeholder")));
+        // Enter in either field recommends, as the button does.
+        let subscriptions = [&address, &hash]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe_in(input, window, |this, _, event, _, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.add_from_address(cx);
+                    }
+                })
+            })
+            .collect();
         let mut panel = Self {
             backend,
             admin,
@@ -68,6 +80,7 @@ impl<B: Manage> RecommendationsPanel<B> {
             hash,
             message: None,
             downloading: false,
+            _subscriptions: subscriptions,
         };
         panel.refresh(cx);
         panel
@@ -238,31 +251,37 @@ impl<B: Manage> Render for RecommendationsPanel<B> {
                     .label(tr_with("recommend.recommend_named", &[("name", &name)]))
                     .on_click(cx.listener(move |this, _, _, cx| this.add(plugin.clone(), cx)))
             }))
+            // The address and the hash are long: each field takes the
+            // sheet's width, labelled, so that neither is cut off.
             .child(
-                h_flex()
-                    .gap_2()
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(tr("plugins.address")).text_sm())
                     .child(
-                        div().flex_1().child(
-                            Input::new(&self.address)
-                                .id("recommend-address")
-                                .aria_label(tr("plugins.address")),
-                        ),
-                    )
-                    .child(
-                        div().w(px(140.)).child(
-                            Input::new(&self.hash)
-                                .id("recommend-hash")
-                                .aria_label(tr("recommend.hash")),
-                        ),
-                    )
-                    .child(
-                        Button::new("add-recommended")
-                            .small()
-                            .label(tr("recommend.recommend"))
-                            .loading(self.downloading)
-                            .disabled(self.downloading)
-                            .on_click(cx.listener(|this, _, _, cx| this.add_from_address(cx))),
+                        Input::new(&self.address)
+                            .id("recommend-address")
+                            .aria_label(tr("plugins.address")),
                     ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(tr("recommend.hash")).text_sm())
+                    .child(
+                        Input::new(&self.hash)
+                            .id("recommend-hash")
+                            .aria_label(tr("recommend.hash")),
+                    ),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("add-recommended")
+                        .small()
+                        .label(tr("recommend.recommend"))
+                        .loading(self.downloading)
+                        .disabled(self.downloading)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_from_address(cx))),
+                ),
             )
             .when_some(self.message.clone(), |this, (message, error)| {
                 this.child(

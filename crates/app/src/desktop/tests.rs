@@ -2186,7 +2186,7 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
         window.render_frame(cx);
         window.click("recommend-address", cx);
         window.input(&address, cx);
-        window.click("add-recommended", cx);
+        window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
