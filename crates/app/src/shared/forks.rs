@@ -281,6 +281,10 @@ impl<B: Backend> Render for ForkBanner<B> {
             .border_1()
             .border_color(colors.danger)
             .child(
+                gpui_kit::component::Icon::new(gpui_kit::component::IconName::TriangleAlert)
+                    .text_color(colors.danger),
+            )
+            .child(
                 div()
                     .id("fork-alert")
                     .role(Role::Alert)
@@ -288,7 +292,10 @@ impl<B: Backend> Render for ForkBanner<B> {
                     .min_w_0()
                     .child(
                         v_flex()
-                            .child(safe_text(tr("forks.banner_title"), SafeTone::Danger, cx))
+                            .child(
+                                safe_text(tr("forks.banner_title"), SafeTone::Danger, cx)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
                             .child(safe_text(tr("forks.banner_text"), SafeTone::Normal, cx)),
                     ),
             )
