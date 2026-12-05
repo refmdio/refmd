@@ -578,6 +578,31 @@ fn gradient_angle(input: &mut Parser) -> Result<f32, Fail> {
     }
 }
 
+/// A color in CSS text, if it is one.
+pub fn parse_color(text: &str) -> Option<Hsla> {
+    match parse_value(Property::Color, text)
+        .ok()?
+        .longhands
+        .as_slice()
+    {
+        [Longhand::Color(color)] => Some(*color),
+        _ => None,
+    }
+}
+
+/// A color as CSS hexadecimal, `#rrggbbaa`.
+pub fn css_hex(color: Hsla) -> String {
+    let rgba = Rgba::from(color);
+    let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}{:02x}",
+        byte(rgba.r),
+        byte(rgba.g),
+        byte(rgba.b),
+        byte(rgba.a)
+    )
+}
+
 /// A color: hexadecimal, `rgb()`, `rgba()`, `hsl()`, `hsla()`, a named
 /// color, or `transparent`.
 fn color(input: &mut Parser) -> Result<Hsla, Fail> {

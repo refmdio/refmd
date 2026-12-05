@@ -6,7 +6,10 @@
 //! after which the contrast guard keeps the result accessible
 //! (`shared::contrast`).
 
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use futures::future::LocalBoxFuture;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
@@ -16,8 +19,9 @@ use serde_json::{Value, json};
 use super::contrast::{self, ContrastReport};
 use super::theme_builtin;
 use super::theme_package::{self, MAX_PACKAGE, PackageError, ThemePackage};
+use super::theme_settings::{self, Setting, SettingValue};
 use super::theme_store::{self, InstalledTheme, Plan, Source};
-use super::theme_style::{Stylesheet, Vocabulary};
+use super::theme_style::{Stylesheet, Variables, Vocabulary};
 
 /// Light or dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +189,10 @@ pub struct Appearance {
     loaded: Option<Rc<ThemePackage>>,
     /// The loaded package's stylesheet, parsed.
     stylesheet: Option<Rc<Stylesheet>>,
+    /// The loaded package's images, by path, such as `images/back.webp`.
+    images: HashMap<String, Arc<Image>>,
+    /// Fonts of the loaded package that the text system refused.
+    font_failures: Vec<String>,
     /// The hash of a package being read.
     loading: Option<String>,
     host: Rc<dyn AppearanceHost>,
@@ -203,6 +211,8 @@ impl Default for Appearance {
             installed: Vec::new(),
             loaded: None,
             stylesheet: None,
+            images: HashMap::new(),
+            font_failures: Vec::new(),
             loading: None,
             host: Rc::new(NoStorage),
         }
@@ -221,6 +231,8 @@ impl Appearance {
             installed: record.installed,
             loaded: None,
             stylesheet: None,
+            images: HashMap::new(),
+            font_failures: Vec::new(),
             loading: None,
             host,
         });
@@ -271,16 +283,136 @@ impl Appearance {
         appearance.stylesheet.clone()
     }
 
-    /// Uses `package` as the loaded package, parsing its stylesheet.
-    fn set_loaded(&mut self, package: Option<ThemePackage>) {
-        self.stylesheet = package.as_ref().map(|package| {
+    /// Uses `package` as the loaded package: parses its stylesheet, adds its
+    /// fonts to the text system, and prepares its images.
+    fn set_loaded(package: Option<ThemePackage>, cx: &mut App) {
+        let failures = package
+            .as_ref()
+            .map(|package| register_fonts(package, cx))
+            .unwrap_or_default();
+        let appearance = cx.default_global::<Self>();
+        appearance.stylesheet = package.as_ref().map(|package| {
             let vocabulary = Vocabulary::version(package.manifest.names);
             Rc::new(Stylesheet::parse(
                 package.style.as_deref().unwrap_or_default(),
                 &vocabulary,
             ))
         });
-        self.loaded = package.map(Rc::new);
+        appearance.images = package
+            .as_ref()
+            .map(|package| package.images.iter().filter_map(theme_image).collect())
+            .unwrap_or_default();
+        appearance.font_failures = failures;
+        appearance.loaded = package.map(Rc::new);
+    }
+
+    /// The installed theme in use, with its package, unless the default
+    /// theme is in use to recover from a theme.
+    fn in_use(&self) -> Option<(&InstalledTheme, &Rc<ThemePackage>)> {
+        let ThemeChoice::Installed(id) = &self.theme else {
+            return None;
+        };
+        if self.safe {
+            return None;
+        }
+        let loaded = self
+            .loaded
+            .as_ref()
+            .filter(|loaded| &loaded.manifest.id == id)?;
+        let theme = self.installed.iter().find(|theme| &theme.id == id)?;
+        Some((theme, loaded))
+    }
+
+    /// An image of the theme in use, by its path in the package, such as
+    /// `images/back.webp`.
+    pub fn image(path: &str, cx: &App) -> Option<Arc<Image>> {
+        let appearance = cx.try_global::<Self>()?;
+        appearance.in_use()?;
+        appearance.images.get(path).cloned()
+    }
+
+    /// The fonts of the theme in use that the text system refused.
+    pub fn font_failures(cx: &App) -> Vec<String> {
+        cx.try_global::<Self>()
+            .map(|appearance| appearance.font_failures.clone())
+            .unwrap_or_default()
+    }
+
+    /// The font families the theme in use brings.
+    pub fn font_families(cx: &App) -> BTreeSet<String> {
+        cx.try_global::<Self>()
+            .and_then(|appearance| appearance.in_use())
+            .map(|(_, package)| {
+                package
+                    .manifest
+                    .fonts
+                    .iter()
+                    .map(|font| font.family.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The settings the theme in use declares, with their values.
+    pub fn settings(cx: &App) -> Vec<(Setting, SettingValue)> {
+        cx.try_global::<Self>()
+            .and_then(|appearance| appearance.in_use())
+            .map(|(theme, package)| {
+                package
+                    .manifest
+                    .settings
+                    .iter()
+                    .map(|setting| (setting.clone(), setting.current(&theme.settings)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The variables of stylesheets: the design tokens of the theme in use
+    /// and the values of its settings (themes sections 4.1 and 6).
+    pub fn variables(cx: &App) -> Variables {
+        let settings = cx
+            .try_global::<Self>()
+            .and_then(|appearance| appearance.in_use())
+            .map(|(theme, package)| {
+                theme_settings::variables(&package.manifest.settings, &theme.settings)
+            })
+            .unwrap_or_default();
+        Variables::from_theme(Theme::global(cx)).with_settings(settings)
+    }
+
+    /// Changes a setting of an installed theme, or with `None` restores its
+    /// default, and keeps the value.
+    pub fn set_setting(id: &str, setting: &str, value: Option<SettingValue>, cx: &mut App) {
+        let appearance = cx.default_global::<Self>();
+        let Some(theme) = appearance.installed.iter_mut().find(|theme| theme.id == id) else {
+            return;
+        };
+        if !theme.settings.is_object() {
+            theme.settings = Value::Object(Default::default());
+        }
+        if let Some(values) = theme.settings.as_object_mut() {
+            match value {
+                Some(value) => {
+                    values.insert(setting.to_owned(), Setting::value_to_json(&value));
+                }
+                None => {
+                    values.remove(setting);
+                }
+            }
+        }
+        Self::save(cx);
+        cx.refresh_windows();
+    }
+
+    /// Restores every setting of an installed theme to its default.
+    pub fn reset_settings(id: &str, cx: &mut App) {
+        let appearance = cx.default_global::<Self>();
+        if let Some(theme) = appearance.installed.iter_mut().find(|theme| theme.id == id) {
+            theme.settings = Value::Object(Default::default());
+        }
+        Self::save(cx);
+        cx.refresh_windows();
     }
 
     /// The client's host, for picking and downloading packages.
@@ -406,7 +538,7 @@ impl Appearance {
                     appearance.loading = None;
                 }
                 if let Some(package) = package {
-                    appearance.set_loaded(Some(package));
+                    Self::set_loaded(Some(package), cx);
                     Self::apply(None, cx);
                 }
             });
@@ -467,8 +599,10 @@ impl Appearance {
                     .host
                     .remove_package(&theme_store::package_name(&unused));
             }
-            let in_use = appearance.theme == ThemeChoice::Installed(id.clone());
-            appearance.set_loaded(in_use.then_some(package));
+            // A new theme is put in use.
+            let in_use =
+                plan == Plan::Install || appearance.theme == ThemeChoice::Installed(id.clone());
+            Self::set_loaded(in_use.then_some(package), cx);
             if plan == Plan::Install {
                 Self::choose_theme(ThemeChoice::Installed(id), None, cx);
             } else {
@@ -533,19 +667,63 @@ impl Appearance {
         appearance
             .host
             .remove_package(&theme_store::package_name(&theme.hash));
-        if appearance
+        let was_loaded = appearance
             .loaded
             .as_ref()
-            .is_some_and(|package| package.manifest.id == id)
-        {
-            appearance.set_loaded(None);
+            .is_some_and(|package| package.manifest.id == id);
+        if was_loaded {
+            Self::set_loaded(None, cx);
         }
+        let appearance = cx.default_global::<Self>();
         if appearance.theme == ThemeChoice::Installed(id.to_owned()) {
             appearance.theme = ThemeChoice::Default;
         }
         Self::save(cx);
         Self::apply(None, cx);
     }
+}
+
+/// The fonts of themes added to the text system this run, by their hash.
+/// The text system cannot remove fonts, so a font stays available until the
+/// client restarts, and is added once.
+#[derive(Default)]
+struct RegisteredFonts(HashSet<String>);
+
+impl Global for RegisteredFonts {}
+
+/// Adds the fonts of `package` to the text system (themes section 7), and
+/// returns the files it refused.
+fn register_fonts(package: &ThemePackage, cx: &mut App) -> Vec<String> {
+    let mut failures = Vec::new();
+    for file in &package.fonts {
+        let hash = theme_package::hash_hex(&file.bytes);
+        if cx.default_global::<RegisteredFonts>().0.contains(&hash) {
+            continue;
+        }
+        match cx
+            .text_system()
+            .add_fonts(vec![Cow::Owned(file.bytes.clone())])
+        {
+            Ok(()) => {
+                cx.default_global::<RegisteredFonts>().0.insert(hash);
+            }
+            Err(_) => failures.push(file.name.clone()),
+        }
+    }
+    failures
+}
+
+/// An image of a package, ready to draw, by its path in the package. Its
+/// kind and size were checked when the package was read.
+fn theme_image(file: &theme_package::PackageFile) -> Option<(String, Arc<Image>)> {
+    let format = match file.name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "webp" => ImageFormat::Webp,
+        _ => return None,
+    };
+    let image = Arc::new(Image::from_bytes(format, file.bytes.clone()));
+    Some((format!("images/{}", file.name), image))
 }
 
 /// The record's contents.
@@ -640,7 +818,8 @@ mod tests {
     use super::super::theme_package::testing::{archive, manifest};
     use super::super::theme_store::Source;
     use super::{
-        Appearance, AppearanceHost, InstallError, Installed, Mode, NoStorage, ThemeChoice,
+        Appearance, AppearanceHost, InstallError, Installed, Mode, NoStorage, SettingValue,
+        ThemeChoice,
     };
 
     #[derive(Default)]
@@ -670,6 +849,84 @@ mod tests {
                 served.ok_or_else(|| "404".to_owned()),
             ))
         }
+    }
+
+    #[gpui_kit::test]
+    async fn settings_and_images_of_the_theme_in_use(cx: &mut TestAppContext) {
+        let host = Rc::new(MemoryHost::default());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(host.clone(), false, cx);
+        });
+        let manifest = manifest("org.example.nord").replacen(
+            r#""names": 1,"#,
+            r##""names": 1, "settings": [
+                {"id": "accent", "label": {"en": "Accent"}, "type": "color", "default": "#5e81ac"},
+                {"id": "wide", "label": {"en": "Wide"}, "type": "toggle", "off": "38rem", "on": "60rem", "default": false}
+            ],"##,
+            1,
+        );
+        let png = super::super::theme_package::testing::png(2, 2);
+        let bytes = archive(&[
+            ("theme.json", manifest.as_bytes(), false),
+            ("images/back.png", &png, false),
+        ]);
+        let mut async_cx = cx.to_async();
+        install(bytes, Source::File, false, &mut async_cx)
+            .await
+            .unwrap();
+        let id = "org.example.nord";
+        let value = |cx: &gpui_kit::App, name: &str| {
+            let variables = Appearance::variables(cx);
+            let stylesheet = super::super::theme_style::Stylesheet::parse(
+                &format!("tab {{ color: var({name}) }}"),
+                &super::super::theme_style::Vocabulary::version(1),
+            );
+            stylesheet
+                .style(
+                    &[super::super::theme_style::Part::new("tab")],
+                    false,
+                    &variables,
+                )
+                .color
+        };
+        cx.update(|cx| {
+            let settings = Appearance::settings(cx);
+            assert_eq!(settings.len(), 2);
+            assert!(value(cx, "--accent").is_some());
+            // Design tokens are variables too.
+            assert!(value(cx, "--primary-background").is_some());
+            Appearance::set_setting(
+                id,
+                "accent",
+                Some(SettingValue::Color("#ff0000".into())),
+                cx,
+            );
+            assert_eq!(
+                value(cx, "--accent"),
+                super::super::theme_values::parse_color("#ff0000")
+            );
+            assert!(Appearance::image("images/back.png", cx).is_some());
+            assert!(Appearance::image("images/missing.png", cx).is_none());
+        });
+        // The value is kept with the theme.
+        cx.update(|cx| Appearance::init(host.clone(), false, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                value(cx, "--accent"),
+                super::super::theme_values::parse_color("#ff0000")
+            );
+            Appearance::reset_settings(id, cx);
+            assert_eq!(
+                value(cx, "--accent"),
+                super::super::theme_values::parse_color("#5e81ac")
+            );
+            // In recovery, the theme's images and settings are not used.
+            Appearance::use_default_theme(None, cx);
+            assert!(Appearance::image("images/back.png", cx).is_none());
+            assert!(Appearance::settings(cx).is_empty());
+        });
     }
 
     #[gpui_kit::test]

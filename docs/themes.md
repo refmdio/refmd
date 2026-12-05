@@ -30,7 +30,7 @@ most 20 MiB, holding:
 | --- | --- | --- |
 | `theme.json` | The manifest and design tokens (section 3) | Yes |
 | `style.css` | Stylesheet rules (sections 4 and 5) | No |
-| `fonts/` | OpenType or WOFF2 font files (section 7) | No |
+| `fonts/` | OpenType or TrueType font files, `.otf` or `.ttf` (section 7) | No |
 | `images/` | PNG, JPEG, or WebP images (section 7) | No |
 
 A package holds at most 256 entries and 64 MiB once unpacked. It is a ZIP
@@ -216,23 +216,43 @@ preferences, each bound to a custom property:
 ]
 ```
 
-The types are `color`, `number` (with `min`, `max`, and a unit), `choice`,
-and `toggle` (two values). A setting's value is the variable `--{id}`. Labels
-are given per language, with English as the fallback. Settings are kept per
-device and per theme.
+The types are:
+
+- `color`, whose `default` is a color (section 4.2);
+- `number`, with `min`, `max`, an optional `step`, a `unit` (none, `px`,
+  `rem`, `%`, or `deg`), and a `default` in the range; values are clamped to
+  the range and rounded to the step;
+- `choice`, with `options` naming each option's value, and the name of the
+  `default` option;
+- `toggle`, with the values `off` and `on`, and a `default` of `true` or
+  `false`.
+
+A setting's value is the variable `--{id}`; identifiers are lowercase
+letters, digits, and hyphens, starting with a letter. Values in CSS text are
+at most 256 characters on one line, without `;`, `{`, or `}`. Labels are
+given per language, by language tag, with English required and used as the
+fallback. A theme declares at most 32 settings, a choice at most 16 options;
+a manifest whose settings are not as described is invalid. Settings are kept
+per device and per theme, are restored to their defaults on request, and are
+reset when the theme is replaced.
 
 ## 7. Fonts and Images
 
-Font files in `fonts/` are added to the client's fonts while the theme is in
-use and can be named in `font-family`. A theme declares its fonts' licenses
-in the manifest (`"fonts": [{ "file", "family", "license" }]`), and the
-client shows them in the theme's details.
+Font files in `fonts/` are added to the client's fonts when the theme is in
+use and can be named in `font-family` and in the tokens' font families. They
+are OpenType or TrueType, the formats every client's text system reads; a
+font file of another kind makes the package invalid. A theme declares every
+font with its license in the manifest (`"fonts": [{ "file", "family",
+"license" }]`), and the client shows them in the theme's details. Fonts stay
+available until the client restarts, since text systems do not remove fonts.
 
 Images in `images/` can be the background of the areas `window`,
 `sidebar`, `editor`, and `content`, as
 `background: url("images/name.webp") cover` (or `contain`, or `repeat`),
-behind their content. Each image is at most 16 megapixels; images are checked
-before they are decoded, as attachments are.
+behind their content; `repeat` tiles the image at its own size. Each image
+is a single frame of the kind its extension names, at most 16 megapixels;
+images are checked from their headers before anything decodes them, as
+attachments are, and an image that fails makes the package invalid.
 
 ## 8. Safety and Accessibility
 

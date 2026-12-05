@@ -88,13 +88,25 @@ const BUNDLED_MONO: &str = "IBM Plex Mono";
 fn keep_bundled_fonts(cx: &mut App) {
     fn apply(cx: &mut App) {
         use gpui_kit::component::Theme;
+        // A family a theme brings is one the page has (themes section 7).
+        let theme_fonts = shared::appearance::Appearance::font_families(cx);
         let theme = Theme::global(cx);
+        let sans = if theme_fonts.contains(theme.font_family.as_ref()) {
+            theme.font_family.clone()
+        } else {
+            BUNDLED_SANS.into()
+        };
+        let mono = if theme_fonts.contains(theme.mono_font_family.as_ref()) {
+            theme.mono_font_family.clone()
+        } else {
+            BUNDLED_MONO.into()
+        };
         // Only when something changes, since changing the theme notifies
         // those who observe it, this function included.
-        if theme.font_family != BUNDLED_SANS || theme.mono_font_family != BUNDLED_MONO {
+        if theme.font_family != sans || theme.mono_font_family != mono {
             let theme = Theme::global_mut(cx);
-            theme.font_family = BUNDLED_SANS.into();
-            theme.mono_font_family = BUNDLED_MONO.into();
+            theme.font_family = sans;
+            theme.mono_font_family = mono;
         }
     }
     apply(cx);

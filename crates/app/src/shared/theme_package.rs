@@ -4,8 +4,11 @@
 //! limits, and anything unexpected makes it invalid rather than ignored.
 
 use gpui_kit::component::ThemeConfig;
+use refmd_plugins::sanitize::raster_size;
 use serde_json::Value;
 use sha2::{Digest as _, Sha384};
+
+use super::theme_settings::{Setting, parse_settings};
 
 /// The largest package (themes section 2).
 pub const MAX_PACKAGE: usize = 20 * 1024 * 1024;
@@ -19,6 +22,8 @@ const MAX_RATIO: u64 = 100;
 const MAX_TEXT: usize = 1024 * 1024;
 /// The most design token sets of a package.
 const MAX_THEMES: usize = 16;
+/// The most pixels of an image (themes section 7).
+pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 /// The newest version of the list of names (themes section 4.3) this client
 /// knows.
 pub const NAMES_VERSION: u64 = 1;
@@ -39,6 +44,11 @@ pub enum PackageError {
     Ratio(String),
     /// A manifest that is missing or wrong, with the field.
     Manifest(String),
+    /// A font that is not OpenType or TrueType, with its path.
+    Font(String),
+    /// An image that is not of its kind, is animated, or is larger than
+    /// [`MAX_IMAGE_PIXELS`], with its path.
+    Image(String),
 }
 
 impl PackageError {
@@ -50,6 +60,8 @@ impl PackageError {
             Self::Entry(path) => ("theme.invalid.entry", path),
             Self::Ratio(path) => ("theme.invalid.ratio", path),
             Self::Manifest(field) => ("theme.invalid.manifest", field),
+            Self::Font(path) => ("theme.invalid.font", path),
+            Self::Image(path) => ("theme.invalid.image", path),
         }
     }
 }
@@ -57,7 +69,7 @@ impl PackageError {
 /// A file of a package: a font or an image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageFile {
-    /// The file's name within its directory, such as `Inter.woff2`.
+    /// The file's name within its directory, such as `Inter.otf`.
     pub name: String,
     pub bytes: Vec<u8>,
 }
@@ -80,8 +92,8 @@ pub struct Manifest {
     pub author: Option<String>,
     /// The version of the list of names the stylesheet was written for.
     pub names: u64,
-    /// The declared settings, checked when they are used (themes section 6).
-    pub settings: Value,
+    /// The declared settings (themes section 6).
+    pub settings: Vec<Setting>,
     pub fonts: Vec<FontLicense>,
 }
 
@@ -139,8 +151,18 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
         match place {
             Place::Manifest => manifest_text = Some(text(data, &entry.name)?),
             Place::Style => style = Some(text(data, &entry.name)?),
-            Place::Font(name) => fonts.push(PackageFile { name, bytes: data }),
-            Place::Image(name) => images.push(PackageFile { name, bytes: data }),
+            Place::Font(name) => {
+                if !is_font(&data) {
+                    return Err(PackageError::Font(entry.name.clone()));
+                }
+                fonts.push(PackageFile { name, bytes: data })
+            }
+            Place::Image(name) => {
+                if !is_image(&name, &data) {
+                    return Err(PackageError::Image(entry.name.clone()));
+                }
+                images.push(PackageFile { name, bytes: data })
+            }
             Place::Directory => {}
         }
     }
@@ -149,9 +171,16 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
     let value: Value = serde_json::from_str(&manifest_text)
         .map_err(|_| PackageError::Manifest("theme.json".to_owned()))?;
     let (manifest, themes) = manifest(&value)?;
+    // Every declared font is in the package, and every font in the package
+    // is declared, with its license (themes section 7).
     for font in &manifest.fonts {
         if !fonts.iter().any(|file| file.name == font.file) {
             return Err(PackageError::Manifest(format!("fonts: {}", font.file)));
+        }
+    }
+    for file in &fonts {
+        if !manifest.fonts.iter().any(|font| font.file == file.name) {
+            return Err(PackageError::Manifest(format!("fonts: {}", file.name)));
         }
     }
     Ok(ThemePackage {
@@ -162,6 +191,35 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
         images,
         hash: hash_hex(bytes),
     })
+}
+
+/// Whether a font file is OpenType or TrueType, by its signature: the only
+/// formats the clients' text systems read.
+fn is_font(data: &[u8]) -> bool {
+    matches!(
+        data.get(..4),
+        Some([0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf")
+    )
+}
+
+/// Whether an image is of the kind its extension says, has one frame, and
+/// is small enough, read from its header before anything decodes it, as for
+/// attachments.
+fn is_image(name: &str, data: &[u8]) -> bool {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind_matches = match extension.as_str() {
+        "png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => data.starts_with(&[0xff, 0xd8]),
+        "webp" => data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP",
+        _ => false,
+    };
+    kind_matches
+        && raster_size(data).is_some_and(|size| {
+            size.fits() && size.frames <= 1 && size.pixels() <= MAX_IMAGE_PIXELS
+        })
 }
 
 fn text(data: Vec<u8>, name: &str) -> Result<String, PackageError> {
@@ -202,7 +260,7 @@ fn place(path: &str) -> Option<Place> {
     }
     let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
     match (directory, extension.as_str()) {
-        ("fonts", "otf" | "ttf" | "woff2") => Some(Place::Font(name.to_owned())),
+        ("fonts", "otf" | "ttf") => Some(Place::Font(name.to_owned())),
         ("images", "png" | "jpg" | "jpeg" | "webp") => Some(Place::Image(name.to_owned())),
         _ => None,
     }
@@ -259,11 +317,7 @@ fn manifest(value: &Value) -> Result<(Manifest, Vec<ThemeConfig>), PackageError>
         config.is_default = false;
         themes.push(config);
     }
-    let settings = match &value["settings"] {
-        Value::Null => Value::Array(Vec::new()),
-        settings @ Value::Array(_) => settings.clone(),
-        _ => return Err(field("settings")),
-    };
+    let settings = parse_settings(&value["settings"]).map_err(|_| field("settings"))?;
     let fonts = match &value["fonts"] {
         Value::Null => Vec::new(),
         Value::Array(fonts) => fonts
@@ -498,6 +552,16 @@ pub(crate) mod testing {
         out
     }
 
+    /// The header of a PNG image of the given size; enough for the checks,
+    /// which read only the header.
+    pub fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        png
+    }
+
     /// A valid manifest for `id`.
     pub fn manifest(id: &str) -> String {
         format!(
@@ -513,19 +577,23 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{archive, manifest};
+    use super::testing::{self, archive, manifest};
     use super::{PackageError, hash_hex, parse, valid_id};
 
     #[test]
     fn a_valid_package_is_read() {
-        let manifest = manifest("org.example.nord");
+        let manifest = manifest("org.example.nord").replacen(
+            r#""names": 1,"#,
+            r#""names": 1, "fonts": [{"file": "Inter.otf", "family": "Inter", "license": "OFL-1.1"}],"#,
+            1,
+        );
         let css = b"sidebar { background: #3b4252 }";
         let bytes = archive(&[
             ("theme.json", manifest.as_bytes(), true),
             ("style.css", css, false),
             ("fonts/", b"", false),
-            ("fonts/Inter.woff2", b"font", false),
-            ("images/back.webp", b"image", true),
+            ("fonts/Inter.otf", b"OTTO font", false),
+            ("images/back.png", &testing::png(4, 4), true),
         ]);
         let package = parse(&bytes).unwrap();
         assert_eq!(package.manifest.id, "org.example.nord");
@@ -536,8 +604,8 @@ mod tests {
             package.style.as_deref(),
             Some("sidebar { background: #3b4252 }")
         );
-        assert_eq!(package.fonts[0].name, "Inter.woff2");
-        assert_eq!(package.images[0].bytes, b"image");
+        assert_eq!(package.fonts[0].name, "Inter.otf");
+        assert_eq!(package.images[0].bytes, testing::png(4, 4));
         assert_eq!(package.hash, hash_hex(&bytes));
         assert_eq!(package.hash.len(), 96);
     }
@@ -590,6 +658,67 @@ mod tests {
     }
 
     #[test]
+    fn fonts_and_images_are_checked_before_use() {
+        let manifest = manifest("org.example.nord").replacen(
+            r#""names": 1,"#,
+            r#""names": 1, "fonts": [{"file": "A.ttf", "family": "A", "license": "OFL-1.1"}, {"file": "A.otf", "family": "A", "license": "OFL-1.1"}],"#,
+            1,
+        );
+        let with = |name: &str, bytes: &[u8]| {
+            parse(&archive(&[
+                ("theme.json", manifest.as_bytes(), false),
+                (name, bytes, false),
+            ]))
+        };
+        let both = archive(&[
+            ("theme.json", manifest.as_bytes(), false),
+            ("fonts/A.ttf", &[0, 1, 0, 0, 9], false),
+            ("fonts/A.otf", b"OTTO", false),
+        ]);
+        assert!(parse(&both).is_ok());
+        // A font that is not declared, with its license.
+        let undeclared = archive(&[
+            (
+                "theme.json",
+                super::testing::manifest("org.example.nord").as_bytes(),
+                false,
+            ),
+            ("fonts/B.ttf", &[0, 1, 0, 0, 9], false),
+        ]);
+        assert_eq!(
+            parse(&undeclared).unwrap_err(),
+            PackageError::Manifest("fonts: B.ttf".into())
+        );
+        assert_eq!(
+            with("fonts/A.otf", b"wOF2....").unwrap_err(),
+            PackageError::Font("fonts/A.otf".into())
+        );
+        assert!(matches!(
+            with("fonts/A.woff2", b"wOF2"),
+            Err(PackageError::Entry(_))
+        ));
+        let plain = super::testing::manifest("org.example.nord");
+        let image = archive(&[
+            ("theme.json", plain.as_bytes(), false),
+            ("images/a.png", &testing::png(4096, 4096), false),
+        ]);
+        assert!(parse(&image).is_ok());
+        for (name, bytes) in [
+            // Over 16 megapixels.
+            ("images/a.png", testing::png(4097, 4096)),
+            // Not what its extension says.
+            ("images/a.jpg", testing::png(4, 4)),
+            ("images/a.png", b"not an image".to_vec()),
+        ] {
+            assert_eq!(
+                with(name, &bytes).unwrap_err(),
+                PackageError::Image(name.into()),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn damaged_archives_are_refused() {
         let manifest = manifest("org.example.nord");
         let mut bytes = archive(&[("theme.json", manifest.as_bytes(), false)]);
@@ -629,8 +758,8 @@ mod tests {
                 "themes",
             ),
             (
-                r#"{"id": "org.example.nord", "name": "N", "version": "1", "names": 1, "themes": [{"name": "A", "mode": "light"}], "fonts": [{"file": "Inter.woff2", "family": "Inter", "license": "OFL-1.1"}]}"#,
-                "fonts: Inter.woff2",
+                r#"{"id": "org.example.nord", "name": "N", "version": "1", "names": 1, "themes": [{"name": "A", "mode": "light"}], "fonts": [{"file": "Inter.otf", "family": "Inter", "license": "OFL-1.1"}]}"#,
+                "fonts: Inter.otf",
             ),
         ];
         for (text, field) in cases {

@@ -16,11 +16,12 @@ use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
 };
+use gpui_kit::Hsla;
 use gpui_kit::component::{Theme, ThemeColor};
-use gpui_kit::{Hsla, Rgba};
 
 use super::theme_values::{
-    Background, BorderStyle, FontFamily, Longhand, Property, Shadow, TextDecoration, parse_value,
+    Background, BorderStyle, FontFamily, Longhand, Property, Shadow, TextDecoration, css_hex,
+    parse_value,
 };
 
 /// The most rules, selectors of a rule, and parts of a selector.
@@ -601,19 +602,6 @@ const COLOR_TOKENS: &[(&str, ColorOf)] = &[
     ("base.yellow.light", |c| c.yellow_light),
 ];
 
-/// A color as CSS hexadecimal.
-fn css_color(color: Hsla) -> String {
-    let rgba = Rgba::from(color);
-    let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}{:02x}",
-        byte(rgba.r),
-        byte(rgba.g),
-        byte(rgba.b),
-        byte(rgba.a)
-    )
-}
-
 /// A family name as a CSS string.
 fn css_string(text: &str) -> String {
     let mut out = String::from('"');
@@ -633,7 +621,7 @@ fn token_variables(theme: &Theme) -> HashMap<String, String> {
         .map(|(key, color)| {
             (
                 format!("--{}", key.replace('.', "-")),
-                css_color(color(&theme.colors)),
+                css_hex(color(&theme.colors)),
             )
         })
         .collect();
