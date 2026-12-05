@@ -411,6 +411,8 @@ struct InstanceState {
     budget: f64,
     resumed: f64,
     timer: Option<(i32, Closure<dyn FnMut()>)>,
+    /// The wall-clock deadline of the current request, host calls included.
+    deadline: Option<(i32, Closure<dyn FnMut()>)>,
     /// The answer to the worker's host call, and how much of it was sent.
     answer: Vec<u8>,
     sent: usize,
@@ -558,9 +560,14 @@ impl Instance {
             .post_message(&message)
             .map_err(|error| PluginError::failed(format!("{error:?}")))?;
         arm(&self.state, &self.dead, &self.worker);
-        receiver
+        set_deadline(&self.state, &self.dead, &self.worker);
+        let result = receiver
             .await
-            .unwrap_or_else(|_| Err(PluginError::failed("the plugin stopped")))
+            .unwrap_or_else(|_| Err(PluginError::failed("the plugin stopped")));
+        if let Some((handle, _)) = self.state.borrow_mut().deadline.take() {
+            window().clear_timeout_with_handle(handle);
+        }
+        result
     }
 }
 
@@ -598,6 +605,32 @@ fn arm(state: &Rc<RefCell<InstanceState>>, dead: &Rc<Cell<bool>>, worker: &Worke
         .unwrap_or_default();
     disarm(state);
     state.borrow_mut().timer = Some((handle, expired));
+}
+
+/// Ends the current request after a minute of wall-clock time, however its
+/// time was spent, discarding the worker (section 6).
+fn set_deadline(state: &Rc<RefCell<InstanceState>>, dead: &Rc<Cell<bool>>, worker: &Worker) {
+    let expired = {
+        let (state, dead, worker) = (state.clone(), dead.clone(), worker.clone());
+        Closure::<dyn FnMut()>::new(move || {
+            dead.set(true);
+            worker.terminate();
+            disarm(&state);
+            let pending = state.borrow_mut().pending.take();
+            if let Some((_, sender)) = pending {
+                let _ = sender.send(Err(PluginError::limit(
+                    "the request ran longer than a minute",
+                )));
+            }
+        })
+    };
+    let handle = window()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            expired.as_ref().unchecked_ref(),
+            refmd_plugins::browser::REQUEST_DEADLINE as i32,
+        )
+        .unwrap_or_default();
+    state.borrow_mut().deadline = Some((handle, expired));
 }
 
 /// Pauses the CPU time limit, keeping what is left of it.

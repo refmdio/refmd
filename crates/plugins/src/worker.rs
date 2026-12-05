@@ -23,8 +23,13 @@
 //! - `{kind: "host", call}`: a host call for the page, whose encoded response
 //!   the page writes to the channel; `{kind: "more"}` asks for the next part
 //!   of a long one.
-//! - `{kind: "paused"}` and `{kind: "resumed"}` around every host call, whose
-//!   time does not count against the plugin's CPU time limit.
+//! - `{kind: "paused"}` and `{kind: "resumed"}` around each host call the page
+//!   performs and each network request, whose time does not count against
+//!   the plugin's CPU time limit. The current time, answered at once in the
+//!   worker, counts. A request may make
+//!   [`crate::dispatch::MAX_CALLS_PER_REQUEST`] host calls, and pausing ones
+//!   only within [`crate::browser::REQUEST_DEADLINE`]; past either, the
+//!   instance traps and the page discards the worker.
 //!
 //! The channel holds a header of three 32-bit integers, the state (0 while
 //! the worker waits, 1 when a part is ready), the response's whole length,
@@ -45,6 +50,7 @@ use crate::capability::{Capability, Grants};
 use crate::dispatch::{Dispatcher, Services};
 
 pub use crate::browser::{CHANNEL_DATA, CHANNEL_HEADER};
+use crate::browser::{FETCH_TIMEOUT, HostBudget};
 /// Request and response bodies of network requests (section 2.5).
 const MAX_BODY: usize = 64 << 20;
 
@@ -122,7 +128,12 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             dispatcher: Dispatcher::new(plugin, grants),
-            services: WorkerServices { channel, origin },
+            services: WorkerServices {
+                channel,
+                origin,
+                budget: HostBudget::default(),
+                exhausted: None,
+            },
             exports: None,
         });
     });
@@ -186,6 +197,8 @@ fn request(data: &JsValue) {
     STATE.with(|state| {
         if let Some(state) = state.borrow_mut().as_mut() {
             state.dispatcher.begin(documents);
+            state.services.budget = HostBudget::begin(js_sys::Date::now());
+            state.services.exhausted = None;
         }
     });
     match send(request.as_bytes()) {
@@ -263,7 +276,6 @@ fn write(memory: &WebAssembly::Memory, pointer: u32, data: &[u8]) -> Result<(), 
 /// The host function: checks and performs a call, then writes its response
 /// into memory the plugin allocates.
 fn host_call(pointer: i32, length: i32) -> i64 {
-    post(&[("kind", "paused".into())]);
     let response = (|| -> Result<(u32, usize), PluginError> {
         let (memory, alloc, _, _) =
             functions().ok_or_else(|| PluginError::failed("the plugin is not running"))?;
@@ -278,7 +290,15 @@ fn host_call(pointer: i32, length: i32) -> i64 {
                 services,
                 ..
             } = state;
-            Ok::<_, PluginError>(dispatcher.handle(services, &request))
+            let response = dispatcher.handle(services, &request);
+            // A request past its host calls or its deadline ends here.
+            if dispatcher.exhausted() {
+                return Err(PluginError::limit("too many host calls in one request"));
+            }
+            match services.exhausted.take() {
+                Some(error) => Err(error),
+                None => Ok(response),
+            }
         })?;
         let pointer = alloc
             .call1(&JsValue::NULL, &JsValue::from(response.len() as u32))
@@ -288,7 +308,6 @@ fn host_call(pointer: i32, length: i32) -> i64 {
         write(&memory, pointer, &response)?;
         Ok((pointer, response.len()))
     })();
-    post(&[("kind", "resumed".into())]);
     match response {
         Ok((pointer, length)) => ((u64::from(pointer) << 32) | length as u64) as i64,
         // The plugin cannot continue without an answer it could read.
@@ -367,14 +386,33 @@ struct WorkerServices {
     /// The client's own origin, which plugins never reach: its requests
     /// would carry the user's cookies.
     origin: String,
+    /// What the current request has used of the calls that pause its CPU
+    /// time limit, and why it was stopped, if it was.
+    budget: HostBudget,
+    exhausted: Option<PluginError>,
 }
 
 impl WorkerServices {
+    /// Runs a host call whose time does not count against the CPU time
+    /// limit, within the request's budget of such calls.
+    fn paused<T>(
+        &mut self,
+        call: impl FnOnce(&mut Self) -> Result<T, PluginError>,
+    ) -> Result<T, PluginError> {
+        if let Err(error) = self.budget.admit(js_sys::Date::now()) {
+            self.exhausted = Some(error.clone());
+            return Err(error);
+        }
+        post(&[("kind", "paused".into())]);
+        let result = call(self);
+        post(&[("kind", "resumed".into())]);
+        result
+    }
+
     /// Asks the page to perform a host call.
     fn page(&mut self, method: &str, params: Value) -> Result<Value, PluginError> {
-        let response = self
-            .channel
-            .ask(&json!({ "method": method, "params": params }))?;
+        let call = json!({ "method": method, "params": params });
+        let response = self.paused(|services| services.channel.ask(&call))?;
         let response: Value = serde_json::from_slice(&response)
             .map_err(|error| PluginError::failed(error.to_string()))?;
         if let Some(result) = response.get("result") {
@@ -459,7 +497,8 @@ impl Services for WorkerServices {
     /// may do. The browser sends no cookies to other origins, and only
     /// reaches servers that allow it by CORS.
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
-        fetch(request, &self.origin)
+        let origin = self.origin.clone();
+        self.paused(|_| fetch(request, &origin))
     }
 }
 
@@ -491,6 +530,8 @@ fn fetch(request: &Value, own_origin: &str) -> Result<Value, PluginError> {
     let xhr = XmlHttpRequest::new().map_err(js_error)?;
     xhr.open_with_async(method, url, false).map_err(js_error)?;
     xhr.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
+    // A worker's synchronous request may have a timeout, unlike a page's.
+    xhr.set_timeout(FETCH_TIMEOUT);
     if let Some(headers) = request["headers"].as_object() {
         for (name, value) in headers {
             let lower = name.to_ascii_lowercase();
@@ -508,12 +549,29 @@ fn fetch(request: &Value, own_origin: &str) -> Result<Value, PluginError> {
         Some(body) => xhr.send_with_opt_u8_array(Some(body)),
         None => xhr.send(),
     };
-    sent.map_err(|error| PluginError::failed(describe(&error)))?;
+    sent.map_err(|error| {
+        if describe(&error).to_ascii_lowercase().contains("timeout") {
+            PluginError::failed("the server did not answer within 30 seconds")
+        } else {
+            PluginError::failed(describe(&error))
+        }
+    })?;
     let status = xhr.status().map_err(js_error)?;
     if status == 0 {
         return Err(PluginError::failed(
             "the request failed, or the server does not allow it from a browser",
         ));
+    }
+    // The browser follows redirects itself. One to another origin was made,
+    // but its answer is withheld: the plugin gets a redirect to it, as on
+    // the desktop, and needs a grant for that origin to follow it.
+    let final_url = xhr.response_url();
+    if crate::browser::redirected_away(url, &final_url) {
+        return Ok(json!({
+            "status": 302,
+            "headers": { "location": final_url },
+            "body": "",
+        }));
     }
     let mut headers = serde_json::Map::new();
     for line in xhr

@@ -134,8 +134,132 @@ fn write_leb(output: &mut Vec<u8>, mut value: u64) {
     }
 }
 
+/// The wall-clock time of one request, host calls included, in
+/// milliseconds (section 6).
+pub const REQUEST_DEADLINE: f64 = 60_000.;
+/// The time a network request may take, in milliseconds.
+pub const FETCH_TIMEOUT: u32 = 30_000;
+
+/// The wall-clock deadline of one request, which host calls that pause its
+/// CPU time limit are checked against.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HostBudget {
+    started: f64,
+}
+
+impl HostBudget {
+    /// The budget of a request that begins at `now`, in milliseconds.
+    pub fn begin(now: f64) -> Self {
+        Self { started: now }
+    }
+
+    /// Admits a host call made at `now`, refusing it once the request has
+    /// run too long, which ends the plugin's instance.
+    pub fn admit(&mut self, now: f64) -> Result<(), PluginError> {
+        if now - self.started > REQUEST_DEADLINE {
+            return Err(PluginError::limit("the request ran longer than a minute"));
+        }
+        Ok(())
+    }
+}
+
+/// The origin of an HTTPS URL, lowercased: `https://host[:port]`.
+fn origin_of(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (!host.is_empty() && !host.contains('@'))
+        .then(|| format!("https://{}", host.to_ascii_lowercase()))
+}
+
+/// Whether a request to `requested` ended at `final_url` on another origin,
+/// as a browser's synchronous request follows redirects (section 2.5): the
+/// plugin is then told of the redirect, not given the other origin's answer.
+pub fn redirected_away(requested: &str, final_url: &str) -> bool {
+    !final_url.is_empty() && origin_of(requested) != origin_of(final_url)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{HostBudget, REQUEST_DEADLINE, redirected_away};
+
+    #[test]
+    fn requests_have_a_wall_clock_deadline() {
+        let mut budget = HostBudget::begin(1_000.);
+        budget.admit(1_000. + REQUEST_DEADLINE).unwrap();
+        assert_eq!(
+            budget.admit(1_001. + REQUEST_DEADLINE).unwrap_err().code,
+            "limit"
+        );
+    }
+
+    #[test]
+    fn instances_end_past_the_host_call_cap() {
+        use crate::PluginError;
+        use crate::capability::Grants;
+        use crate::dispatch::{Dispatcher, MAX_CALLS_PER_REQUEST, Services};
+        use serde_json::Value;
+
+        struct Clock;
+        impl Services for Clock {
+            fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn document_get(&mut self, _: &str) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn document_edit(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn data_get(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn data_set(&mut self, _: &str, _: &Value, _: &Value) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn fetch(&mut self, _: &Value) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn credential_set(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: Option<&str>,
+            ) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+            fn notify(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
+                unreachable!()
+            }
+        }
+        let mut dispatcher = Dispatcher::new("org.example.clock", Grants::default());
+        dispatcher.begin(Vec::new());
+        let call = br#"{"method":"time.now","params":{}}"#;
+        for _ in 0..MAX_CALLS_PER_REQUEST {
+            dispatcher.handle(&mut Clock, call);
+        }
+        assert!(!dispatcher.exhausted());
+        dispatcher.handle(&mut Clock, call);
+        assert!(dispatcher.exhausted());
+        dispatcher.begin(Vec::new());
+        assert!(!dispatcher.exhausted());
+    }
+
+    #[test]
+    fn redirects_to_other_origins_are_noticed() {
+        let api = "https://api.example.com/v1/items";
+        assert!(!redirected_away(api, "https://API.example.com/v2/items"));
+        assert!(!redirected_away(api, ""));
+        assert!(redirected_away(api, "https://evil.example/items"));
+        assert!(redirected_away(api, "https://api.example.com:8443/items"));
+        assert!(redirected_away(api, "http://api.example.com/items"));
+    }
+
     use super::*;
 
     fn memory_of(module: &[u8]) -> (u64, Option<u64>) {

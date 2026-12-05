@@ -991,3 +991,35 @@ fn workspaces_recommend_plugins_through_the_worker() {
             .is_err()
     );
 }
+
+#[test]
+fn sign_in_returns_only_to_this_origin() {
+    use super::same_origin_url;
+
+    let origin = "https://refmd.example";
+    assert_eq!(
+        same_origin_url("/oauth/authorize?client_id=x#top", origin).as_deref(),
+        Some("https://refmd.example/oauth/authorize?client_id=x#top")
+    );
+    assert_eq!(
+        same_origin_url("/", origin).as_deref(),
+        Some("https://refmd.example/")
+    );
+    for hostile in [
+        "//evil.example",
+        "/\\evil.example",
+        "\\\\evil.example",
+        "/\t/evil.example",
+        "/\n/evil.example",
+        "https://evil.example/",
+        "http://refmd.example/",
+        "javascript:alert(1)",
+        "https://refmd.example.evil.example/",
+    ] {
+        assert_eq!(same_origin_url(hostile, origin), None, "{hostile:?}");
+    }
+    // A path the browser reads as starting with `//` stays on this origin,
+    // as the whole address is returned.
+    let dotted = same_origin_url("/.//evil.example", origin).unwrap();
+    assert!(dotted.starts_with("https://refmd.example/"), "{dotted}");
+}

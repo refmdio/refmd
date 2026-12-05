@@ -124,7 +124,14 @@ The client sends no cookies and no credentials of its own, and sets `Host`,
 `Content-Length`, `Connection`, and `Cookie` itself, ignoring them in
 `headers`. It follows redirects to the same origin, and returns a redirect to
 another origin as its response. Request and response bodies are limited to
-64 MiB each. A failure to connect is the error `failed`.
+64 MiB each. A failure to connect is the error `failed`, as is a server that
+does not answer within 30 seconds.
+
+In the web client, the browser follows every redirect itself before the
+client sees it. When a request ends on another origin, that request was made,
+without cookies and only if the other server allows it by CORS, but its
+answer is withheld: the plugin receives status 302 with the final address as
+`location`, and follows it only with a grant for that origin.
 
 ### 2.6 Lifecycle
 
@@ -496,9 +503,12 @@ The web client hosts plugins as follows:
   data, and secrets to the engine worker, which performs them with the same
   rules as the desktop (`refmd_engine::plugin_host`); secrets are kept in the
   worker's encrypted store.
-- A request runs out of CPU time when the page's timer, paused while host
-  calls run, fires first: the page terminates the worker and starts a new one
-  for the next request.
+- A request runs out of CPU time when the page's timer fires first. The timer
+  pauses while the page performs a host call or a network request runs; the
+  current time is answered in the worker and counts. A request may make
+  10,000 host calls and run for a minute of wall-clock time in all; past
+  either, or out of CPU time, the page terminates the worker and starts a
+  new one for the next request.
 - The official renderers are published by `mix refmd.web_plugins` at
   `/plugins/web/{hash}.wasm`, named by their SHA-384 hashes, with a manifest
   of their contributions that the client embeds when it is built. The

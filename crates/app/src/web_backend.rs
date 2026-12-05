@@ -1135,6 +1135,20 @@ mod transfer;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use transfer::picker::pick_file;
 
+/// Where to go after signing in, as the server names it: an address of this
+/// origin, resolved as the browser would resolve it and returned whole, or
+/// `None` for anything else. Control characters, which browsers drop from
+/// addresses, are refused rather than dropped, so that `/\t/other.example`
+/// is not taken for a path.
+pub fn same_origin_url(redirect: &str, origin: &str) -> Option<String> {
+    if redirect.chars().any(char::is_control) {
+        return None;
+    }
+    let base = url::Url::parse(origin).ok()?;
+    let target = base.join(redirect).ok()?;
+    (target.origin() == base.origin()).then(|| target.to_string())
+}
+
 /// Renders the blocks of `languages` in rendered editing, as the renderer
 /// plugins turned on now draw them.
 pub fn set_rendered_languages(languages: Vec<String>) {

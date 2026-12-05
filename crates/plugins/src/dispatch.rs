@@ -98,6 +98,12 @@ impl Dispatcher {
         self.calls = 0;
     }
 
+    /// Whether the current request has made more host calls than it may,
+    /// after which a client ends the instance rather than let it go on.
+    pub fn exhausted(&self) -> bool {
+        self.calls > MAX_CALLS_PER_REQUEST
+    }
+
     /// Handles an encoded request from the plugin and returns the encoded
     /// response.
     pub fn handle(&mut self, services: &mut dyn Services, request: &[u8]) -> Vec<u8> {

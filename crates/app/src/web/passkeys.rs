@@ -60,12 +60,11 @@ pub async fn sign_in(options: Value) -> Result<String, String> {
     )
     .await?;
     let redirect = result["redirect"].as_str().unwrap_or("/");
-    // Only a page of this origin.
-    if redirect.starts_with('/') && !redirect.starts_with("//") && !redirect.contains('\\') {
-        Ok(redirect.to_owned())
-    } else {
-        Ok("/".to_owned())
-    }
+    // Only a page of this origin, as an absolute address, so that a path the
+    // browser would read as another host never becomes one.
+    let origin = window()?.location().origin().map_err(describe)?;
+    Ok(crate::web_backend::same_origin_url(redirect, &origin)
+        .unwrap_or_else(|| format!("{origin}/")))
 }
 
 /// Adds a passkey to the signed-in account.

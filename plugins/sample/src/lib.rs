@@ -16,7 +16,8 @@
 //!   line names, with a header and a body, and inserts the status and the
 //!   response's text at the caret; `secret` keeps a credential, reads it
 //!   back, and shows it in a notification; `busy` never returns, which the
-//!   client's CPU time limit stops.
+//!   client's CPU time limit stops; `clock` asks for the current time 9,000
+//!   times and says how long that took.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -24,7 +25,7 @@ use refmd_plugin_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch Address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a Secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run Forever","ja":"終わらない処理"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]}}"#
+    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]}}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Sample);
@@ -60,6 +61,19 @@ impl Plugin for Sample {
                 Ok(Value::Null)
             }
             "command.run" if params["command"] == "busy" => busy(),
+            "command.run" if params["command"] == "clock" => {
+                let first: Value = call("time.now", &json!({}))?;
+                let mut last = first.clone();
+                for _ in 1..9_000 {
+                    last = call("time.now", &json!({}))?;
+                }
+                let elapsed = last.as_u64().unwrap_or(0) - first.as_u64().unwrap_or(0);
+                call::<_, Value>(
+                    "notify",
+                    &json!({ "title": "Sample", "body": format!("Asked the time 9000 times in {elapsed} ms") }),
+                )?;
+                Ok(Value::Null)
+            }
             "view.open" | "view.event" => match params["view"].as_str() {
                 Some("counter") => counter(&params),
                 Some("outline") => outline(&params),
