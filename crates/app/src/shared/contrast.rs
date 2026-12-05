@@ -813,7 +813,7 @@ mod tests {
     #[gpui_kit::test]
     fn every_button_is_legible_in_the_built_in_themes(cx: &mut gpui_kit::TestAppContext) {
         use crate::shared::appearance::{Appearance, Mode, NoStorage, ThemeChoice};
-        use crate::shared::theme_parts::{SafeButton, safe_button_colors};
+        use crate::shared::theme_parts::{SafeButton, safe_button_colors, safe_button_look};
         use gpui_kit::component::Theme;
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -842,17 +842,50 @@ mod tests {
                         SafeButton::Danger,
                         SafeButton::Secondary,
                     ] {
+                        // The tints, which any theme may fall back to, and
+                        // what is drawn in this one.
                         let safe = safe_button_colors(kind, cx);
-                        for surface in [theme.background, theme.popover] {
-                            for fill in [safe.color.opacity(0.2), safe.hover, safe.active] {
-                                let ratio = contrast_ratio(safe.text, over(fill, surface));
-                                if ratio < TEXT {
-                                    failures.push(format!("safe {kind:?}: {ratio:.2}"));
+                        let tints = (
+                            safe.text,
+                            [safe.color.opacity(0.2), safe.hover, safe.active],
+                        );
+                        for (text, fills) in [tints, safe_button_look(kind, cx)] {
+                            for surface in [theme.background, theme.popover] {
+                                for fill in fills {
+                                    let seen = over(fill, surface);
+                                    let ratio = contrast_ratio(over(text, seen), seen);
+                                    if ratio < TEXT {
+                                        failures.push(format!("safe {kind:?}: {ratio:.2}"));
+                                    }
                                 }
                             }
                         }
                     }
                     assert!(failures.is_empty(), "{choice:?} {mode:?}: {failures:#?}");
+                    // A protected confirmation's primary button stands out
+                    // from its secondary one: their fills at rest differ by
+                    // at least 3:1 (WCAG 1.4.11), as the theme's own primary
+                    // does everywhere else; its danger button is the theme's
+                    // own, as elsewhere.
+                    let rest = |kind| over(safe_button_look(kind, cx).1[0], theme.popover);
+                    let ratio =
+                        contrast_ratio(rest(SafeButton::Primary), rest(SafeButton::Secondary));
+                    assert!(
+                        ratio >= 3.,
+                        "{choice:?} {mode:?}: the primary against the secondary: {ratio:.2}"
+                    );
+                    assert_eq!(
+                        safe_button_look(SafeButton::Danger, cx),
+                        (
+                            theme.button_danger_foreground,
+                            [
+                                theme.button_danger,
+                                theme.button_danger_hover,
+                                theme.button_danger_active
+                            ]
+                        ),
+                        "{choice:?} {mode:?}"
+                    );
                     assert!(
                         adjusted(&theme.colors, true).1.is_empty(),
                         "{choice:?} {mode:?}"

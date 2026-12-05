@@ -1288,7 +1288,6 @@ pub fn protected_alert<F>(
 where
     F: Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
 {
-    use gpui_kit::component::button::ButtonVariant;
     move |alert, window, cx| {
         let colors = safe_colors(cx);
         let (ok, cancel) = safe_variants(danger, cx);
@@ -1301,8 +1300,8 @@ where
             })
             .text_color(colors.popover_foreground)
             .pinned_sans()
-            .ok_variant(ButtonVariant::Custom(ok))
-            .cancel_variant(ButtonVariant::Custom(cancel))
+            .ok_variant(ok)
+            .cancel_variant(cancel)
     }
 }
 
@@ -1349,13 +1348,13 @@ where
     }
 }
 
-/// The OK and Cancel button colors of a protected confirmation.
+/// The OK and Cancel button variants of a protected confirmation.
 fn safe_variants(
     danger: bool,
     cx: &App,
 ) -> (
-    gpui_kit::component::button::ButtonCustomVariant,
-    gpui_kit::component::button::ButtonCustomVariant,
+    gpui_kit::component::button::ButtonVariant,
+    gpui_kit::component::button::ButtonVariant,
 ) {
     let ok = if danger {
         SafeButton::Danger
@@ -1363,8 +1362,85 @@ fn safe_variants(
         SafeButton::Primary
     };
     (
-        safe_button_colors(ok, cx).variant(cx),
-        safe_button_colors(SafeButton::Secondary, cx).variant(cx),
+        safe_variant(ok, cx),
+        safe_variant(SafeButton::Secondary, cx),
+    )
+}
+
+/// The variant a protected surface's button of `kind` is drawn in: for the
+/// primary and the danger buttons, the theme's own, solid as everywhere
+/// else, where its text is legible on its fills over the window and over
+/// overlays; otherwise, and for the secondary button, tints of
+/// [`safe_button_colors`], which always are.
+fn safe_variant(kind: SafeButton, cx: &App) -> gpui_kit::component::button::ButtonVariant {
+    use gpui_kit::component::button::ButtonVariant;
+    let own = match kind {
+        SafeButton::Primary => Some(ButtonVariant::Primary),
+        SafeButton::Danger => Some(ButtonVariant::Danger),
+        SafeButton::Secondary => None,
+    };
+    match own {
+        Some(variant) if theme_button_legible(kind, cx) => variant,
+        _ => ButtonVariant::Custom(safe_button_colors(kind, cx).variant(cx)),
+    }
+}
+
+/// The text and fills, at rest, hovered, and pressed, of the theme's own
+/// button of `kind`, for the primary and the danger buttons.
+fn theme_button(kind: SafeButton, cx: &App) -> Option<(Hsla, [Hsla; 3])> {
+    let colors = &Theme::global(cx).colors;
+    match kind {
+        SafeButton::Primary => Some((
+            colors.button_primary_foreground,
+            [
+                colors.button_primary,
+                colors.button_primary_hover,
+                colors.button_primary_active,
+            ],
+        )),
+        SafeButton::Danger => Some((
+            colors.button_danger_foreground,
+            [
+                colors.button_danger,
+                colors.button_danger_hover,
+                colors.button_danger_active,
+            ],
+        )),
+        SafeButton::Secondary => None,
+    }
+}
+
+/// Whether the theme's own button of `kind` is legible in every state, over
+/// the window and over overlays.
+fn theme_button_legible(kind: SafeButton, cx: &App) -> bool {
+    use super::contrast::{contrast_ratio, over};
+    let Some((text, fills)) = theme_button(kind, cx) else {
+        return false;
+    };
+    let colors = &Theme::global(cx).colors;
+    [colors.background, colors.popover]
+        .into_iter()
+        .all(|surface| {
+            fills.iter().all(|fill| {
+                let seen = over(*fill, surface);
+                contrast_ratio(over(text, seen), seen) >= TEXT
+            })
+        })
+}
+
+/// How a protected surface's button of `kind` is painted, as its text and
+/// its fills at rest, hovered, and pressed, which may be translucent over
+/// what is behind the button.
+pub fn safe_button_look(kind: SafeButton, cx: &App) -> (Hsla, [Hsla; 3]) {
+    if theme_button_legible(kind, cx)
+        && let Some(look) = theme_button(kind, cx)
+    {
+        return look;
+    }
+    let safe = safe_button_colors(kind, cx);
+    (
+        safe.text,
+        [safe.color.opacity(0.2), safe.hover, safe.active],
     )
 }
 
@@ -1422,14 +1498,15 @@ pub fn safe_button_colors(kind: SafeButton, cx: &App) -> SafeButtonColors {
     }
 }
 
-/// A button for a protected surface, in [`safe_colors`].
+/// A button for a protected surface, legible whatever the theme
+/// ([`safe_variant`]).
 pub fn safe_button(
     button: gpui_kit::component::button::Button,
     kind: SafeButton,
     cx: &App,
 ) -> gpui_kit::component::button::Button {
     use gpui_kit::component::button::ButtonVariants as _;
-    button.custom(safe_button_colors(kind, cx).variant(cx))
+    button.with_variant(safe_variant(kind, cx))
 }
 
 /// The background image layer of an area, to be its first child (themes
@@ -1635,8 +1712,24 @@ mod tests {
             theme.colors.foreground = gpui_kit::hsla(0., 0., 0.95, 1.);
             theme.colors.popover = gpui_kit::white();
             theme.colors.popover_foreground = gpui_kit::hsla(0., 0., 0.95, 1.);
+            // A primary button whose text is its fill's color.
+            theme.colors.button_primary = gpui_kit::hsla(0., 0., 0.1, 1.);
+            theme.colors.button_primary_foreground = gpui_kit::hsla(0., 0., 0.12, 1.);
             let colors = super::safe_colors(cx);
             assert!(contrast_ratio(colors.foreground, gpui_kit::white()) >= TEXT);
+            // Protected buttons then draw their own colors, legible in each
+            // state.
+            for kind in [
+                super::SafeButton::Primary,
+                super::SafeButton::Danger,
+                super::SafeButton::Secondary,
+            ] {
+                let (text, fills) = super::safe_button_look(kind, cx);
+                for fill in fills {
+                    let seen = super::super::contrast::over(fill, gpui_kit::white());
+                    assert!(contrast_ratio(text, seen) >= TEXT, "{kind:?}");
+                }
+            }
             assert!(contrast_ratio(colors.popover_foreground, gpui_kit::white()) >= TEXT);
             // The theme itself is left as it is.
             assert!(contrast_ratio(Theme::global(cx).foreground, gpui_kit::white()) < TEXT);
