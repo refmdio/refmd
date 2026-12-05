@@ -32,6 +32,15 @@ const CLOCK_SKEW: u64 = 5 * 60 * 1000;
 /// first, so that a member or guest cannot bury the others under a flood.
 pub const MAX_PER_SENDER: usize = 100;
 
+/// How many opened notifications a device keeps per workspace; older ones
+/// are deleted with their objects.
+pub const MAX_KEPT_PER_WORKSPACE: usize = 500;
+
+/// How long the server keeps a notification (sync, section 3.2): a time
+/// given more than this before the server stored it is shown as this long
+/// before.
+const NOTIFICATION_RETENTION: u64 = 30 * 24 * 60 * 60 * 1000;
+
 /// What a notification is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NotificationKind {
@@ -269,18 +278,21 @@ impl Engine {
         if let Some((generation, key)) = &account_key {
             self.open_new_notifications(account, *generation, key)?;
         }
-        let mut statement =
-            connection.prepare("SELECT hash, workspace, body, sender FROM opened_notifications")?;
+        self.prune_opened_notifications()?;
+        let mut statement = connection
+            .prepare("SELECT hash, workspace, body, sender, stored_at FROM opened_notifications")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
                 row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         })?;
+        let mut created_floor = BTreeMap::new();
         for row in rows {
-            let (hash, workspace, body, sender) = row?;
+            let (hash, workspace, body, sender, stored) = row?;
             let (Ok(workspace), Ok(body)) = (
                 <[u8; 16]>::try_from(workspace.as_slice()).map(Id),
                 decode::<NotificationBody>(&body),
@@ -308,7 +320,17 @@ impl Engine {
                 account: sender
                     .and_then(|sender| <[u8; 16]>::try_from(sender.as_slice()).ok())
                     .map(Id),
-                at: body.created,
+                // A sender may date a notification back, to bury it among
+                // old ones: it is shown no earlier than the workspace's
+                // creation and the server's retention before it was stored.
+                at: body
+                    .created
+                    .max(
+                        *created_floor
+                            .entry(workspace)
+                            .or_insert_with(|| self.workspace_created(workspace)),
+                    )
+                    .max((stored as u64).saturating_sub(NOTIFICATION_RETENTION)),
             });
         }
         drop(statement);
@@ -415,7 +437,68 @@ impl Engine {
             });
         }
         items.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
+        // Read marks are kept only for notifications still listed.
+        let listed: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        if read.iter().any(|id| !listed.contains(id.as_str())) {
+            let kept: Vec<&str> = read
+                .iter()
+                .map(String::as_str)
+                .filter(|id| listed.contains(id))
+                .collect();
+            self.set_device_setting(READ, Some(kept.join("\n").as_bytes()))?;
+        }
         Ok(items)
+    }
+
+    /// When the server stored a workspace's first object, its creation
+    /// entry, less the clock difference allowed between devices; 0 if the
+    /// device holds none.
+    fn workspace_created(&self, workspace: Id) -> u64 {
+        self.store()
+            .connection()
+            .query_row(
+                "SELECT stored_at FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 ORDER BY position LIMIT 1",
+                [workspace.0.to_vec()],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_or(0, |stored| (stored as u64).saturating_sub(CLOCK_SKEW))
+    }
+
+    /// Keeps the newest [`MAX_KEPT_PER_WORKSPACE`] opened notifications of
+    /// each workspace, by when the server stored them, and deletes the
+    /// older ones with their objects, so that they are not opened again.
+    fn prune_opened_notifications(&self) -> Result<(), Error> {
+        let connection = self.store().connection();
+        let mut statement = connection.prepare(
+            "SELECT workspace FROM opened_notifications GROUP BY workspace HAVING count(*) > ?1",
+        )?;
+        let full: Vec<Vec<u8>> = statement
+            .query_map([MAX_KEPT_PER_WORKSPACE as i64], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        let mut cutoffs = Vec::new();
+        for workspace in full {
+            let cutoff: i64 = connection.query_row(
+                "SELECT stored_at FROM opened_notifications WHERE workspace = ?1
+                 ORDER BY stored_at DESC LIMIT 1 OFFSET ?2",
+                params![workspace, MAX_KEPT_PER_WORKSPACE as i64 - 1],
+                |row| row.get(0),
+            )?;
+            cutoffs.push((workspace, cutoff));
+        }
+        for (workspace, cutoff) in cutoffs {
+            connection.execute(
+                "DELETE FROM opened_notifications WHERE workspace = ?1 AND stored_at < ?2",
+                params![workspace, cutoff],
+            )?;
+            connection.execute(
+                "DELETE FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+                 AND object_type = 30 AND stored_at < ?2",
+                params![workspace, cutoff],
+            )?;
+        }
+        Ok(())
     }
 
     fn pending_shares(&self) -> Result<BTreeSet<(Id, Id)>, Error> {

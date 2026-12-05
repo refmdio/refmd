@@ -209,7 +209,8 @@ acceptance.
 Objects are immutable. A recovery backup with a greater `backup_sequence`
 replaces the previous one. Enrollment messages and notifications are deleted
 30 days after they are stored: an enrollment that has not completed by then is
-started again, and notifications are kept by the devices that received them.
+started again, and notifications are kept by the devices that received them,
+up to the 500 most recently stored in each workspace.
 Account secrets transfers and deliveries to restricted devices are kept, so
 that a device that was offline for a long time still receives them. A
 notification belongs to the workspace it describes, because its acceptance

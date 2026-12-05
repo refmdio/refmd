@@ -407,3 +407,121 @@ fn repeated_and_flooding_notifications_are_bounded() {
         "the oldest are left out"
     );
 }
+
+/// A notification dated before its workspace existed, or long before the
+/// server stored it, is shown no earlier than those; a device keeps at
+/// most MAX_KEPT_PER_WORKSPACE opened notifications per workspace, and read
+/// marks only for notifications it lists.
+#[test]
+fn backdated_times_are_bounded_and_old_notifications_pruned() {
+    use refmd_protocol::content::{NotificationBody, NotificationType};
+    use refmd_protocol::wire::encode;
+
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut bob = engine();
+    let b = bob.create_account(1).unwrap().account;
+    server.sync(&mut bob).unwrap();
+    for record in bob.account_records(b).unwrap() {
+        alice.add_account_record(b, &record).unwrap();
+    }
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &log, editor, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+    // The owner announces the share, which needs no comment.
+    let body = |created| NotificationBody {
+        kind: NotificationType::Share,
+        workspace,
+        resource: workspace,
+        comment: None,
+        excerpt: b"Team".to_vec(),
+        created,
+    };
+    alice.send_notification(b, &body(1_234), 4).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    let share = |engine: &Engine| {
+        engine
+            .notifications()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.kind == NotificationKind::Share)
+            .unwrap()
+    };
+    assert_eq!(share(&bob).at, 1_234);
+
+    // As if the workspace was created at 1,000,000 and the notification
+    // stored 50 days later.
+    let day: i64 = 24 * 60 * 60 * 1000;
+    let connection = bob.store().connection();
+    connection
+        .execute(
+            "UPDATE objects SET stored_at = 1000000 WHERE scope_kind = 1 AND scope_id = ?1
+             AND position = (SELECT min(position) FROM objects WHERE scope_kind = 1 AND scope_id = ?1)",
+            [workspace.0.to_vec()],
+        )
+        .unwrap();
+    connection
+        .execute("UPDATE opened_notifications SET stored_at = ?1", [50 * day])
+        .unwrap();
+    assert_eq!(share(&bob).at, 20 * day as u64);
+    connection
+        .execute("UPDATE opened_notifications SET stored_at = 0", [])
+        .unwrap();
+    let shown = share(&bob);
+    assert_eq!(shown.at, 1_000_000 - 5 * 60 * 1000);
+
+    // Read marks of notifications no longer listed are dropped.
+    bob.mark_notifications_read(&[shown.id.clone(), "n.00ff".to_owned()])
+        .unwrap();
+    bob.notifications().unwrap();
+    let marks = bob.device_setting("notifications.read").unwrap().unwrap();
+    assert_eq!(String::from_utf8(marks).unwrap(), shown.id);
+
+    // Opened notifications beyond the cap are deleted with their objects.
+    let extra = super::MAX_KEPT_PER_WORKSPACE + 10;
+    for index in 0..extra {
+        let mut hash = [0u8; 48];
+        hash[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+        connection
+            .execute(
+                "INSERT INTO opened_notifications (hash, workspace, body, sender, stored_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4)",
+                rusqlite::params![
+                    hash.to_vec(),
+                    workspace.0.to_vec(),
+                    encode(&body(10)),
+                    100 + index as i64
+                ],
+            )
+            .unwrap();
+    }
+    bob.notifications().unwrap();
+    let kept: i64 = connection
+        .query_row("SELECT count(*) FROM opened_notifications", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(kept as usize, super::MAX_KEPT_PER_WORKSPACE);
+    let old: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM objects WHERE object_type = 30 AND stored_at < 110",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(old, 0);
+}

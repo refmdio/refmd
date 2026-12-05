@@ -917,7 +917,10 @@ A client shows a notification once, identified by the SHA-384 hash of its
 covers through the ciphertext. It discards a notification whose `created` is
 more than five minutes after the time the server stored it, since a sender's
 clock may differ from the server's by that much but a later time cannot be
-genuine.
+genuine. A time before the workspace's creation, less those five minutes, or
+more than 30 days before the server stored the notification, its retention,
+is shown as that bound instead, so that a sender cannot bury a notification
+among old ones.
 
 ### 8.8 Server requests
 
