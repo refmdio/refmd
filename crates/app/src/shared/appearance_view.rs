@@ -826,7 +826,14 @@ impl Render for AppearancePanel {
                 this.child(
                     h_flex()
                         .gap_1()
-                        .child(Input::new(&input).small().id("theme-address"))
+                        // Named by the command that shows it, not by its
+                        // placeholder (WCAG 4.1.2, 2.5.3).
+                        .child(
+                            Input::new(&input)
+                                .small()
+                                .id("theme-address")
+                                .aria_label(tr("theme.install_address")),
+                        )
                         .child(
                             Button::new("theme-address-install")
                                 .small()
