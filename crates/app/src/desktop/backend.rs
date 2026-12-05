@@ -587,3 +587,70 @@ impl crate::shared::transfer::Transfer for Backend {
         })
     }
 }
+
+/// Tags and backlinks, from the engine.
+impl crate::shared::tags::References for Backend {
+    fn document_tags(
+        &self,
+        workspace: crate::shared::ItemId,
+        resource: crate::shared::ItemId,
+    ) -> crate::shared::Reply<Vec<String>> {
+        let result = self
+            .engine()
+            .document_tags(Id::from(workspace), Id::from(resource))
+            .map_err(|error| describe(&error));
+        Box::pin(futures::future::ready(result))
+    }
+
+    fn set_document_tags(
+        &self,
+        workspace: crate::shared::ItemId,
+        resource: crate::shared::ItemId,
+        tags: Vec<String>,
+    ) -> crate::shared::Reply<()> {
+        let result = self
+            .engine()
+            .set_document_tags(Id::from(workspace), Id::from(resource), &tags, now())
+            .map_err(|error| describe(&error));
+        if result.is_ok() {
+            self.changed();
+        }
+        Box::pin(futures::future::ready(result))
+    }
+
+    fn workspace_tags(
+        &self,
+        workspace: crate::shared::ItemId,
+    ) -> crate::shared::Reply<Vec<String>> {
+        let result = self
+            .engine()
+            .workspace_tags(Id::from(workspace))
+            .map(|tags| tags.into_iter().map(|(tag, _)| tag).collect())
+            .map_err(|error| describe(&error));
+        Box::pin(futures::future::ready(result))
+    }
+
+    fn backlinks(
+        &self,
+        workspace: crate::shared::ItemId,
+        resource: crate::shared::ItemId,
+    ) -> crate::shared::Reply<Vec<crate::shared::DocumentItem>> {
+        let result = self
+            .engine()
+            .backlinks(Id::from(workspace), Id::from(resource))
+            .map(|documents| {
+                documents
+                    .into_iter()
+                    .map(|document| crate::shared::DocumentItem {
+                        resource: document.resource.into(),
+                        title: document.title,
+                        kind: document.kind,
+                        parent: document.parent.map(Into::into),
+                        trashed: document.trashed,
+                    })
+                    .collect()
+            })
+            .map_err(|error| describe(&error));
+        Box::pin(futures::future::ready(result))
+    }
+}

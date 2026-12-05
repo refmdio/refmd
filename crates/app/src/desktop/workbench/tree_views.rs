@@ -285,6 +285,9 @@ impl Workbench {
                         .on_click(cx.listener(|this, _, window, cx| this.share_target(window, cx))),
                 )
             })
+            .child(crate::shared::tags::details_button(
+                &cx.entity().downgrade(),
+            ))
             .child(
                 Button::new("attach-file")
                     .ghost()

@@ -131,6 +131,27 @@ pub enum Call {
     TrashedDocuments {
         workspace: String,
     },
+    /// A document's tags, answered with [`Reply::Tags`].
+    DocumentTags {
+        workspace: String,
+        resource: String,
+    },
+    /// Replaces a document's tags.
+    SetDocumentTags {
+        workspace: String,
+        resource: String,
+        tags: Vec<String>,
+    },
+    /// The tags used in a workspace, answered with [`Reply::Tags`].
+    WorkspaceTags {
+        workspace: String,
+    },
+    /// The documents that link to a document, answered with
+    /// [`Reply::Documents`].
+    Backlinks {
+        workspace: String,
+        resource: String,
+    },
     /// The audit log of a workspace, for members holding `view_audit`.
     AuditLog {
         workspace: String,
@@ -610,6 +631,9 @@ pub enum Reply {
     },
     AuditLog {
         log: AuditLog,
+    },
+    Tags {
+        tags: Vec<String>,
     },
     Imported {
         documents: u32,

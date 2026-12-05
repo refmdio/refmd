@@ -716,6 +716,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
 
 mod audit;
 mod panels;
+mod references;
 mod transfer;
 mod zip;
 

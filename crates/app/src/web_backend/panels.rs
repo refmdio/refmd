@@ -188,6 +188,9 @@ pub fn document_bar<T: Transport>(
             .justify_end()
             .px_4()
             .pt_2()
+            .child(crate::shared::tags::details_button(
+                &cx.entity().downgrade(),
+            ))
             .child(
                 Button::new("share-document")
                     .small()

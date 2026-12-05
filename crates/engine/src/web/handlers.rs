@@ -168,6 +168,35 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 missing_attachments: export.missing_attachments as u32,
             })
         }
+        Call::DocumentTags {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| engine.document_tags(workspace, resource))
+                .map(|tags| Reply::Tags { tags })
+        }
+        Call::SetDocumentTags {
+            workspace,
+            resource,
+            tags,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            change(|engine| engine.set_document_tags(workspace, resource, &tags, now()))
+        }
+        Call::WorkspaceTags { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| engine.workspace_tags(workspace)).map(|tags| Reply::Tags {
+                tags: tags.into_iter().map(|(tag, _)| tag).collect(),
+            })
+        }
+        Call::Backlinks {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_engine(|engine| engine.backlinks(workspace, resource)).map(documents)
+        }
         Call::AuditLog { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| engine.audit_rows(workspace)).map(|log| Reply::AuditLog { log })
