@@ -93,8 +93,8 @@ provide a function answers `not_found`.
 | `document.create` | `workspace`, `parent` (a folder identifier, optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write` |
 | `folder.create` | `workspace`, `parent` (optional), `title` | `{"folder"}` | `documents:write` |
 | `document.edit` | `document`, and either `text` (the whole new text) or `start`, `end` (UTF-8 byte offsets), and `insert` | `null` | `documents:write` |
-| `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 5.6) | The stored JSON value, or `null` | None |
-| `data.set` | `place`, `value` | `null` | None, beyond permission to edit the resource |
+| `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 5.6) | The stored JSON value, or `null` | None, for a workspace the user chose for the plugin, a document in one, or a document given in the request |
+| `data.set` | `place`, `value` | `null` | As for `data.get`, and permission to edit the resource |
 | `network.fetch` | See section 2.5 | See section 2.5 | `network:{origin}` of the URL |
 | `credentials.get` | `name` | The stored string, or `null` | `credentials` |
 | `credentials.set` | `name`, `value` (a string, or `null` to delete) | `null` | `credentials` |
@@ -251,6 +251,11 @@ A plugin stores data in the three places of the key hierarchy, section 6.8:
 The host functions `data.get` and `data.set` (section 2.4) read and change a
 JSON value in these places. Changes are encrypted, signed, and synchronized like documents,
 and require the permissions for editing the resource that holds them.
+
+A plugin reaches plugin data only in the workspaces the user chose for it
+(section 3), or in a document given in the request. Otherwise a plugin
+allowed to read one workspace could copy its text into the plugin data of
+another workspace, where that workspace's members would receive it.
 
 ### 5.7 Background tasks
 

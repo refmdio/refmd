@@ -158,16 +158,22 @@ impl HostServices {
             .ok_or_else(|| PluginError::new("not_found", "no such document"))
     }
 
+    /// The place of plugin data a request names: the data resource of a
+    /// workspace the user chose for the plugin, or a document in one, or a
+    /// document given in the request. A plugin cannot keep data where it
+    /// cannot read, which would let it copy text from one workspace into
+    /// another's members' hands.
     fn place(&self, place: &Value) -> Result<(Id, DataPlace), PluginError> {
         if let Some(workspace) = place.get("workspace").and_then(Value::as_str) {
-            return Ok((parse_workspace(workspace)?, DataPlace::Workspace));
+            let workspace = self.allowed(parse_workspace(workspace)?)?;
+            return Ok((workspace, DataPlace::Workspace));
         }
         let document = place
             .get("document")
             .or_else(|| place.get("type_document"))
             .and_then(Value::as_str)
             .ok_or_else(|| PluginError::invalid("a place names a workspace or a document"))?;
-        let (workspace, resource) = parse_document(document)?;
+        let (workspace, resource) = self.document(document)?;
         Ok((workspace, DataPlace::Document(resource)))
     }
 
@@ -455,5 +461,86 @@ fn parent(request: &Value, workspace: Id) -> Result<Option<Id>, PluginError> {
             Ok(Some(folder))
         }
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use refmd_engine::Engine;
+    use refmd_engine::document::KIND_MARKDOWN;
+    use refmd_engine::session::auth::encode_id;
+    use refmd_engine::store::{DatabaseKey, Store};
+    use refmd_engine::testing::LocalServer;
+    use refmd_plugins::dispatch::Services;
+    use serde_json::json;
+
+    use super::{HostServices, document_id};
+
+    #[test]
+    fn plugin_data_stays_in_the_workspaces_the_plugin_may_use() {
+        let mut server = LocalServer::default();
+        let mut engine =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        engine.create_account(1).unwrap();
+        server.sync(&mut engine).unwrap();
+        let granted = engine.create_workspace("Granted", 2).unwrap();
+        let other = engine.create_workspace("Other", 2).unwrap();
+        server.sync(&mut engine).unwrap();
+        let elsewhere = engine
+            .create_document(other, "Elsewhere", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        server.sync(&mut engine).unwrap();
+        let engine = Arc::new(Mutex::new(engine));
+        let (notices, _) = futures::channel::mpsc::unbounded();
+        let mut services = HostServices::new(
+            Arc::downgrade(&engine),
+            BTreeSet::from([granted]),
+            notices,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let plugin = "org.example.board";
+
+        // The chosen workspace's data resource.
+        let place = json!({ "workspace": encode_id(&granted) });
+        services
+            .data_set(plugin, &place, &json!({ "a": 1 }))
+            .unwrap();
+        assert_eq!(
+            services.data_get(plugin, &place).unwrap(),
+            json!({ "a": 1 })
+        );
+
+        // Not another workspace's, nor a document there.
+        let place = json!({ "workspace": encode_id(&other) });
+        assert_eq!(
+            services
+                .data_set(plugin, &place, &json!("copied"))
+                .unwrap_err()
+                .code,
+            "denied"
+        );
+        assert_eq!(
+            services.data_get(plugin, &place).unwrap_err().code,
+            "denied"
+        );
+        let document = document_id(other, elsewhere);
+        let place = json!({ "document": document });
+        assert_eq!(
+            services
+                .data_set(plugin, &place, &json!("copied"))
+                .unwrap_err()
+                .code,
+            "denied"
+        );
+
+        // Unless the document was given in the request.
+        services.context = BTreeSet::from([document]);
+        services.data_set(plugin, &place, &json!("noted")).unwrap();
+        assert_eq!(services.data_get(plugin, &place).unwrap(), json!("noted"));
     }
 }
