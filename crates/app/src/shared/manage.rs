@@ -102,6 +102,21 @@ pub enum Invited {
     Pending,
 }
 
+/// An invitation the server holds for a workspace (sync, section 11.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingInvitationItem {
+    pub email: String,
+    pub role_name: String,
+    /// Who invited, by the address this device knows, if it knows one.
+    pub inviter: Option<String>,
+    /// When it was signed, in milliseconds since 1970.
+    pub created: u64,
+    /// Whether it expired or its inviter may no longer give the role.
+    pub lapsed: bool,
+    /// Whether the address has an account now, which a device adds.
+    pub accepted: bool,
+}
+
 /// An active share link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkItem {
@@ -177,6 +192,14 @@ pub trait Manage: Backend {
     /// Adds the account of `email` with `role`, or invites an address without
     /// one; its account is added with `role` once it exists.
     fn invite(&self, _workspace: ItemId, _email: String, _role: ItemId) -> Reply<Invited> {
+        unsupported()
+    }
+    /// The invitations the server holds for a workspace.
+    fn pending_invitations(&self, _workspace: ItemId) -> Reply<Vec<PendingInvitationItem>> {
+        unsupported()
+    }
+    /// Asks the server to forget an invitation.
+    fn cancel_invitation(&self, _workspace: ItemId, _email: String) -> Reply<()> {
         unsupported()
     }
     /// Marks an account as verified on this device, after the user compared

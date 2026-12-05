@@ -585,6 +585,26 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     assert_eq!(member(cx).unwrap().role_name, "Editor");
     assert!(!member(cx).unwrap().verified);
 
+    // The held invitation is listed with its role, and can be cancelled.
+    let pending = cx.read(|cx| panel.read(cx).pending().to_vec());
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        (pending[0].email.as_str(), pending[0].role_name.as_str()),
+        ("carol@example.com", "Editor")
+    );
+    assert!(!pending[0].lapsed && !pending[0].accepted);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("cancel-invitation", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| panel.read(cx).pending().is_empty()));
+    assert_eq!(
+        alice.lock().unwrap().pending_dismissals().unwrap(),
+        vec![(workspace, "carol@example.com".to_owned())]
+    );
+
     // Bob's identity can be verified at any time: the sheet shows the safety
     // number of the two accounts and marks him as verified on this device.
     let index = cx.read(|cx| {

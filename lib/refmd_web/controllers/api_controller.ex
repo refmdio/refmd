@@ -45,6 +45,35 @@ defmodule RefmdWeb.ApiController do
   def lookup_account(conn, _params), do: bad_request(conn)
 
   @doc """
+  The invitations the server holds for a workspace, for its members who may
+  add members (docs/sync.md, section 11.3). Clients check each signed
+  invitation themselves.
+  """
+  def invitations(conn, %{"workspace" => workspace}) do
+    case manager(conn, workspace) do
+      {:ok, workspace} ->
+        invitations =
+          Enum.map(Invitations.held(workspace), fn invitation ->
+            %{
+              email: to_string(invitation.email),
+              invitation: Base.url_encode64(invitation.grant, padding: false),
+              accepted: invitation.accepted_account != nil
+            }
+          end)
+
+        json(conn, %{invitations: invitations})
+
+      {:error, :forbidden} ->
+        forbidden(conn)
+
+      _ ->
+        bad_request(conn)
+    end
+  end
+
+  def invitations(conn, _params), do: bad_request(conn)
+
+  @doc """
   Records an invitation that a device of a member who may add members signed
   (docs/sync.md, section 11.3), and emails the address. If the address already
   belongs to an account, the managers' devices are told at once instead.

@@ -312,6 +312,35 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 engine.change_members(workspace, Intent::RemoveMember { account }, now())
             })
         }
+        Call::PendingInvitations { workspace } => {
+            let workspace = id(&workspace)?;
+            let held = http::held_invitations(workspace)
+                .await
+                .map_err(|error| error.to_string())?;
+            with_engine(|engine| {
+                let invitations = engine
+                    .pending_invitations(workspace, &held, now())
+                    .into_iter()
+                    .map(|pending| refmd_web_api::PendingInvitation {
+                        inviter_email: pending
+                            .inviter
+                            .and_then(|account| engine.member_email(account)),
+                        inviter: pending.inviter.as_ref().map(encode_id),
+                        email: pending.email,
+                        role: encode_id(&pending.role),
+                        role_name: pending.role_name,
+                        created: pending.created,
+                        lapsed: pending.lapsed,
+                        accepted: pending.accepted,
+                    })
+                    .collect();
+                Ok(Reply::PendingInvitations { invitations })
+            })
+        }
+        Call::CancelInvitation { workspace, email } => {
+            let workspace = id(&workspace)?;
+            change(|engine| engine.queue_dismissal(workspace, &email))
+        }
         Call::SetIdentityVerified { account, verified } => {
             let account = id(&account)?;
             change(|engine| engine.set_identity_verified(account, verified))

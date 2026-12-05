@@ -300,6 +300,43 @@ fn any_device_that_may_add_members_adds_an_invited_account_with_the_signed_role(
 }
 
 #[test]
+fn members_see_the_invitations_the_server_holds_as_signed() {
+    let mut server = LocalServer::default();
+    let (alice, carol, _bob, workspace, _b) = team(&mut server);
+    let a = alice.account().unwrap().unwrap();
+    let viewer = role(&alice, workspace, "Viewer");
+    let invitation = alice
+        .sign_invitation(workspace, "dora@example.com", viewer, 10)
+        .unwrap();
+    let held = vec![
+        ("dora@example.com".to_owned(), invitation.clone(), false),
+        // The server cannot pass an invitation off as another address's.
+        ("eve@example.com".to_owned(), invitation.clone(), false),
+    ];
+    let pending = carol.pending_invitations(workspace, &held, 20);
+    assert_eq!(
+        pending,
+        vec![crate::PendingInvitation {
+            email: "dora@example.com".into(),
+            role: viewer,
+            role_name: "Viewer".into(),
+            inviter: Some(a),
+            created: 10,
+            lapsed: false,
+            accepted: false,
+        }]
+    );
+    // An expired invitation is listed as lapsed, so that it can be cancelled.
+    let late = 10 + refmd_protocol::acceptance::INVITATION_LIFETIME + 1;
+    assert!(carol.pending_invitations(workspace, &held, late)[0].lapsed);
+    // Cancelled on this device, it is hidden until the server forgets it.
+    carol
+        .queue_dismissal(workspace, "dora@example.com")
+        .unwrap();
+    assert!(carol.pending_invitations(workspace, &held, 20).is_empty());
+}
+
+#[test]
 fn members_who_may_not_add_members_neither_invite_nor_add() {
     use crate::invitations::InvitationAction;
     let mut server = LocalServer::default();

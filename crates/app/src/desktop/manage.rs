@@ -12,7 +12,8 @@ use crate::shared::comments::{Comment, CommentThread, Comments};
 use crate::shared::history::{DocumentVersion, History, Versions};
 use crate::shared::manage::{
     AddingDevice, DayRange, DeviceItem, Invited, LinkItem, LinkSettings, Links, Manage, MemberItem,
-    Members, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY, WorkspaceSettings,
+    Members, PendingInvitationItem, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY,
+    WorkspaceSettings,
 };
 use crate::shared::{DocumentItem, ItemId, Reply};
 
@@ -202,6 +203,21 @@ impl Manage for Backend {
             // A directory of known accounts answers at once.
             super::backend::Inviter::Directory(_) => {
                 let found = inviter.invite(&email, workspace, role);
+                // Without a server, the invitation is held here, as the
+                // server would hold it.
+                if let Ok(EngineInvited::Pending) = found {
+                    let signed = self
+                        .engine()
+                        .sign_invitation(workspace, &email, role, now());
+                    match signed {
+                        Ok(invitation) => self.held_invitations().borrow_mut().push((
+                            email.trim().to_lowercase(),
+                            invitation,
+                            false,
+                        )),
+                        Err(error) => return answer(Err(describe(&error))),
+                    }
+                }
                 let result =
                     found.and_then(|found| invited(&engine, workspace, &email, role, found));
                 self.changed();
@@ -223,6 +239,51 @@ impl Manage for Backend {
                 })
             }
         }
+    }
+
+    fn pending_invitations(&self, workspace: ItemId) -> Reply<Vec<PendingInvitationItem>> {
+        let workspace = Id::from(workspace);
+        let engine = self.shared_engine();
+        let items = move |pending: Vec<refmd_engine::PendingInvitation>| {
+            let engine = engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pending
+                .into_iter()
+                .map(|pending| PendingInvitationItem {
+                    inviter: pending
+                        .inviter
+                        .and_then(|account| engine.member_email(account)),
+                    email: pending.email,
+                    role_name: pending.role_name,
+                    created: pending.created,
+                    lapsed: pending.lapsed,
+                    accepted: pending.accepted,
+                })
+                .collect()
+        };
+        match self.inviter() {
+            super::backend::Inviter::Directory(_) => {
+                let held = self.held_invitations().borrow().clone();
+                let pending = self.engine().pending_invitations(workspace, &held, now());
+                answer(Ok(items(pending)))
+            }
+            super::backend::Inviter::Api(api) => {
+                let listed = in_background(move || {
+                    refmd_engine::session::run_blocking(api.pending_invitations(workspace))
+                        .and_then(|result| result)
+                        .map_err(|error| error.to_string())
+                });
+                Box::pin(async move { Ok(items(listed.await?)) })
+            }
+        }
+    }
+
+    fn cancel_invitation(&self, workspace: ItemId, email: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        self.change(|engine| engine.queue_dismissal(workspace.into(), &email))
     }
 
     fn set_identity_verified(&self, account: ItemId, verified: bool) -> Reply<()> {

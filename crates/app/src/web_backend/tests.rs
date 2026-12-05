@@ -201,8 +201,21 @@ impl Worker {
                 },
             },
             Call::SetIdentityVerified { .. }
+            | Call::CancelInvitation { .. }
             | Call::RestoreDocument { .. }
             | Call::ChangeDeviceWorkspaces { .. } => Answer::Done,
+            Call::PendingInvitations { .. } => Answer::PendingInvitations {
+                invitations: vec![refmd_web_api::PendingInvitation {
+                    email: "new@example.com".into(),
+                    role: encode_id(&[8; 16]),
+                    role_name: "Editor".into(),
+                    inviter: Some(encode_id(&[9; 16])),
+                    inviter_email: None,
+                    created: 1_700_000_000_000,
+                    lapsed: false,
+                    accepted: false,
+                }],
+            },
             Call::RemoveDevice { recovery_key, .. } => {
                 if recovery_key.as_deref() == Some("wrong") {
                     return Err(refmd_web_api::WRONG_RECOVERY_KEY.to_owned());
@@ -765,7 +778,18 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
         ]
     );
 
-    // Members who may configure the workspace change its settings there.
+    // Members who may configure the workspace change its settings there, at
+    // the end of the sheet.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "members-panel",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-4000.))),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("save-settings", cx);
@@ -780,6 +804,19 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             .iter()
             .any(|call| matches!(call, Call::SaveWorkspaceSettings { settings, .. } if settings.trash_days == 30))
     );
+
+    // The invitation the server holds is listed, and is cancelled from there.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("pending-invitation", 0usize)).visible());
+        window.click(("cancel-invitation", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(worker.0.borrow().requests.iter().any(|call| matches!(
+        call,
+        Call::CancelInvitation { email, .. } if email == "new@example.com"
+    )));
 
     // Ada's identity is verified from her row: the sheet shows the safety
     // number and marks her as verified.

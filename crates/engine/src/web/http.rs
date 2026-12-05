@@ -252,6 +252,42 @@ pub(crate) fn invitation_body(invitation: &refmd_protocol::sync::Invitation) -> 
     })
 }
 
+/// The invitations the server holds for a workspace, as (email, signed
+/// invitation, whether the address has an account), which the caller checks.
+pub async fn held_invitations(
+    workspace: Id,
+) -> Result<Vec<(String, refmd_protocol::sync::Invitation, bool)>, TokenError> {
+    let reply = request(
+        "GET",
+        &format!("/api/invitations?workspace={}", encode_id(&workspace)),
+        None,
+    )
+    .await?;
+    let status = reply.status;
+    let json = reply
+        .json()
+        .filter(|_| status == 200)
+        .ok_or(TokenError::Server(status))?;
+    Ok(json["invitations"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let bytes =
+                        base64ct::Base64UrlUnpadded::decode_vec(item["invitation"].as_str()?)
+                            .ok()?;
+                    Some((
+                        item["email"].as_str()?.to_owned(),
+                        decode(&bytes).ok()?,
+                        item["accepted"].as_bool().unwrap_or(false),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// Uploads one encrypted attachment chunk (sync, section 12).
 pub async fn upload_chunk(
     workspace: Id,

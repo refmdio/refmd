@@ -65,6 +65,25 @@ defmodule Refmd.Accounts.Invitations do
   end
 
   @doc """
+  The signed invitations the server holds for `workspace`, newest first.
+  Invitations whose accounts became members are forgotten.
+  """
+  def held(workspace) do
+    Invitation
+    |> Ash.Query.filter(workspace == ^workspace and not is_nil(grant))
+    |> Ash.Query.sort(inserted_at: :desc)
+    |> Ash.read!()
+    |> Enum.reject(fn invitation ->
+      member? =
+        invitation.accepted_account != nil and
+          Memberships.member?(workspace, invitation.accepted_account)
+
+      if member?, do: forget(invitation)
+      member?
+    end)
+  end
+
+  @doc """
   Forgets an invitation that a member who may add members to its workspace,
   or its inviter, has acted on.
   """

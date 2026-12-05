@@ -213,6 +213,15 @@ pub enum Call {
         workspace: String,
         account: String,
     },
+    /// The invitations the server holds for a workspace.
+    PendingInvitations {
+        workspace: String,
+    },
+    /// Asks the server to forget an invitation.
+    CancelInvitation {
+        workspace: String,
+        email: String,
+    },
     /// Marks an account as verified on this device, after the user compared
     /// its safety number, or removes the mark.
     SetIdentityVerified {
@@ -630,6 +639,24 @@ pub struct Invitation {
     pub safety_number: Option<String>,
 }
 
+/// An invitation the server holds, as checked by the worker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingInvitation {
+    pub email: String,
+    pub role: String,
+    pub role_name: String,
+    /// The account that signed it, once its log is verified.
+    pub inviter: Option<String>,
+    /// The address the inviter was added with, if this device knows it.
+    pub inviter_email: Option<String>,
+    /// When it was signed, in milliseconds since 1970.
+    pub created: u64,
+    /// Whether it expired or its inviter may no longer give the role.
+    pub lapsed: bool,
+    /// Whether the address has an account now.
+    pub accepted: bool,
+}
+
 /// The result of inviting an email address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "invited", rename_all = "snake_case")]
@@ -947,6 +974,9 @@ pub enum Reply {
     },
     Invited {
         invited: Invited,
+    },
+    PendingInvitations {
+        invitations: Vec<PendingInvitation>,
     },
     Devices {
         devices: Vec<Device>,

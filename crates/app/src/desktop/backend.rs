@@ -19,6 +19,11 @@ pub enum Inviter {
     Directory(BTreeMap<String, Id>),
 }
 
+/// The invitations a test directory holds, as the server would: (email,
+/// signed invitation, whether the address has an account).
+pub type HeldInvitations =
+    std::rc::Rc<RefCell<Vec<(String, refmd_protocol::sync::Invitation, bool)>>>;
+
 impl Inviter {
     /// Looks up `email`, or invites it with `role`; runs on a background
     /// thread.
@@ -43,6 +48,8 @@ pub struct Backend {
     session: RefCell<Option<Session>>,
     events: RefCell<Option<UnboundedReceiver<SessionEvent>>>,
     directory: RefCell<BTreeMap<String, Id>>,
+    /// Without a session, the invitations held for tests.
+    held: HeldInvitations,
     plugins: std::cell::OnceCell<std::rc::Rc<super::plugins::PluginManager>>,
     on_change: Box<dyn Fn()>,
     label: String,
@@ -59,6 +66,7 @@ impl Backend {
             engine: session.engine().clone(),
             events: RefCell::new(events),
             directory: RefCell::new(BTreeMap::new()),
+            held: HeldInvitations::default(),
             plugins: std::cell::OnceCell::new(),
             session: RefCell::new(Some(session)),
             on_change: Box::new(|| {}),
@@ -75,6 +83,7 @@ impl Backend {
             session: RefCell::new(None),
             events: RefCell::new(None),
             directory: RefCell::new(BTreeMap::new()),
+            held: HeldInvitations::default(),
             plugins: std::cell::OnceCell::new(),
             on_change: Box::new(on_change),
             label: label.to_owned(),
@@ -91,6 +100,11 @@ impl Backend {
 
     /// Makes email addresses known to a local backend's inviter. Used by
     /// tests.
+    /// The invitations held without a session, for tests.
+    pub fn held_invitations(&self) -> HeldInvitations {
+        self.held.clone()
+    }
+
     /// Points an address of the test directory at another account.
     #[cfg(test)]
     pub fn set_directory_entry(&self, email: &str, account: Id) {

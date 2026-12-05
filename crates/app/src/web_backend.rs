@@ -16,7 +16,7 @@ use refmd_web_api::{Call, Reply as Answer, WorkerMessage};
 
 use crate::shared::manage::{
     AddingDevice, DayRange, DeviceItem, Invited, LinkItem, Links, Manage, MemberItem, Members,
-    Retention, RoleItem, ShareLevel, WorkspaceSettings,
+    PendingInvitationItem, Retention, RoleItem, ShareLevel, WorkspaceSettings,
 };
 use crate::shared::workbench::{Hooks, Workbench};
 use crate::shared::{
@@ -608,6 +608,38 @@ impl<T: Transport> Manage for WebBackend<T> {
                 refmd_web_api::Invited::Pending => Invited::Pending,
             }),
             _ => None,
+        })
+    }
+
+    fn pending_invitations(&self, workspace: ItemId) -> Reply<Vec<PendingInvitationItem>> {
+        let call = Call::PendingInvitations {
+            workspace: workspace.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::PendingInvitations { invitations } => Some(
+                invitations
+                    .into_iter()
+                    .map(|pending| PendingInvitationItem {
+                        email: pending.email,
+                        role_name: pending.role_name,
+                        inviter: pending.inviter_email,
+                        created: pending.created,
+                        lapsed: pending.lapsed,
+                        accepted: pending.accepted,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
+    fn cancel_invitation(&self, workspace: ItemId, email: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::CancelInvitation {
+            workspace: workspace.encode(),
+            email,
         })
     }
 

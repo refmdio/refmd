@@ -109,6 +109,23 @@ defmodule RefmdWeb.ApiControllerTest do
     assert held.inviter_account == owner.account_id
     assert held.grant == Base.decode64!(invitations["owner"])
 
+    # Members who may add members list what the server holds, with the
+    # signed invitations, which their clients check.
+    grant64 = invitations["owner"] |> Base.decode64!() |> Base.url_encode64(padding: false)
+
+    assert %{
+             "invitations" => [
+               %{"email" => "invitee@example.com", "invitation" => ^grant64, "accepted" => false}
+             ]
+           } =
+             signed_in(owner)
+             |> get(~p"/api/invitations?#{%{workspace: workspace}}")
+             |> json_response(200)
+
+    assert signed_in(member)
+           |> get(~p"/api/invitations?#{%{workspace: workspace}}")
+           |> json_response(403)
+
     # Only members who may add members invite, and only with invitations
     # their own devices signed.
     assert invite(member, workspace, invitations["member"]) |> json_response(403)

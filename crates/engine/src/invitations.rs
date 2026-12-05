@@ -44,6 +44,25 @@ pub enum InvitationAction {
     Leave,
 }
 
+/// An invitation the server holds for a workspace, as a member who may add
+/// members sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingInvitation {
+    pub email: String,
+    pub role: Id,
+    /// The role's name, or `Owner`.
+    pub role_name: String,
+    /// The account that signed it, once its log is verified here.
+    pub inviter: Option<Id>,
+    /// When it was signed, in milliseconds since the Unix epoch.
+    pub created: Timestamp,
+    /// Whether it can no longer be acted on: it expired, or its inviter may no
+    /// longer give the role.
+    pub lapsed: bool,
+    /// Whether the address has an account now, which a device adds.
+    pub accepted: bool,
+}
+
 fn hex(id: &Id) -> String {
     id.0.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -198,6 +217,53 @@ impl Engine {
             created,
         )?;
         self.remember_member_email(invitation.account, &invitation.email)
+    }
+
+    /// The invitations the server says it holds for `workspace`, as (email,
+    /// signed invitation, whether the address has an account), checked here:
+    /// those that do not name the workspace and the address are left out, as
+    /// are those this device asked the server to forget.
+    pub fn pending_invitations(
+        &self,
+        workspace: Id,
+        held: &[(String, Invitation, bool)],
+        now: Timestamp,
+    ) -> Vec<PendingInvitation> {
+        let Some(view) = self.workspace(&workspace) else {
+            return Vec::new();
+        };
+        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let names: std::collections::BTreeMap<Id, String> = self
+            .roles(workspace)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(role, name, _)| (role, name))
+            .chain([(Id::OWNER_ROLE, "Owner".to_owned())])
+            .collect();
+        let cancelled = self.pending_dismissals().unwrap_or_default();
+        held.iter()
+            .filter(|(email, invitation, _)| {
+                invitation.tbs.workspace == workspace
+                    && invitation.tbs.email == invitation_email(email)
+                    && !cancelled.contains(&(workspace, email.trim().to_lowercase()))
+            })
+            .map(|(email, invitation, accepted)| {
+                let (inviter, lapsed) = match context.accept_invitation(invitation, email, now) {
+                    Ok(grant) => (Some(grant.inviter), false),
+                    Err(AcceptError::Pending) => (None, false),
+                    Err(_) => (None, true),
+                };
+                PendingInvitation {
+                    email: email.trim().to_lowercase(),
+                    role: invitation.tbs.role,
+                    role_name: names.get(&invitation.tbs.role).cloned().unwrap_or_default(),
+                    inviter,
+                    created: invitation.tbs.created,
+                    lapsed,
+                    accepted: *accepted,
+                }
+            })
+            .collect()
     }
 
     /// Queues `dismiss_invitation` for the account channel.

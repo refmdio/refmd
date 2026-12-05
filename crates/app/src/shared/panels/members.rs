@@ -23,7 +23,9 @@ use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{Invited, Manage, MemberItem, Retention, RoleItem, WorkspaceSettings};
+use crate::shared::manage::{
+    Invited, Manage, MemberItem, PendingInvitationItem, Retention, RoleItem, WorkspaceSettings,
+};
 use crate::shared::model::ItemId;
 
 pub enum MembersEvent {
@@ -85,6 +87,8 @@ pub struct MembersPanel<B: Manage> {
     /// The addresses of the last invitation that could not be invited, which
     /// stay in the field.
     retry: Vec<String>,
+    /// The invitations the server holds for the workspace.
+    pending: Vec<PendingInvitationItem>,
     busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -99,8 +103,10 @@ impl<B: Manage> MembersPanel<B> {
         cx: &mut Context<Self>,
     ) -> Self {
         let email = cx.new(|cx| {
+            // A fixed height, so that the controls below stay in place while
+            // addresses are entered; longer lists scroll.
             TextareaState::new(window, cx)
-                .auto_grow(1, 6)
+                .auto_grow(3, 3)
                 .submit_on_enter(true)
                 .placeholder("name@example.com, other@example.com")
         });
@@ -130,6 +136,7 @@ impl<B: Manage> MembersPanel<B> {
             message: None,
             results: Vec::new(),
             retry: Vec::new(),
+            pending: Vec::new(),
             busy: false,
             _subscriptions: vec![subscription],
         };
@@ -156,6 +163,11 @@ impl<B: Manage> MembersPanel<B> {
         self.message.as_ref().map(|(message, _)| message.as_ref())
     }
 
+    /// The invitations the server holds, as listed.
+    pub fn pending(&self) -> &[PendingInvitationItem] {
+        &self.pending
+    }
+
     /// What happened to each address of the last invitation.
     pub fn results(&self) -> Vec<String> {
         self.results
@@ -164,8 +176,13 @@ impl<B: Manage> MembersPanel<B> {
             .collect()
     }
 
-    /// Reads the members and roles again.
+    /// Reads the members, roles, and held invitations again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let reply = self.backend.pending_invitations(self.workspace);
+        settle(self, cx, reply, |this, result, cx| {
+            this.pending = result.unwrap_or_default();
+            cx.notify();
+        });
         let reply = self.backend.members(self.workspace);
         settle(self, cx, reply, |this, result, cx| {
             let Ok(members) = result else {
@@ -328,6 +345,82 @@ impl<B: Manage> MembersPanel<B> {
                 this.invite_next(queue, role, window, cx);
             },
         );
+    }
+
+    /// Asks the server to forget an invitation; managers and the inviter may.
+    fn cancel_invitation(&mut self, email: String, cx: &mut Context<Self>) {
+        let reply = self
+            .backend
+            .cancel_invitation(self.workspace, email.clone());
+        settle(self, cx, reply, move |this, result, cx| {
+            this.message = Some(match result {
+                Ok(()) => (
+                    tr_with("members.invitation_cancelled", &[("email", &email)]),
+                    false,
+                ),
+                Err(error) => (error.into(), true),
+            });
+            this.refresh(cx);
+        });
+    }
+
+    /// One held invitation: the address, its role and state, and a way to
+    /// cancel it.
+    fn render_pending(
+        &self,
+        index: usize,
+        invitation: &PendingInvitationItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let date = crate::shared::text::format_time(invitation.created);
+        let status = if invitation.accepted {
+            tr("members.invitation_joining")
+        } else if invitation.lapsed {
+            tr("members.invitation_lapsed")
+        } else {
+            match &invitation.inviter {
+                Some(name) => tr_with(
+                    "members.invitation_sent_by",
+                    &[("date", &date), ("name", name)],
+                ),
+                None => tr_with("members.invitation_sent", &[("date", &date)]),
+            }
+        };
+        let detail = tr_with(
+            "members.invitation_detail",
+            &[("role", &invitation.role_name), ("status", &status)],
+        );
+        let email = invitation.email.clone();
+        h_flex()
+            .id(("pending-invitation", index))
+            .test_support()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .items_center()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Label::new(invitation.email.clone()).text_sm())
+                    .child(
+                        Label::new(detail)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            )
+            .when(self.can_manage, |this| {
+                this.child(
+                    Button::new(("cancel-invitation", index))
+                        .small()
+                        .ghost()
+                        .label(tr("members.cancel_invitation"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.cancel_invitation(email.clone(), cx)
+                        })),
+                )
+            })
+            .into_any_element()
     }
 
     /// Marks a member as verified on this device, or removes the mark.
@@ -803,6 +896,23 @@ impl<B: Manage> Render for MembersPanel<B> {
                     ))
                     .children(rows),
             )
+            .when(self.can_manage && !self.pending.is_empty(), |this| {
+                let pending: Vec<AnyElement> = self
+                    .pending
+                    .iter()
+                    .enumerate()
+                    .map(|(index, invitation)| self.render_pending(index, invitation, cx))
+                    .collect();
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(crate::shared::workbench::section_heading(
+                            "heading-members-invitations",
+                            tr("members.invitations"),
+                        ))
+                        .children(pending),
+                )
+            })
             .when_some(selected, |this, member| {
                 this.child(self.render_selected(&member, cx))
             })

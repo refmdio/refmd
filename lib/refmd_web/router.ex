@@ -102,6 +102,7 @@ defmodule RefmdWeb.Router do
         :get_chunk
 
     get "/accounts", ApiController, :lookup_account
+    get "/invitations", ApiController, :invitations
     post "/invitations", ApiController, :invite
   end
 

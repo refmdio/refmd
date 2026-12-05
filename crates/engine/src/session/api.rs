@@ -368,6 +368,48 @@ impl Api {
         Ok(Some(account))
     }
 
+    /// The invitations the server holds for a workspace, checked by the
+    /// engine (sync, section 11.3).
+    pub async fn pending_invitations(
+        &self,
+        workspace: Id,
+    ) -> Result<Vec<crate::PendingInvitation>, SessionError> {
+        let response = self
+            .request(
+                "GET",
+                &format!("/api/invitations?workspace={}", encode_id(&workspace)),
+                None,
+            )
+            .await?;
+        let json = response
+            .json()
+            .filter(|_| response.status == 200)
+            .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
+        let held: Vec<(String, refmd_protocol::sync::Invitation, bool)> = json["invitations"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let bytes =
+                            base64ct::Base64UrlUnpadded::decode_vec(item["invitation"].as_str()?)
+                                .ok()?;
+                        Some((
+                            item["email"].as_str()?.to_owned(),
+                            decode(&bytes).ok()?,
+                            item["accepted"].as_bool().unwrap_or(false),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .pending_invitations(workspace, &held, now()))
+    }
+
     /// Invites `email` to a workspace with `role`: looks up its account, or
     /// signs an invitation that the server holds until the address has one
     /// (sync, section 11.3).
@@ -386,6 +428,7 @@ impl Api {
             .map_err(|_| Error::Internal("engine lock"))?
             .sign_invitation(workspace, email, role, now())?;
         let body = serde_json::json!({
+            "workspace": encode_id(&workspace),
             "invitation": encode_id_bytes(&refmd_protocol::wire::encode(&invitation)),
         });
         let response = self
@@ -477,6 +520,11 @@ mod tests {
                 let invitation: refmd_protocol::sync::Invitation =
                     refmd_protocol::wire::decode(&bytes).unwrap();
                 assert_eq!(invitation.tbs.email, b"new@example.com");
+                // The server finds the workspace's state by the field.
+                assert_eq!(
+                    value["workspace"].as_str(),
+                    Some(encode_id(&invitation.tbs.workspace).as_str())
+                );
                 ("202 Accepted", "{}".to_owned())
             } else {
                 ("400 Bad Request", "{}".to_owned())
