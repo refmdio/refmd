@@ -86,6 +86,12 @@ impl Engine {
                 self.wrap_for_covering_links(workspace, item, created)?;
             }
         }
+        self.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Move,
+            resource,
+            created,
+        )?;
         Ok(())
     }
 
@@ -100,6 +106,12 @@ impl Engine {
         self.edit_document(workspace, resource, created, |document| {
             document.set_trashed(Some(created))
         })?;
+        self.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Trash,
+            resource,
+            created,
+        )?;
         self.queue_request(workspace, "trash", resource)
     }
 
@@ -115,6 +127,12 @@ impl Engine {
             document.set_trashed(None)
         })?;
         self.restoring.insert((workspace, resource), STALE_PUSHES);
+        self.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Restore,
+            resource,
+            created,
+        )?;
         self.queue_request(workspace, "restore", resource)
     }
 

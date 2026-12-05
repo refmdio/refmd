@@ -1,0 +1,288 @@
+//! Tests of the audit log: its key, its entries, and who reads them.
+
+use refmd_protocol::content::AuditOperation;
+use refmd_protocol::sync::AnyObject;
+
+use super::{AuditAction, AuditActor, AuditItem};
+use crate::document::KIND_MARKDOWN;
+use crate::members::Intent;
+use crate::store::{DatabaseKey, Store};
+use crate::testing::LocalServer;
+use crate::{Engine, Id, Scope, outbox};
+
+fn person(server: &mut LocalServer) -> (Engine, Id) {
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let created = engine.create_account(1).unwrap();
+    server.sync(&mut engine).unwrap();
+    (engine, created.account)
+}
+
+fn role(engine: &Engine, workspace: Id, name: &str) -> Id {
+    engine
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, role, _)| role == name)
+        .unwrap()
+        .0
+}
+
+/// Lets each engine maintain the audit key and syncs it, twice, so that
+/// keys recorded by one reach the others.
+fn settle(server: &mut LocalServer, engines: &mut [&mut Engine], workspace: Id, now: u64) {
+    for _ in 0..2 {
+        for engine in engines.iter_mut() {
+            server.sync(engine).unwrap();
+            engine.maintain_audit(workspace, now).unwrap();
+            server.sync(engine).unwrap();
+        }
+    }
+}
+
+fn reported(items: &[AuditItem]) -> Vec<(AuditOperation, Option<String>)> {
+    items
+        .iter()
+        .filter_map(|item| match item.action {
+            AuditAction::Resource(operation) => Some((operation, item.title.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The audit key deliveries the server stored for a recipient and generation.
+fn deliveries(server: &LocalServer, alice: &mut Engine, workspace: Id) -> Vec<(Id, u32)> {
+    // A fresh engine of the owner sees every stored object through ingest;
+    // deliveries are read from what the owner's engine stored.
+    server.catch_up(alice, Scope::Workspace(workspace)).unwrap();
+    let mut statement = alice
+        .store()
+        .connection()
+        .prepare("SELECT object FROM objects WHERE scope_id = ?1 AND object_type = 18")
+        .unwrap();
+    statement
+        .query_map([workspace.0.to_vec()], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|bytes| {
+            let object: refmd_protocol::sync::Object =
+                refmd_protocol::wire::decode(&bytes.unwrap()).unwrap();
+            match object.parse().unwrap() {
+                AnyObject::AuditKeyDelivery(delivery) => (
+                    delivery.tbs.context.recipient_account,
+                    delivery.tbs.context.audit_generation,
+                ),
+                _ => unreachable!(),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn holders_of_view_audit_read_what_members_did() {
+    let mut server = LocalServer::default();
+    let (mut alice, a) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    let (mut carol, c) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // The owner records the workspace's first audit key.
+    assert!(alice.can_view_audit(workspace));
+    assert!(alice.maintain_audit(workspace, 3).unwrap());
+    assert!(
+        !alice.maintain_audit(workspace, 3).unwrap(),
+        "recorded once while queued"
+    );
+    server.sync(&mut alice).unwrap();
+    let state = alice.workspace(&workspace).unwrap().log().current();
+    assert_eq!(state.audit_key().map(|(generation, _)| generation), Some(0));
+
+    // Creating a document writes an entry about it.
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Bob becomes an admin, which holds view_audit, and Carol an editor.
+    for (log, name) in [
+        (server.account_records(b), "Admin"),
+        (server.account_records(c), "Editor"),
+    ] {
+        let account = log[0].tbs.account;
+        for record in &log {
+            alice.add_account_record(account, record).unwrap();
+        }
+        let role = role(&alice, workspace, name);
+        let member_log = alice.account_log(&account).unwrap().clone();
+        alice.add_member(workspace, &member_log, role, 5).unwrap();
+        server.sync(&mut alice).unwrap();
+    }
+    settle(
+        &mut server,
+        &mut [&mut alice, &mut bob, &mut carol],
+        workspace,
+        6,
+    );
+
+    // Carol, who cannot read the log, still writes entries about what she
+    // does.
+    assert!(!carol.can_view_audit(workspace));
+    assert!(carol.audit_log(workspace).is_err());
+    carol.trash_document(workspace, plan, 7).unwrap();
+    server.sync(&mut carol).unwrap();
+    // An entry about an operation she may not perform is shown as such.
+    carol
+        .record_audit(workspace, AuditOperation::Purge, plan, 8)
+        .unwrap();
+    server.sync(&mut carol).unwrap();
+
+    for reader in [&mut alice, &mut bob] {
+        server.sync(reader).unwrap();
+        reader.maintain_audit(workspace, 9).unwrap();
+        let log = reader.audit_log(workspace).unwrap();
+        assert_eq!(log.unreadable, 0);
+        assert_eq!(
+            reported(&log.items),
+            vec![
+                (AuditOperation::Purge, Some("Plan".into())),
+                (AuditOperation::Trash, Some("Plan".into())),
+                (AuditOperation::Create, Some("Plan".into())),
+            ]
+        );
+        let purge = &log.items[0];
+        assert_eq!(purge.actor, AuditActor::Account(c));
+        assert!(!purge.verified && !purge.permitted);
+        assert!(log.items[1].permitted);
+        // Changes the server verified are listed with them.
+        assert!(log.items.iter().any(|item| item.verified
+            && item.actor == AuditActor::Account(a)
+            && matches!(item.action, AuditAction::AddedMember { account, .. } if account == b)));
+        assert!(
+            log.items
+                .iter()
+                .any(|item| matches!(item.action, AuditAction::RecordedAuditKey { generation: 0 }))
+        );
+        assert_eq!(
+            log.items.last().map(|item| item.action),
+            Some(AuditAction::CreatedWorkspace)
+        );
+    }
+}
+
+#[test]
+fn losing_view_audit_replaces_the_key_for_the_remaining_holders_only() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.maintain_audit(workspace, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    let log = server.account_records(b);
+    for record in &log {
+        alice.add_account_record(b, record).unwrap();
+    }
+    let admin = role(&alice, workspace, "Admin");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, admin, 4).unwrap();
+    server.sync(&mut alice).unwrap();
+    settle(&mut server, &mut [&mut alice, &mut bob], workspace, 5);
+    assert!(bob.audit_log(workspace).is_ok());
+    assert!(
+        deliveries(&server, &mut alice, workspace).contains(&(b, 0)),
+        "bob received the first key"
+    );
+
+    // Bob becomes an editor: the key is replaced, and only Alice gets the
+    // new one.
+    let editor = role(&alice, workspace, "Editor");
+    alice
+        .change_members(
+            workspace,
+            Intent::ChangeMemberRole {
+                account: b,
+                role: editor,
+            },
+            6,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    assert!(
+        alice
+            .workspace(&workspace)
+            .unwrap()
+            .log()
+            .current()
+            .audit_key_pending()
+    );
+    // Nothing is written while the key is pending.
+    assert!(
+        !alice
+            .record_audit(workspace, AuditOperation::Create, workspace, 6)
+            .unwrap()
+    );
+    settle(&mut server, &mut [&mut alice, &mut bob], workspace, 7);
+    let state = alice.workspace(&workspace).unwrap().log().current();
+    assert_eq!(state.audit_key().map(|(generation, _)| generation), Some(1));
+    assert!(!state.audit_key_pending());
+    let delivered = deliveries(&server, &mut alice, workspace);
+    assert!(!delivered.contains(&(b, 1)), "{delivered:?}");
+    assert!(!bob.can_view_audit(workspace));
+
+    // Bob's new entries are written under the new key, which he cannot
+    // open; Alice reads them.
+    bob.create_document(workspace, "Note", KIND_MARKDOWN, None, 8)
+        .unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    let log = alice.audit_log(workspace).unwrap();
+    assert_eq!(
+        reported(&log.items).first(),
+        Some(&(AuditOperation::Create, Some("Note".into())))
+    );
+}
+
+#[test]
+fn a_key_whose_place_another_holder_took_is_dropped() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    for record in &server.account_records(b) {
+        alice.add_account_record(b, record).unwrap();
+    }
+    let admin = role(&alice, workspace, "Admin");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, admin, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    // Both holders record a first key at once; Alice's arrives first.
+    assert!(alice.maintain_audit(workspace, 4).unwrap());
+    assert!(bob.maintain_audit(workspace, 4).unwrap());
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(
+        outbox::pending(bob.store().connection(), Scope::Workspace(workspace))
+            .unwrap()
+            .len(),
+        1,
+        "refused for its place"
+    );
+    // After catching up, Bob drops his key and takes Alice's.
+    settle(&mut server, &mut [&mut alice, &mut bob], workspace, 5);
+    assert!(
+        outbox::pending(bob.store().connection(), Scope::Workspace(workspace))
+            .unwrap()
+            .is_empty()
+    );
+    alice
+        .create_document(workspace, "Note", KIND_MARKDOWN, None, 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    let log = bob.audit_log(workspace).unwrap();
+    assert_eq!(log.unreadable, 0);
+    assert_eq!(reported(&log.items).len(), 1);
+}

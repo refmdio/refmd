@@ -393,6 +393,12 @@ async fn flush_all(
                 let mut engine = context.engine()?;
                 engine.remove_request(request.id)?;
                 if request.event == "purge" {
+                    engine.record_audit(
+                        request.workspace,
+                        refmd_protocol::content::AuditOperation::Purge,
+                        request.resource,
+                        now(),
+                    )?;
                     engine.forget_document(request.workspace, request.resource)?;
                     drop(engine);
                     context.changed(Changes {
@@ -477,6 +483,8 @@ async fn handle(
                 // Documents that others added to a folder this device shared
                 // are wrapped for its links.
                 context.engine()?.wrap_uncovered(workspace, now())?;
+                // The audit key is recorded, replaced, and delivered.
+                context.engine()?.maintain_audit(workspace, now())?;
                 // A change refused for a conflict can be built again now.
                 if context.engine()?.has_outbox(scope)? {
                     flush_scope(context, client, joined, scope).await?;

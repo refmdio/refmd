@@ -96,7 +96,16 @@ impl Engine {
         let text = self
             .document_text_at(workspace, resource, version)?
             .ok_or(Error::Refused("no such version"))?;
-        self.set_document_text(workspace, resource, &text, created)
+        let changed = self.set_document_text(workspace, resource, &text, created)?;
+        if changed {
+            self.record_audit(
+                workspace,
+                refmd_protocol::content::AuditOperation::RestoreVersion,
+                resource,
+                created,
+            )?;
+        }
+        Ok(changed)
     }
 }
 

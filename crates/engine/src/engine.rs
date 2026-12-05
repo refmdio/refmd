@@ -670,6 +670,12 @@ impl Engine {
         if parent.is_some() {
             self.wrap_for_covering_links(workspace, resource, created)?;
         }
+        self.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Create,
+            resource,
+            created,
+        )?;
         Ok(resource)
     }
 
@@ -755,7 +761,14 @@ impl Engine {
     ) -> Result<(), Error> {
         self.edit_document(workspace, resource, created, |document| {
             document.set_title(title)
-        })
+        })?;
+        self.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Rename,
+            resource,
+            created,
+        )?;
+        Ok(())
     }
 
     /// The body of a document as stored on this device.

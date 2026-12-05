@@ -510,6 +510,12 @@ async fn flush_all(
                 context.with(|engine| {
                     engine.remove_request(request.id)?;
                     if request.event == "purge" {
+                        engine.record_audit(
+                            request.workspace,
+                            refmd_protocol::content::AuditOperation::Purge,
+                            request.resource,
+                            now(),
+                        )?;
                         engine.forget_document(request.workspace, request.resource)?;
                     }
                     Ok(())
@@ -587,6 +593,8 @@ async fn handle(
                 // Documents that others added to a folder this browser shared
                 // are wrapped for its links.
                 context.with(|engine| engine.wrap_uncovered(workspace, now()))?;
+                // The audit key is recorded, replaced, and delivered.
+                context.with(|engine| engine.maintain_audit(workspace, now()))?;
                 // A change refused for a conflict can be built again now.
                 if context.with(|engine| engine.has_outbox(scope))? {
                     flush_scope(context, client, joined, scope).await?;

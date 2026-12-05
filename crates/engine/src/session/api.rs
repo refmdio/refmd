@@ -165,6 +165,11 @@ impl Api {
         if response.status != 200 && response.status != 201 {
             return Err(publication_error(&response));
         }
+        self.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Publish,
+            resource,
+        )?;
         response
             .json()
             .and_then(|json| json["url"].as_str().map(str::to_owned))
@@ -185,10 +190,29 @@ impl Api {
             .request("POST", "/api/publications/withdraw", Some(&body))
             .await?;
         if (200..300).contains(&response.status) {
+            self.record_audit(
+                workspace,
+                refmd_protocol::content::AuditOperation::Withdraw,
+                resource,
+            )?;
             Ok(())
         } else {
             Err(publication_error(&response))
         }
+    }
+
+    /// Records an audit entry about an operation the server performed.
+    fn record_audit(
+        &self,
+        workspace: Id,
+        operation: refmd_protocol::content::AuditOperation,
+        resource: Id,
+    ) -> Result<(), SessionError> {
+        self.engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .record_audit(workspace, operation, resource, timestamp())?;
+        Ok(())
     }
 
     /// Uploads one encrypted attachment chunk (sync, section 12).

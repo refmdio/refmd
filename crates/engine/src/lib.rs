@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod attachments;
+pub mod audit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
 pub mod comments;
