@@ -202,6 +202,12 @@ impl Worker {
             Call::SetIdentityVerified { .. }
             | Call::RestoreDocument { .. }
             | Call::ChangeDeviceWorkspaces { .. } => Answer::Done,
+            Call::RemoveDevice { recovery_key, .. } => {
+                if recovery_key.as_deref() == Some("wrong") {
+                    return Err(refmd_web_api::WRONG_RECOVERY_KEY.to_owned());
+                }
+                Answer::Done
+            }
             Call::TrashedDocuments { workspace } => Answer::Documents {
                 documents: self
                     .documents
@@ -1275,4 +1281,24 @@ fn a_limited_device_s_workspaces_change_through_the_worker() {
             edit: true,
         })
     );
+}
+
+#[test]
+fn devices_are_removed_through_the_worker() {
+    use crate::shared::manage::{Manage as _, WRONG_RECOVERY_KEY};
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    let device = ItemId([7; 16]);
+    futures::executor::block_on(backend.remove_device(device, None)).unwrap();
+    assert!(worker.0.borrow().requests.iter().any(|call| matches!(
+        call,
+        Call::RemoveDevice {
+            recovery_key: None,
+            ..
+        }
+    )));
+    // A wrong recovery key is named as such, for the panel to say so.
+    let refused = futures::executor::block_on(backend.remove_device(device, Some("wrong".into())));
+    assert_eq!(refused.unwrap_err(), WRONG_RECOVERY_KEY);
 }

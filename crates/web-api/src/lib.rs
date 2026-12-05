@@ -366,6 +366,12 @@ pub enum Call {
         workspaces: Vec<String>,
         edit: bool,
     },
+    /// Removes a device of the account. A full device needs the recovery
+    /// key; a wrong one is refused with [`WRONG_RECOVERY_KEY`].
+    RemoveDevice {
+        device: String,
+        recovery_key: Option<String>,
+    },
     /// Signs out every device of the account.
     SignOutEverywhere,
     /// The comment threads of a document, answered with
