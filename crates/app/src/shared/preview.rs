@@ -278,6 +278,10 @@ pub struct Preview {
     renderer: Arc<dyn BlockRenderer>,
     images: Option<Arc<dyn AttachedImages>>,
     files: Option<Arc<super::attachments::AttachedFiles>>,
+    /// Drawn as one block among others, in rendered editing: without the
+    /// page's padding and scrolling, so that it lines up with the blocks
+    /// around it.
+    inline: bool,
     seen: u64,
     _poll: Option<Task<()>>,
 }
@@ -294,8 +298,17 @@ impl Preview {
             renderer,
             images: None,
             files: None,
+            inline: false,
             seen,
             _poll: None,
+        }
+    }
+
+    /// Draws the preview as one block among others ([`Preview::inline`]).
+    pub fn set_inline(&mut self, inline: bool, cx: &mut Context<Self>) {
+        if self.inline != inline {
+            self.inline = inline;
+            cx.notify();
         }
     }
 
@@ -570,6 +583,16 @@ impl Render for Preview {
         // One view for the whole document, so that a selection can cross
         // blocks; rules reach the parts the Markdown view offers places for
         // (themes section 5).
+        if self.inline {
+            self.poll(cx);
+            return div()
+                .id("preview-content")
+                .test_support()
+                .w_full()
+                .themed(&content_chain("preview"), cx)
+                .child(view)
+                .into_any_element();
+        }
         let element = div()
             .id("preview")
             .size_full()
@@ -577,13 +600,15 @@ impl Render for Preview {
             .themed(&super::theme_parts::editor_chain("preview"), cx)
             .child(
                 div()
+                    .id("preview-content")
+                    .test_support()
                     .px_6()
                     .py_4()
                     .themed(&content_chain("preview"), cx)
                     .child(view),
             );
         self.poll(cx);
-        element
+        element.into_any_element()
     }
 }
 

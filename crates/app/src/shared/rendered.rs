@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Position, Textarea, TextareaState,
 };
@@ -356,6 +357,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 let created =
                     B::markdown_view(&self.backend, source.clone().into(), workspace, window, cx);
                 if let Some(view) = &created {
+                    // One block among the others, lined up with them.
+                    if let Ok(preview) = view.clone().downcast::<super::preview::Preview>() {
+                        preview.update(cx, |preview, cx| preview.set_inline(true, cx));
+                    }
                     self.views.insert(source.clone(), view.clone());
                 }
                 created
@@ -384,6 +389,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 "rendered-block".into(),
                 index as u64,
             ))
+            .test_support()
             .w_full()
             .items_start()
             .gap_2()

@@ -1728,6 +1728,57 @@ fn shows_an_image_among_the_text_of_a_paragraph(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into())));
 }
 
+/// In rendered editing, a block the preview draws, such as an attached
+/// image, lines up with the text blocks around it rather than taking the
+/// preview page's padding again.
+#[gpui_kit::test]
+fn rendered_attachments_line_up_with_the_text(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let link = crate::shared::preview::attachment_link("logo.svg", crate::shared::ItemId([7; 16]));
+    engine
+        .lock()
+        .unwrap()
+        .set_document_text(workspace, plan, &format!("Intro\n\n{link}\n"), 4)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx);
+            workbench.set_mode(crate::shared::layout::Mode::Rendered, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let block = window.find(("rendered-block", 1usize)).bounds();
+        let content = window.find("preview-content").bounds();
+        // The block's own inset only, its 2-pixel edge and 8-pixel padding,
+        // and none of the preview page's: 24 pixels at the sides, and 16
+        // above and below the one line the missing image leaves.
+        assert_eq!(content.origin.x - block.origin.x, gpui_kit::px(10.));
+        assert!(content.size.height < gpui_kit::px(32.), "{content:?}");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
     use refmd_engine::document::KIND_MARKDOWN;
