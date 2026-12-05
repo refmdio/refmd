@@ -554,6 +554,25 @@ fn a_new_request_after_one_given_up_prompts_at_once(cx: &mut TestAppContext) {
     let (first_emoji, event) = ask_to_join(&shared, &alice, &first);
     deliver(cx, event);
     assert_eq!(shown(cx), Some(emoji_label(&first_emoji)));
+    // The emoji take focus, with what to do with them, and each is a node
+    // of its own, so that a screen reader reads them.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find("enrollment-emoji");
+        assert_eq!(row.focused(), Some(true));
+        assert_eq!(
+            row.description(),
+            Some(&*crate::i18n::tr("enrollment.check_emoji"))
+        );
+        for (position, index) in first_emoji.iter().enumerate() {
+            let cell = window.find(("enrollment-emoji-cell", position));
+            assert_eq!(
+                cell.label(),
+                Some(&*crate::shared::enrollment::emoji_name(*index))
+            );
+        }
+    })
+    .unwrap();
 
     // The first device gives up; another asks. Its prompt replaces the
     // first one at once.

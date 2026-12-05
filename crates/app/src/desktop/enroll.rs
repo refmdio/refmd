@@ -28,6 +28,11 @@ pub enum EnrollEvent {
 pub struct EnrollView {
     backend: Rc<Backend>,
     progress: Enrolling,
+    /// The screen's main control, which takes focus when the request's
+    /// progress changes (WCAG 2.4.3): the emoji to compare, asking again,
+    /// or restoring with the recovery key.
+    main_focus: FocusHandle,
+    refocus: bool,
     status: SyncStatus,
     /// How many full devices of the account are connected, once known.
     online: Option<u32>,
@@ -74,6 +79,8 @@ impl EnrollView {
         Self {
             backend,
             progress: Enrolling::NotRequested,
+            main_focus: cx.focus_handle().tab_stop(true),
+            refocus: true,
             status: SyncStatus::Connecting,
             online: None,
             recovery,
@@ -95,7 +102,12 @@ impl EnrollView {
     /// Shows what the session reports.
     pub fn on_session_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
-            SessionEvent::Enrollment(progress) => self.progress = progress,
+            SessionEvent::Enrollment(progress) => {
+                if progress != self.progress {
+                    self.refocus = true;
+                }
+                self.progress = progress;
+            }
             SessionEvent::Status(status) => self.status = status,
             SessionEvent::DevicesOnline(full) => self.online = Some(full),
             _ => {}
@@ -125,8 +137,10 @@ impl EnrollView {
 
     fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let focus = self.main_focus.clone();
         let ask_again = |cx: &mut Context<Self>| {
             Button::new("ask-again")
+                .track_focus(&focus)
                 .label(tr("enrollment.ask_again"))
                 .on_click(cx.listener(|this, _, _, cx| this.ask_again(cx)))
         };
@@ -142,6 +156,8 @@ impl EnrollView {
                     "enrollment-emoji",
                     emoji,
                     false,
+                    tr("enrollment.compare_here"),
+                    &self.main_focus,
                     cx,
                 ))
                 .into_any_element(),
@@ -165,14 +181,19 @@ impl EnrollView {
                     }
                     (_, None) => tr("enrollment.waiting"),
                 };
-                Label::new(text).text_color(muted).into_any_element()
+                crate::shared::enrollment::progress_announcement("enroll-progress", text)
+                    .text_color(muted)
+                    .into_any_element()
             }
         }
     }
 }
 
 impl Render for EnrollView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) && !self.using_recovery_key {
+            window.focus(&self.main_focus, cx);
+        }
         let recovery = v_flex()
             .gap_2()
             .child(Label::new(tr("common.recovery_key")))
@@ -224,6 +245,10 @@ impl Render for EnrollView {
                 )
                 .child(
                     Button::new("use-recovery-key")
+                        .when(
+                            matches!(self.progress, Enrolling::NotRequested | Enrolling::Waiting),
+                            |button| button.track_focus(&self.main_focus),
+                        )
                         .label(tr("enroll.use_recovery_key"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.using_recovery_key = true;
@@ -245,11 +270,10 @@ impl Render for EnrollView {
                     .max_w_full()
                     .p_6()
                     .gap_4()
-                    .child(
-                        Label::new(tr("enroll.title"))
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                    .child(crate::shared::enrollment::screen_heading(
+                        "enroll-heading",
+                        tr("enroll.title"),
+                    ))
                     .child(Label::new(tr("enroll.hint")).text_color(cx.theme().muted_foreground))
                     .map(|this| {
                         if self.using_recovery_key {

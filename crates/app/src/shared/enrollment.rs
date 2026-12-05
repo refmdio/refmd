@@ -20,7 +20,9 @@ use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
 use crate::shared::manage::{EnrollmentAccess, Manage};
 use crate::shared::model::{EnrollmentPromptItem, ItemId, WorkspaceItem};
-use crate::shared::theme_parts::{SafeButton, SafeTone, protected_surface, safe_button, safe_text};
+use crate::shared::theme_parts::{
+    PinnedSans as _, SafeButton, SafeTone, protected_surface, safe_button, safe_colors, safe_text,
+};
 
 /// The images of the emoji, in the order of the list of the wire format
 /// (section 5.1): Noto Emoji, under the Apache License 2.0
@@ -186,17 +188,31 @@ pub fn emoji_name(index: u8) -> SharedString {
 }
 
 /// The seven emoji to compare, each with its name: a protected part (themes
-/// section 8), since it decides whether a device joins the account.
-pub fn emoji_row(id: &'static str, emoji: &[u8; 7], overlay: bool, cx: &App) -> AnyElement {
+/// section 8), since it decides whether a device joins the account. The row
+/// is a Tab stop, focused when it appears, so that a screen reader reads the
+/// seven names in order and `description`, what to do with them; each emoji
+/// is its own node too.
+pub fn emoji_row(
+    id: &'static str,
+    emoji: &[u8; 7],
+    overlay: bool,
+    description: SharedString,
+    focus: &FocusHandle,
+    cx: &App,
+) -> AnyElement {
     let names: Vec<SharedString> = emoji.iter().map(|index| emoji_name(*index)).collect();
+    let ring = cx.theme().ring;
     protected_surface(overlay, cx)
         .id(id)
         .role(Role::Group)
         .aria_label(SharedString::from(names.join(", ")))
+        .aria_description(description)
         .test_support()
+        .track_focus(focus)
         .p_3()
         .rounded(cx.theme().radius)
         .border_1()
+        .focus_visible(move |style| style.border_color(ring))
         // One row of seven, on both devices alike, so that the order is
         // compared at a glance: the cells share the row's width, and their
         // tops align however their names wrap.
@@ -209,6 +225,8 @@ pub fn emoji_row(id: &'static str, emoji: &[u8; 7], overlay: bool, cx: &App) -> 
                     .map(|(position, (index, name))| {
                         v_flex()
                             .id(("enrollment-emoji-cell", position))
+                            .role(Role::Image)
+                            .aria_label(name.clone())
                             .test_support()
                             .flex_1()
                             .min_w_0()
@@ -216,15 +234,44 @@ pub fn emoji_row(id: &'static str, emoji: &[u8; 7], overlay: bool, cx: &App) -> 
                             .items_center()
                             .gap_1()
                             .child(img(emoji_image(*index)).size(px(40.)))
+                            // The cell is the name's node; the text is drawn
+                            // only, in the safe colors and pinned face.
                             .child(
-                                safe_text(name, SafeTone::Normal, cx)
+                                div()
+                                    .text_color(safe_colors(cx).popover_foreground)
+                                    .pinned_sans()
                                     .text_xs()
-                                    .text_center(),
+                                    .text_center()
+                                    .child(name),
                             )
                     }),
             ),
         )
         .into_any_element()
+}
+
+/// The title of a new device's screen: its level-one heading.
+pub fn screen_heading(id: &'static str, text: SharedString) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_level(1)
+        .aria_label(text.clone())
+        .test_support()
+        .child(
+            gpui_kit::component::label::Label::new(text)
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
+/// What a new device's screen tells about its request as it changes, for a
+/// screen reader to announce while focus is on the screen's main control.
+pub fn progress_announcement(
+    id: &'static str,
+    text: SharedString,
+) -> gpui_kit::component::live_region::LiveRegion {
+    gpui_kit::component::live_region::LiveRegion::new(id, text)
 }
 
 pub enum PromptEvent {
@@ -248,6 +295,9 @@ pub struct EnrollmentPromptView<B: Manage> {
     denied: bool,
     busy: bool,
     error: Option<SharedString>,
+    /// The emoji's place in the Tab order, which takes focus when the
+    /// prompt opens or shows another request.
+    pub emoji_focus: FocusHandle,
 }
 
 impl<B: Manage> EventEmitter<PromptEvent> for EnrollmentPromptView<B> {}
@@ -257,11 +307,13 @@ impl<B: Manage> EnrollmentPromptView<B> {
         backend: Rc<B>,
         prompt: EnrollmentPromptItem,
         workspaces: Vec<WorkspaceItem>,
+        emoji_focus: FocusHandle,
     ) -> Self {
         Self {
             backend,
             prompt,
             workspaces,
+            emoji_focus,
             limited: false,
             chosen: BTreeSet::new(),
             edit: false,
@@ -508,7 +560,14 @@ impl<B: Manage> Render for EnrollmentPromptView<B> {
                     SafeTone::Normal,
                     cx,
                 ))
-                .child(emoji_row("enrollment-emoji", &self.prompt.emoji, true, cx))
+                .child(emoji_row(
+                    "enrollment-emoji",
+                    &self.prompt.emoji,
+                    true,
+                    tr("enrollment.check_emoji"),
+                    &self.emoji_focus,
+                    cx,
+                ))
                 .child(self.render_access(cx))
                 .child(
                     h_flex()
@@ -581,14 +640,19 @@ mod row_tests {
     };
 
     /// The emoji row in a narrow space, as on a new device's screen.
-    struct Row;
+    struct Row(gpui_kit::FocusHandle);
 
     impl Render for Row {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             // Short and long names: "Cat" and "Elephant", which wraps.
-            div()
-                .w(px(300.))
-                .child(super::emoji_row("row", &[1, 6, 1, 4, 1, 6, 1], false, cx))
+            div().w(px(300.)).child(super::emoji_row(
+                "row",
+                &[1, 6, 1, 4, 1, 6, 1],
+                false,
+                gpui_kit::SharedString::default(),
+                &self.0,
+                cx,
+            ))
         }
     }
 
@@ -598,8 +662,10 @@ mod row_tests {
     fn the_emoji_stay_one_row_with_aligned_tops(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (handle, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Row))
-                .expect("open test window")
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| Row(cx.focus_handle()))
+            })
+            .expect("open test window")
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

@@ -982,3 +982,61 @@ fn each_step_of_signing_in_takes_focus(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// A new device's screen has a level-one heading, and focus is on its main
+/// control as its request progresses: the recovery key while it waits, the
+/// emoji to compare, then asking again (WCAG 1.3.1, 2.4.3).
+#[gpui_kit::test]
+fn the_new_device_screen_has_a_heading_and_focus_follows_the_request(cx: &mut TestAppContext) {
+    use super::backend::Backend;
+    use super::enroll::EnrollView;
+    use refmd_engine::Enrolling;
+    use refmd_engine::session::SessionEvent;
+    use refmd_engine::store::{DatabaseKey, Store};
+
+    init(cx);
+    let mut engine = refmd_engine::Engine::open(
+        Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap(),
+    )
+    .unwrap();
+    engine.prepare_device(refmd_engine::Id([7; 16])).unwrap();
+    let backend = Rc::new(Backend::local(
+        std::sync::Arc::new(std::sync::Mutex::new(engine)),
+        "https://refmd.test",
+        || {},
+    ));
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| EnrollView::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let focused_on = |cx: &mut TestAppContext, progress: Enrolling, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.on_session_event(SessionEvent::Enrollment(progress), cx)
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(id).focused(), Some(true), "{id}");
+        })
+        .unwrap();
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let heading = window.find("enroll-heading");
+        assert_eq!(heading.role(), Some(Role::Heading));
+        assert_eq!(heading.label(), Some(&*crate::i18n::tr("enroll.title")));
+    })
+    .unwrap();
+    focused_on(cx, Enrolling::Waiting, "use-recovery-key");
+    focused_on(
+        cx,
+        Enrolling::Compare {
+            emoji: [1, 2, 3, 4, 5, 6, 7],
+        },
+        "enrollment-emoji",
+    );
+    focused_on(cx, Enrolling::Declined, "ask-again");
+}

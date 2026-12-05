@@ -543,6 +543,9 @@ impl<B: Hooks> Workbench<B> {
                     let newest = newest.clone();
                     let request = newest.request.clone();
                     view.update(cx, |view, cx| view.show(newest, cx));
+                    // The emoji of the newer request are read out.
+                    let focus = view.read(cx).emoji_focus.clone();
+                    window.defer(cx, move |window, cx| window.focus(&focus, cx));
                     self.enrollment_prompt = Some((request, view.downgrade()));
                     if !window.is_window_active() {
                         window.activate_window();
@@ -566,7 +569,9 @@ impl<B: Hooks> Workbench<B> {
         }
         let backend = self.backend.clone();
         let workspaces = self.workspaces.clone();
-        let view = cx.new(|_| EnrollmentPromptView::new(backend, prompt, workspaces));
+        let emoji_focus = cx.focus_handle().tab_stop(true);
+        let view =
+            cx.new(|_| EnrollmentPromptView::new(backend, prompt, workspaces, emoji_focus.clone()));
         let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.enrollment_prompt = None;
             window.close_dialog(cx);
@@ -585,6 +590,9 @@ impl<B: Hooks> Workbench<B> {
                     .child(view.clone())
             }),
         );
+        // Focus goes to the emoji, which a screen reader then reads out with
+        // what to do with them.
+        window.defer(cx, move |window, cx| window.focus(&emoji_focus, cx));
         if !window.is_window_active() {
             window.activate_window();
         }
