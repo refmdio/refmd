@@ -49,8 +49,6 @@ pub struct WebBackend<T: Transport> {
     pending: Rc<RefCell<std::collections::BTreeSet<(ItemId, ItemId)>>>,
     /// How many documents the worker last said wait to be indexed.
     unindexed: Rc<std::cell::Cell<u64>>,
-    /// The attached images of each workspace the preview has drawn.
-    images: RefCell<std::collections::HashMap<ItemId, std::sync::Arc<WebImages>>>,
 }
 
 /// How a client adds a passkey to the account.
@@ -95,7 +93,6 @@ impl<T: Transport> WebBackend<T> {
             passkeys: std::cell::Cell::new(None),
             pending: Rc::default(),
             unindexed: Rc::default(),
-            images: RefCell::default(),
         }
     }
 
@@ -924,22 +921,15 @@ impl<T: Transport> Hooks for WebBackend<T> {
     fn markdown_view(
         backend: &Rc<Self>,
         text: SharedString,
-        workspace: ItemId,
+        _workspace: ItemId,
         _window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::App,
     ) -> Option<gpui_kit::AnyView> {
         use gpui_kit::AppContext as _;
-        let renderer = backend
-            .renderer
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| std::sync::Arc::new(crate::shared::preview::NoRenderer));
-        let images = backend.images_of(workspace, cx);
+        let renderer = backend.renderer.borrow().clone()?;
         Some(
-            cx.new(|cx| {
-                crate::shared::preview::Preview::new(text, renderer, cx).with_images(images)
-            })
-            .into(),
+            cx.new(|cx| crate::shared::preview::Preview::new(text, renderer, cx))
+                .into(),
         )
     }
 
@@ -983,25 +973,6 @@ impl<T: Transport> Hooks for WebBackend<T> {
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) -> Option<gpui_kit::AnyElement> {
         panels::place_view(workbench, cx)
-    }
-
-    /// The comments of a document show beside the pane that has it open and
-    /// has focus.
-    fn pane_side(
-        workbench: &Workbench<Self>,
-        document: (ItemId, ItemId),
-        focused: bool,
-        cx: &mut gpui_kit::Context<Workbench<Self>>,
-    ) -> Option<gpui_kit::AnyElement> {
-        panels::pane_side(workbench, document, focused, cx)
-    }
-
-    fn document_opened(
-        workbench: &mut Workbench<Self>,
-        _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::Context<Workbench<Self>>,
-    ) {
-        workbench.extra.comments = None;
     }
 
     fn workspace_menu(
@@ -1052,306 +1023,6 @@ mod audit;
 mod panels;
 mod references;
 mod transfer;
-
-impl<T: Transport> WebBackend<T> {
-    /// Lets the user pick a file and attaches it to a document; answers the
-    /// Markdown link to insert, or `None` when the user cancels.
-    pub fn attach_file(
-        self: &Rc<Self>,
-        workspace: ItemId,
-        resource: ItemId,
-    ) -> Reply<Option<String>> {
-        let this = self.clone();
-        Box::pin(async move {
-            let Some((name, bytes)) = transfer::picker::pick_file().await? else {
-                return Ok(None);
-            };
-            let call = Call::Attach {
-                workspace: workspace.encode(),
-                resource: resource.encode(),
-                data: refmd_web_api::encode_bytes(&bytes),
-            };
-            let attachment = this
-                .ask(call, |answer| match answer {
-                    Answer::Created { id } => item(&id),
-                    _ => None,
-                })
-                .await?;
-            Ok(Some(crate::shared::preview::attachment_link(
-                &name, attachment,
-            )))
-        })
-    }
-
-    /// The attached images of a workspace, which load through the worker.
-    fn images_of(
-        self: &Rc<Self>,
-        workspace: ItemId,
-        cx: &mut gpui_kit::App,
-    ) -> std::sync::Arc<WebImages> {
-        if let Some(images) = self.images.borrow().get(&workspace) {
-            return images.clone();
-        }
-        let (jobs, mut queued) = mpsc::unbounded::<ItemId>();
-        let images = std::sync::Arc::new(WebImages {
-            cache: std::sync::Mutex::default(),
-            generation: std::sync::atomic::AtomicU64::new(0),
-            loading: std::sync::atomic::AtomicUsize::new(0),
-            jobs,
-        });
-        let (this, loaded) = (Rc::downgrade(self), images.clone());
-        cx.spawn(async move |_| {
-            while let Some(attachment) = queued.next().await {
-                let Some(backend) = this.upgrade() else {
-                    break;
-                };
-                let call = Call::Attachment {
-                    workspace: workspace.encode(),
-                    attachment: attachment.encode(),
-                };
-                let data = backend.ask(call, |answer| match answer {
-                    Answer::Attachment { data } => Some(data),
-                    _ => None,
-                });
-                drop(backend);
-                let rendered = match data.await {
-                    Ok(Some(data)) => match refmd_web_api::decode_bytes(&data) {
-                        Some(bytes) => crate::shared::preview::attached_image(bytes),
-                        None => Rendered::Failed(
-                            crate::i18n::tr("preview.attachment_unreadable").to_string(),
-                        ),
-                    },
-                    Ok(None) => {
-                        Rendered::Failed(crate::i18n::tr("preview.attachment_missing").to_string())
-                    }
-                    Err(error) => Rendered::Failed(error),
-                };
-                loaded.finished(attachment, rendered);
-            }
-        })
-        .detach();
-        self.images.borrow_mut().insert(workspace, images.clone());
-        images
-    }
-}
-
-use crate::shared::preview::Rendered;
-
-/// The attached images of a workspace as the web preview draws them. The
-/// preview reads them on any thread; the page loads them from the worker.
-pub struct WebImages {
-    cache: std::sync::Mutex<std::collections::HashMap<ItemId, Rendered>>,
-    generation: std::sync::atomic::AtomicU64,
-    loading: std::sync::atomic::AtomicUsize,
-    jobs: mpsc::UnboundedSender<ItemId>,
-}
-
-impl WebImages {
-    fn finished(&self, attachment: ItemId, rendered: Rendered) {
-        use std::sync::atomic::Ordering;
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(attachment, rendered);
-        }
-        self.loading.fetch_sub(1, Ordering::Relaxed);
-        self.generation.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-impl crate::shared::preview::AttachedImages for WebImages {
-    fn get(&self, attachment: ItemId) -> Rendered {
-        use std::sync::atomic::Ordering;
-        let Ok(mut cache) = self.cache.lock() else {
-            return Rendered::Pending;
-        };
-        if let Some(rendered) = cache.get(&attachment) {
-            return rendered.clone();
-        }
-        cache.insert(attachment, Rendered::Pending);
-        self.loading.fetch_add(1, Ordering::Relaxed);
-        let _ = self.jobs.unbounded_send(attachment);
-        Rendered::Pending
-    }
-
-    fn ready(&self, attachment: ItemId) -> bool {
-        self.cache
-            .lock()
-            .is_ok_and(|cache| matches!(cache.get(&attachment), Some(Rendered::Image(..))))
-    }
-
-    fn generation(&self) -> u64 {
-        self.generation.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn busy(&self) -> bool {
-        self.loading.load(std::sync::atomic::Ordering::Relaxed) > 0
-    }
-}
-
-fn comment_thread(
-    thread: refmd_web_api::MemberThread,
-) -> Option<crate::shared::comments::CommentThread> {
-    Some(crate::shared::comments::CommentThread {
-        thread: item(&thread.id)?,
-        resolved: thread.resolved,
-        anchor: thread.anchor.map(|anchor| anchor as usize),
-        comments: thread
-            .comments
-            .into_iter()
-            .filter_map(|comment| {
-                Some(crate::shared::comments::Comment {
-                    comment: item(&comment.id)?,
-                    author: comment.author.as_deref().and_then(item),
-                    author_email: comment.author_email,
-                    text: comment.text,
-                    edited: comment.edited,
-                    deleted: comment.deleted,
-                    mine: comment.mine,
-                    pending: comment.pending,
-                })
-            })
-            .collect(),
-    })
-}
-
-impl<T: Transport> crate::shared::comments::Comments for WebBackend<T> {
-    fn comments(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-    ) -> Reply<Vec<crate::shared::comments::CommentThread>> {
-        self.ask(
-            Call::DocumentComments {
-                workspace: workspace.encode(),
-                resource: resource.encode(),
-            },
-            |answer| match answer {
-                Answer::MemberComments { threads } => {
-                    Some(threads.into_iter().filter_map(comment_thread).collect())
-                }
-                _ => None,
-            },
-        )
-    }
-
-    fn post_comment(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        thread: Option<ItemId>,
-        anchor: Option<usize>,
-        text: String,
-    ) -> Reply<()> {
-        self.done(Call::PostComment {
-            workspace: workspace.encode(),
-            resource: resource.encode(),
-            thread: thread.map(|thread| thread.encode()),
-            anchor: anchor.map(|anchor| anchor as u64),
-            text,
-        })
-    }
-
-    fn delete_comment(&self, workspace: ItemId, resource: ItemId, comment: ItemId) -> Reply<()> {
-        self.done(Call::DeleteComment {
-            workspace: workspace.encode(),
-            resource: resource.encode(),
-            comment: comment.encode(),
-        })
-    }
-
-    fn resolve_thread(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        thread: ItemId,
-        resolved: bool,
-    ) -> Reply<()> {
-        self.done(Call::ResolveThread {
-            workspace: workspace.encode(),
-            resource: resource.encode(),
-            thread: thread.encode(),
-            resolved,
-        })
-    }
-}
-
-fn web_version(version: crate::shared::history::DocumentVersion) -> refmd_web_api::Version {
-    refmd_web_api::Version {
-        peer: version.peer,
-        counter: version.counter,
-        at: version.at,
-        author: version.author.map(|author| author.encode()),
-        author_email: None,
-        mine: version.mine,
-    }
-}
-
-impl<T: Transport> crate::shared::history::History for WebBackend<T> {
-    fn versions(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-    ) -> Reply<crate::shared::history::Versions> {
-        self.ask(
-            Call::Versions {
-                workspace: workspace.encode(),
-                resource: resource.encode(),
-            },
-            |answer| match answer {
-                Answer::Versions { versions, can_edit } => Some(crate::shared::history::Versions {
-                    versions: versions
-                        .into_iter()
-                        .map(|version| {
-                            (
-                                crate::shared::history::DocumentVersion {
-                                    peer: version.peer,
-                                    counter: version.counter,
-                                    at: version.at,
-                                    author: version.author.as_deref().and_then(item),
-                                    mine: version.mine,
-                                },
-                                version.author_email,
-                            )
-                        })
-                        .collect(),
-                    can_edit,
-                }),
-                _ => None,
-            },
-        )
-    }
-
-    fn version_text(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        version: crate::shared::history::DocumentVersion,
-    ) -> Reply<Option<String>> {
-        self.ask(
-            Call::VersionText {
-                workspace: workspace.encode(),
-                resource: resource.encode(),
-                version: web_version(version),
-            },
-            |answer| match answer {
-                Answer::VersionText { text } => Some(text),
-                _ => None,
-            },
-        )
-    }
-
-    fn restore_version(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        version: crate::shared::history::DocumentVersion,
-    ) -> Reply<()> {
-        self.done(Call::RestoreVersion {
-            workspace: workspace.encode(),
-            resource: resource.encode(),
-            version: web_version(version),
-        })
-    }
-}
 mod zip;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
