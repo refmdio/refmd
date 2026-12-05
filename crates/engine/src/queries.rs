@@ -402,7 +402,7 @@ impl Engine {
             let mut changes = Changes::default();
             loop {
                 let before = engine.unblocked;
-                let pending = engine.stored_objects_with_status(workspace, Status::Pending)?;
+                let pending = engine.pending_objects(workspace)?;
                 for (position, object) in pending {
                     let evaluation = engine.evaluate_scope_object(
                         Scope::Workspace(workspace),
@@ -433,16 +433,13 @@ impl Engine {
         })
     }
 
-    fn stored_objects_with_status(
-        &self,
-        workspace: Id,
-        status: Status,
-    ) -> Result<Vec<(u64, Object)>, Error> {
-        let mut statement = self.store().connection().prepare(
-            "SELECT position, object FROM objects
-             WHERE scope_kind = 1 AND scope_id = ?1 AND status = ?2 ORDER BY position",
+    /// The objects of a workspace that wait, in order.
+    fn pending_objects(&self, workspace: Id) -> Result<Vec<(u64, Object)>, Error> {
+        let mut statement = self.store().connection().prepare_cached(
+            "SELECT position, object FROM objects INDEXED BY objects_pending
+             WHERE scope_kind = 1 AND scope_id = ?1 AND status = 0 ORDER BY position",
         )?;
-        let rows = statement.query_map(params![workspace.0.to_vec(), status as i64], |row| {
+        let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })?;
         let mut objects = Vec::new();

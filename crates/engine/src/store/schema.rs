@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// The schema version that this client writes.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 const VERSION_1: &str = "
 CREATE TABLE settings (
@@ -217,9 +217,37 @@ ALTER TABLE objects ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX objects_unread ON objects (scope_id, position) WHERE unread = 1;
 ";
 
+/// Version 7: an object's encoding moves to the end of its row, so that
+/// reading the columns that describe it, such as its status or resource, no
+/// longer walks the pages of a large encoding; objects that wait are indexed.
+const VERSION_7: &str = "
+CREATE TABLE objects_rebuilt (
+    scope_kind INTEGER NOT NULL,
+    scope_id BLOB NOT NULL,
+    position INTEGER NOT NULL,
+    object_type INTEGER NOT NULL,
+    stored_at INTEGER NOT NULL,
+    resource BLOB,
+    status INTEGER NOT NULL,
+    reason TEXT,
+    unread INTEGER NOT NULL DEFAULT 0,
+    object BLOB NOT NULL,
+    PRIMARY KEY (scope_kind, scope_id, position)
+) STRICT;
+INSERT INTO objects_rebuilt
+    (scope_kind, scope_id, position, object_type, stored_at, resource, status, reason, unread, object)
+    SELECT scope_kind, scope_id, position, object_type, stored_at, resource, status, reason, unread, object
+    FROM objects;
+DROP TABLE objects;
+ALTER TABLE objects_rebuilt RENAME TO objects;
+CREATE INDEX objects_by_resource ON objects (scope_id, resource) WHERE resource IS NOT NULL;
+CREATE INDEX objects_unread ON objects (scope_id, position) WHERE unread = 1;
+CREATE INDEX objects_pending ON objects (scope_kind, scope_id, position) WHERE status = 0;
+";
+
 /// The statements that bring the schema from one version to the next.
 const STEPS: [&str; SCHEMA_VERSION as usize] = [
-    VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6,
+    VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6, VERSION_7,
 ];
 
 /// Brings the schema to [`SCHEMA_VERSION`].

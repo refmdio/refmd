@@ -250,11 +250,13 @@ impl Engine {
         }
         let key = params![workspace.0.to_vec(), resource.0.to_vec()];
         let (batches, bytes): (u64, u64) = connection.query_row(
-            "SELECT count(*), coalesce(sum(length(object)), 0) FROM objects
-             WHERE scope_kind = 1 AND scope_id = ?1 AND resource = ?2
+            "SELECT count(*), coalesce(sum(length(object)), 0)
+             FROM objects INDEXED BY objects_by_resource
+             WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
                AND object_type = 25 AND status = 1
-               AND position > coalesce((SELECT max(position) FROM objects
-                 WHERE scope_kind = 1 AND scope_id = ?1 AND resource = ?2
+               AND position > coalesce((SELECT max(position)
+                 FROM objects INDEXED BY objects_by_resource
+                 WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
                    AND object_type = 26 AND status = 1), 0)",
             key,
             |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
@@ -322,8 +324,9 @@ impl Engine {
     ) -> Result<Option<Vec<Coverage>>, Error> {
         let connection = self.store().connection();
         let mut statement = connection.prepare(
-            "SELECT object_type, status, unread, object FROM objects
-             WHERE scope_kind = 1 AND scope_id = ?1 AND resource = ?2
+            "SELECT object_type, status, unread, object
+             FROM objects INDEXED BY objects_by_resource
+             WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
                AND object_type IN (25, 26, 27, 28)",
         )?;
         let rows =

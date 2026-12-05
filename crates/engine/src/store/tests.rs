@@ -241,3 +241,56 @@ fn stores_open_on_many_threads_at_once() {
         assert_eq!(thread.join().unwrap().unwrap(), 25);
     }
 }
+
+#[test]
+fn version_seven_keeps_objects_with_their_encoding_last() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("refmd.db");
+    let key = DatabaseKey::generate().unwrap();
+    {
+        let mut connection = Connection::open(&path).unwrap();
+        connection.execute_batch(&key.pragma()).unwrap();
+        schema::migrate_to(&mut connection, 6).unwrap();
+        connection
+            .execute(
+                "INSERT INTO objects (scope_kind, scope_id, position, object_type, object, stored_at, resource, status, reason, unread)
+                 VALUES (1, x'00', 7, 25, x'0102', 5, x'01', 0, 'pending', 1)",
+                [],
+            )
+            .unwrap();
+    }
+    let store = Store::open(&path, &key).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let row: (i64, i64, Vec<u8>, i64, Vec<u8>, i64, String, i64) = store
+        .connection()
+        .query_row(
+            "SELECT position, object_type, object, stored_at, resource, status, reason, unread FROM objects",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (7, 25, vec![1, 2], 5, vec![1], 0, "pending".to_owned(), 1)
+    );
+    let columns: Vec<String> = store
+        .connection()
+        .prepare("SELECT name FROM pragma_table_info('objects') ORDER BY cid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(columns.last().map(String::as_str), Some("object"));
+}

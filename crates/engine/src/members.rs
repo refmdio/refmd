@@ -729,8 +729,8 @@ impl Engine {
         let mut objects = Vec::new();
         {
             let mut statement = self.store().connection().prepare(
-                "SELECT position, object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND unread = 1 ORDER BY position",
+                "SELECT position, object FROM objects INDEXED BY objects_unread
+                 WHERE scope_id = ?1 AND unread = 1 AND scope_kind = 1 ORDER BY position",
             )?;
             let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
