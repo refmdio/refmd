@@ -1,9 +1,7 @@
 //! Removing a device from the account (key hierarchy, section 2.6).
 //!
 //! A device with limited access holds no account secrets, so a revocation
-//! record removes it, and the keys it held are replaced: the keys of each
-//! workspace its scope names whole, and new versions of the resource keys of
-//! the resources its scope names and what lies beneath them. A full device holds the device certification key
+//! record alone removes it. A full device holds the device certification key
 //! and the account encryption key, so removing one needs the account
 //! identity key from the recovery backup, and replaces both keys: a new
 //! authority record names a new certification key, which revokes the device,
@@ -74,9 +72,6 @@ impl Engine {
                 },
                 created,
             )?;
-            if let DeviceKind::Restricted(scope) = &target.certificate.kind {
-                self.replace_keys_of_scope(scope, created)?;
-            }
             return Ok(());
         }
 
@@ -237,50 +232,6 @@ impl Engine {
                     },
                     created,
                 )?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Replaces the keys a removed restricted device held, so that it cannot
-    /// read what is written afterwards (key hierarchy, section 2.6).
-    fn replace_keys_of_scope(
-        &mut self,
-        scope: &[refmd_protocol::account::ScopeEntry],
-        created: Timestamp,
-    ) -> Result<(), Error> {
-        use std::collections::{BTreeMap, BTreeSet};
-        let whole: BTreeSet<Id> = scope
-            .iter()
-            .filter(|entry| entry.resource.is_none())
-            .map(|entry| entry.workspace)
-            .collect();
-        let mut resources: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
-        for entry in scope {
-            if let Some(resource) = entry.resource
-                && !whole.contains(&entry.workspace)
-            {
-                resources
-                    .entry(entry.workspace)
-                    .or_default()
-                    .extend(self.subtree(entry.workspace, resource)?);
-            }
-        }
-        for workspace in whole {
-            if self.permissions(workspace).is_some() {
-                self.change_members(
-                    workspace,
-                    Intent::ReplaceKeys {
-                        reason: KeyReplacementReason::DeviceRevoked,
-                    },
-                    created,
-                )?;
-            }
-        }
-        for (workspace, resources) in resources {
-            if self.permissions(workspace).is_some() {
-                let resources: Vec<Id> = resources.into_iter().collect();
-                self.replace_resource_keys(workspace, &resources, created)?;
             }
         }
         Ok(())

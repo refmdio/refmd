@@ -17,6 +17,7 @@ use refmd_web_api::{Call, Document, Guest, KIND_FOLDER, Reply, ShareLevel, Statu
 
 use super::bridge::Bridge;
 use super::guest_comments::GuestComments;
+use crate::i18n::{tr, tr_with};
 use crate::shared::ItemId;
 use crate::shared::editor::{DocumentEditor, EditorEvent};
 use crate::shared::text::display_title;
@@ -69,7 +70,7 @@ impl GuestView {
         let name_value = guest.display_name.clone().unwrap_or_default();
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Your name")
+                .placeholder(tr("guest.your_name"))
                 .default_value(name_value)
         });
         let subscriptions = vec![
@@ -128,10 +129,9 @@ impl GuestView {
                 }
                 self.refresh(window, cx);
             }
-            WorkerMessage::Rejected { reason } => window.push_notification(
-                format!("The server didn't accept a change ({reason}). It was not saved."),
-                cx,
-            ),
+            WorkerMessage::Rejected { reason } => {
+                window.push_notification(tr_with("guest.rejected", &[("reason", &reason)]), cx)
+            }
             WorkerMessage::Warning { message } => window.push_notification(message, cx),
             _ => {}
         }
@@ -266,7 +266,7 @@ impl GuestView {
             this.update_in(cx, |this, window, cx| match result {
                 Ok(_) => {
                     this.guest.display_name = Some(name.clone());
-                    window.push_notification(format!("Others now see you as {name}."), cx);
+                    window.push_notification(tr_with("guest.named", &[("name", &name)]), cx);
                     cx.notify();
                 }
                 Err(error) => window.push_notification(error, cx),
@@ -276,14 +276,14 @@ impl GuestView {
         .detach();
     }
 
-    fn level_text(&self) -> &'static str {
+    fn level_text(&self) -> SharedString {
         if self.guest.revoked {
-            return "This link was turned off";
+            return tr("guest.revoked");
         }
         match self.guest.level {
-            ShareLevel::View => "You can view",
-            ShareLevel::Comment => "You can view and comment",
-            ShareLevel::Edit => "You can edit",
+            ShareLevel::View => tr("guest.can_view"),
+            ShareLevel::Comment => tr("guest.can_comment"),
+            ShareLevel::Edit => tr("guest.can_edit"),
         }
     }
 
@@ -349,7 +349,7 @@ impl GuestView {
                                 .readonly(true)
                                 .h_full()
                                 .appearance(false)
-                                .aria_label("Document text"),
+                                .aria_label(tr("guest.document_text")),
                         ),
                 )
                 .into_any_element(),
@@ -357,10 +357,7 @@ impl GuestView {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(
-                    Label::new("Opening what was shared with you")
-                        .text_color(cx.theme().muted_foreground),
-                )
+                .child(Label::new(tr("guest.opening")).text_color(cx.theme().muted_foreground))
                 .into_any_element(),
         }
     }
@@ -368,7 +365,7 @@ impl GuestView {
     fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let others = match self.guest.names.as_slice() {
             [] => None,
-            names => Some(format!("Also here: {}", names.join(", "))),
+            names => Some(tr_with("guest.also_here", &[("names", &names.join(", "))])),
         };
         h_flex()
             .px_4()
@@ -380,7 +377,7 @@ impl GuestView {
                 h_flex()
                     .gap_2()
                     .child(Icon::new(IconName::Globe).small())
-                    .child(Label::new("Shared with you").font_semibold())
+                    .child(Label::new(tr("guest.shared_with_you")).font_semibold())
                     .child(
                         div()
                             .id("guest-level")
@@ -405,25 +402,23 @@ impl GuestView {
                     Input::new(&self.name)
                         .id("guest-name")
                         .small()
-                        .aria_label("Your name"),
+                        .aria_label(tr("guest.your_name")),
                 ),
             )
             .child(
                 Button::new("save-guest-name")
                     .small()
-                    .label("Save Name")
+                    .label(tr("guest.save_name"))
                     .on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx))),
             )
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let text = match &self.status {
-            Status::Connecting => "Connecting",
-            Status::Online => "Synced",
-            Status::Offline { .. } => {
-                "Offline. Changes are saved in this browser and sent when the connection returns."
-            }
-            Status::SignedOut => "This link can't be opened now.",
+            Status::Connecting => tr("status.connecting"),
+            Status::Online => tr("status.synced"),
+            Status::Offline { .. } => tr("web.offline"),
+            Status::SignedOut => tr("guest.unavailable"),
         };
         h_flex()
             .px_3()
@@ -436,10 +431,12 @@ impl GuestView {
                 div()
                     .id("sync-status")
                     .role(Role::Status)
-                    .aria_label(text)
+                    .aria_label(text.clone())
                     .test_support()
                     .child(text),
             )
+            .child(div().flex_1())
+            .child(super::language_choice())
     }
 }
 

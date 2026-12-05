@@ -506,6 +506,15 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
         "https://refmd.example",
         Status::Online,
     ));
+    // The choice is recorded without changing the language of the tests.
+    thread_local! {
+        static CHOSEN: std::cell::Cell<Option<crate::i18n::Language>> =
+            const { std::cell::Cell::new(None) };
+    }
+    backend.set_language_store(super::LanguageStore {
+        chosen: || CHOSEN.with(std::cell::Cell::get),
+        choose: |choice| CHOSEN.with(|chosen| chosen.set(choice)),
+    });
     let (handle, workbench) = cx.update(|cx| {
         let backend = backend.clone();
         gpui_kit::open_window(window_options(), cx, |window, cx| {
@@ -551,6 +560,24 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     assert_eq!(
         added,
         Some(("ada@example.com".to_owned(), encode_id(&[8; 16])))
+    );
+
+    // The status bar offers the choice of language.
+    cx.update_window(handle, |_, window, cx| {
+        window.close_sheet(cx);
+        window.render_frame(cx);
+        window.click("open-language", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("language-option", 2usize), cx);
+    })
+    .unwrap();
+    assert_eq!(
+        CHOSEN.with(std::cell::Cell::get),
+        Some(crate::i18n::Language::Japanese)
     );
 
     // The trash lists what is in it, and restores.

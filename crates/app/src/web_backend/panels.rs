@@ -197,16 +197,65 @@ pub fn document_bar<T: Transport>(
     )
 }
 
-/// The Account command in the status bar.
-pub fn status_actions<T: Transport>(_: &Bench<T>, cx: &mut Context<Bench<T>>) -> Vec<AnyElement> {
-    vec![
-        Button::new("open-account")
+/// The choice of the interface's language: the browser's, or one of the
+/// interface's.
+pub fn language_choice(store: super::LanguageStore) -> AnyElement {
+    use crate::i18n::Language;
+    use gpui_kit::component::Selectable as _;
+    let current = (store.chosen)();
+    let options = std::iter::once((None, tr("language.system"))).chain(
+        Language::ALL
+            .into_iter()
+            .map(|language| (Some(language), SharedString::from(language.name()))),
+    );
+    h_flex()
+        .id("language-choice")
+        .gap_1()
+        .flex_wrap()
+        .justify_center()
+        .children(options.enumerate().map(|(index, (choice, label))| {
+            Button::new(("language-option", index))
+                .xsmall()
+                .ghost()
+                .label(label)
+                .selected(current == choice)
+                .on_click(move |_, _, cx| {
+                    (store.choose)(choice);
+                    cx.refresh_windows();
+                })
+        }))
+        .into_any_element()
+}
+
+/// The Language and Account commands in the status bar.
+pub fn status_actions<T: Transport>(
+    this: &Bench<T>,
+    cx: &mut Context<Bench<T>>,
+) -> Vec<AnyElement> {
+    let language = this.backend.language.get().map(|store| {
+        Button::new("open-language")
+            .ghost()
+            .xsmall()
+            .label(tr("language.label"))
+            .on_click(move |_, window, cx| {
+                window.open_sheet(cx, move |sheet, _, _| {
+                    sheet
+                        .title(tr("language.label"))
+                        .size(px(360.))
+                        .child(language_choice(store))
+                });
+            })
+            .into_any_element()
+    });
+    language
+        .into_iter()
+        .chain([Button::new("open-account")
             .ghost()
             .xsmall()
             .label(tr("account.title"))
             .on_click(cx.listener(|this, _, window, cx| open_devices(this, window, cx)))
-            .into_any_element(),
-    ]
+            .into_any_element()])
+        .collect()
 }
 
 /// The trash, while it is shown.

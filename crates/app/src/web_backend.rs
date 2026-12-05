@@ -37,7 +37,20 @@ pub struct WebBackend<T: Transport> {
     events: RefCell<Option<mpsc::UnboundedReceiver<BackendEvent>>>,
     presence_sender: mpsc::UnboundedSender<PresenceUpdate>,
     presence: RefCell<Option<mpsc::UnboundedReceiver<PresenceUpdate>>>,
+    language: std::cell::Cell<Option<LanguageStore>>,
 }
+
+/// How the client keeps the user's choice of the interface's language.
+#[derive(Clone, Copy)]
+pub struct LanguageStore {
+    /// The language the user chose, if any.
+    pub chosen: fn() -> Option<crate::i18n::Language>,
+    /// Records and applies a choice, `None` following the browser.
+    pub choose: fn(Option<crate::i18n::Language>),
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use panels::language_choice;
 
 impl<T: Transport> WebBackend<T> {
     /// A backend that sends requests over `transport`, labelled with the
@@ -53,7 +66,13 @@ impl<T: Transport> WebBackend<T> {
             events: RefCell::new(Some(events)),
             presence_sender,
             presence: RefCell::new(Some(presence)),
+            language: std::cell::Cell::new(None),
         }
+    }
+
+    /// Lets the workbench offer the choice of language.
+    pub fn set_language_store(&self, store: LanguageStore) {
+        self.language.set(Some(store));
     }
 
     /// Passes on a report of the worker that the interface shows.
@@ -75,7 +94,7 @@ impl<T: Transport> WebBackend<T> {
     fn ask<V: 'static>(&self, call: Call, take: fn(Answer) -> Option<V>) -> Reply<V> {
         let answer = self.transport.call(call);
         Box::pin(async move {
-            take(answer.await?).ok_or_else(|| "The engine answered unexpectedly.".to_owned())
+            take(answer.await?).ok_or_else(|| crate::i18n::tr("web.unexpected").to_string())
         })
     }
 
@@ -688,9 +707,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
     ) {
         use gpui_kit::component::WindowExt as _;
         window.push_notification(
-            format!(
-                "{email} created an account. Compare the safety number with them before adding them to the workspace."
-            ),
+            crate::i18n::tr_with("web.invitation_accepted", &[("email", &email)]),
             cx,
         );
         panels::changed(workbench, cx);

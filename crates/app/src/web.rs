@@ -24,6 +24,7 @@ use bridge::Bridge;
 use enroll::{EnrollEvent, EnrollView};
 use guest::GuestView;
 
+use crate::i18n::{Language, tr, tr_with};
 use crate::shared::workbench::{Workbench, WorkbenchEvent};
 use crate::web_backend::{self, WebBackend};
 
@@ -46,7 +47,7 @@ pub fn on_mac() -> bool {
 
 /// A message for the user about a failed request.
 fn failure(error: &str) -> String {
-    format!("Something went wrong: {error}.")
+    tr_with("error.other", &[("error", error)]).to_string()
 }
 
 enum Screen {
@@ -80,6 +81,7 @@ pub struct WebShell {
 
 impl WebShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        apply_language();
         let mut shell = Self {
             bridge: None,
             screen: Screen::Starting,
@@ -95,8 +97,7 @@ impl WebShell {
                 shell.start(window, cx);
             }
             Err(error) => {
-                shell.screen =
-                    Screen::Failed(format!("The engine couldn't start: {error}.").into());
+                shell.screen = Screen::Failed(tr_with("web.engine_failed", &[("error", &error)]));
             }
         }
         shell
@@ -116,7 +117,7 @@ impl WebShell {
             }
             Err(error) => {
                 self.bridge = None;
-                self.screen = Screen::Failed(format!("The engine couldn't start: {error}.").into());
+                self.screen = Screen::Failed(tr_with("web.engine_failed", &[("error", &error)]));
             }
         }
     }
@@ -166,7 +167,7 @@ impl WebShell {
                         this.keep_storage(window, cx);
                         Screen::Guest(view)
                     }
-                    Ok(_) => Screen::Failed("The engine answered unexpectedly.".into()),
+                    Ok(_) => Screen::Failed(tr("web.unexpected")),
                     Err(error) => Screen::Failed(error.into()),
                 };
                 cx.notify();
@@ -219,10 +220,8 @@ impl WebShell {
                     Ok(Reply::Started {
                         start: Start::OpenElsewhere,
                     }) => Screen::OpenElsewhere,
-                    Ok(_) => Screen::Failed("The engine answered unexpectedly.".into()),
-                    Err(error) => {
-                        Screen::Failed(format!("Couldn't open your notes: {error}.").into())
-                    }
+                    Ok(_) => Screen::Failed(tr("web.unexpected")),
+                    Err(error) => Screen::Failed(tr_with("web.open_failed", &[("error", &error)])),
                 };
                 cx.notify();
             })
@@ -244,9 +243,7 @@ impl WebShell {
                     Ok(Reply::AccountCreated { recovery_key, .. }) => {
                         this.screen = Screen::RecoveryKey(recovery_key.into());
                     }
-                    Ok(_) => {
-                        this.screen = Screen::Failed("The engine answered unexpectedly.".into())
-                    }
+                    Ok(_) => this.screen = Screen::Failed(tr("web.unexpected")),
                     Err(error) => {
                         this.screen = Screen::NeedsAccount { creating: false };
                         window.push_notification(failure(&error), cx);
@@ -267,6 +264,7 @@ impl WebShell {
             bridge::origin(),
             web_backend::status(self.status.clone()),
         ));
+        backend.set_language_store(LANGUAGE_STORE);
         let view = cx.new(|cx| Workbench::new(backend.clone(), window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
@@ -292,13 +290,8 @@ impl WebShell {
         self.persistence_requested = true;
         self._tasks.push(cx.spawn_in(window, async move |_, cx| {
             if bridge::request_persistence().await == Some(false) {
-                cx.update(|window, cx| {
-                    window.push_notification(
-                        "This browser may delete your notes' local copy when it runs low on space. Changes that haven't synced yet would be lost, and you would need to add this browser to your account again.",
-                        cx,
-                    )
-                })
-                .ok();
+                cx.update(|window, cx| window.push_notification(tr("web.storage_hint"), cx))
+                    .ok();
             }
         }));
     }
@@ -340,10 +333,9 @@ impl WebShell {
             let result = request.await;
             this.update_in(cx, |_, window, cx| match result {
                 Ok(_) => bridge::end_server_session(),
-                Err(error) => window.push_notification(
-                    format!("Some data in this browser couldn't be deleted: {error}."),
-                    cx,
-                ),
+                Err(error) => {
+                    window.push_notification(tr_with("web.delete_failed", &[("error", &error)]), cx)
+                }
             })
             .ok();
         }));
@@ -405,6 +397,51 @@ impl WebShell {
     }
 }
 
+/// Where the language the user chose is kept in this browser.
+const LANGUAGE_KEY: &str = "refmd.language";
+
+fn local_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// The language the user chose in this browser, if any.
+fn chosen_language() -> Option<Language> {
+    local_storage()?
+        .get_item(LANGUAGE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|tag| Language::from_tag(&tag))
+}
+
+/// Applies the language the user chose, or the browser's.
+pub fn apply_language() {
+    let system = web_sys::window().and_then(|window| window.navigator().language());
+    crate::i18n::apply(chosen_language(), system.as_deref());
+}
+
+/// Records the language the user chose, or `None` to follow the browser,
+/// and applies it.
+fn choose_language(choice: Option<Language>) {
+    if let Some(storage) = local_storage() {
+        let _ = match choice {
+            Some(language) => storage.set_item(LANGUAGE_KEY, language.tag()),
+            None => storage.remove_item(LANGUAGE_KEY),
+        };
+    }
+    apply_language();
+}
+
+/// How this browser keeps the user's choice of language.
+pub const LANGUAGE_STORE: web_backend::LanguageStore = web_backend::LanguageStore {
+    chosen: chosen_language,
+    choose: choose_language,
+};
+
+/// The choice of the interface's language.
+pub fn language_choice() -> AnyElement {
+    web_backend::language_choice(LANGUAGE_STORE)
+}
+
 /// A centered screen with a title, a description, and actions.
 fn panel(title: &str, description: &str, cx: &App) -> Div {
     v_flex()
@@ -431,113 +468,127 @@ fn panel(title: &str, description: &str, cx: &App) -> Div {
 
 impl Render for WebShell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match &self.screen {
+        // The screens before the notes open offer the choice of language.
+        let choose = matches!(
+            self.screen,
+            Screen::SignedOut
+                | Screen::NeedsAccount { .. }
+                | Screen::OtherDevice
+                | Screen::OpenElsewhere
+                | Screen::Failed(_)
+        );
+        let screen = match &self.screen {
             Screen::Starting => v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
                 .bg(cx.theme().background)
-                .child(Label::new("Opening your notes").text_color(cx.theme().muted_foreground))
+                .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
                 .into_any_element(),
-            Screen::SignedOut => panel(
-                "Sign in to RefMD",
-                "Your notes are encrypted in this browser. Sign in to open them.",
-                cx,
-            )
-            .child(
-                Button::new("sign-in")
-                    .primary()
-                    .label("Sign In")
-                    .on_click(|_, _, _| bridge::sign_in()),
-            )
-            .into_any_element(),
-            Screen::NeedsAccount { creating } => panel(
-                "Create your account",
-                "Your account's keys are created in this browser and never leave your devices. The server stores only encrypted data.",
-                cx,
-            )
-            .child(
-                Button::new("create-account")
-                    .primary()
-                    .label(if *creating { "Creating Account" } else { "Create Account" })
-                    .loading(*creating)
-                    .disabled(*creating)
-                    .on_click(cx.listener(|this, _, window, cx| this.create_account(window, cx))),
-            )
-            .into_any_element(),
-            Screen::RecoveryKey(key) => panel(
-                "Save your recovery key",
-                "You need this key to add a device or replace a lost one. It is shown only now and can't be recovered: store it somewhere safe, outside this browser.",
-                cx,
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .font_family("monospace")
+            Screen::SignedOut => panel(&tr("sign_in.title"), &tr("web.sign_in_hint"), cx)
+                .child(
+                    Button::new("sign-in")
+                        .primary()
+                        .label(tr("web.sign_in"))
+                        .on_click(|_, _, _| bridge::sign_in()),
+                )
+                .into_any_element(),
+            Screen::NeedsAccount { creating } => {
+                panel(&tr("web.create_title"), &tr("web.create_hint"), cx)
                     .child(
-                        div()
-                            .id("recovery-key")
-                            .aria_label("Recovery key")
-                            .child(key.clone()),
-                    )
-                    .child(Clipboard::new("copy-recovery-key").value(key.clone())),
-            )
-            .child(
-                Button::new("recovery-key-saved")
-                    .primary()
-                    .label("I've Saved It")
-                    .on_click(cx.listener(|this, _, window, cx| this.show_workbench(window, cx))),
-            )
-            .into_any_element(),
-            Screen::OtherDevice => panel(
-                "Add this browser to your account",
-                "Your account was created on another device. Add this browser with that device or with your recovery key.",
-                cx,
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("sign-out-other")
-                            .label("Sign Out")
-                            .on_click(|_, _, _| bridge::end_server_session()),
-                    )
-                    .child(
-                        Button::new("add-this-browser")
+                        Button::new("create-account")
                             .primary()
-                            .label("Add This Browser")
+                            .label(if *creating {
+                                tr("web.creating_account")
+                            } else {
+                                tr("sign_in.create_account")
+                            })
+                            .loading(*creating)
+                            .disabled(*creating)
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.add_this_device(window, cx)),
+                                cx.listener(|this, _, window, cx| this.create_account(window, cx)),
                             ),
-                    ),
-            )
-            .into_any_element(),
+                    )
+                    .into_any_element()
+            }
+            Screen::RecoveryKey(key) => {
+                panel(&tr("sign_in.recovery_title"), &tr("web.recovery_hint"), cx)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .p_3()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .font_family("monospace")
+                            .child(
+                                div()
+                                    .id("recovery-key")
+                                    .aria_label(tr("common.recovery_key"))
+                                    .child(key.clone()),
+                            )
+                            .child(Clipboard::new("copy-recovery-key").value(key.clone())),
+                    )
+                    .child(
+                        Button::new("recovery-key-saved")
+                            .primary()
+                            .label(tr("web.saved_it"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_workbench(window, cx)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Screen::OtherDevice => panel(&tr("web.add_title"), &tr("web.add_hint"), cx)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("sign-out-other")
+                                .label(tr("web.sign_out"))
+                                .on_click(|_, _, _| bridge::end_server_session()),
+                        )
+                        .child(
+                            Button::new("add-this-browser")
+                                .primary()
+                                .label(tr("web.add_browser"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.add_this_device(window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element(),
             Screen::Enrolling(view) => view.clone().into_any_element(),
-            Screen::OpenElsewhere => panel(
-                "Your notes are open in another tab",
-                "Notes can be open in one tab of this browser at a time. Use them here instead, or return to the other tab.",
-                cx,
-            )
-            .child(
-                Button::new("use-here")
-                    .primary()
-                    .label("Use Here")
-                    .on_click(cx.listener(|this, _, window, cx| this.take_over(window, cx))),
-            )
-            .into_any_element(),
-            Screen::Failed(message) => panel("Something went wrong", message, cx)
+            Screen::OpenElsewhere => {
+                panel(&tr("web.other_tab_title"), &tr("web.other_tab_hint"), cx)
+                    .child(
+                        Button::new("use-here")
+                            .primary()
+                            .label(tr("web.use_here"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.take_over(window, cx)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Screen::Failed(message) => panel(&tr("web.failed_title"), message, cx)
                 .child(
                     Button::new("try-again")
-                        .label("Try Again")
+                        .label(tr("web.try_again"))
                         .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
                 )
                 .into_any_element(),
             Screen::Workbench(view, _) => view.clone().into_any_element(),
             Screen::Guest(view) => view.clone().into_any_element(),
+        };
+        if !choose {
+            return screen;
         }
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(div().flex_1().min_h_0().child(screen))
+            .child(div().p_3().child(language_choice()))
+            .into_any_element()
     }
 }

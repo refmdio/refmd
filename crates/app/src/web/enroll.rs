@@ -15,6 +15,7 @@ use gpui_kit::*;
 use refmd_web_api::{Call, Enrolling, Status};
 
 use super::bridge::Bridge;
+use crate::i18n::{tr, tr_with};
 
 pub enum EnrollEvent {
     /// The user gave up; the browser signs out.
@@ -76,7 +77,7 @@ impl EnrollView {
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.recovery.read(cx).value().trim().to_owned();
         if key.is_empty() {
-            self.error = Some("Enter your recovery key.".into());
+            self.error = Some(tr("enroll.enter_recovery_key"));
             cx.notify();
             return;
         }
@@ -88,9 +89,7 @@ impl EnrollView {
             this.update(cx, |this, cx| {
                 this.restoring = false;
                 if let Err(error) = result {
-                    this.error = Some(
-                        format!("This recovery key doesn't restore your account: {error}.").into(),
-                    );
+                    this.error = Some(tr_with("web.recovery_failed", &[("error", &error)]));
                 }
                 cx.notify();
             })
@@ -104,9 +103,7 @@ impl EnrollView {
         match &self.progress {
             Enrolling::Compare { code } => v_flex()
                 .gap_3()
-                .child(Label::new(
-                    "Check that your other device shows this code, then approve this browser there.",
-                ))
+                .child(Label::new(tr("web.compare_hint")))
                 .child(
                     div()
                         .id("enrollment-code")
@@ -122,20 +119,14 @@ impl EnrollView {
                         .child(code.clone()),
                 )
                 .into_any_element(),
-            Enrolling::WaitingForCode => Label::new("Connecting to your other device…")
+            Enrolling::WaitingForCode => Label::new(tr("enroll.connecting"))
                 .text_color(muted)
                 .into_any_element(),
-            Enrolling::Enrolled => {
-                Label::new("This browser is added. Opening your notes…").into_any_element()
-            }
+            Enrolling::Enrolled => Label::new(tr("web.added")).into_any_element(),
             Enrolling::WaitingForOtherDevice => {
                 let text = match &self.status {
-                    Status::Offline { .. } => {
-                        "This browser is offline. It continues when the connection returns."
-                    }
-                    _ => {
-                        "On a device where you already use RefMD, open Account and choose Add a Device."
-                    }
+                    Status::Offline { .. } => tr("web.enroll_offline"),
+                    _ => tr("enroll.waiting_hint"),
                 };
                 Label::new(text).text_color(muted).into_any_element()
             }
@@ -147,11 +138,11 @@ impl Render for EnrollView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let recovery = v_flex()
             .gap_2()
-            .child(Label::new("Recovery key"))
+            .child(Label::new(tr("common.recovery_key")))
             .child(
                 Input::new(&self.recovery)
                     .id("recovery-key-input")
-                    .aria_label("Recovery key"),
+                    .aria_label(tr("common.recovery_key")),
             )
             .when_some(self.error.clone(), |this, error| {
                 this.child(
@@ -171,7 +162,7 @@ impl Render for EnrollView {
                     .child(
                         Button::new("back-to-device")
                             .ghost()
-                            .label("Back")
+                            .label(tr("common.back"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.using_recovery_key = false;
                                 this.error = None;
@@ -181,7 +172,7 @@ impl Render for EnrollView {
                     .child(
                         Button::new("restore-account")
                             .primary()
-                            .label("Restore Account")
+                            .label(tr("enroll.restore"))
                             .loading(self.restoring)
                             .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
                     ),
@@ -192,12 +183,12 @@ impl Render for EnrollView {
                 .child(
                     Button::new("cancel-enrollment")
                         .ghost()
-                        .label("Cancel")
+                        .label(tr("common.cancel"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(EnrollEvent::Cancel))),
                 )
                 .child(
                     Button::new("use-recovery-key")
-                        .label("Use Recovery Key Instead")
+                        .label(tr("enroll.use_recovery_key"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.using_recovery_key = true;
                             this.recovery
@@ -219,15 +210,12 @@ impl Render for EnrollView {
                     .p_6()
                     .gap_4()
                     .child(
-                        Label::new("Add this browser to your account")
+                        Label::new(tr("web.add_title"))
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
-                        Label::new(
-                            "Your account's keys are on your other devices. One of them adds this browser, or your recovery key restores the account here.",
-                        )
-                        .text_color(cx.theme().muted_foreground),
+                        Label::new(tr("web.enroll_hint")).text_color(cx.theme().muted_foreground),
                     )
                     .map(|this| {
                         if self.using_recovery_key {
