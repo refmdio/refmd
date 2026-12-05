@@ -331,6 +331,19 @@ theme, keyboard operation, and accessibility.
 - **Updates** of a plugin installed from a URL are offered by the client and
   applied only with the user's confirmation. An update that asks for more
   capabilities is not granted them until the user grants them again.
+- **Identity.** A plugin's identifier is chosen by its author, so the client
+  does not trust it alone. A module continues an installed plugin, keeping
+  its grants, settings, and secrets, only if it was downloaded from the
+  address the installed plugin came from. A module from a file or from
+  another address that claims an installed plugin's identifier is another
+  plugin: the client installs it only if the user chooses to replace the
+  installed one, and the replacement starts with nothing granted, no
+  settings, and no secrets. Plugin data in workspaces is kept under the
+  identifier, so the client tells the user that the new plugin reads it. The
+  identifiers of official plugins cannot be taken.
+- **Uninstalling** deletes the plugin's module and its secrets on the device,
+  unless the user chooses to keep the secrets for a later installation. Its
+  data in workspaces stays.
 - **Recommended plugins.** A member holding `manage_workspace` can list
   recommended plugins in the workspace settings, each with its identifier,
   source URL, and module hash, which are encrypted with the workspace's other

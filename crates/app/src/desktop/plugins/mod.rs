@@ -360,28 +360,61 @@ impl PluginManager {
         })
     }
 
-    /// Installs a confirmed module, enabled and granted nothing. An update of
-    /// an installed plugin keeps the grants the new version still permits.
-    pub fn install(&self, candidate: Candidate) {
+    /// Whether a module would replace a different plugin that claims the
+    /// same identifier: one installed from a file, or from another address.
+    /// Only a module downloaded again from the address an installed plugin
+    /// came from continues it (an update).
+    pub fn collides(&self, candidate: &Candidate) -> bool {
+        self.plugin(&candidate.manifest.id)
+            .is_some_and(|installed| {
+                installed.official
+                    || installed.record.source.is_none()
+                    || installed.record.source != candidate.source
+            })
+    }
+
+    /// Installs a confirmed module, enabled and granted nothing; or updates
+    /// the plugin it continues, keeping the grants the new version still
+    /// permits. Refuses a module that would take over another plugin's
+    /// identifier, which needs [`PluginManager::replace`].
+    pub fn install(&self, candidate: Candidate) -> Result<(), String> {
+        if self.collides(&candidate) {
+            return Err(crate::i18n::tr("plugins.collision").to_string());
+        }
+        let previous = self
+            .plugin(&candidate.manifest.id)
+            .map(|installed| installed.record);
+        self.store(candidate, previous);
+        Ok(())
+    }
+
+    /// Replaces a plugin that claims the same identifier with another
+    /// module, after the user confirmed it: nothing of the old plugin's on
+    /// this device carries over, not its grants, workspaces, settings, or
+    /// secrets.
+    pub fn replace(&self, candidate: Candidate) {
+        let id = candidate.manifest.id.clone();
+        if self.plugin(&id).is_some_and(|installed| installed.official) {
+            return;
+        }
+        let _ = self.engine().delete_plugin_secrets(&id);
+        self.store(candidate, None);
+    }
+
+    fn store(&self, candidate: Candidate, previous: Option<Record>) {
         let id = candidate.manifest.id.clone();
         let _ = self
             .engine()
             .set_device_setting(&module_setting(&candidate.hash), Some(&candidate.module));
-        let mut plugins = self.plugins.borrow_mut();
-        let previous = plugins.iter().position(|plugin| plugin.manifest.id == id);
-        let mut record = previous
-            .map(|index| plugins[index].record.clone())
-            .unwrap_or(Record {
-                enabled: true,
-                ..Record::default()
-            });
+        let mut record = previous.unwrap_or(Record {
+            enabled: true,
+            ..Record::default()
+        });
         record
             .grants
             .0
             .retain(|capability| candidate.manifest.permits(capability));
-        if candidate.source.is_some() {
-            record.source = candidate.source.clone();
-        }
+        record.source = candidate.source.clone();
         if let Some(old) = record.module.replace(candidate.hash.clone())
             && old != candidate.hash
         {
@@ -396,7 +429,8 @@ impl PluginManager {
             hash: candidate.hash,
             module: candidate.module,
         };
-        match previous {
+        let mut plugins = self.plugins.borrow_mut();
+        match plugins.iter().position(|plugin| plugin.manifest.id == id) {
             Some(index) => plugins[index] = installed,
             None => plugins.push(installed),
         }
@@ -405,9 +439,10 @@ impl PluginManager {
         self.save();
     }
 
-    /// Removes a plugin installed from a file, with its secrets left for a
-    /// reinstallation to find.
-    pub fn uninstall(&self, id: &str) {
+    /// Removes a plugin installed from a file or an address, and its
+    /// secrets on this device unless the user keeps them for a
+    /// reinstallation. Its data in the workspaces stays.
+    pub fn uninstall(&self, id: &str, keep_secrets: bool) {
         let removed = {
             let mut plugins = self.plugins.borrow_mut();
             let index = plugins
@@ -419,6 +454,9 @@ impl PluginManager {
             let _ = self
                 .engine()
                 .set_device_setting(&module_setting(&plugin.hash), None);
+            if !keep_secrets {
+                let _ = self.engine().delete_plugin_secrets(id);
+            }
         }
         self.workers.borrow_mut().remove(id);
         self.save();
@@ -678,7 +716,7 @@ mod tests {
         let candidate = manager.inspect(module(manifest)).unwrap();
         assert_eq!(candidate.manifest.id, "org.example.board");
         assert_eq!(candidate.hash.len(), 96);
-        manager.install(candidate);
+        manager.install(candidate).unwrap();
         let installed = manager.plugin("org.example.board").unwrap();
         assert!(installed.record.enabled && installed.record.grants.0.is_empty());
 
@@ -710,9 +748,50 @@ mod tests {
         );
         assert!(record.workspaces.contains("AAAA"));
 
-        // An update keeps the grants the new version still permits.
+        // A module from a file claiming the same identifier is another
+        // plugin: it isn't installed over the first, and replacing it
+        // carries nothing over, secrets included.
+        engine
+            .lock()
+            .unwrap()
+            .set_plugin_secret("org.example.board", "token", Some("t"))
+            .unwrap();
         let narrower = r#"{"id":"org.example.board","name":"Board","version":"1.1.0","publisher":"Example","capabilities":["documents:read"]}"#;
-        reloaded.install(reloaded.inspect(module(narrower)).unwrap());
+        let impostor = reloaded.inspect(module(narrower)).unwrap();
+        assert!(reloaded.collides(&impostor));
+        assert!(reloaded.install(impostor.clone()).is_err());
+        reloaded.replace(impostor);
+        let record = reloaded.plugin("org.example.board").unwrap().record;
+        assert!(record.grants.0.is_empty() && record.workspaces.is_empty());
+        assert_eq!(
+            engine
+                .lock()
+                .unwrap()
+                .plugin_secret("org.example.board", "token")
+                .unwrap(),
+            None
+        );
+
+        // A module downloaded again from the address a plugin came from is
+        // an update, and keeps the grants the new version still permits.
+        let source = Some("https://example.com/board.wasm".to_owned());
+        let mut first = reloaded.inspect(module(manifest)).unwrap();
+        first.source = source.clone();
+        reloaded.replace(first);
+        reloaded
+            .set_grant("org.example.board", Capability::ReadDocuments, true)
+            .unwrap();
+        reloaded
+            .set_grant(
+                "org.example.board",
+                Capability::Network("https://git.example.com".into()),
+                true,
+            )
+            .unwrap();
+        let mut update = reloaded.inspect(module(narrower)).unwrap();
+        update.source = source.clone();
+        assert!(!reloaded.collides(&update));
+        reloaded.install(update).unwrap();
         let record = reloaded.plugin("org.example.board").unwrap().record;
         assert!(record.grants.allows(&Capability::ReadDocuments));
         assert!(
@@ -720,8 +799,38 @@ mod tests {
                 .grants
                 .allows(&Capability::Network("https://git.example.com".into()))
         );
+        // From another address, it is another plugin again.
+        let mut elsewhere = reloaded.inspect(module(manifest)).unwrap();
+        elsewhere.source = Some("https://evil.example/board.wasm".to_owned());
+        assert!(reloaded.collides(&elsewhere));
 
-        reloaded.uninstall("org.example.board");
+        // Uninstalling deletes its secrets unless the user keeps them.
+        engine
+            .lock()
+            .unwrap()
+            .set_plugin_secret("org.example.board", "token", Some("t"))
+            .unwrap();
+        reloaded.uninstall("org.example.board", true);
+        assert!(
+            engine
+                .lock()
+                .unwrap()
+                .plugin_secret("org.example.board", "token")
+                .unwrap()
+                .is_some()
+        );
+        let mut again = reloaded.inspect(module(manifest)).unwrap();
+        again.source = source;
+        reloaded.install(again).unwrap();
+        reloaded.uninstall("org.example.board", false);
+        assert_eq!(
+            engine
+                .lock()
+                .unwrap()
+                .plugin_secret("org.example.board", "token")
+                .unwrap(),
+            None
+        );
         assert!(
             PluginManager::new(engine)
                 .plugin("org.example.board")

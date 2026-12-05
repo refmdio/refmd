@@ -656,8 +656,8 @@ plugins.already_installed:
   en: "This version is installed already."
   ja: "このバージョンはすでにインストールされています。"
 plugins.uninstall_hint:
-  en: "Its data in your workspaces stays, for when it is installed again."
-  ja: "ワークスペース内のデータは、再インストールに備えて残ります。"
+  en: "Its data in your workspaces stays. Its passwords and tokens on this device are deleted unless you keep them."
+  ja: "ワークスペース内のデータは残ります。このデバイスのパスワードとトークンは、残すことを選ばない限り削除されます。"
 plugins.uninstall:
   en: "Uninstall"
   ja: "アンインストール"
@@ -928,3 +928,18 @@ editor.text:
 preferences.title:
   en: "Preferences"
   ja: "設定"
+plugins.collision:
+  en: "Another plugin with this identifier is installed. Replace it instead."
+  ja: "同じ識別子の別のプラグインがインストールされています。置き換えてください。"
+plugins.replace_title:
+  en: "Replace %{name}?"
+  ja: "%{name} を置き換えますか?"
+plugins.replace_hint:
+  en: "A plugin with the identifier %{id} is installed from another source. Replacing it removes everything it had on this device: its grants, workspaces, settings, passwords, and tokens. The new plugin reads the data the old one kept in your workspaces."
+  ja: "識別子 %{id} のプラグインが別の入手元からインストールされています。置き換えると、このデバイスでのそのプラグインの許可、ワークスペース、設定、パスワード、トークンはすべて削除されます。新しいプラグインは、古いプラグインがワークスペースに保存したデータを読みます。"
+plugins.replace:
+  en: "Replace"
+  ja: "置き換える"
+plugins.keep_secrets:
+  en: "Keep its passwords and tokens on this device"
+  ja: "パスワードとトークンをこのデバイスに残す"

@@ -111,6 +111,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Deletes every secret a plugin kept on this device.
+    pub fn delete_plugin_secrets(&self, plugin: &str) -> Result<(), Error> {
+        let prefix = format!("plugin.{plugin}.");
+        self.store().connection().execute(
+            "DELETE FROM secrets WHERE substr(name, 1, length(?1)) = ?1",
+            [prefix],
+        )?;
+        Ok(())
+    }
+
     /// A device setting, such as the installed plugins and their grants.
     pub fn device_setting(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         Ok(self
@@ -232,6 +242,22 @@ mod tests {
         assert_eq!(laptop.plugin_secret(git, "workspace:x").unwrap(), None);
         alice.set_plugin_secret(git, "workspace:x", None).unwrap();
         assert_eq!(alice.plugin_secret(git, "workspace:x").unwrap(), None);
+        // Uninstalling deletes all of a plugin's secrets, and no other's.
+        alice.set_plugin_secret(git, "a", Some("1")).unwrap();
+        alice.set_plugin_secret(git, "b", Some("2")).unwrap();
+        alice
+            .set_plugin_secret("org.refmd.gitx", "a", Some("3"))
+            .unwrap();
+        alice.delete_plugin_secrets(git).unwrap();
+        assert_eq!(alice.plugin_secret(git, "a").unwrap(), None);
+        assert_eq!(alice.plugin_secret(git, "b").unwrap(), None);
+        assert_eq!(
+            alice
+                .plugin_secret("org.refmd.gitx", "a")
+                .unwrap()
+                .as_deref(),
+            Some("3")
+        );
         alice.set_device_setting("plugins", Some(b"{}")).unwrap();
         assert_eq!(
             alice.device_setting("plugins").unwrap().as_deref(),

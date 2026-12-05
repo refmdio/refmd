@@ -44,6 +44,10 @@ pub struct PluginsPanel {
     downloading: bool,
     /// The plugin whose access, settings, and commands are shown.
     expanded: Option<String>,
+    /// The plugin whose uninstallation is being confirmed, and whether its
+    /// secrets on this device are kept.
+    uninstalling: Option<String>,
+    keep_secrets: bool,
     /// Plugins the account's workspaces recommend that are not installed:
     /// the workspace's name, the identifier, address, and module hash.
     recommended: Vec<(String, String, String, String)>,
@@ -86,6 +90,8 @@ impl PluginsPanel {
             downloading: false,
             expanded: None,
             recommended: Vec::new(),
+            uninstalling: None,
+            keep_secrets: false,
         };
         panel.refresh(window, cx);
         panel
@@ -496,54 +502,128 @@ impl PluginsPanel {
                 tr("plugins.install"),
             ),
         };
+        // A module that claims an installed plugin's identifier without
+        // coming from where that plugin came from is another plugin: it
+        // replaces it only if the user says so, and inherits nothing on this
+        // device (M7).
+        let replacing = self.manager.collides(&candidate);
+        let (title, description, action) = if replacing {
+            (
+                tr_with(
+                    "plugins.replace_title",
+                    &[("name", &super::view::localized(&manifest.name))],
+                )
+                .to_string(),
+                format!(
+                    "{}\n\n{description}",
+                    tr_with("plugins.replace_hint", &[("id", &manifest.id)])
+                ),
+                tr("plugins.replace"),
+            )
+        } else {
+            (title, description, action)
+        };
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             let candidate = candidate.clone();
-            alert
+            let alert = alert
                 .title(title.clone())
                 .description(description.clone())
                 .confirm()
-                .ok_text(action.clone())
-                .on_ok(move |_, window, cx| {
-                    let candidate: Candidate = candidate.clone();
-                    this.update(cx, |this, cx| {
-                        this.manager.install(candidate);
-                        this.message = Some((tr("common.done"), false));
-                        this.refresh(window, cx);
-                    })
-                    .ok();
-                    true
+                .ok_text(action.clone());
+            let alert = if replacing {
+                alert.ok_variant(ButtonVariant::Danger)
+            } else {
+                alert
+            };
+            alert.on_ok(move |_, window, cx| {
+                let candidate: Candidate = candidate.clone();
+                this.update(cx, |this, cx| {
+                    let result = if replacing {
+                        this.manager.replace(candidate);
+                        Ok(())
+                    } else {
+                        this.manager.install(candidate)
+                    };
+                    this.message = Some(match result {
+                        Ok(()) => (tr("common.done"), false),
+                        Err(error) => (error.into(), true),
+                    });
+                    this.refresh(window, cx);
                 })
+                .ok();
+                true
+            })
         });
     }
 
-    fn confirm_uninstall(
-        &mut self,
+    /// Removes a plugin after the user confirmed it in its card.
+    pub fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.manager.uninstall(id, self.keep_secrets);
+        self.uninstalling = None;
+        self.keep_secrets = false;
+        self.reload(cx);
+    }
+
+    fn render_uninstall(
+        &self,
+        index: usize,
         plugin: &Installed,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let (id, name) = (plugin.manifest.id.clone(), plugin.name());
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            let id = id.clone();
-            alert
-                .title(tr_with("plugins.uninstall_title", &[("name", &name)]))
-                .description(tr("plugins.uninstall_hint"))
-                .confirm()
-                .ok_text(tr("plugins.uninstall"))
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.manager.uninstall(&id);
-                        this.reload(cx);
-                    })
-                    .ok();
-                    true
-                })
-        });
+    ) -> AnyElement {
+        let id = plugin.manifest.id.clone();
+        v_flex()
+            .gap_2()
+            .p_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                Label::new(tr_with(
+                    "plugins.uninstall_title",
+                    &[("name", &plugin.name())],
+                ))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                Label::new(tr("plugins.uninstall_hint"))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                Checkbox::new(SharedString::from(format!("keep-secrets-{index}")))
+                    .label(tr("plugins.keep_secrets"))
+                    .checked(self.keep_secrets)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.keep_secrets = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new(SharedString::from(format!("cancel-uninstall-{index}")))
+                            .ghost()
+                            .small()
+                            .label(tr("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uninstalling = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("confirm-uninstall-{index}")))
+                            .danger()
+                            .small()
+                            .label(tr("plugins.uninstall"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.uninstall(&id, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_plugin(
@@ -842,12 +922,18 @@ impl PluginsPanel {
                                 .ghost()
                                 .small()
                                 .label(tr("plugins.uninstall_ellipsis"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_uninstall(&plugin, window, cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.uninstalling = Some(plugin.manifest.id.clone());
+                                    this.keep_secrets = false;
+                                    cx.notify();
                                 })),
                         ),
                 )
             })
+            .when(
+                self.uninstalling.as_deref() == Some(plugin.manifest.id.as_str()),
+                |this| this.child(self.render_uninstall(index, plugin, cx)),
+            )
             .into_any_element()
     }
 }
