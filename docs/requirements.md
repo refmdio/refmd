@@ -51,7 +51,11 @@ product does and the qualities it must have.
 
 ### 1.4 Sharing and Collaboration
 
-- **F-SHARE-1** Workspace owners invite members and assign roles.
+- **F-SHARE-1** Workspace owners invite members and assign roles. Invitations
+  can be sent to many addresses at once, and invited people are added without
+  the inviter and the invitee being online at the same time. Members can
+  verify each other's identity at any time; verification is not required to
+  add a member.
 - **F-SHARE-2** Members can create share links to a document or folder. Each
   link grants either view or edit permission, and can have an expiry and a guest
   limit. People who open a link participate as guests without an account. A
