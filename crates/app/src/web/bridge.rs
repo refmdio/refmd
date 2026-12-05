@@ -142,12 +142,26 @@ impl crate::web_backend::Transport for Bridge {
 }
 
 /// The URL of the page if it is a share link, `/s/{workspace}/{link}` with
-/// the secret in its fragment.
+/// the secret in its fragment. The fragment is then dropped from the address
+/// bar and the history, so that the secret is not shown or kept there; a
+/// reload opens the link from this browser's copy.
 pub fn share_link() -> Option<String> {
-    let location = web_sys::window()?.location();
+    let window = web_sys::window()?;
+    let location = window.location();
     let path = location.pathname().ok()?;
-    let fragment = location.hash().ok()?;
-    (path.starts_with("/s/") && fragment.len() > 1).then(|| location.href().ok())?
+    if !path.starts_with("/s/") {
+        return None;
+    }
+    let url = location.href().ok()?;
+    if location
+        .hash()
+        .ok()
+        .is_some_and(|fragment| fragment.len() > 1)
+        && let Ok(history) = window.history()
+    {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+    }
+    Some(url)
 }
 
 /// The page's origin, such as `https://refmd.example`.

@@ -136,3 +136,16 @@ async fn one_worker_at_a_time_holds_the_store() {
     assert!(tabs::acquire(true).await.unwrap());
     tabs::release();
 }
+
+#[wasm_bindgen_test]
+async fn tabs_creating_a_key_at_once_agree_on_one() {
+    let name = random_name("race");
+    let (first, second) = futures::join!(keys::load_or_create(&name), keys::load_or_create(&name));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.as_bytes(), second.as_bytes());
+    assert_eq!(
+        keys::load(&name).await.unwrap().unwrap().as_bytes(),
+        first.as_bytes()
+    );
+    keys::delete(&name).await.unwrap();
+}

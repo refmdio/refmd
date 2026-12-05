@@ -121,10 +121,16 @@ async fn get(database: &IdbDatabase, name: &str) -> Result<JsValue, WebKeyError>
     request(&store.get(&JsValue::from_str(name))?).await
 }
 
-async fn put(database: &IdbDatabase, name: &str, value: &JsValue) -> Result<(), WebKeyError> {
+/// Stores `value` under `name` unless something is stored there already, in
+/// one transaction. Returns whether it was stored; another tab may have
+/// stored its own value first.
+async fn add(database: &IdbDatabase, name: &str, value: &JsValue) -> Result<bool, WebKeyError> {
     let store = store(database, IdbTransactionMode::Readwrite)?;
-    request(&store.put_with_key(value, &JsValue::from_str(name))?).await?;
-    Ok(())
+    Ok(
+        request(&store.add_with_key(value, &JsValue::from_str(name))?)
+            .await
+            .is_ok(),
+    )
 }
 
 fn aes_gcm(iv: Option<&[u8]>) -> Result<Object, WebKeyError> {
@@ -154,8 +160,13 @@ async fn wrapping_key(database: &IdbDatabase) -> Result<CryptoKey, WebKeyError> 
             .await?
             .dyn_into::<CryptoKey>()
             .map_err(|_| WebKeyError("WebCrypto returned no key".into()))?;
-    put(database, WRAPPING_KEY, &key).await?;
-    Ok(key)
+    // Two tabs may create a key at once; the first one stored is the one
+    // every tab uses, so it is read again.
+    add(database, WRAPPING_KEY, &key).await?;
+    get(database, WRAPPING_KEY)
+        .await?
+        .dyn_into::<CryptoKey>()
+        .map_err(|_| WebKeyError("the wrapping key is missing".into()))
 }
 
 fn entry(name: &str) -> String {
@@ -186,8 +197,9 @@ pub async fn load(name: &str) -> Result<Option<DatabaseKey>, WebKeyError> {
     Ok(Some(DatabaseKey::from_bytes(key)))
 }
 
-/// Stores `key` under `name`, replacing any key stored before.
-pub async fn store_key(name: &str, key: &DatabaseKey) -> Result<(), WebKeyError> {
+/// Stores `key` under `name` unless a key is stored there already. Returns
+/// whether it was stored.
+async fn store_key(name: &str, key: &DatabaseKey) -> Result<bool, WebKeyError> {
     let database = open().await?;
     let wrapping = wrapping_key(&database).await?;
     let mut iv = [0u8; 12];
@@ -201,7 +213,7 @@ pub async fn store_key(name: &str, key: &DatabaseKey) -> Result<(), WebKeyError>
     let value = Object::new();
     Reflect::set(&value, &"iv".into(), &Uint8Array::from(iv.as_slice()))?;
     Reflect::set(&value, &"sealed".into(), &Uint8Array::new(&sealed))?;
-    put(&database, &entry(name), &value).await
+    add(&database, &entry(name), &value).await
 }
 
 /// Returns the key stored under `name`, generating and storing one first if
@@ -211,8 +223,13 @@ pub async fn load_or_create(name: &str) -> Result<DatabaseKey, WebKeyError> {
         return Ok(key);
     }
     let key = DatabaseKey::generate().map_err(|error| WebKeyError(error.to_string()))?;
-    store_key(name, &key).await?;
-    Ok(key)
+    if store_key(name, &key).await? {
+        return Ok(key);
+    }
+    // Another tab stored a key first; that one opens the database.
+    load(name)
+        .await?
+        .ok_or_else(|| WebKeyError("the database key is missing".into()))
 }
 
 /// Deletes the key stored under `name`.

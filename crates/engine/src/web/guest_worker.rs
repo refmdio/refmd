@@ -101,14 +101,20 @@ fn info() -> Result<Reply, String> {
 /// Opens the share link of `url` as its guest: registers it the first time,
 /// in a store of its own, and starts its session.
 async fn open_link(url: &str) -> Result<Reply, String> {
-    let link = LinkSecret::from_url(url).ok_or("This isn't a complete share link.")?;
+    // The page drops the secret from its address after reading it, so a
+    // reloaded page names only the link, which this browser holds already.
+    let link = LinkSecret::from_url(url);
+    let (workspace, link_id) = match &link {
+        Some(link) => (link.workspace, link.link),
+        None => link_path(url).ok_or("This isn't a share link.")?,
+    };
     if let Some(open) = GUEST.with(|guest| {
         guest.borrow().as_ref().map(|guest| {
             let engine = guest.engine().borrow();
             (engine.workspace(), engine.link())
         })
     }) {
-        if open == (link.workspace, link.link) {
+        if open == (workspace, link_id) {
             return info();
         }
         stop();
@@ -117,8 +123,8 @@ async fn open_link(url: &str) -> Result<Reply, String> {
         return Err("This link is open in another tab.".into());
     }
     opfs::install().await?;
-    let path = database(link.workspace, link.link);
-    let name = key_name(link.workspace, link.link);
+    let path = database(workspace, link_id);
+    let name = key_name(workspace, link_id);
     let existing = match keys::load(&name).await.map_err(|error| error.to_string())? {
         Some(key) if opfs::exists(&path) => Some(key),
         _ => None,
@@ -129,6 +135,8 @@ async fn open_link(url: &str) -> Result<Reply, String> {
         )
         .map_err(engine_error)?,
         None => {
+            let link = link
+                .ok_or("This link is missing its last part. Open the whole link you were given.")?;
             let access_token = link.access_token().map_err(engine_error)?;
             let info = http::link_info(link.workspace, link.link, &access_token).await?;
             let key = keys::load_or_create(&name)
@@ -159,6 +167,14 @@ async fn open_link(url: &str) -> Result<Reply, String> {
     );
     GUEST.with(|slot| *slot.borrow_mut() = Some(session));
     info()
+}
+
+/// The workspace and link of a share link URL's path, without its secret.
+fn link_path(url: &str) -> Option<(Id, Id)> {
+    let path = url.split('#').next()?;
+    let rest = &path[path.find("/s/")? + 3..];
+    let (workspace, link) = rest.trim_end_matches('/').split_once('/')?;
+    Some((decode_id(workspace)?, decode_id(link)?))
 }
 
 /// Stops the open link's session.
