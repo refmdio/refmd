@@ -95,8 +95,8 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 2.5.3 Label in Name | Pass: names are the visible labels | Fail (5) | Pass (6) |
 | 2.5.4 Motion Actuation | N/A | N/A | N/A |
 | 2.5.7 Dragging Movements | Pass: Widen and Narrow Pane, Move…, palette | Pass | N/A |
-| 2.5.8 Target Size (Minimum) | Pass, except the Move button of cards in plugin boards (7) | Pass, except the same button (7) | Pass: language links are 24 pixels tall |
-| 3.1.1 Language of Page | NV | Fail: `lang` stays `en` in Japanese (7) | Pass: every page, including error pages, states its language |
+| 2.5.8 Target Size (Minimum) | Pass | Pass | Pass: language links are 24 pixels tall |
+| 3.1.1 Language of Page | NV | Pass: `lang` follows the interface's language | Pass: every page, including error pages, states its language |
 | 3.1.2 Language of Parts | Pass: language names in their own language are short labels | Pass | Pass |
 | 3.2.1 On Focus | Pass | Pass | Pass |
 | 3.2.2 On Input | Pass | Pass | Pass |
@@ -196,9 +196,5 @@ The publication pages were not evaluated.
 ## 7. Remaining Work
 
 - The web client's DOM mirror of the accessibility tree (section 5).
-- The web client's `lang` attribute stays `en` when the interface is in
-  Japanese; it should follow the interface's language.
-- The Move button of cards in plugin boards, which moves a card without
-  dragging it, is 20 pixels tall; 2.5.8 asks for 24.
 - Screen reader testing on each desktop platform, and of the web client once
   its mirror exists.

@@ -395,7 +395,13 @@ fn message(text: SharedString, icon: IconName, cx: &App) -> impl IntoElement {
         .items_start()
         .text_color(color)
         .child(gpui_kit::component::Icon::new(icon).small())
-        .child(Label::new(text.clone()).text_color(color))
+        // The message wraps within the screen's column.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Label::new(text.clone()).text_color(color)),
+        )
 }
 
 impl Render for SignInView {

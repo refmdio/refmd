@@ -531,6 +531,14 @@ fn chosen_language() -> Option<Language> {
 pub fn apply_language() {
     let system = web_sys::window().and_then(|window| window.navigator().language());
     crate::i18n::apply(chosen_language(), system.as_deref());
+    // The page states the interface's language (WCAG 3.1.1), for assistive
+    // technology and the browser's own text handling.
+    if let Some(root) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+    {
+        let _ = root.set_attribute("lang", crate::i18n::current().tag());
+    }
 }
 
 /// Records the language the user chose, or `None` to follow the browser,

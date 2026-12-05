@@ -750,7 +750,7 @@ impl PluginView {
                     h_flex().justify_end().child(
                         Button::new(SharedString::from(format!("plugin-move-{id}")))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(crate::i18n::tr("plugins.view_move"))
                             .disabled(self.busy)
                             .dropdown_menu(move |menu, _, _| {
