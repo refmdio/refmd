@@ -100,7 +100,12 @@ client secret.
    and `refresh_token`.
 4. Before the access token expires, the client sends `POST /oauth/token` with
    `grant_type=refresh_token`, `refresh_token`, and `client_id`. Each refresh
-   token is used once.
+   token is used once: the reply carries the next one. A refresh token
+   presented again is answered with the same successor for one minute after
+   its use, for a client that lost the reply; after that, it revokes every
+   token of the authorization, as a stolen token would. The client therefore
+   stores each new refresh token before it uses it or the access token that
+   came with it.
 
 Access tokens are JSON Web Tokens signed by the server with ML-DSA-87
 (RFC 9964), valid for 15 minutes, and accepted only by the server's own API.
