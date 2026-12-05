@@ -5,8 +5,10 @@
 //! the plugin's grants, sends requests one at a time, answers the host calls
 //! the worker cannot, and terminates the worker when a request runs out of
 //! CPU time, not counting time spent in host functions. The official
-//! renderers are published beside the client (`packaging/web-plugins.py`) and
-//! fetched when a block first needs them, checked against their hashes.
+//! renderers are published beside the client (`mix refmd.web_plugins`) and
+//! fetched when a block first needs them, checked against their hashes;
+//! plugins the user installs are kept in the engine worker's device
+//! settings, in the shared registry.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -21,32 +23,28 @@ use gpui_kit::App;
 use js_sys::{Array, Int32Array, Object, Reflect, SharedArrayBuffer, Uint8Array};
 use refmd_plugins::PluginError;
 use refmd_plugins::browser::{CHANNEL_DATA, CHANNEL_HEADER};
-use refmd_plugins::capability::Grants;
 use refmd_plugins::manifest::Manifest;
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
+use crate::shared::plugins::manager::{Installed, Official, PluginStore, Registry};
 use crate::shared::plugins::{Insertion, PluginHost, PluginInfo, PluginReply};
 use crate::shared::preview::{BlockRenderer, RENDER_WIDTH, Rendered, TIME_LIMIT};
 
 /// Where the official plugins are served, by file name.
 const PATH: &str = "/plugins/web/";
-/// The official plugins, as `packaging/web-plugins.py` published them.
+/// The official plugins, as `mix refmd.web_plugins` published them.
 const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/web_plugins.json"));
 /// The CPU time of a request other than rendering (section 6).
 const REQUEST_LIMIT: f64 = 2_000.;
 /// The largest SVG a renderer may return (section 6).
 const MAX_SVG: usize = 4 << 20;
 
-/// A plugin the client can run.
-struct Plugin {
-    info: PluginInfo,
-    /// The workspaces whose documents the user lets the plugin use.
-    workspaces: RefCell<std::collections::BTreeSet<String>>,
-    file: String,
-    sha384: String,
+/// What the page keeps of a plugin while it runs.
+#[derive(Default)]
+struct Running {
     /// The module, fetched, checked, and limited.
     module: RefCell<Option<Rc<Vec<u8>>>>,
     instance: RefCell<Option<Rc<Instance>>>,
@@ -54,12 +52,55 @@ struct Plugin {
     busy: futures::lock::Mutex<()>,
 }
 
-/// The official plugins of the manifest.
-fn official() -> Vec<Plugin> {
+type Shared<T> = Rc<RefCell<T>>;
+
+/// The web client keeps plugins in its engine worker's device settings, and
+/// runs each in a worker of its own.
+struct WebStore {
+    bridge: Shared<Option<Rc<super::bridge::Bridge>>>,
+    running: Shared<HashMap<String, Rc<Running>>>,
+}
+
+impl WebStore {
+    fn send(&self, call: refmd_web_api::Call) {
+        if let Some(bridge) = self.bridge.borrow().clone() {
+            let reply = bridge.call(call);
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(error) = reply.await {
+                    web_sys::console::warn_1(&format!("couldn't keep a plugin: {error}").into());
+                }
+            });
+        }
+    }
+}
+
+impl PluginStore for WebStore {
+    fn write(&self, name: &str, value: Option<&[u8]>) {
+        self.send(refmd_web_api::Call::SetPluginSetting {
+            name: name.to_owned(),
+            value: value.map(refmd_web_api::encode_bytes),
+        });
+    }
+
+    fn delete_secrets(&self, plugin: &str) {
+        self.send(refmd_web_api::Call::DeletePluginSecrets {
+            plugin: plugin.to_owned(),
+        });
+    }
+
+    fn stop(&self, plugin: &str) {
+        // Dropping the instance terminates its worker.
+        self.running.borrow_mut().remove(plugin);
+    }
+}
+
+/// The official plugins of the manifest, and where each module is served.
+fn official() -> (Vec<Official>, HashMap<String, String>) {
     let Ok(value) = serde_json::from_str::<Value>(MANIFEST) else {
-        return Vec::new();
+        return Default::default();
     };
-    value["plugins"]
+    let mut files = HashMap::new();
+    let official = value["plugins"]
         .as_array()
         .into_iter()
         .flatten()
@@ -67,32 +108,29 @@ fn official() -> Vec<Plugin> {
             let manifest =
                 Manifest::from_json(serde_json::to_string(&entry["manifest"]).ok()?.as_bytes())
                     .ok()?;
-            Some(Plugin {
-                info: PluginInfo {
-                    id: manifest.id.clone(),
-                    manifest,
-                    enabled: true,
-                    grants: Grants::default(),
-                },
-                workspaces: RefCell::default(),
-                file: entry["file"].as_str()?.to_owned(),
-                sha384: entry["sha384"].as_str()?.to_ascii_lowercase(),
-                module: RefCell::new(None),
-                instance: RefCell::new(None),
-                busy: futures::lock::Mutex::new(()),
+            files.insert(manifest.id.clone(), entry["file"].as_str()?.to_owned());
+            Some(Official {
+                manifest,
+                hash: entry["sha384"].as_str()?.to_ascii_lowercase(),
+                module: None,
+                enabled: true,
             })
         })
-        .collect()
+        .collect();
+    (official, files)
 }
 
-/// The plugins of the web client and what they may do.
 /// A notification a plugin shows: the plugin's name, a title, and a body.
 pub type Notice = (String, String, String);
 
+/// The plugins of the web client and what they may do.
 pub struct WebPlugins {
     this: Weak<WebPlugins>,
-    plugins: Vec<Plugin>,
-    bridge: RefCell<Option<Rc<super::bridge::Bridge>>>,
+    registry: Registry,
+    /// Where each official module is served.
+    files: HashMap<String, String>,
+    running: Shared<HashMap<String, Rc<Running>>>,
+    bridge: Shared<Option<Rc<super::bridge::Bridge>>>,
     wrote: Cell<bool>,
     insertions: RefCell<Vec<Insertion>>,
     notices: mpsc::UnboundedSender<Notice>,
@@ -102,10 +140,19 @@ pub struct WebPlugins {
 impl WebPlugins {
     pub fn new() -> Rc<Self> {
         let (notices, notice_receiver) = mpsc::unbounded();
+        let (official, files) = official();
+        let (bridge, running): (Shared<_>, Shared<_>) = Default::default();
+        let store = WebStore {
+            bridge: bridge.clone(),
+            running: running.clone(),
+        };
+        let registry = Registry::load(Box::new(store), official, HashMap::new(), |_| None);
         Rc::new_cyclic(|this| Self {
             this: this.clone(),
-            plugins: official(),
-            bridge: RefCell::new(None),
+            registry,
+            files,
+            running,
+            bridge,
             wrote: Cell::new(false),
             insertions: RefCell::default(),
             notices,
@@ -113,9 +160,38 @@ impl WebPlugins {
         })
     }
 
-    /// Lets plugins' host functions reach the engine worker.
-    pub fn set_bridge(&self, bridge: Rc<super::bridge::Bridge>) {
-        *self.bridge.borrow_mut() = Some(bridge);
+    /// The device's installed plugins.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// Lets plugins reach the engine worker, and reads the plugins this
+    /// browser recorded; resolves once they are read.
+    pub fn set_bridge(
+        self: &Rc<Self>,
+        bridge: Rc<super::bridge::Bridge>,
+    ) -> LocalBoxFuture<'static, ()> {
+        *self.bridge.borrow_mut() = Some(bridge.clone());
+        let this = self.clone();
+        Box::pin(async move {
+            let Ok(refmd_web_api::Reply::PluginState { records, modules }) =
+                bridge.call(refmd_web_api::Call::PluginState).await
+            else {
+                return;
+            };
+            let records = Registry::parse_records(
+                records
+                    .and_then(|records| refmd_web_api::decode_bytes(&records))
+                    .as_deref(),
+            );
+            let modules: HashMap<String, Vec<u8>> = modules
+                .into_iter()
+                .filter_map(|(hash, module)| Some((hash, refmd_web_api::decode_bytes(&module)?)))
+                .collect();
+            this.registry
+                .restore(records, |hash| modules.get(hash).cloned());
+            this.running.borrow_mut().clear();
+        })
     }
 
     /// The notifications plugins show; taken once.
@@ -123,30 +199,31 @@ impl WebPlugins {
         self.notice_receiver.borrow_mut().take()
     }
 
-    /// The languages the plugins render, and the plugin of each.
+    /// The languages the enabled plugins render, and the plugin of each.
     pub fn renderers(&self) -> BTreeMap<String, String> {
-        self.plugins
-            .iter()
-            .filter(|plugin| plugin.info.enabled)
+        self.registry
+            .plugins()
+            .into_iter()
+            .filter(|plugin| plugin.record.enabled)
             .flat_map(|plugin| {
+                let id = plugin.manifest.id.clone();
                 plugin
-                    .info
                     .manifest
                     .contributes
                     .renderers
                     .iter()
-                    .map(|renderer| {
-                        (
-                            renderer.language.to_ascii_lowercase(),
-                            plugin.info.id.clone(),
-                        )
-                    })
+                    .map(|renderer| (renderer.language.to_ascii_lowercase(), id.clone()))
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
 
-    fn plugin(&self, id: &str) -> Option<&Plugin> {
-        self.plugins.iter().find(|plugin| plugin.info.id == id)
+    fn running(&self, id: &str) -> Rc<Running> {
+        self.running
+            .borrow_mut()
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Sends a request to a plugin within `limit` milliseconds of its CPU
@@ -163,58 +240,68 @@ impl WebPlugins {
         let (plugin, method) = (plugin.to_owned(), method.to_owned());
         Box::pin(async move {
             let entry = this
+                .registry
                 .plugin(&plugin)
                 .ok_or_else(|| PluginError::new("not_found", "no such plugin"))?;
-            if !entry.info.enabled {
+            if !entry.record.enabled {
                 return Err(PluginError::denied("the plugin is turned off"));
             }
-            let _turn = entry.busy.lock().await;
-            let instance = this.instance(entry).await?;
+            let running = this.running(&plugin);
+            let _turn = running.busy.lock().await;
+            let instance = this.instance(&entry, &running).await?;
             let result = instance.request(&method, &params, &documents, limit).await;
             if instance.dead.get() {
-                entry.instance.borrow_mut().take();
+                running.instance.borrow_mut().take();
             }
             result
         })
     }
 
     /// The running instance of a plugin, started and activated if needed.
-    async fn instance(self: &Rc<Self>, plugin: &Plugin) -> Result<Rc<Instance>, PluginError> {
-        if let Some(instance) = plugin.instance.borrow().clone()
+    async fn instance(
+        self: &Rc<Self>,
+        plugin: &Installed,
+        running: &Running,
+    ) -> Result<Rc<Instance>, PluginError> {
+        if let Some(instance) = running.instance.borrow().clone()
             && !instance.dead.get()
         {
             return Ok(instance);
         }
-        let cached = plugin.module.borrow().clone();
+        let cached = running.module.borrow().clone();
         let module = match cached {
             Some(module) => module,
             None => {
-                let bytes = crate::web::fonts::fetch_verified(
-                    &format!("{PATH}{}", plugin.file),
-                    &plugin.sha384,
-                )
-                .await
-                .map_err(PluginError::failed)?;
+                let bytes = match (&plugin.module, self.files.get(&plugin.manifest.id)) {
+                    (Some(module), _) => module.to_vec(),
+                    (None, Some(file)) => {
+                        crate::web::fonts::fetch_verified(&format!("{PATH}{file}"), &plugin.hash)
+                            .await
+                            .map_err(PluginError::failed)?
+                    }
+                    (None, None) => return Err(PluginError::failed("the module is missing")),
+                };
                 Rc::new(refmd_plugins::browser::limit_memory(&bytes)?)
             }
         };
-        *plugin.module.borrow_mut() = Some(module.clone());
-        let instance = Instance::start(self, &plugin.info, &module).await?;
+        *running.module.borrow_mut() = Some(module.clone());
+        let info = plugin.info();
+        let instance = Instance::start(self, &info, &module).await?;
         let activate = json!({
             "capabilities": plugin
-                .info
+                .record
                 .grants
                 .0
                 .iter()
                 .map(|grant| String::from(grant.clone()))
                 .collect::<Vec<_>>(),
-            "settings": {},
+            "settings": plugin.record.settings,
             "language": crate::i18n::current().tag(),
         });
         instance
             .request("plugin.activate", &activate, &[], REQUEST_LIMIT)
             .await?;
-        *plugin.instance.borrow_mut() = Some(instance.clone());
+        *running.instance.borrow_mut() = Some(instance.clone());
         Ok(instance)
     }
 
@@ -227,8 +314,9 @@ impl WebPlugins {
         let failed = |error: PluginError| json!({ "error": { "code": error.code, "message": error.message } });
         if method == "notify" {
             let name = self
+                .registry
                 .plugin(&plugin)
-                .map(|plugin| plugin.info.name())
+                .map(|plugin| plugin.name())
                 .unwrap_or_else(|| plugin.clone());
             let text = |field: &str| crate::shared::plugins::localized(&call["params"][field]);
             let _ = self
@@ -236,24 +324,16 @@ impl WebPlugins {
                 .unbounded_send((name, text("title"), text("body")));
             return json!({ "result": null });
         }
-        let Some(entry) = self.plugin(&plugin) else {
+        let Some(entry) = self.registry.plugin(&plugin) else {
             return failed(PluginError::new("not_found", "no such plugin"));
         };
         let Some(bridge) = self.bridge.borrow().clone() else {
             return failed(PluginError::failed("the account is closed"));
         };
-        let types = entry
-            .info
-            .manifest
-            .contributes
-            .document_types
-            .iter()
-            .filter_map(|kind| kind["id"].as_str().map(str::to_owned))
-            .collect();
         let request = refmd_web_api::Call::PluginHost {
             plugin: plugin.clone(),
-            types,
-            workspaces: entry.workspaces.borrow().iter().cloned().collect(),
+            types: entry.document_types(),
+            workspaces: entry.record.workspaces.iter().cloned().collect(),
             context,
             method,
             params: call["params"].to_string(),
@@ -284,10 +364,7 @@ impl WebPlugins {
 
 impl PluginHost for WebPlugins {
     fn installed(&self) -> Vec<PluginInfo> {
-        self.plugins
-            .iter()
-            .map(|plugin| plugin.info.clone())
-            .collect()
+        self.registry.infos()
     }
 
     fn request(
@@ -657,7 +734,9 @@ struct Key {
 /// The renderings of the web client's renderer plugins, for previews. The
 /// preview's Markdown view reads them on any thread; the page renders.
 pub struct WebRenderers {
-    languages: BTreeMap<String, String>,
+    /// The languages rendered, and the plugin of each, which follow the
+    /// plugins turned on and off.
+    languages: Arc<Mutex<BTreeMap<String, String>>>,
     cache: Arc<Mutex<HashMap<Key, Rendered>>>,
     generation: Arc<AtomicU64>,
     jobs: mpsc::UnboundedSender<Key>,
@@ -669,7 +748,7 @@ impl WebRenderers {
         let app = cx.to_async();
         let (jobs, mut queued) = mpsc::unbounded::<Key>();
         let renderers = Arc::new(Self {
-            languages: plugins.renderers(),
+            languages: Arc::new(Mutex::new(plugins.renderers())),
             cache: Arc::default(),
             generation: Arc::new(AtomicU64::new(0)),
             jobs,
@@ -682,12 +761,16 @@ impl WebRenderers {
         );
         wasm_bindgen_futures::spawn_local(async move {
             while let Some(key) = queued.next().await {
-                let Some(plugin) = languages.get(&key.language) else {
+                let plugin = languages
+                    .lock()
+                    .ok()
+                    .and_then(|languages| languages.get(&key.language).cloned());
+                let Some(plugin) = plugin else {
                     continue;
                 };
                 let result = plugins
                     .send(
-                        plugin,
+                        &plugin,
                         "render",
                         json!({
                             "language": key.language,
@@ -728,13 +811,30 @@ impl WebRenderers {
 
     /// The languages that are rendered.
     pub fn languages(&self) -> Vec<String> {
-        self.languages.keys().cloned().collect()
+        self.languages
+            .lock()
+            .map(|languages| languages.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Renders the languages of the plugins that are turned on now, drawing
+    /// their blocks again.
+    pub fn follow(&self, plugins: &WebPlugins) {
+        if let Ok(mut languages) = self.languages.lock() {
+            *languages = plugins.renderers();
+        }
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.clear();
+        }
+        self.generation.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 impl BlockRenderer for WebRenderers {
     fn renders(&self, language: &str) -> bool {
-        self.languages.contains_key(language)
+        self.languages
+            .lock()
+            .is_ok_and(|languages| languages.contains_key(language))
     }
 
     fn get(&self, language: &str, source: &str, dark: bool) -> Rendered {
@@ -769,4 +869,102 @@ impl BlockRenderer for WebRenderers {
             })
             .unwrap_or(false)
     }
+}
+
+/// The plugins sheet in the web client: the page's registry, the engine
+/// worker's workspaces and recommendations, downloads with the browser, which
+/// the module's server must allow, and module files the user picks.
+pub struct WebAdmin {
+    pub plugins: Rc<WebPlugins>,
+    pub renderers: Arc<WebRenderers>,
+    pub bridge: Rc<super::bridge::Bridge>,
+}
+
+impl crate::shared::plugins::panel::PluginAdmin for WebAdmin {
+    fn registry(&self) -> &Registry {
+        self.plugins.registry()
+    }
+
+    fn workspaces(&self) -> crate::shared::Reply<Vec<(String, String)>> {
+        let reply = self.bridge.call(refmd_web_api::Call::Workspaces);
+        Box::pin(async move {
+            match reply.await? {
+                refmd_web_api::Reply::Workspaces { workspaces } => Ok(workspaces
+                    .into_iter()
+                    .map(|workspace| {
+                        let name = workspace
+                            .name
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| {
+                                crate::i18n::tr("common.unnamed_workspace").to_string()
+                            });
+                        (workspace.id, name)
+                    })
+                    .collect()),
+                _ => Err(crate::i18n::tr("web.unexpected").to_string()),
+            }
+        })
+    }
+
+    fn recommendations(&self) -> crate::shared::Reply<Vec<crate::shared::plugins::panel::Offer>> {
+        let reply = self.bridge.call(refmd_web_api::Call::RecommendedPlugins);
+        Box::pin(async move {
+            match reply.await? {
+                refmd_web_api::Reply::Recommended { plugins } => Ok(plugins
+                    .into_iter()
+                    .map(|plugin| (plugin.workspace, plugin.id, plugin.url, plugin.hash))
+                    .collect()),
+                _ => Err(crate::i18n::tr("web.unexpected").to_string()),
+            }
+        })
+    }
+
+    fn download(&self, url: url::Url, _: &mut App) -> crate::shared::Reply<Vec<u8>> {
+        Box::pin(async move { download(url.as_str()).await })
+    }
+
+    fn pick_module(
+        &self,
+        _: &mut gpui_kit::Window,
+        _: &mut App,
+    ) -> crate::shared::Reply<Option<Vec<u8>>> {
+        Box::pin(async move {
+            Ok(crate::web_backend::pick_file()
+                .await?
+                .map(|(_, module)| module))
+        })
+    }
+
+    fn enabled_changed(&self, _: &Installed, _: bool, _: &mut App) {
+        self.renderers.follow(&self.plugins);
+        crate::web_backend::set_rendered_languages(self.renderers.languages());
+    }
+}
+
+/// Downloads a module with the browser.
+async fn download(url: &str) -> Result<Vec<u8>, String> {
+    use wasm_bindgen_futures::JsFuture;
+    let failed = |error: JsValue| {
+        crate::i18n::tr_with(
+            "plugins.download_failed",
+            &[("error", &format!("{error:?}"))],
+        )
+        .to_string()
+    };
+    let response: web_sys::Response = JsFuture::from(window().fetch_with_str(url))
+        .await
+        .map_err(failed)?
+        .dyn_into()
+        .map_err(failed)?;
+    if response.status() != 200 {
+        return Err(crate::i18n::tr_with(
+            "plugins.download_status",
+            &[("status", &response.status().to_string())],
+        )
+        .to_string());
+    }
+    let buffer = JsFuture::from(response.array_buffer().map_err(failed)?)
+        .await
+        .map_err(failed)?;
+    Ok(Uint8Array::new(&buffer).to_vec())
 }

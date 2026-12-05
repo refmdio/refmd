@@ -109,7 +109,7 @@ fn export_name(title: &str) -> String {
 
 /// Choosing files and downloading, through the browser.
 #[cfg(target_arch = "wasm32")]
-pub(super) mod picker {
+pub(crate) mod picker {
     use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast as _, JsValue};
@@ -255,7 +255,7 @@ pub(super) mod picker {
 
 /// Without a browser, as in tests, nothing is picked or downloaded.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) mod picker {
+pub(crate) mod picker {
     use super::TransferFile;
 
     pub async fn pick_folder() -> Result<Option<Vec<TransferFile>>, String> {

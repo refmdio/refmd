@@ -510,6 +510,69 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             workspace,
             attachment,
         } => attachment_data(id(&workspace)?, id(&attachment)?).await,
+        Call::PluginState => with_engine(|engine| {
+            let records = engine.device_setting("plugins")?;
+            let mut modules = Vec::new();
+            let parsed: serde_json::Value = records
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .unwrap_or_default();
+            for record in parsed
+                .as_object()
+                .into_iter()
+                .flat_map(|records| records.values())
+            {
+                let Some(hash) = record["module"].as_str() else {
+                    continue;
+                };
+                if let Some(module) = engine.device_setting(&format!("plugin-module.{hash}"))? {
+                    modules.push((hash.to_owned(), super::messages::encode_bytes(&module)));
+                }
+            }
+            Ok(Reply::PluginState {
+                records: records.map(|records| super::messages::encode_bytes(&records)),
+                modules,
+            })
+        }),
+        Call::SetPluginSetting { name, value } => {
+            if name != "plugins" && !name.starts_with("plugin-module.") {
+                return Err("not a plugin setting".to_owned());
+            }
+            let value = value
+                .map(|value| {
+                    super::messages::decode_bytes(&value)
+                        .ok_or_else(|| "the value is not base64".to_owned())
+                })
+                .transpose()?;
+            with_engine(|engine| {
+                engine.set_device_setting(&name, value.as_deref())?;
+                Ok(Reply::Done)
+            })
+        }
+        Call::DeletePluginSecrets { plugin } => with_engine(|engine| {
+            engine.delete_plugin_secrets(&plugin)?;
+            Ok(Reply::Done)
+        }),
+        Call::RecommendedPlugins => with_engine(|engine| {
+            let mut plugins = Vec::new();
+            for workspace in engine.workspaces()? {
+                let name = workspace.name.clone().unwrap_or_default();
+                for plugin in engine.recommended_plugins(workspace.workspace) {
+                    plugins.push(super::messages::Recommendation {
+                        workspace: name.clone(),
+                        id: String::from_utf8_lossy(&plugin.id).into_owned(),
+                        url: String::from_utf8_lossy(&plugin.url).into_owned(),
+                        hash: plugin
+                            .module
+                            .0
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect(),
+                    });
+                }
+            }
+            Ok(Reply::Recommended { plugins })
+        }),
         Call::PluginHost {
             plugin,
             types,

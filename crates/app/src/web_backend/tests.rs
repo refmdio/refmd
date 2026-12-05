@@ -892,3 +892,61 @@ fn share_links_carry_their_guest_limit_and_invitee() {
         Call::CreateShareLink { guest_limit: Some(1), invitee_name: Some(name), .. } if name == "Ada"
     )));
 }
+
+#[test]
+fn the_plugins_sheet_and_renderers_follow_the_client() {
+    use crate::shared::plugins::manager::Registry;
+    use crate::shared::plugins::panel::{Offer, PluginAdmin};
+    use crate::shared::workbench::Hooks as _;
+
+    struct NoStore;
+    impl crate::shared::plugins::manager::PluginStore for NoStore {
+        fn write(&self, _: &str, _: Option<&[u8]>) {}
+        fn delete_secrets(&self, _: &str) {}
+        fn stop(&self, _: &str) {}
+    }
+    struct Admin(Registry);
+    impl PluginAdmin for Admin {
+        fn registry(&self) -> &Registry {
+            &self.0
+        }
+        fn workspaces(&self) -> crate::shared::Reply<Vec<(String, String)>> {
+            Box::pin(futures::future::ready(Ok(Vec::new())))
+        }
+        fn recommendations(&self) -> crate::shared::Reply<Vec<Offer>> {
+            Box::pin(futures::future::ready(Ok(Vec::new())))
+        }
+        fn download(&self, _: url::Url, _: &mut gpui_kit::App) -> crate::shared::Reply<Vec<u8>> {
+            Box::pin(futures::future::ready(Err("offline".into())))
+        }
+        fn pick_module(
+            &self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::App,
+        ) -> crate::shared::Reply<Option<Vec<u8>>> {
+            Box::pin(futures::future::ready(Ok(None)))
+        }
+        fn enabled_changed(
+            &self,
+            _: &crate::shared::plugins::manager::Installed,
+            _: bool,
+            _: &mut gpui_kit::App,
+        ) {
+        }
+    }
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker, "https://refmd.example", Status::Online);
+    assert!(backend.plugin_admin().is_none());
+    backend.set_plugin_admin(Rc::new(Admin(Registry::load(
+        Box::new(NoStore),
+        Vec::new(),
+        Default::default(),
+        |_| None,
+    ))));
+    assert!(backend.plugin_admin().is_some());
+    super::set_rendered_languages(vec!["math".into()]);
+    assert!(WebBackend::<Memory>::renders_block("```math\nx"));
+    super::set_rendered_languages(Vec::new());
+    assert!(!WebBackend::<Memory>::renders_block("```math\nx"));
+}

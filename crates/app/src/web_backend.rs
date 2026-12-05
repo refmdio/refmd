@@ -51,6 +51,8 @@ pub struct WebBackend<T: Transport> {
     unindexed: Rc<std::cell::Cell<u64>>,
     /// The attached images of each workspace the preview has drawn.
     images: RefCell<std::collections::HashMap<ItemId, std::sync::Arc<WebImages>>>,
+    /// The plugins sheet's view of the client's plugins.
+    plugin_admin: RefCell<Option<Rc<dyn crate::shared::plugins::panel::PluginAdmin>>>,
 }
 
 /// How a client adds a passkey to the account.
@@ -96,7 +98,18 @@ impl<T: Transport> WebBackend<T> {
             pending: Rc::default(),
             unindexed: Rc::default(),
             images: RefCell::default(),
+            plugin_admin: RefCell::new(None),
         }
+    }
+
+    /// Lets the account menu open the plugins sheet.
+    pub fn set_plugin_admin(&self, admin: Rc<dyn crate::shared::plugins::panel::PluginAdmin>) {
+        *self.plugin_admin.borrow_mut() = Some(admin);
+    }
+
+    /// The plugins sheet's view of the client's plugins, if it has any.
+    pub fn plugin_admin(&self) -> Option<Rc<dyn crate::shared::plugins::panel::PluginAdmin>> {
+        self.plugin_admin.borrow().clone()
     }
 
     /// Lets the account sheet add passkeys with `add`.
@@ -1072,6 +1085,15 @@ mod audit;
 mod panels;
 mod references;
 mod transfer;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use transfer::picker::pick_file;
+
+/// Renders the blocks of `languages` in rendered editing, as the renderer
+/// plugins turned on now draw them.
+pub fn set_rendered_languages(languages: Vec<String>) {
+    RENDERED.with(|rendered| *rendered.borrow_mut() = languages);
+}
 
 impl<T: Transport> WebBackend<T> {
     /// Lets the user pick a file and attaches it to a document; answers the

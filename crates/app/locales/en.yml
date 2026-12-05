@@ -646,9 +646,9 @@ theme.update_to: "Update to Version %{version}"
 # How long a new link opens.
 share.expires: "Expires"
 share.expires_never: "Never"
-share.expires_day: "In 1 Day"
-share.expires_week: "In 7 Days"
-share.expires_month: "In 30 Days"
+share.expires_day: "In 1 day"
+share.expires_week: "In 7 days"
+share.expires_month: "In 30 days"
 share.expires_at: "expires %{time}"
 # How many guests may join through a link; empty for no limit.
 share.guest_limit: "Guest limit"

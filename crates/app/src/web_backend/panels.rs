@@ -27,6 +27,7 @@ pub struct WebPanels<T: Transport> {
     /// The comments beside the open document, while they are shown.
     pub comments: Option<Entity<CommentsPanel<WebBackend<T>>>>,
     pub history: Option<Entity<HistoryPanel<WebBackend<T>>>>,
+    pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
 }
 
 impl<T: Transport> Default for WebPanels<T> {
@@ -38,6 +39,7 @@ impl<T: Transport> Default for WebPanels<T> {
             trash: None,
             comments: None,
             history: None,
+            plugins: None,
         }
     }
 }
@@ -360,10 +362,13 @@ pub fn account_menu<T: Transport>(
     menu: PopupMenu,
     cx: &App,
 ) -> PopupMenu {
-    let account = this.clone();
+    let (account, plugins) = (this.clone(), this.clone());
     let store = this
         .upgrade()
         .and_then(|bench| bench.read(cx).backend.language.get());
+    let has_plugins = this
+        .upgrade()
+        .is_some_and(|bench| bench.read(cx).backend.plugin_admin().is_some());
     menu.item(
         PopupMenuItem::new(tr("account.menu")).on_click(move |_, window, cx| {
             account
@@ -385,6 +390,47 @@ pub fn account_menu<T: Transport>(
             }),
         )
     })
+    .when(has_plugins, |menu| {
+        menu.item(
+            PopupMenuItem::new(tr("plugins.menu")).on_click(move |_, window, cx| {
+                plugins
+                    .update(cx, |this, cx| open_plugins(this, window, cx))
+                    .ok();
+            }),
+        )
+    })
+}
+
+/// Opens the plugins sheet: the installed plugins, what each may do, and
+/// installing plugins from files and addresses.
+pub fn open_plugins<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    use crate::shared::plugins::panel::{PluginsEvent, PluginsPanel};
+    if this.extra.plugins.is_none() {
+        let Some(admin) = this.backend.plugin_admin() else {
+            return;
+        };
+        let panel = cx.new(|cx| PluginsPanel::new(admin, window, cx));
+        let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            let PluginsEvent::RunCommand { plugin, command } = event;
+            this.run_plugin_command(plugin, command, window, cx);
+        });
+        this.subscriptions.push(subscription);
+        this.extra.plugins = Some(panel);
+    }
+    let Some(panel) = this.extra.plugins.clone() else {
+        return;
+    };
+    panel.update(cx, |panel, cx| panel.refresh(window, cx));
+    window.open_sheet(cx, move |sheet, _, _| {
+        sheet
+            .title(tr("plugins.title"))
+            .size(px(480.))
+            .child(panel.clone())
+    });
 }
 
 /// The trash, while it is shown.

@@ -424,6 +424,23 @@ pub enum Call {
         workspace: String,
         attachment: String,
     },
+    /// The installed plugins this browser records, answered with
+    /// [`Reply::PluginState`].
+    PluginState,
+    /// Records the installed plugins (`plugins`) or a module
+    /// (`plugin-module.{hash}`) in this browser's device settings; `None`
+    /// removes it. Values are in base64.
+    SetPluginSetting {
+        name: String,
+        value: Option<String>,
+    },
+    /// Deletes a plugin's secrets in this browser.
+    DeletePluginSecrets {
+        plugin: String,
+    },
+    /// The plugins the account's workspaces recommend, answered with
+    /// [`Reply::Recommended`].
+    RecommendedPlugins,
     /// A plugin's host function that uses the engine (docs/plugins.md,
     /// section 2.4), after the plugin's grants were checked; answered with
     /// [`Reply::PluginHost`].
@@ -439,6 +456,17 @@ pub enum Call {
         /// The parameters, as JSON.
         params: String,
     },
+}
+
+/// A plugin a workspace recommends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recommendation {
+    /// The workspace's name.
+    pub workspace: String,
+    pub id: String,
+    pub url: String,
+    /// The module's SHA-384 hash in hexadecimal.
+    pub hash: String,
 }
 
 /// A comment as a member sees it.
@@ -927,6 +955,15 @@ pub enum Reply {
     Attachment {
         /// The contents in base64, or `None` if they can't be had now.
         data: Option<String>,
+    },
+    PluginState {
+        /// The record of the installed plugins, in base64.
+        records: Option<String>,
+        /// The modules the record names: hash and module in base64.
+        modules: Vec<(String, String)>,
+    },
+    Recommended {
+        plugins: Vec<Recommendation>,
     },
     PluginHost {
         /// The plugin's response, as JSON: `{"result"}` or `{"error":

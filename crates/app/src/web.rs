@@ -340,9 +340,7 @@ impl WebShell {
             .plugins
             .get_or_insert_with(plugins::WebPlugins::new)
             .clone();
-        if let Some(bridge) = self.bridge() {
-            plugins.set_bridge(bridge);
-        }
+        let bridge = self.bridge();
         // Plugins' notifications show as the desktop's do.
         if let Some(mut notices) = plugins.take_notices() {
             self._tasks.push(cx.spawn_in(window, async move |_, cx| {
@@ -363,6 +361,21 @@ impl WebShell {
             }));
         }
         let renderers = plugins::WebRenderers::start(&plugins, cx);
+        if let Some(bridge) = bridge {
+            // The plugins this browser recorded take effect once read.
+            let loaded = plugins.set_bridge(bridge.clone());
+            let (followed, renderers_now) = (plugins.clone(), renderers.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                loaded.await;
+                renderers_now.follow(&followed);
+                crate::web_backend::set_rendered_languages(renderers_now.languages());
+            });
+            backend.set_plugin_admin(Rc::new(plugins::WebAdmin {
+                plugins: plugins.clone(),
+                renderers: renderers.clone(),
+                bridge,
+            }));
+        }
         let languages = renderers.languages();
         backend.set_plugins(plugins, renderers, languages);
         let view = cx.new(|cx| Workbench::new(backend.clone(), window, cx));

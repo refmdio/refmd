@@ -167,22 +167,43 @@ impl Registry {
         records: HashMap<String, Record>,
         module: impl Fn(&str) -> Option<Vec<u8>>,
     ) -> Self {
-        let mut plugins: Vec<Installed> = official
+        let plugins = official
             .into_iter()
             .map(|official| Installed {
-                record: records
-                    .get(&official.manifest.id)
-                    .cloned()
-                    .unwrap_or(Record {
-                        enabled: official.enabled,
-                        ..Record::default()
-                    }),
+                record: Record {
+                    enabled: official.enabled,
+                    ..Record::default()
+                },
                 manifest: official.manifest,
                 official: true,
                 hash: official.hash,
                 module: official.module,
             })
             .collect();
+        let registry = Self {
+            store,
+            plugins: RefCell::new(plugins),
+        };
+        registry.restore(records, module);
+        registry
+    }
+
+    /// Applies the records of a device read after the registry was made,
+    /// as the web client reads them from its engine worker: the official
+    /// plugins take what was recorded about them, and the others are added
+    /// with the modules `module` reads.
+    pub fn restore(
+        &self,
+        records: HashMap<String, Record>,
+        module: impl Fn(&str) -> Option<Vec<u8>>,
+    ) {
+        let mut plugins = self.plugins.borrow_mut();
+        plugins.retain(|plugin| plugin.official);
+        for plugin in plugins.iter_mut() {
+            if let Some(record) = records.get(&plugin.manifest.id) {
+                plugin.record = record.clone();
+            }
+        }
         for (id, record) in &records {
             let Some(hash) = &record.module else {
                 continue;
@@ -203,10 +224,6 @@ impl Registry {
                 official: false,
                 module: Some(Arc::new(bytes)),
             });
-        }
-        Self {
-            store,
-            plugins: RefCell::new(plugins),
         }
     }
 
@@ -447,5 +464,130 @@ impl Registry {
     /// What the shared interface knows of the installed plugins.
     pub fn infos(&self) -> Vec<super::PluginInfo> {
         self.plugins.borrow().iter().map(Installed::info).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use refmd_plugins::capability::Capability;
+    use refmd_plugins::manifest::Manifest;
+
+    use super::{Official, PluginStore, Record, Registry, SETTING, hash_hex, module_setting};
+
+    /// What a test store was told: its settings, and the plugins stopped.
+    type Told = (HashMap<String, Vec<u8>>, Vec<String>);
+
+    /// A store that remembers what it was told.
+    #[derive(Clone, Default)]
+    struct Memory(Rc<RefCell<Told>>);
+
+    impl PluginStore for Memory {
+        fn write(&self, name: &str, value: Option<&[u8]>) {
+            let settings = &mut self.0.borrow_mut().0;
+            match value {
+                Some(value) => settings.insert(name.to_owned(), value.to_vec()),
+                None => settings.remove(name),
+            };
+        }
+
+        fn delete_secrets(&self, _: &str) {}
+
+        fn stop(&self, plugin: &str) {
+            self.0.borrow_mut().1.push(plugin.to_owned());
+        }
+    }
+
+    fn manifest(id: &str) -> Manifest {
+        Manifest::from_json(
+            format!(
+                r#"{{"id":"{id}","name":"Plugin","version":"1.0.0","publisher":"Example","capabilities":["documents:read"]}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    /// A module that holds only a manifest.
+    fn module(id: &str) -> Vec<u8> {
+        let json = serde_json::to_string(&serde_json::json!({
+            "id": id, "name": "Plugin", "version": "1.0.0", "publisher": "Example",
+            "capabilities": ["documents:read"],
+        }))
+        .unwrap();
+        let mut section = vec![b"refmd-plugin".len() as u8];
+        section.extend_from_slice(b"refmd-plugin");
+        section.extend_from_slice(json.as_bytes());
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        module.push(0);
+        let mut length = section.len();
+        loop {
+            let byte = (length & 0x7f) as u8;
+            length >>= 7;
+            if length == 0 {
+                module.push(byte);
+                break;
+            }
+            module.push(byte | 0x80);
+        }
+        module.extend_from_slice(&section);
+        module
+    }
+
+    #[test]
+    fn records_read_later_apply_to_official_and_installed_plugins() {
+        let memory = Memory::default();
+        let official = vec![Official {
+            manifest: manifest("org.refmd.mermaid"),
+            hash: "00".into(),
+            module: None,
+            enabled: true,
+        }];
+        let registry = Registry::load(Box::new(memory.clone()), official, HashMap::new(), |_| None);
+        assert!(registry.plugin("org.refmd.mermaid").unwrap().record.enabled);
+
+        // What another session of this browser recorded.
+        let installed = module("org.example.board");
+        let hash = hash_hex(&installed);
+        let records = HashMap::from([
+            ("org.refmd.mermaid".to_owned(), Record::default()),
+            (
+                "org.example.board".to_owned(),
+                Record {
+                    enabled: true,
+                    module: Some(hash.clone()),
+                    ..Record::default()
+                },
+            ),
+        ]);
+        registry.restore(records, |wanted| {
+            (wanted == hash).then(|| installed.clone())
+        });
+        assert!(!registry.plugin("org.refmd.mermaid").unwrap().record.enabled);
+        assert!(
+            registry
+                .plugin("org.example.board")
+                .unwrap()
+                .module
+                .is_some()
+        );
+
+        // Changes are written to the store and stop the running instance.
+        registry
+            .set_grant("org.example.board", Capability::ReadDocuments, true)
+            .unwrap();
+        let (settings, stopped) = memory.0.borrow().clone();
+        let saved = Registry::parse_records(settings.get(SETTING).map(Vec::as_slice));
+        assert!(
+            saved["org.example.board"]
+                .grants
+                .allows(&Capability::ReadDocuments)
+        );
+        assert_eq!(stopped, vec!["org.example.board".to_owned()]);
+        registry.uninstall("org.example.board", false);
+        assert!(!memory.0.borrow().0.contains_key(&module_setting(&hash)));
     }
 }
