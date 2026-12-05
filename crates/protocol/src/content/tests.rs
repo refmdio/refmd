@@ -217,6 +217,16 @@ fn audit_entries_and_notifications_open_for_their_recipients() {
     .unwrap();
     let entry: AuditEntry = decode(&encode(&entry)).unwrap();
     assert_eq!(open_audit_entry(&entry, &public, &audit).unwrap(), record);
+    for (value, operation) in (1u16..).zip(AuditOperation::ALL) {
+        let record = AuditRecord {
+            operation,
+            ..record
+        };
+        let encoded = encode(&record);
+        assert_eq!(&encoded[..2], &value.to_be_bytes());
+        assert_eq!(decode::<AuditRecord>(&encoded).unwrap(), record);
+    }
+    assert!(decode::<AuditOperation>(&10u16.to_be_bytes()).is_err());
     assert!(open_audit_entry(&entry, &public, &kem_key()).is_err());
 
     let recipient = kem_key();

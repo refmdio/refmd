@@ -369,11 +369,14 @@ principal loses `view_audit`, a member holding it is removed, or a member
 holding it revokes a device. If no remaining member holds `view_audit`, clients
 write no audit entries until a member granted it records a new key.
 
-When a client creates, moves to the trash, restores, permanently deletes,
-publishes, withdraws, or restores a past version of a resource, it sends an
-**audit entry** describing the operation, the resource, and the time, encrypted
-by HPKE to the current audit encapsulation key and signed by its device or
-guest signing key. Changes to membership, roles, share links, and devices are
+When a client creates, moves, renames, moves to the trash, restores,
+permanently deletes, publishes, withdraws, or restores a past version of a
+resource, it sends an **audit entry** describing the operation, the resource,
+and the time, encrypted by HPKE to the current audit encapsulation key and
+signed by its device or guest signing key. The server cannot read the
+operation, so readers check it against the permissions the signer held in the
+authorization state the entry refers to, and show an entry whose signer lacked
+them as not permitted. Changes to membership, roles, share links, and devices are
 recorded by the authorization and account logs themselves.
 
 Audit entries are written by the client that performs the operation. A

@@ -243,7 +243,7 @@ structures depend on them.
 | Guest key delivery | The link is not revoked; each key matches its resource key item |
 | Restricted device delivery | Signed by a full device of the same account; every key matches its workspace key check or resource key item |
 | Audit key delivery | The sender and the recipient hold `view_audit`; the seed generates the recorded key of its generation |
-| Audit entry | The generation is current |
+| Audit entry | The generation is current; once a reader opens it, the signer held the operation's permission for the resource (`edit` to create, move, rename, or restore a version; `delete` to move to the trash or restore; `purge`; `publish` to publish or withdraw), within scope |
 | Notification | The recipient is a member; once the recipient opens it, its body names the same workspace, a mention or reply names a comment on a resource for which the sender holds `comment` (within a guest's link), and a share comes from a member holding `manage_members` (key hierarchy, section 6.7) |
 | Guest profile | Signed with the key of a guest certificate of the same link; the link is not revoked in the latest verified state |
 

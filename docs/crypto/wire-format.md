@@ -858,7 +858,7 @@ has not been repeated for 30 seconds.
 ```
 enum {
     create(1), trash(2), restore(3), purge(4), publish(5), withdraw(6),
-    restore_version(7)
+    restore_version(7), move(8), rename(9)
 } AuditOperation;
 
 struct {

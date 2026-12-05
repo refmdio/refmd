@@ -18,6 +18,37 @@ pub enum AuditOperation {
     Publish,
     Withdraw,
     RestoreVersion,
+    Move,
+    Rename,
+}
+
+impl AuditOperation {
+    /// Every operation, in encoding order.
+    pub const ALL: [Self; 9] = [
+        Self::Create,
+        Self::Trash,
+        Self::Restore,
+        Self::Purge,
+        Self::Publish,
+        Self::Withdraw,
+        Self::RestoreVersion,
+        Self::Move,
+        Self::Rename,
+    ];
+
+    /// The permission the operation needs on its resource. The server cannot
+    /// read an audit record, so readers check it against the signer's
+    /// permissions in the state the entry refers to (authorization,
+    /// section 7).
+    pub fn permission(self) -> crate::authorization::Permission {
+        use crate::authorization::Permission;
+        match self {
+            Self::Create | Self::RestoreVersion | Self::Move | Self::Rename => Permission::Edit,
+            Self::Trash | Self::Restore => Permission::Delete,
+            Self::Purge => Permission::Purge,
+            Self::Publish | Self::Withdraw => Permission::Publish,
+        }
+    }
 }
 
 /// `AuditRecord`.
@@ -92,6 +123,8 @@ impl Encode for AuditOperation {
             Self::Publish => 5,
             Self::Withdraw => 6,
             Self::RestoreVersion => 7,
+            Self::Move => 8,
+            Self::Rename => 9,
         });
     }
 }
@@ -106,6 +139,8 @@ impl Decode for AuditOperation {
             5 => Ok(Self::Publish),
             6 => Ok(Self::Withdraw),
             7 => Ok(Self::RestoreVersion),
+            8 => Ok(Self::Move),
+            9 => Ok(Self::Rename),
             other => Err(Error::InvalidEnumeration(other)),
         }
     }
