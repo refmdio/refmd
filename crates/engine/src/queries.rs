@@ -212,10 +212,9 @@ impl Engine {
         // recent edits, and answers from what is indexed otherwise; the rest
         // is indexed in the background (see `index_pending_count`).
         self.index_some_documents(SEARCH_INDEX_STEP)?;
-        if let Some(hits) = self.search_tags(query)? {
-            return Ok(hits);
-        }
-        let hits = if query.chars().count() < 3 {
+        let hits = if let Some(hits) = self.search_tags(query)? {
+            hits
+        } else if query.chars().count() < 3 {
             // The trigram index matches substrings of three or more
             // characters; shorter queries match titles only.
             self.search_titles(query)?
@@ -229,10 +228,19 @@ impl Engine {
                 })
                 .collect()
         };
-        // Documents in the trash, or beneath a folder there, are not found.
+        // Only the workspaces the account belongs to are searched: a device
+        // keeps what it held of a workspace its account was removed from,
+        // and its search must not reveal it. Documents in the trash, or
+        // beneath a folder there, are not found.
+        let member: BTreeSet<Id> = self
+            .workspaces()?
+            .into_iter()
+            .map(|workspace| workspace.workspace)
+            .collect();
         let mut visible = std::collections::BTreeMap::new();
         Ok(hits
             .into_iter()
+            .filter(|hit| member.contains(&hit.workspace))
             .filter(|hit| {
                 visible
                     .entry(hit.workspace)

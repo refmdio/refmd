@@ -273,3 +273,47 @@ fn a_remaining_member_replaces_the_keys_after_a_member_leaves() {
     alice.remember_member_email(b, "bob@example.com").unwrap();
     assert_eq!(alice.member_email(b).as_deref(), Some("bob@example.com"));
 }
+
+/// Search on the device of a member who was removed finds nothing of the
+/// workspace: not titles, bodies, or tags, which the device still holds.
+#[test]
+fn a_removed_member_s_search_finds_nothing_of_the_workspace() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Zanzibar plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, "Meet at the quay in zanzibar", 3)
+        .unwrap();
+    alice
+        .set_document_tags(workspace, plan, &["secret".to_owned()], 3)
+        .unwrap();
+    let editor = role(&alice, workspace, "Editor");
+    let log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &log, editor, 4).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+    let found = |engine: &Engine, query: &str| engine.search(query).unwrap().len();
+    assert_eq!(found(&bob, "zanzibar"), 1);
+    assert_eq!(found(&bob, "Za"), 1);
+    assert_eq!(found(&bob, "#secret"), 1);
+
+    alice
+        .change_members(workspace, Intent::RemoveMember { account: b }, 5)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert!(!members(&bob, workspace).contains(&b));
+    for query in ["zanzibar", "Za", "quay", "#secret"] {
+        assert_eq!(found(&bob, query), 0, "{query}");
+    }
+    // Alice still finds it.
+    assert_eq!(found(&alice, "zanzibar"), 1);
+}
