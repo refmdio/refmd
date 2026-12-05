@@ -74,9 +74,10 @@ impl LocalServer {
         }
     }
 
-    /// Sends an engine's outbox for a scope, removing what was admitted.
+    /// Sends an engine's outbox for a scope, as its client would, removing
+    /// what was admitted.
     pub fn flush(&mut self, engine: &mut Engine, scope: Scope) -> Result<(), Error> {
-        for item in outbox::pending(engine.store().connection(), scope)? {
+        for item in engine.sendable(scope)? {
             if !self.submit(scope, &item.submission) {
                 break;
             }

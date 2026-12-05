@@ -321,7 +321,8 @@ impl Client {
                 .engine
                 .lock()
                 .map_err(|_| Error::Internal("engine lock"))?;
-            outbox::pending(engine.store().connection(), joined.scope).map_err(Error::from)?
+            // Nothing waits that a fork holds back (forks.rs).
+            engine.sendable(joined.scope)?
         };
         let mut results = Vec::new();
         for item in queued {

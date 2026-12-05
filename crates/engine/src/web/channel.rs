@@ -286,8 +286,8 @@ impl Client {
 
     /// Sends the queued submissions of a joined scope in order.
     pub async fn flush(&self, joined: &JoinedScope) -> Result<Vec<Sent>, ClientError> {
-        let queued = outbox::pending(self.engine.borrow().store().connection(), joined.scope)
-            .map_err(Error::from)?;
+        // Nothing waits that a fork holds back (forks.rs).
+        let queued = self.engine.borrow().sendable(joined.scope)?;
         let mut results = Vec::new();
         for item in queued {
             let reply = joined

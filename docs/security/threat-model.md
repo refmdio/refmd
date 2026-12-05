@@ -139,10 +139,12 @@ when the server serves it:
   the accepted record.
 
 The client then warns the user and, until the user dismisses the warning,
-delivers no keys in that workspace and adds no members to it; a fork of an
-account stops additions of and deliveries to that account, and a fork of the
-user's own account stops every delivery, including account secrets to a new
-device. A malicious server that presents diverging views is detected once
+delivers no keys in that workspace and adds no members to it, and holds the
+changes and requests already queued for it; a fork of an account stops
+additions of and deliveries to that account, and a fork of the user's own
+account stops every delivery, including account secrets to a new device, and
+holds everything the client would send. Dismissing the warning means trusting
+the history the server currently shows. A malicious server that presents diverging views is detected once
 objects of one view reach a client holding the other. The protocol does not
 prevent such divergence, does not detect a server that only withholds newer
 objects, and does not guarantee freshness to a client that has never verified

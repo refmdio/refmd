@@ -19,7 +19,9 @@
 //! it delivers no keys in the workspace and adds no members to it, since the
 //! membership it sees may not be the one others see; a fork of an account
 //! stops deliveries to that account, and a fork of this device's own account
-//! stops all of them.
+//! stops all of them. Changes already queued for a forked workspace, and
+//! everything this device would send while its own account is forked, wait
+//! until the fork is dismissed.
 
 use refmd_protocol::account::AccountRecord;
 use refmd_protocol::authorization::{AuthorizationEntry, authorization_entry_hash};
@@ -149,6 +151,22 @@ impl Engine {
              warning after checking with the other members, this device shares no keys and adds \
              no members there."
         )
+    }
+
+    /// The queued submissions of `scope` that may be sent now: none while
+    /// the scope, or this device's own account, is forked.
+    pub fn sendable(&self, scope: Scope) -> Result<Vec<crate::outbox::Queued>, Error> {
+        if self.holds(scope)? {
+            return Ok(Vec::new());
+        }
+        Ok(crate::outbox::pending(self.store().connection(), scope)?)
+    }
+
+    /// Whether what this device sends in `scope` waits for a fork to be
+    /// dismissed.
+    pub(crate) fn holds(&self, scope: Scope) -> Result<bool, Error> {
+        let own = self.account()?.map(Scope::Account);
+        Ok(self.is_forked(scope)? || own.is_some_and(|own| self.is_forked(own).unwrap_or(true)))
     }
 
     /// Records a fork once; returns whether it is new.

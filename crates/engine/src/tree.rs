@@ -292,8 +292,20 @@ impl Engine {
         .sign(&keys.signing)?)
     }
 
-    /// The requests that wait to be sent to the server, oldest first.
+    /// The requests that wait to be sent to the server, oldest first; those
+    /// of a forked workspace wait until the fork is dismissed (forks.rs).
     pub fn pending_requests(&self) -> Result<Vec<ServerRequest>, Error> {
+        let mut requests = self.queued_requests()?;
+        let mut held = Vec::new();
+        for request in &requests {
+            held.push(self.holds(crate::Scope::Workspace(request.workspace))?);
+        }
+        let mut held = held.into_iter();
+        requests.retain(|_| !held.next().unwrap_or(true));
+        Ok(requests)
+    }
+
+    fn queued_requests(&self) -> Result<Vec<ServerRequest>, Error> {
         let mut statement = self
             .store()
             .connection()

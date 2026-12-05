@@ -208,3 +208,59 @@ fn a_second_account_record_at_an_accepted_sequence_number_is_a_fork() {
         Err(Error::Refused(_))
     ));
 }
+
+#[test]
+fn queued_changes_wait_while_a_fork_is_not_dismissed() {
+    use refmd_protocol::authorization::KeyReplacementReason;
+
+    use crate::document::KIND_MARKDOWN;
+    use crate::{Intent, outbox};
+
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let scope = Scope::Workspace(workspace);
+    let replace = Intent::ReplaceKeys {
+        reason: KeyReplacementReason::Manual,
+    };
+
+    // An entry the server will later contradict.
+    alice.change_members(workspace, replace, 10).unwrap();
+    let first = outbox::pending(alice.store().connection(), scope)
+        .unwrap()
+        .remove(0);
+    outbox::remove(alice.store().connection(), first.id).unwrap();
+    alice.change_members(workspace, replace, 11).unwrap();
+    let second = outbox::pending(alice.store().connection(), scope)
+        .unwrap()
+        .remove(0);
+    outbox::remove(alice.store().connection(), second.id).unwrap();
+    assert!(server.submit(scope, &first.submission));
+    server.sync(&mut alice).unwrap();
+
+    // Changes queued before the fork is detected: a key replacement, and a
+    // request to the server.
+    alice.change_members(workspace, replace, 12).unwrap();
+    alice.trash_document(workspace, plan, 12).unwrap();
+    let changes = alice
+        .ingest(scope, &batch(91, second.submission.objects[0].clone()))
+        .unwrap();
+    assert!(changes.forks.contains(&scope));
+
+    server.sync(&mut alice).unwrap();
+    assert!(alice.has_outbox(scope).unwrap(), "held");
+    assert!(alice.sendable(scope).unwrap().is_empty());
+    assert!(alice.pending_requests().unwrap().is_empty());
+
+    alice.dismiss_fork(scope).unwrap();
+    assert_eq!(alice.pending_requests().unwrap().len(), 1);
+    server.sync(&mut alice).unwrap();
+    assert!(!alice.has_outbox(scope).unwrap(), "sent once dismissed");
+}
