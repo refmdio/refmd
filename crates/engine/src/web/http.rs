@@ -226,12 +226,7 @@ pub async fn lookup_account(
 /// Hands the server a signed invitation of an address without an account,
 /// which it holds and emails (sync, section 11.3).
 pub async fn invite(invitation: &refmd_protocol::sync::Invitation) -> Result<(), TokenError> {
-    let body = serde_json::json!({
-        "invitation": base64ct::Base64UrlUnpadded::encode_string(
-            &refmd_protocol::wire::encode(invitation)
-        ),
-    })
-    .to_string();
+    let body = invitation_body(invitation).to_string();
     let reply = request(
         "POST",
         "/api/invitations",
@@ -243,6 +238,18 @@ pub async fn invite(invitation: &refmd_protocol::sync::Invitation) -> Result<(),
     } else {
         Err(TokenError::Server(reply.status))
     }
+}
+
+/// The body of an invitation request (sync, section 11.3): the workspace,
+/// whose managers the server checks the caller against, and the signed
+/// invitation, both in base64url without padding.
+pub(crate) fn invitation_body(invitation: &refmd_protocol::sync::Invitation) -> serde_json::Value {
+    serde_json::json!({
+        "workspace": encode_id(&invitation.tbs.workspace),
+        "invitation": base64ct::Base64UrlUnpadded::encode_string(
+            &refmd_protocol::wire::encode(invitation)
+        ),
+    })
 }
 
 /// Uploads one encrypted attachment chunk (sync, section 12).
