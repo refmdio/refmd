@@ -1,5 +1,6 @@
 //! The trash of a workspace: restoring documents and folders, and deleting
-//! them permanently for every member (sync, section 8.4).
+//! them permanently for every member, one by one or by emptying the trash
+//! (F-ORG-5; sync, section 8.4).
 
 use std::rc::Rc;
 
@@ -100,6 +101,62 @@ impl<B: Manage> TrashView<B> {
         });
     }
 
+    /// The items to delete to empty the trash: those not beneath a folder
+    /// that is in the trash too, which takes them with it.
+    fn roots(&self) -> Vec<ItemId> {
+        self.items
+            .iter()
+            .filter(|item| {
+                item.parent
+                    .is_none_or(|parent| !self.items.iter().any(|other| other.resource == parent))
+            })
+            .map(|item| item.resource)
+            .collect()
+    }
+
+    /// Asks before deleting everything in the trash for every member.
+    pub fn confirm_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let description = crate::i18n::count("tree.empty_trash_hint", self.items.len());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(tr("tree.empty_trash_title"))
+                .description(description.clone())
+                .confirm()
+                .ok_text(tr("tree.empty_trash"))
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.empty(cx)).ok();
+                    true
+                })
+        });
+    }
+
+    /// Deletes everything in the trash for every member.
+    pub fn empty(&mut self, cx: &mut Context<Self>) {
+        let roots = self.roots();
+        let (backend, workspace) = (self.backend.clone(), self.workspace);
+        cx.spawn(async move |this, cx| {
+            let mut failed = None;
+            for resource in roots {
+                if let Err(error) = backend.purge(workspace, resource).await {
+                    failed = Some(error);
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| {
+                if let Some(error) = failed {
+                    this.message = Some((error.into(), true));
+                }
+                cx.emit(TrashEvent::Changed);
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn purge(&mut self, resource: ItemId, cx: &mut Context<Self>) {
         let reply = self.backend.purge(self.workspace, resource);
         settle(self, cx, reply, |this, result, cx| {
@@ -132,6 +189,19 @@ impl<B: Manage> Render for TrashView<B> {
                     .text_sm()
                     .text_color(muted),
             )
+            .when(self.can_purge && !self.items.is_empty(), |this| {
+                this.child(
+                    h_flex().child(
+                        Button::new("empty-trash")
+                            .small()
+                            .danger()
+                            .label(tr("tree.empty_trash_ellipsis"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_empty(window, cx)),
+                            ),
+                    ),
+                )
+            })
             .when(self.items.is_empty(), |this| {
                 this.child(Label::new(tr("tree.trash_empty")).text_color(muted))
             })

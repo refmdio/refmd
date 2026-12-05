@@ -113,6 +113,12 @@ pub trait Hooks: Backend + Sized {
         menu
     }
 
+    /// The client's own commands, which the command palette lists beside
+    /// the workbench's and plugins' (F-EDIT-4): each with its title.
+    fn palette_commands(_: &Workbench<Self>, _: &App) -> Vec<ClientCommand<Self>> {
+        Vec::new()
+    }
+
     /// More commands in the status bar, before the account menu.
     fn status_actions(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
         Vec::new()
@@ -209,6 +215,13 @@ pub trait Hooks: Backend + Sized {
     ) {
     }
 }
+
+/// A command of a client, for the command palette: its title, and what it
+/// does.
+pub type ClientCommand<B> = (
+    SharedString,
+    Rc<dyn Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>)>,
+);
 
 pub struct Workbench<B: Hooks> {
     pub backend: Rc<B>,

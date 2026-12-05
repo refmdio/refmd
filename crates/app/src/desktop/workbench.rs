@@ -316,6 +316,13 @@ impl Hooks for Backend {
         )
     }
 
+    fn palette_commands(
+        workbench: &Workbench,
+        cx: &App,
+    ) -> Vec<crate::shared::workbench::ClientCommand<Backend>> {
+        super::palette::commands(workbench, cx)
+    }
+
     fn status_actions(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
         let unread = workbench.unread_notifications();
         vec![

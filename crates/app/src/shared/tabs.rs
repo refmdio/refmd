@@ -721,10 +721,15 @@ impl<B: Hooks> Workbench<B> {
         let this = cx.entity().downgrade();
         // The workbench's commands, then those of plugins (docs/plugins.md,
         // section 5), matched by their titles in the interface's language.
-        let entries: Vec<(SharedString, Entry)> = self
+        let entries: Vec<(SharedString, Entry<B>)> = self
             .available_commands()
             .into_iter()
             .map(|command| (SharedString::from(command.title()), Entry::Command(command)))
+            .chain(
+                B::palette_commands(self, cx)
+                    .into_iter()
+                    .map(|(title, run)| (title, Entry::Client(run))),
+            )
             .chain(
                 self.plugin_actions(cx)
                     .into_iter()
@@ -733,7 +738,7 @@ impl<B: Hooks> Workbench<B> {
             .collect();
         window.open_dialog(cx, move |dialog, _, cx| {
             let query = state.read(cx).query(cx).to_string();
-            let mut scored: Vec<(i32, usize, &(SharedString, Entry))> = entries
+            let mut scored: Vec<Scored<'_, B>> = entries
                 .iter()
                 .enumerate()
                 .filter_map(|(order, entry)| {
@@ -741,7 +746,7 @@ impl<B: Hooks> Workbench<B> {
                 })
                 .collect();
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            let found: Vec<(SharedString, Entry)> = scored
+            let found: Vec<(SharedString, Entry<B>)> = scored
                 .into_iter()
                 .map(|(_, _, entry)| entry.clone())
                 .collect();
@@ -755,7 +760,7 @@ impl<B: Hooks> Workbench<B> {
                     Entry::Command(command) => keymap
                         .shortcut(*command)
                         .and_then(|shortcut| commands::keystroke(&shortcut)),
-                    Entry::Plugin(_) => None,
+                    Entry::Plugin(_) | Entry::Client(_) => None,
                 };
                 CommandItem::new().label(title.clone()).child(move |_, _| {
                     h_flex()
@@ -793,6 +798,7 @@ impl<B: Hooks> Workbench<B> {
                                     Entry::Plugin(action) => {
                                         this.run_plugin_action(action, window, cx)
                                     }
+                                    Entry::Client(run) => run(this, window, cx),
                                 }
                             })
                             .ok();
@@ -1611,10 +1617,26 @@ impl<B: Hooks> Editing<B> {
 }
 
 /// An entry of the command palette.
-#[derive(Clone)]
-enum Entry {
+enum Entry<B: Hooks> {
     Command(Command),
     Plugin(super::plugins::ui::PluginAction),
+    Client(ClientRun<B>),
+}
+
+/// What a client's command does.
+type ClientRun<B> = Rc<dyn Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>)>;
+
+/// A palette entry with its title, as found for a query: score, order.
+type Scored<'a, B> = (i32, usize, &'a (SharedString, Entry<B>));
+
+impl<B: Hooks> Clone for Entry<B> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Command(command) => Self::Command(*command),
+            Self::Plugin(action) => Self::Plugin(action.clone()),
+            Self::Client(run) => Self::Client(run.clone()),
+        }
+    }
 }
 
 /// What a picker does with the item chosen.

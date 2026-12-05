@@ -662,3 +662,10 @@ share.create_invitation: "Create Invitation"
 share.invitation_for: "invitation for %{name}"
 share.up_to_guests.one: "up to %{count} guest"
 share.up_to_guests.other: "up to %{count} guests"
+
+# Emptying the trash: deleting everything in it for every member.
+tree.empty_trash: "Empty trash"
+tree.empty_trash_ellipsis: "Empty trash…"
+tree.empty_trash_title: "Empty the trash?"
+tree.empty_trash_hint.one: "%{count} item is deleted for every member, with its history. This can't be undone."
+tree.empty_trash_hint.other: "%{count} items are deleted for every member, with their history. This can't be undone."

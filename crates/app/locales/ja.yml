@@ -660,3 +660,10 @@ share.create_invitation: "招待を作成"
 share.invitation_for: "%{name} への招待"
 share.up_to_guests.one: "ゲスト %{count} 人まで"
 share.up_to_guests.other: "ゲスト %{count} 人まで"
+
+# Emptying the trash: deleting everything in it for every member.
+tree.empty_trash: "ゴミ箱を空にする"
+tree.empty_trash_ellipsis: "ゴミ箱を空にする…"
+tree.empty_trash_title: "ゴミ箱を空にしますか?"
+tree.empty_trash_hint.one: "%{count} 件の項目が履歴とともにすべてのメンバーから削除されます。元に戻すことはできません。"
+tree.empty_trash_hint.other: "%{count} 件の項目が履歴とともにすべてのメンバーから削除されます。元に戻すことはできません。"

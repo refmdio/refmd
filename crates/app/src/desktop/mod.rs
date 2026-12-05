@@ -10,6 +10,7 @@ pub mod editor {
 pub mod enroll;
 pub mod manage;
 pub mod notifications;
+pub mod palette;
 pub mod plugins;
 pub mod preferences;
 pub mod preview;
@@ -301,6 +302,8 @@ impl Render for RefmdApp {
 
 #[cfg(test)]
 mod accessibility_tests;
+#[cfg(test)]
+mod conformance_tests;
 #[cfg(test)]
 mod fork_tests;
 #[cfg(test)]
