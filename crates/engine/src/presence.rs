@@ -170,7 +170,9 @@ impl Engine {
                 let short: String = account.0[..3].iter().map(|b| format!("{b:02x}")).collect();
                 format!("Account {short}")
             }),
-            None => "Guest".to_owned(),
+            None => self
+                .guest_name(workspace, &device)
+                .unwrap_or_else(|| "Guest".to_owned()),
         };
         Ok(Peer {
             device,
@@ -180,6 +182,53 @@ impl Engine {
             head,
             sent: state.sent,
         })
+    }
+}
+
+impl Engine {
+    /// The display name the guest with `certificate` published last, in a
+    /// guest profile encrypted with the metadata key of its link's shared
+    /// resource (key hierarchy, section 7).
+    pub fn guest_name(&self, workspace: Id, certificate: &Hash) -> Option<String> {
+        use refmd_protocol::keys::{DerivedKey, derived_key, open_guest_profile};
+        use refmd_protocol::sync::{AnyObject, Object};
+        let view = self.workspace(&workspace)?;
+        let guest = view.directory().guests.get(certificate)?;
+        let resource = view.log().current().links().get(&guest.tbs.link)?.resource;
+        let connection = self.store().connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT object FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = 23 AND status = 1
+                 ORDER BY position DESC",
+            )
+            .ok()?;
+        let rows = statement
+            .query_map([workspace.0.to_vec()], |row| row.get::<_, Vec<u8>>(0))
+            .ok()?;
+        for bytes in rows.flatten() {
+            let Ok(Ok(AnyObject::GuestProfile(profile))) =
+                decode::<Object>(&bytes).map(|object| object.parse())
+            else {
+                continue;
+            };
+            if profile.tbs.guest_certificate != *certificate {
+                continue;
+            }
+            let version = document::version(workspace, resource, profile.tbs.key_version);
+            let Ok(Some(key)) =
+                document::resource_key(connection, workspace, resource, profile.tbs.key_version)
+            else {
+                continue;
+            };
+            let Ok(metadata) = derived_key(&key, DerivedKey::Metadata, &version) else {
+                continue;
+            };
+            if let Ok(name) = open_guest_profile(&profile, guest, resource, &metadata) {
+                return Some(name);
+            }
+        }
+        None
     }
 }
 
