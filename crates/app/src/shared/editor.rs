@@ -213,9 +213,9 @@ impl<B: Backend> DocumentEditor<B> {
         self.save_now(cx);
     }
 
-    /// Inserts the link of an attachment at the caret: an image as a
-    /// paragraph of its own, which previews and rendered editing draw as a
-    /// block, other files as a link in the text.
+    /// Inserts the link of an attachment at the caret as a paragraph of its
+    /// own, which previews and rendered editing draw as a block: an image as
+    /// the image, another file as its card.
     pub fn insert_attachment_link(
         &mut self,
         link: &str,
@@ -223,10 +223,6 @@ impl<B: Backend> DocumentEditor<B> {
         cx: &mut Context<Self>,
     ) {
         if !self.editable {
-            return;
-        }
-        if !link.starts_with('!') {
-            self.insert_at_cursor(link, window, cx);
             return;
         }
         let current = self.body.read(cx).value().to_string();
@@ -586,5 +582,15 @@ mod paragraph_tests {
         let (text, next) = as_paragraph("one\ntwo", 4, image);
         assert_eq!(text, format!("one\n\n{image}\n\ntwo"));
         assert_eq!(&text[next..], "two");
+    }
+
+    /// Files attached one after another are paragraphs of their own, each
+    /// drawn as its card, not links run together in one line.
+    #[test]
+    fn files_attached_in_a_row_are_separate_paragraphs() {
+        let (first, second) = ("[a.txt](attachment:x)", "[b.pdf](attachment:y)");
+        let (text, next) = as_paragraph("Notes", 5, first);
+        let (text, _) = as_paragraph(&text, next, second);
+        assert_eq!(text, format!("Notes\n\n{first}\n\n{second}\n"));
     }
 }
