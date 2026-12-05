@@ -172,13 +172,19 @@ type of a plugin's document), `parent`, and `path`. `cat --json` adds `text`.
 `refmd export` writes each Markdown document as `TITLE.md` and each folder as a
 directory. Characters that file systems reserve become `_`, and titles that
 differ only in case or reserved characters get ` (2)`, ` (3)`, and so on.
-Existing files are kept unless `--force` is given. Documents of plugin-defined
+Existing files are kept unless `--force` is given, which replaces them.
+Symbolic links inside the target directory, even ones that point nowhere, are
+never written through: exporting onto one fails. Documents of plugin-defined
 types are skipped and reported.
 
 `refmd import` makes each `.md` or `.markdown` file a document titled with the
 file name without its extension, and each directory a folder. Entries whose
 names begin with `.`, such as an Obsidian vault's `.obsidian` directory, are
-ignored; other files are skipped and reported. A document with the same title
+ignored. Symbolic links are skipped, so that a directory prepared by someone
+else cannot make the import upload files from outside it, and the import
+descends at most 64 directories deep. Symbolic links, other files, and
+directories beyond that depth are skipped and reported. The source given on
+the command line may itself be a link. A document with the same title
 in the same folder is kept unless `--overwrite` is given; folders with the same
 title are merged.
 
@@ -186,9 +192,14 @@ title are merged.
 
 - `refmd export` and `refmd cat` write plaintext outside the encrypted
   database, as any export does (threat model, N10).
-- `refmd edit` writes the document to a file readable only by the user in the
-  system's temporary directory while the editor runs, and deletes it
-  afterwards.
+- `refmd edit` writes the document to a file readable only by the user, in a
+  directory with a random name that only the user can open, inside the
+  per-user runtime directory (`$XDG_RUNTIME_DIR` on Linux) or else the user's
+  cache directory. Both are deleted when the command ends, also after an error.
+  A directory left by a process that was killed is deleted by a later
+  `refmd edit` after a day.
+- `refmd import` reads only the files within the source directory, as
+  described in section 6.
 - `refmd publish` uploads the document's text to the server as plaintext, which
   anyone can then read.
 - `refmd logout` deletes the device's database and key. Changes not yet sent

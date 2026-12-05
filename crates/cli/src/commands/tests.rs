@@ -338,3 +338,108 @@ fn formats_times_in_utc() {
     assert_eq!(format_time(951_782_400_000), "2000-02-29 00:00 UTC");
     assert_eq!(format_time(1_798_675_200_000), "2026-12-31 00:00 UTC");
 }
+
+#[cfg(unix)]
+#[test]
+fn import_skips_symbolic_links_and_loops() {
+    use std::os::unix::fs::symlink;
+
+    let local = device();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.md"), "private key").unwrap();
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    std::fs::create_dir(root.join("Notes")).unwrap();
+    std::fs::write(root.join("Notes/Plan.md"), "plan").unwrap();
+    symlink(outside.path().join("secret.md"), root.join("notes.md")).unwrap();
+    symlink(outside.path(), root.join("home")).unwrap();
+    symlink("..", root.join("Notes/loop")).unwrap();
+    symlink(root.join("missing.md"), root.join("dangling.md")).unwrap();
+
+    let imported = import(&local, root, "Notes", false).unwrap();
+    assert_eq!(imported.json["documents"], json!(["Plan"]));
+    let skipped: Vec<String> = imported.json["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            format!(
+                "{} {}",
+                entry[0].as_str().unwrap(),
+                entry[1].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(skipped.len(), 4, "{skipped:?}");
+    assert!(
+        skipped
+            .iter()
+            .all(|entry| entry.ends_with("a symbolic link")),
+        "{skipped:?}"
+    );
+    assert!(search(&local, "private", None).unwrap().text.is_empty());
+
+    // Deep trees stop at the limit instead of exhausting the stack.
+    let deep = tempfile::tempdir().unwrap();
+    let mut path = deep.path().to_path_buf();
+    for _ in 0..=IMPORT_DEPTH + 1 {
+        path.push("d");
+    }
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("Bottom.md"), "x").unwrap();
+    let imported = import(&local, deep.path(), "Notes", false).unwrap();
+    assert!(
+        imported
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("deeper than"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn export_refuses_to_write_through_symbolic_links() {
+    use std::os::unix::fs::symlink;
+
+    let mut local = device();
+    write(&local, "Notes/Plan", "plan", false).unwrap();
+    write(&local, "Notes/Archive/Old", "old", true).unwrap();
+    local.sync().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    std::fs::write(&victim, "keep").unwrap();
+
+    // A link where a file goes, even a dangling one, and even with --force.
+    let target = tempfile::tempdir().unwrap();
+    symlink(&victim, target.path().join("Plan.md")).unwrap();
+    for force in [false, true] {
+        let refused = export(&local, "Notes/Plan", target.path(), force).unwrap_err();
+        assert!(
+            refused.message.contains("symbolic link"),
+            "{}",
+            refused.message
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    let dangling = tempfile::tempdir().unwrap();
+    symlink(outside.path().join("new"), dangling.path().join("Plan.md")).unwrap();
+    assert!(export(&local, "Notes/Plan", dangling.path(), true).is_err());
+    assert!(!outside.path().join("new").exists());
+
+    // A link where a folder goes.
+    let folder = tempfile::tempdir().unwrap();
+    symlink(outside.path(), folder.path().join("Archive")).unwrap();
+    assert!(export(&local, "Notes", folder.path(), true).is_err());
+    assert!(!outside.path().join("Old.md").exists());
+
+    // Regular files are kept without --force and replaced with it.
+    let plain = tempfile::tempdir().unwrap();
+    export(&local, "Notes", plain.path(), false).unwrap();
+    assert!(export(&local, "Notes", plain.path(), false).is_err());
+    std::fs::write(plain.path().join("Plan.md"), "stale").unwrap();
+    export(&local, "Notes", plain.path(), true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(plain.path().join("Plan.md")).unwrap(),
+        "plan"
+    );
+}

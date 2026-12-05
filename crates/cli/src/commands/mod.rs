@@ -508,7 +508,7 @@ fn export_item(
     if item.kind == KIND_FOLDER {
         let name = files::unique(files::file_name(&item.title), used);
         let folder = directory.join(name);
-        std::fs::create_dir_all(&folder)?;
+        files::create_directory(&folder)?;
         return export_folder(
             engine,
             workspace,
@@ -526,19 +526,18 @@ fn export_item(
     }
     let name = files::unique(format!("{}.md", files::file_name(&item.title)), used);
     let file = directory.join(name);
-    if file.exists() && !force {
-        return Err(CliError::usage(format!(
-            "{} exists; use --force to overwrite",
-            file.display()
-        )));
-    }
-    std::fs::write(&file, engine.document_text(workspace, item.resource)?)?;
+    let text = engine.document_text(workspace, item.resource)?;
+    files::write_file(&file, text.as_bytes(), force)?;
     written.push(file);
     Ok(())
 }
 
+/// How deep `import` descends into directories.
+const IMPORT_DEPTH: usize = 64;
+
 /// `import SOURCE PATH`: Markdown files become documents and directories
-/// become folders. Hidden entries and other files are skipped.
+/// become folders. Hidden entries, symbolic links, and other files are
+/// skipped and reported.
 pub fn import(
     remote: &dyn Remote,
     source: &FilePath,
@@ -554,26 +553,22 @@ pub fn import(
             "{target} is a document; import into a workspace or folder"
         ))
     })?;
-    let mut summary = ImportSummary::default();
-    if source.is_dir() {
-        import_directory(
-            &mut engine,
-            workspace,
-            parent,
-            source,
-            overwrite,
-            &mut summary,
-        )?;
+    let mut importer = Importer {
+        engine: &mut engine,
+        workspace,
+        overwrite,
+        summary: ImportSummary::default(),
+        visited: BTreeSet::new(),
+    };
+    // The source itself is what the user named, so it may be a link.
+    let metadata = std::fs::metadata(source)
+        .map_err(|error| CliError::failure(format!("{}: {error}", source.display())))?;
+    if metadata.is_dir() {
+        importer.directory(parent, source, 0)?;
     } else {
-        import_file(
-            &mut engine,
-            workspace,
-            parent,
-            source,
-            overwrite,
-            &mut summary,
-        )?;
+        importer.file(parent, source, &metadata)?;
     }
+    let summary = importer.summary;
     let mut report = Report::new(
         format!(
             "Imported {} document(s) and {} folder(s); skipped {}",
@@ -602,95 +597,140 @@ struct ImportSummary {
     skipped: Vec<(String, String)>,
 }
 
-fn import_directory(
-    engine: &mut Engine,
+/// Walks a directory tree without following symbolic links, so that a tree
+/// prepared by someone else cannot make `import` upload files from outside
+/// it or recurse without end.
+struct Importer<'a> {
+    engine: &'a mut Engine,
     workspace: Id,
-    parent: Option<Id>,
-    directory: &FilePath,
     overwrite: bool,
-    summary: &mut ImportSummary,
-) -> Result<(), CliError> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .collect();
-    entries.sort();
-    for entry in entries {
-        if files::is_hidden(&entry) {
-            continue;
-        }
-        if entry.is_dir() {
-            let title = entry
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Untitled")
-                .to_owned();
-            let documents = engine.documents(workspace)?;
-            let segment = Segment::Title(title.clone());
-            let folder = match path::find_child(&documents, parent, &segment)? {
-                Some(item) if item.kind == KIND_FOLDER => item.resource,
-                Some(_) => {
-                    summary.skipped.push((
-                        entry.display().to_string(),
-                        format!("a document is titled {title}"),
-                    ));
-                    continue;
-                }
-                None => {
-                    summary.folders += 1;
-                    engine.create_document(workspace, &title, KIND_FOLDER, parent, now())?
-                }
-            };
-            import_directory(engine, workspace, Some(folder), &entry, overwrite, summary)?;
-        } else {
-            import_file(engine, workspace, parent, &entry, overwrite, summary)?;
-        }
-    }
-    Ok(())
+    summary: ImportSummary,
+    /// The directories entered, by their canonical paths.
+    visited: BTreeSet<PathBuf>,
 }
 
-fn import_file(
-    engine: &mut Engine,
-    workspace: Id,
-    parent: Option<Id>,
-    file: &FilePath,
-    overwrite: bool,
-    summary: &mut ImportSummary,
-) -> Result<(), CliError> {
-    let shown = file.display().to_string();
-    if !files::is_markdown(file) {
-        summary.skipped.push((shown, "not a Markdown file".into()));
-        return Ok(());
+impl Importer<'_> {
+    fn skip(&mut self, path: &FilePath, reason: impl Into<String>) {
+        self.summary
+            .skipped
+            .push((path.display().to_string(), reason.into()));
     }
-    let Ok(text) = std::fs::read_to_string(file) else {
-        summary.skipped.push((shown, "not UTF-8 text".into()));
-        return Ok(());
-    };
-    let title = file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("Untitled")
-        .to_owned();
-    let documents = engine.documents(workspace)?;
-    let resource = match path::find_child(&documents, parent, &Segment::Title(title.clone()))? {
-        Some(item) if item.kind == KIND_FOLDER => {
-            summary
-                .skipped
-                .push((shown, format!("a folder is titled {title}")));
+
+    fn directory(
+        &mut self,
+        parent: Option<Id>,
+        directory: &FilePath,
+        depth: usize,
+    ) -> Result<(), CliError> {
+        if depth > IMPORT_DEPTH {
+            self.skip(directory, format!("deeper than {IMPORT_DEPTH} directories"));
             return Ok(());
         }
-        Some(_) if !overwrite => {
-            summary.skipped.push((
-                shown,
-                "a document with this title exists; use --overwrite".into(),
-            ));
+        let canonical = std::fs::canonicalize(directory)?;
+        if !self.visited.insert(canonical) {
+            self.skip(directory, "already imported through another path");
             return Ok(());
         }
-        Some(item) => item.resource,
-        None => engine.create_document(workspace, &title, KIND_MARKDOWN, parent, now())?,
-    };
-    engine.set_document_text(workspace, resource, &text, now())?;
-    summary.documents.push(title);
-    Ok(())
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect();
+        entries.sort();
+        for entry in entries {
+            if files::is_hidden(&entry) {
+                continue;
+            }
+            let Ok(metadata) = std::fs::symlink_metadata(&entry) else {
+                self.skip(&entry, "unreadable");
+                continue;
+            };
+            if metadata.file_type().is_symlink() {
+                self.skip(&entry, "a symbolic link");
+            } else if metadata.is_dir() {
+                self.folder(parent, &entry, depth)?;
+            } else if metadata.is_file() {
+                self.file(parent, &entry, &metadata)?;
+            } else {
+                self.skip(&entry, "not a regular file");
+            }
+        }
+        Ok(())
+    }
+
+    fn folder(
+        &mut self,
+        parent: Option<Id>,
+        entry: &FilePath,
+        depth: usize,
+    ) -> Result<(), CliError> {
+        let title = entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled")
+            .to_owned();
+        let documents = self.engine.documents(self.workspace)?;
+        let segment = Segment::Title(title.clone());
+        let folder = match path::find_child(&documents, parent, &segment)? {
+            Some(item) if item.kind == KIND_FOLDER => item.resource,
+            Some(_) => {
+                self.skip(entry, format!("a document is titled {title}"));
+                return Ok(());
+            }
+            None => {
+                self.summary.folders += 1;
+                self.engine
+                    .create_document(self.workspace, &title, KIND_FOLDER, parent, now())?
+            }
+        };
+        self.directory(Some(folder), entry, depth + 1)
+    }
+
+    fn file(
+        &mut self,
+        parent: Option<Id>,
+        file: &FilePath,
+        metadata: &std::fs::Metadata,
+    ) -> Result<(), CliError> {
+        if !files::is_markdown(file) {
+            self.skip(file, "not a Markdown file");
+            return Ok(());
+        }
+        let bytes = match files::read_file(file, metadata) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.skip(file, error.to_string());
+                return Ok(());
+            }
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            self.skip(file, "not UTF-8 text");
+            return Ok(());
+        };
+        let title = file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("Untitled")
+            .to_owned();
+        let documents = self.engine.documents(self.workspace)?;
+        let resource = match path::find_child(&documents, parent, &Segment::Title(title.clone()))? {
+            Some(item) if item.kind == KIND_FOLDER => {
+                self.skip(file, format!("a folder is titled {title}"));
+                return Ok(());
+            }
+            Some(_) if !self.overwrite => {
+                self.skip(file, "a document with this title exists; use --overwrite");
+                return Ok(());
+            }
+            Some(item) => item.resource,
+            None => {
+                self.engine
+                    .create_document(self.workspace, &title, KIND_MARKDOWN, parent, now())?
+            }
+        };
+        self.engine
+            .set_document_text(self.workspace, resource, &text, now())?;
+        self.summary.documents.push(title);
+        Ok(())
+    }
 }
 
 /// Resolves a path to a document or folder, not a workspace.

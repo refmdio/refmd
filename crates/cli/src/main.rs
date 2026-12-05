@@ -4,7 +4,9 @@
 //! reads and changes workspaces through the client engine, synchronizing with
 //! the server around each command.
 
+mod browser;
 mod commands;
+mod editor;
 mod error;
 mod files;
 mod mcp;
@@ -688,15 +690,8 @@ fn open_browser(url: &str, browser: &Browser) {
     if browser.no_browser {
         return;
     }
-    #[cfg(target_os = "macos")]
-    let opened = std::process::Command::new("open").arg(url).status();
-    #[cfg(target_os = "windows")]
-    let opened = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .status();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let opened = std::process::Command::new("xdg-open").arg(url).status();
-    if !opened.is_ok_and(|status| status.success()) {
+    let opened = browser::open(url);
+    if !opened {
         eprintln!("refmd: could not open a browser; open the address above yourself");
     }
 }
@@ -1202,43 +1197,7 @@ fn publication_error(error: refmd_engine::session::SessionError) -> CliError {
     }
 }
 
-/// Opens the text in the user's editor in a file readable only by the user,
-/// and returns the edited text. The file is deleted afterwards.
+/// Opens the text in the user's editor and returns the edited text.
 fn run_editor(text: &str) -> Result<String, CliError> {
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| {
-            if cfg!(windows) {
-                "notepad".into()
-            } else {
-                "vi".into()
-            }
-        });
-    let mut parts = editor.split_whitespace();
-    let program = parts
-        .next()
-        .ok_or_else(|| CliError::usage("set $VISUAL or $EDITOR"))?;
-    let directory = std::env::temp_dir().join(format!("refmd-edit-{}", std::process::id()));
-    std::fs::create_dir_all(&directory)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let file = directory.join("document.md");
-    let result = (|| {
-        std::fs::write(&file, text)?;
-        let status = std::process::Command::new(program)
-            .args(parts)
-            .arg(&file)
-            .status()?;
-        if !status.success() {
-            return Err(CliError::failure(format!(
-                "{editor} exited with {status}; nothing was changed"
-            )));
-        }
-        Ok(std::fs::read_to_string(&file)?)
-    })();
-    let _ = std::fs::remove_dir_all(&directory);
-    result
+    editor::edit(&editor::command(), &editor::base_directory()?, text)
 }

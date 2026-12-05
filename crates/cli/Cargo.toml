@@ -16,12 +16,12 @@ dirs = "6.0.0"
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
 refmd-protocol = { path = "../protocol" }
 serde_json = "1.0.154"
+tempfile = "3.23.0"
 tokio = { version = "1.54.1", features = ["sync", "time"] }
 url = "2.5.9"
 
 [dev-dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
-tempfile = "3.23.0"
 
 [lints]
 workspace = true
