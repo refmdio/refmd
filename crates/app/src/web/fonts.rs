@@ -3,7 +3,11 @@
 //! GPUI reports them; the subsets of the manifest that cover them are fetched
 //! from this origin, checked against their SHA-384 hashes, and added to the
 //! text system, and the windows are drawn again. The subset of the
-//! interface's messages in its language is loaded as soon as it is chosen.
+//! interface's messages in its language is loaded as soon as it is chosen,
+//! and so are the subsets of the languages' own names, which the language
+//! switch shows on every screen. The shell draws no text until these are
+//! added, or for at most [`FIRST_PAINT_WAIT`], so that the first frame does
+//! not show missing glyphs.
 //!
 //! GPUI draws SVG with fonts of its own, which the page cannot add to, so the
 //! text of a plugin's drawing is turned into outlines with the same fonts
@@ -29,6 +33,9 @@ use crate::web_fonts::Fonts;
 /// Where the subsets are served, by file name.
 const PATH: &str = "/fonts/web/";
 
+/// How long the first text waits for the subsets loaded at start.
+pub const FIRST_PAINT_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// The manifest, as `mix refmd.web_fonts` built it.
 const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/web_fonts.json"));
 
@@ -40,6 +47,8 @@ struct State {
     waiters: RefCell<HashMap<usize, Vec<oneshot::Sender<()>>>>,
     /// The subsets added to the text system, for outlining SVG text.
     faces: RefCell<Vec<Arc<Vec<u8>>>>,
+    /// The subsets loaded at start, which the first text waits for.
+    at_start: RefCell<Vec<usize>>,
 }
 
 struct WebFonts {
@@ -71,10 +80,61 @@ pub fn install(cx: &mut App) {
         }
     });
     cx.set_global(WebFonts {
-        state,
+        state: state.clone(),
         _missing: missing,
     });
-    interface_language_changed(crate::i18n::current(), cx);
+    // The language switch shows every language's own name.
+    let names: String = Language::all()
+        .iter()
+        .map(|language| language.name())
+        .collect();
+    let wanted = state
+        .fonts
+        .borrow_mut()
+        .wanted(names.chars().map(u32::from));
+    state.at_start.borrow_mut().extend(&wanted);
+    for subset in wanted {
+        load(state.clone(), subset, cx);
+    }
+    let language = crate::i18n::current();
+    let wanted = state.fonts.borrow_mut().wanted_for_language(language.tag());
+    state.at_start.borrow_mut().extend(&wanted);
+    for subset in wanted {
+        load(state.clone(), subset, cx);
+    }
+}
+
+/// Resolves once the subsets loaded at start are added or failed, or after
+/// [`FIRST_PAINT_WAIT`], whichever comes first.
+pub fn ready(cx: &mut App) -> LocalBoxFuture<'static, ()> {
+    let Some(state) = cx
+        .try_global::<WebFonts>()
+        .map(|global| global.state.clone())
+    else {
+        return Box::pin(futures::future::ready(()));
+    };
+    let waits: Vec<oneshot::Receiver<()>> = state
+        .at_start
+        .borrow()
+        .iter()
+        .filter(|subset| state.fonts.borrow().is_loading(**subset))
+        .map(|subset| {
+            let (sender, receiver) = oneshot::channel();
+            state
+                .waiters
+                .borrow_mut()
+                .entry(*subset)
+                .or_default()
+                .push(sender);
+            receiver
+        })
+        .collect();
+    let timer = cx.background_executor().timer(FIRST_PAINT_WAIT);
+    Box::pin(async move {
+        use futures::FutureExt as _;
+        let loaded = futures::future::join_all(waits).map(|_| ());
+        futures::future::select(Box::pin(loaded), Box::pin(timer)).await;
+    })
 }
 
 /// Loads the subset of the interface's messages in `language`.

@@ -86,6 +86,10 @@ pub struct WebShell {
     /// The latest connection state, which the workbench shows when it opens.
     status: Status,
     persistence_requested: bool,
+    /// The fonts loaded at start are in, or waited for long enough: until
+    /// then no text is drawn, so that the first frame shows no missing
+    /// glyphs (fonts::FIRST_PAINT_WAIT).
+    fonts_ready: bool,
     /// The plugins of the page, started with the first workbench.
     plugins: Option<Rc<plugins::WebPlugins>>,
     _tasks: Vec<Task<()>>,
@@ -104,11 +108,23 @@ impl WebShell {
             screen: Screen::Starting,
             status: Status::Connecting,
             persistence_requested: false,
+            fonts_ready: false,
             plugins: None,
             _tasks: Vec::new(),
             _plugin_tasks: None,
             _subscriptions: Vec::new(),
         };
+        // At most a few hundred milliseconds; the screen is then drawn with
+        // whatever fonts are in, fallbacks included.
+        let fonts = fonts::ready(cx);
+        shell._tasks.push(cx.spawn(async move |this, cx| {
+            fonts.await;
+            this.update(cx, |this, cx| {
+                this.fonts_ready = true;
+                cx.notify();
+            })
+            .ok();
+        }));
         match Bridge::start() {
             Ok(bridge) => {
                 shell.listen(&bridge, window, cx);
@@ -604,6 +620,12 @@ fn panel(title: &str, description: &str, cx: &App) -> Div {
 
 impl Render for WebShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.fonts_ready {
+            return div()
+                .size_full()
+                .bg(cx.theme().background)
+                .into_any_element();
+        }
         // The screens before the notes open are protected with their fields
         // (themes section 8); the workbench releases them after sign-in, and
         // a guest view, which is not the workbench, here.
