@@ -617,12 +617,14 @@ impl Engine {
         let account = self.account()?.ok_or(Error::NoAccount)?;
         let device = self.device_keys_only()?.device;
         let objects = self.account_objects(account)?;
-        let Some((committed, commitment)) = objects.iter().find_map(|stored| match &stored.object {
-            AnyObject::EnrollmentCommitment(commitment) if commitment.session == session => {
-                Some((stored.position, commitment.commitment))
-            }
-            _ => None,
-        }) else {
+        let Some((committed, commitment)) =
+            objects.iter().find_map(|stored| match &stored.object {
+                AnyObject::EnrollmentCommitment(commitment) if commitment.session == session => {
+                    Some((stored.position, commitment.commitment))
+                }
+                _ => None,
+            })
+        else {
             return Ok(None);
         };
         let Some(reveal) = objects.iter().find_map(|stored| match &stored.object {

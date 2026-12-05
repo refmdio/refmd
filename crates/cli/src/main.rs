@@ -944,9 +944,11 @@ fn device_add(
                 )));
             }
             match &scope {
-                Some(scope) => online
-                    .lock()?
-                    .approve_restricted_device(scope.clone(), &code, now())?,
+                Some(scope) => {
+                    online
+                        .lock()?
+                        .approve_restricted_device(scope.clone(), &code, now())?
+                }
                 None => online.lock()?.approve_device(&code, now())?,
             }
             return Ok(device);
