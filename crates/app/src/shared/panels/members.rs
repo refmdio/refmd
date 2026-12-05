@@ -425,6 +425,16 @@ impl<B: Manage> MembersPanel<B> {
 
     /// Marks a member as verified on this device, or removes the mark.
     fn set_verified(&mut self, account: ItemId, verified: bool, cx: &mut Context<Self>) {
+        // The row shows the new state at once; the members are read again
+        // once the change is stored.
+        if let Some(member) = self
+            .members
+            .iter_mut()
+            .find(|member| member.account == account)
+        {
+            member.verified = verified;
+        }
+        cx.notify();
         let reply = self.backend.set_identity_verified(account, verified);
         settle(self, cx, reply, |this, result, cx| {
             this.message = result.err().map(|error| (error.into(), true));

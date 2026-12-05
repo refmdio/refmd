@@ -166,7 +166,11 @@ impl Worker {
                         you: false,
                         email: Some("ada@example.com".into()),
                         safety_number: Some("12345 67890".into()),
-                        verified: false,
+                        // As the worker stores it: the last mark sent.
+                        verified: self.requests.iter().rev().find_map(|call| match call {
+                            Call::SetIdentityVerified { verified, .. } => Some(*verified),
+                            _ => None,
+                        }) == Some(true),
                     },
                 ],
                 roles: vec![
@@ -843,6 +847,20 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
         call,
         Call::SetIdentityVerified { account, verified: true } if *account == encode_id(&[5; 16])
     )));
+    // Her row and her details say so at once, without selecting her again.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find(("member", 1usize)).label().map(str::to_owned);
+        assert!(
+            row.as_deref().is_some_and(|row| row.contains("verified")),
+            "{row:?}"
+        );
+        assert!(
+            window.find("verify-identity").visible(),
+            "the details stay open"
+        );
+    })
+    .unwrap();
 
     // The status bar offers the choice of language.
     cx.update_window(handle, |_, window, cx| {
