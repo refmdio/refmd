@@ -524,3 +524,115 @@ fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// What a screen reader found missing on the sign-in screens (Orca on
+/// Linux): the title is a heading, the address field is named by its label
+/// rather than its placeholder, each step is announced as it appears, and
+/// the recovery key is read out, not only shown.
+#[gpui_kit::test]
+fn the_sign_in_screens_are_announced_and_read(cx: &mut TestAppContext) {
+    use super::Platform;
+    use super::sign_in::SignInView;
+    use crate::i18n::tr;
+
+    init(cx);
+    let platform = Platform {
+        options: None,
+        default_server: "https://refmd.example".into(),
+    };
+    let (handle, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| SignInView::new(platform, None, None, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let headings = window.find_all_by_role(Role::Heading);
+        assert!(
+            headings
+                .iter()
+                .any(|heading| heading.label() == Some(&*tr("sign_in.title"))),
+            "{:?}",
+            headings
+                .iter()
+                .map(|h| h.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        );
+        let field = window.find("server-address");
+        assert_eq!(field.label(), Some(&*tr("sign_in.server")));
+    })
+    .unwrap();
+
+    // The recovery key, as shown once after the account is created.
+    struct Key;
+    impl gpui_kit::Render for Key {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            super::sign_in::recovery_key("ABCD-EFGH-JKMN", cx)
+        }
+    }
+    let (handle, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |_, cx| cx.new(|_| Key))
+            .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let key = window.find("recovery-key");
+        assert_eq!(key.label(), Some("ABCD-EFGH-JKMN"));
+        assert_eq!(key.role(), Some(Role::Label));
+    })
+    .unwrap();
+}
+
+/// The view mode buttons say which mode is on, as toggle buttons.
+#[gpui_kit::test]
+fn view_modes_say_which_is_on(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let toggled: Vec<Option<String>> = window
+            .elements()
+            .into_iter()
+            .filter(|element| element.checked() == Some(true))
+            .map(|element| element.label().map(str::to_owned))
+            .collect();
+        assert!(
+            toggled
+                .iter()
+                .any(|label| label.as_deref() == Some(&*crate::i18n::tr("tabs.mode_source"))),
+            "{toggled:?}"
+        );
+    })
+    .unwrap();
+}

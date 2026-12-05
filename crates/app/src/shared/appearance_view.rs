@@ -480,6 +480,7 @@ impl AppearancePanel {
                                 .small()
                                 .label(name.clone())
                                 .selected(chosen == name)
+                                .toggled(chosen == name)
                                 .on_click(move |_, _, cx| {
                                     let value = SettingValue::Choice(option.clone());
                                     Appearance::set_setting(&theme, &setting_id, Some(value), cx);
@@ -792,6 +793,7 @@ impl Render for AppearancePanel {
                         .small()
                         .label(label)
                         .selected(selected)
+                        .toggled(selected)
                         .on_click(move |_, window, cx| {
                             Appearance::choose_theme(option.clone(), Some(window), cx)
                         })

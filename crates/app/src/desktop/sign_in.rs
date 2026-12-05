@@ -253,7 +253,13 @@ impl SignInView {
                         Field::new()
                             .label(tr("sign_in.server"))
                             .description(tr("sign_in.server_hint"))
-                            .child(Input::new(&self.server).id("server-address")),
+                            // The field's label names it to assistive
+                            // technology, not its placeholder.
+                            .child(
+                                Input::new(&self.server)
+                                    .id("server-address")
+                                    .aria_label(tr("sign_in.server")),
+                            ),
                     )
                     .when_some(self.error.clone(), |form, error| {
                         form.child(Field::new().child(message(error, IconName::CircleAlert, cx)))
@@ -320,16 +326,7 @@ impl SignInView {
             .gap_4()
             .child(heading(tr("sign_in.recovery_title")))
             .child(safe_text(tr("sign_in.recovery_hint"), SafeTone::Muted, cx))
-            .child(
-                // The recovery key: a protected part (themes section 8).
-                protected_surface(false, cx)
-                    .id("recovery-key")
-                    .p_3()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .font_family(PINNED_MONO)
-                    .child(key.to_owned()),
-            )
+            .child(recovery_key(key, cx))
             .child(
                 h_flex().child(
                     Button::new("copy-recovery-key")
@@ -374,8 +371,43 @@ impl SignInView {
     }
 }
 
+/// The recovery key as it is shown once: a protected part (themes section
+/// 8), whose text assistive technology reads out, not only shows.
+pub(crate) fn recovery_key(key: &str, cx: &App) -> impl IntoElement {
+    protected_surface(false, cx)
+        .id("recovery-key")
+        .role(Role::Label)
+        .aria_label(SharedString::from(key.to_owned()))
+        .aria_description(tr("common.recovery_key"))
+        .test_support()
+        .p_3()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .font_family(PINNED_MONO)
+        .child(key.to_owned())
+}
+
+/// The title of a step of signing in: the screen's heading.
 fn heading(text: SharedString) -> impl IntoElement {
-    Label::new(text).text_xl().font_weight(FontWeight::SEMIBOLD)
+    div()
+        .id("sign-in-heading")
+        .role(Role::Heading)
+        .aria_level(1)
+        .aria_label(text.clone())
+        .test_support()
+        .child(Label::new(text).text_xl().font_weight(FontWeight::SEMIBOLD))
+}
+
+/// What a step of signing in is, announced when the step changes: the
+/// control that moved to it is gone, so focus alone tells nothing.
+fn step_announcement(step: &Step) -> SharedString {
+    let (title, hint) = match step {
+        Step::Server => ("sign_in.title", "sign_in.encrypted"),
+        Step::Browser { .. } => ("sign_in.browser_title", "sign_in.browser_hint"),
+        Step::CreateAccount(_) => ("sign_in.setup_title", "sign_in.setup_hint"),
+        Step::RecoveryKey { .. } => ("sign_in.recovery_title", "sign_in.recovery_hint"),
+    };
+    format!("{}. {}", tr(title), tr(hint)).into()
 }
 
 fn muted(text: SharedString, cx: &App) -> impl IntoElement {
@@ -427,11 +459,37 @@ impl Render for SignInView {
             .justify_center()
             .child(div().w(px(440.)).max_w_full().p_6().child(content))
             .child(
+                gpui_kit::component::live_region::LiveRegion::new(
+                    "sign-in-step",
+                    step_announcement(&self.step),
+                )
+                .absolute()
+                .size_0()
+                .overflow_hidden(),
+            )
+            .child(
                 div()
                     .w(px(440.))
                     .max_w_full()
                     .px_6()
                     .child(self.preferences.clone()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Step, step_announcement};
+    use crate::i18n::tr;
+
+    #[test]
+    fn each_step_is_announced_by_its_title_and_hint() {
+        let text = step_announcement(&Step::Server);
+        assert_eq!(
+            text.to_string(),
+            format!("{}. {}", tr("sign_in.title"), tr("sign_in.encrypted"))
+        );
+        let browser = step_announcement(&Step::Browser { url: String::new() });
+        assert!(browser.starts_with(&*tr("sign_in.browser_title")));
     }
 }

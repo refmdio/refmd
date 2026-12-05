@@ -1068,6 +1068,7 @@ impl PluginView {
                                         .small()
                                         .label(label)
                                         .selected(value == current)
+                                        .toggled(value == current)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.send(
                                                 vec![(

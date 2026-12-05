@@ -645,6 +645,7 @@ impl<B: Manage> MembersPanel<B> {
                             .small()
                             .label(role.name.clone())
                             .selected(current == Some(index))
+                            .toggled(current == Some(index))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.change_role(account, role.role, cx);
                             }))
@@ -698,6 +699,7 @@ impl<B: Manage> Render for MembersPanel<B> {
                 };
                 crate::shared::workbench::list_row(("member", index), None, name, Some(detail), cx)
                     .selected(self.selected == Some(account))
+                    .toggled(self.selected == Some(account))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(account);
                         cx.notify();

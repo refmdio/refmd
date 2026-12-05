@@ -241,6 +241,7 @@ impl<B: History> Render for HistoryPanel<B> {
                                     cx,
                                 )
                                 .selected(self.selected == Some(index))
+                                .toggled(self.selected == Some(index))
                                 .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
                             }),
                     ),

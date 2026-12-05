@@ -1223,6 +1223,13 @@ impl<B: Hooks> Workbench<B> {
                 .layout
                 .set_title((workspace, document.resource), &document.title);
         }
+        // The window names the open document by its current title (WCAG
+        // 2.4.2), also after it was renamed.
+        if let Some(tab) = self.editing.layout.active_tab().cloned()
+            && tab.workspace == workspace
+        {
+            window.set_window_title(&format!("{} — RefMD", self.tab_title(&tab)));
+        }
         let gone: Vec<(PaneId, usize)> = self
             .editing
             .layout
@@ -1474,6 +1481,7 @@ impl<B: Hooks> Workbench<B> {
             .small()
             .label(tr(&format!("tabs.mode_{}", target.name())))
             .selected(mode == Some(target))
+            .toggled(mode == Some(target))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.editing.layout.focus(id);
                 this.set_mode(target, window, cx);
