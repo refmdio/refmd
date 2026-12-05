@@ -6,7 +6,6 @@
 //! disabled until the user turns it on and grants it what it needs.
 
 pub mod host;
-pub mod panel;
 pub mod recommend;
 
 use std::cell::RefCell;
@@ -316,6 +315,97 @@ impl PluginManager {
                 }
             });
         Worker { jobs }
+    }
+}
+
+/// The plugins sheet on the desktop: the manager's registry, the engine's
+/// workspaces and recommendations, downloads on a background thread, and
+/// module files the user picks.
+pub struct DesktopAdmin {
+    pub backend: Rc<super::backend::Backend>,
+    pub manager: Rc<PluginManager>,
+}
+
+impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
+    fn registry(&self) -> &Registry {
+        &self.manager
+    }
+
+    fn workspaces(&self) -> crate::shared::Reply<Vec<(String, String)>> {
+        let workspaces = self
+            .backend
+            .engine()
+            .workspaces()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|workspace| {
+                (
+                    refmd_engine::session::auth::encode_id(&workspace.workspace),
+                    workspace
+                        .name
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| crate::i18n::tr("common.unnamed_workspace").into()),
+                )
+            })
+            .collect();
+        Box::pin(futures::future::ready(Ok(workspaces)))
+    }
+
+    fn recommendations(&self) -> crate::shared::Reply<Vec<crate::shared::plugins::panel::Offer>> {
+        let engine = self.backend.engine();
+        let mut offers = Vec::new();
+        for workspace in engine.workspaces().unwrap_or_default() {
+            let name = workspace
+                .name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| crate::i18n::tr("common.unnamed_workspace").into());
+            for plugin in engine.recommended_plugins(workspace.workspace) {
+                offers.push((
+                    name.clone(),
+                    String::from_utf8_lossy(&plugin.id).into_owned(),
+                    String::from_utf8_lossy(&plugin.url).into_owned(),
+                    recommend::hash_text(&plugin.module),
+                ));
+            }
+        }
+        Box::pin(futures::future::ready(Ok(offers)))
+    }
+
+    fn download(&self, url: url::Url, cx: &mut gpui_kit::App) -> crate::shared::Reply<Vec<u8>> {
+        let task = gpui_kit::AppContext::background_spawn(cx, async move { download(&url) });
+        Box::pin(task)
+    }
+
+    fn pick_module(
+        &self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> crate::shared::Reply<Option<Vec<u8>>> {
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("plugins.install")),
+        });
+        Box::pin(async move {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return Ok(None);
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return Ok(None);
+            };
+            std::fs::read(&path).map(Some).map_err(|error| {
+                tr_with("attach.read_failed", &[("error", &error.to_string())]).to_string()
+            })
+        })
+    }
+
+    fn enabled_changed(&self, plugin: &Installed, enabled: bool, cx: &mut gpui_kit::App) {
+        let renderers = super::preview::Renderers::global(cx);
+        for renderer in &plugin.manifest.contributes.renderers {
+            renderers.set_enabled(&renderer.language, enabled);
+        }
     }
 }
 

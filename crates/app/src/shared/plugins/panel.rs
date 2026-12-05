@@ -1,7 +1,10 @@
 //! The plugins sheet: the installed plugins, turning them on and off, the
 //! capabilities granted to each on this device, the workspaces whose
 //! documents they may use, the servers a plugin for self-hosted services may
-//! reach, their settings and commands, and installing plugins from files.
+//! reach, their settings and commands, and installing plugins from files and
+//! addresses. Each client gives it a [`PluginAdmin`]: the device's registry,
+//! and how it lists workspaces and recommendations, downloads modules, and
+//! lets the user pick a module file.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -17,14 +20,34 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_engine::session::auth::encode_id;
 use refmd_plugins::capability::Capability;
 use serde_json::Value;
 
-use super::super::backend::Backend;
-use super::super::preview::Renderers;
-use super::{Candidate, Installed, PluginManager};
+use super::manager::{Candidate, Installed, Registry, hash_hex, module_url};
 use crate::i18n::{tr, tr_with};
+use crate::shared::backend::{Reply, settle, settle_in};
+
+/// A plugin a workspace recommends: the workspace's name, the plugin's
+/// identifier, the address of its module, and the module's hash in
+/// hexadecimal.
+pub type Offer = (String, String, String, String);
+
+/// What the plugins sheet needs of a client.
+pub trait PluginAdmin {
+    /// The device's installed plugins.
+    fn registry(&self) -> &Registry;
+    /// The account's workspaces: base64url identifier and name.
+    fn workspaces(&self) -> Reply<Vec<(String, String)>>;
+    /// The plugins the account's workspaces recommend.
+    fn recommendations(&self) -> Reply<Vec<Offer>>;
+    /// Downloads a module from an address [`module_url`] allows.
+    fn download(&self, url: url::Url, cx: &mut App) -> Reply<Vec<u8>>;
+    /// Lets the user pick a module file and reads it; `None` when the user
+    /// cancels.
+    fn pick_module(&self, window: &mut Window, cx: &mut App) -> Reply<Option<Vec<u8>>>;
+    /// A plugin was turned on or off, which the previews' renderers follow.
+    fn enabled_changed(&self, plugin: &Installed, enabled: bool, cx: &mut App);
+}
 
 pub enum PluginsEvent {
     /// Run a plugin's command for the active workspace and document.
@@ -32,8 +55,7 @@ pub enum PluginsEvent {
 }
 
 pub struct PluginsPanel {
-    backend: Rc<Backend>,
-    manager: Rc<PluginManager>,
+    admin: Rc<dyn PluginAdmin>,
     plugins: Vec<Installed>,
     workspaces: Vec<(String, String)>,
     settings: HashMap<String, Entity<TextareaState>>,
@@ -50,7 +72,7 @@ pub struct PluginsPanel {
     keep_secrets: bool,
     /// Plugins the account's workspaces recommend that are not installed:
     /// the workspace's name, the identifier, address, and module hash.
-    recommended: Vec<(String, String, String, String)>,
+    recommended: Vec<Offer>,
 }
 
 impl EventEmitter<PluginsEvent> for PluginsPanel {}
@@ -70,17 +92,11 @@ pub fn describe_capability(capability: &Capability) -> String {
 }
 
 impl PluginsPanel {
-    pub fn new(
-        backend: Rc<Backend>,
-        manager: Rc<PluginManager>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(admin: Rc<dyn PluginAdmin>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/plugin.wasm"));
         let mut panel = Self {
-            backend,
-            manager,
+            admin,
             plugins: Vec::new(),
             workspaces: Vec::new(),
             settings: HashMap::new(),
@@ -106,24 +122,13 @@ impl PluginsPanel {
     }
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.plugins = self.manager.plugins();
-        self.recommended = self.recommendations();
-        self.workspaces = self
-            .backend
-            .engine()
-            .workspaces()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|workspace| {
-                (
-                    encode_id(&workspace.workspace),
-                    workspace
-                        .name
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| tr("common.unnamed_workspace").into()),
-                )
-            })
-            .collect();
+        self.plugins = self.admin.registry().plugins();
+        self.load_recommendations(cx);
+        let workspaces = self.admin.workspaces();
+        settle(self, cx, workspaces, |this, result, cx| {
+            this.workspaces = result.unwrap_or_default();
+            cx.notify();
+        });
         for plugin in &self.plugins {
             let id = plugin.manifest.id.clone();
             if !self.settings.contains_key(&id) {
@@ -154,55 +159,42 @@ impl PluginsPanel {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.plugins = self.manager.plugins();
-        self.recommended = self.recommendations();
+        self.plugins = self.admin.registry().plugins();
+        self.load_recommendations(cx);
         cx.notify();
     }
 
     /// The recommended plugins this device has not installed.
-    fn recommendations(&self) -> Vec<(String, String, String, String)> {
-        let engine = self.backend.engine();
-        let mut offers = Vec::new();
-        for workspace in engine.workspaces().unwrap_or_default() {
-            let name = workspace
-                .name
-                .clone()
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| tr("common.unnamed_workspace").into());
-            for plugin in engine.recommended_plugins(workspace.workspace) {
-                let id = String::from_utf8_lossy(&plugin.id).into_owned();
-                if self.manager.plugin(&id).is_some()
-                    || offers.iter().any(|(_, known, _, _)| *known == id)
+    fn load_recommendations(&mut self, cx: &mut Context<Self>) {
+        let offers = self.admin.recommendations();
+        settle(self, cx, offers, |this, result, cx| {
+            let mut offers: Vec<Offer> = Vec::new();
+            for offer in result.unwrap_or_default() {
+                if this.admin.registry().plugin(&offer.1).is_some()
+                    || offers.iter().any(|(_, known, _, _)| *known == offer.1)
                 {
                     continue;
                 }
-                offers.push((
-                    name.clone(),
-                    id,
-                    String::from_utf8_lossy(&plugin.url).into_owned(),
-                    super::recommend::hash_text(&plugin.module),
-                ));
+                offers.push(offer);
             }
-        }
-        offers
+            this.recommended = offers;
+            cx.notify();
+        });
     }
 
-    pub fn recommended(&self) -> &[(String, String, String, String)] {
+    pub fn recommended(&self) -> &[Offer] {
         &self.recommended
     }
 
     fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
-        self.manager.set_enabled(id, enabled);
+        self.admin.registry().set_enabled(id, enabled);
         // A plugin just turned on is shown with what it can be granted.
         if enabled {
             self.expanded = Some(id.to_owned());
         }
         // The renderers in the preview follow their plugin.
-        let renderers = Renderers::global(cx);
-        if let Some(plugin) = self.manager.plugin(id) {
-            for renderer in &plugin.manifest.contributes.renderers {
-                renderers.set_enabled(&renderer.language, enabled);
-            }
+        if let Some(plugin) = self.admin.registry().plugin(id) {
+            self.admin.enabled_changed(&plugin, enabled, cx);
         }
         self.message = None;
         self.reload(cx);
@@ -264,7 +256,7 @@ impl PluginsPanel {
         granted: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.manager.set_grant(id, capability, granted) {
+        if let Err(error) = self.admin.registry().set_grant(id, capability, granted) {
             self.message = Some((error.into(), true));
         }
         self.reload(cx);
@@ -303,7 +295,7 @@ impl PluginsPanel {
         };
         self.message = Some(match settings {
             Ok(settings) => {
-                self.manager.set_settings(id, settings);
+                self.admin.registry().set_settings(id, settings);
                 (tr("members.settings_saved"), false)
             }
             Err(error) => (
@@ -316,23 +308,21 @@ impl PluginsPanel {
 
     /// Asks for a module file and offers to install it.
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr("plugins.install")),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| this.offer_install(&path, window, cx))
-                .ok();
-        })
-        .detach();
+        let picked = self.admin.pick_module(window, cx);
+        settle_in(
+            self,
+            window,
+            cx,
+            picked,
+            |this, result, window, cx| match result {
+                Ok(Some(module)) => this.offer_module(module, window, cx),
+                Ok(None) => {}
+                Err(error) => {
+                    this.message = Some((error.into(), true));
+                    cx.notify();
+                }
+            },
+        );
     }
 
     /// Downloads a module from an address and offers to install it, or,
@@ -350,7 +340,7 @@ impl PluginsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(url) = super::module_url(address) else {
+        let Some(url) = module_url(address) else {
             self.message = Some((tr("plugins.enter_address"), true));
             cx.notify();
             return;
@@ -358,23 +348,20 @@ impl PluginsPanel {
         self.downloading = true;
         self.message = None;
         cx.notify();
-        let task = cx.background_spawn({
-            let url = url.clone();
-            async move { super::download(&url) }
-        });
+        let task = self.admin.download(url.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let module = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.downloading = false;
                 let candidate = module
                     .and_then(|module| {
-                        let hash = super::hash_hex(&module);
+                        let hash = hash_hex(&module);
                         if expected.as_ref().is_some_and(|expected| *expected != hash) {
                             return Err(tr("plugins.hash_mismatch").to_string());
                         }
                         Ok(module)
                     })
-                    .and_then(|module| this.manager.inspect(module));
+                    .and_then(|module| this.admin.registry().inspect(module));
                 match candidate {
                     Ok(mut candidate) => {
                         candidate.source = Some(url.to_string());
@@ -391,19 +378,29 @@ impl PluginsPanel {
         .detach();
     }
 
-    /// Shows what a module is and asks before installing it.
+    /// Shows what a module file is and asks before installing it.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn offer_install(
         &mut self,
         path: &std::path::Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let candidate = std::fs::read(path)
-            .map_err(|error| {
-                tr_with("attach.read_failed", &[("error", &error.to_string())]).to_string()
-            })
-            .and_then(|module| self.manager.inspect(module));
-        match candidate {
+        match std::fs::read(path) {
+            Ok(module) => self.offer_module(module, window, cx),
+            Err(error) => {
+                self.message = Some((
+                    tr_with("attach.read_failed", &[("error", &error.to_string())]),
+                    true,
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Shows what a module is and asks before installing it.
+    pub fn offer_module(&mut self, module: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.admin.registry().inspect(module) {
             Ok(candidate) => self.offer(candidate, window, cx),
             Err(error) => {
                 self.message = Some((error.into(), true));
@@ -415,7 +412,7 @@ impl PluginsPanel {
     /// Asks before installing or updating a plugin: what it is, what it may
     /// ask for, and for an update, what it asks for that is new.
     fn offer(&mut self, candidate: Candidate, window: &mut Window, cx: &mut Context<Self>) {
-        let installed = self.manager.plugin(&candidate.manifest.id);
+        let installed = self.admin.registry().plugin(&candidate.manifest.id);
         if installed
             .as_ref()
             .is_some_and(|installed| installed.hash == candidate.hash)
@@ -506,7 +503,7 @@ impl PluginsPanel {
         // coming from where that plugin came from is another plugin: it
         // replaces it only if the user says so, and inherits nothing on this
         // device (M7).
-        let replacing = self.manager.collides(&candidate);
+        let replacing = self.admin.registry().collides(&candidate);
         let (title, description, action) = if replacing {
             (
                 tr_with(
@@ -541,10 +538,10 @@ impl PluginsPanel {
                 let candidate: Candidate = candidate.clone();
                 this.update(cx, |this, cx| {
                     let result = if replacing {
-                        this.manager.replace(candidate);
+                        this.admin.registry().replace(candidate);
                         Ok(())
                     } else {
-                        this.manager.install(candidate)
+                        this.admin.registry().install(candidate)
                     };
                     this.message = Some(match result {
                         Ok(()) => (tr("common.done"), false),
@@ -560,7 +557,7 @@ impl PluginsPanel {
 
     /// Removes a plugin after the user confirmed it in its card.
     pub fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.manager.uninstall(id, self.keep_secrets);
+        self.admin.registry().uninstall(id, self.keep_secrets);
         self.uninstalling = None;
         self.keep_secrets = false;
         self.reload(cx);
@@ -802,7 +799,9 @@ impl PluginsPanel {
                             .checked(plugin.record.workspaces.contains(&workspace))
                             .on_click(cx.listener(
                                 move |this, checked: &bool, _, cx| {
-                                    this.manager.set_workspace(&id, &workspace, *checked);
+                                    this.admin
+                                        .registry()
+                                        .set_workspace(&id, &workspace, *checked);
                                     this.reload(cx);
                                 },
                             ))

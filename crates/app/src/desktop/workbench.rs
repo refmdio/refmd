@@ -38,7 +38,7 @@ pub struct Panels {
     pub trash: Option<Entity<TrashView<Backend>>>,
     /// The plugins the workspace of the members sheet recommends.
     pub recommendations: Option<Entity<super::plugins::recommend::RecommendationsPanel>>,
-    pub plugins: Option<Entity<super::plugins::panel::PluginsPanel>>,
+    pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
     /// When the unread notifications were last counted, and how many.
     pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
     pub folder_name: Entity<InputState>,
@@ -499,18 +499,22 @@ impl Workbench {
     }
 
     /// The plugins sheet, once opened.
-    pub fn plugins_panel(&self) -> Option<&Entity<super::plugins::panel::PluginsPanel>> {
+    pub fn plugins_panel(&self) -> Option<&Entity<crate::shared::plugins::panel::PluginsPanel>> {
         self.extra.plugins.as_ref()
     }
 
     /// Opens the plugins sheet.
     pub fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extra.plugins.is_none() {
-            let (backend, manager) = (self.backend.clone(), self.backend.plugins());
+            let admin = std::rc::Rc::new(super::plugins::DesktopAdmin {
+                backend: self.backend.clone(),
+                manager: self.backend.plugins(),
+            });
             let panel =
-                cx.new(|cx| super::plugins::panel::PluginsPanel::new(backend, manager, window, cx));
+                cx.new(|cx| crate::shared::plugins::panel::PluginsPanel::new(admin, window, cx));
             let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-                let super::plugins::panel::PluginsEvent::RunCommand { plugin, command } = event;
+                let crate::shared::plugins::panel::PluginsEvent::RunCommand { plugin, command } =
+                    event;
                 this.run_plugin_command(plugin, command, window, cx);
             });
             self.subscriptions.push(subscription);
