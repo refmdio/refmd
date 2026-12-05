@@ -158,13 +158,39 @@ pub fn trash_target<B: Backend + Hooks>(
         cx,
         reply,
         move |this, result, window, cx| {
-            if result.is_ok() && self::target(this, cx) == Some(target) {
-                this.editor = None;
-                this.place = Place::Nothing;
+            if result.is_ok() {
+                close_tabs_of(this, workspace, target, window, cx);
+                if self::target(this, cx) == Some(target) {
+                    this.editor = None;
+                    this.place = Place::Nothing;
+                }
             }
             finish(this, result, window, cx);
         },
     );
+}
+
+/// Closes every tab of a document, in every pane.
+fn close_tabs_of<B: Backend + Hooks>(
+    workbench: &mut Workbench<B>,
+    workspace: ItemId,
+    resource: ItemId,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    // Last first, so that the indices of the others stay the same.
+    let mut tabs: Vec<_> = workbench
+        .editing
+        .layout
+        .tabs()
+        .into_iter()
+        .filter(|(_, _, tab)| (tab.workspace, tab.resource) == (workspace, resource))
+        .map(|(pane, index, _)| (pane, index))
+        .collect();
+    tabs.reverse();
+    for (pane, index) in tabs {
+        workbench.close_tab(pane, index, window, cx);
+    }
 }
 
 /// Refreshes after a change, or reports its failure.
