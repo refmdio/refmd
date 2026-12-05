@@ -20,6 +20,10 @@ use crate::{Engine, Error, Scope, counters, document, outbox};
 /// The largest attachment a client sends.
 pub const MAX_ATTACHMENT: usize = 100 * 1024 * 1024;
 
+/// The most chunks an attachment has: 100 MiB in chunks of 1 MiB. A manifest
+/// naming more is refused before anything is allocated or fetched for it.
+pub const MAX_CHUNKS: u32 = 100;
+
 /// A chunk that waits to be uploaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingChunk {
@@ -259,6 +263,20 @@ impl Engine {
     /// The manifest of an attachment and its signer's key: accepted from the
     /// server, or this device's own, uploaded or not.
     fn manifest(
+        &self,
+        workspace: Id,
+        attachment: Id,
+    ) -> Result<Option<(AttachmentManifest, SignaturePublicKey)>, Error> {
+        let found = self.find_manifest(workspace, attachment)?;
+        if let Some((manifest, _)) = &found
+            && manifest.tbs.chunk_count > MAX_CHUNKS
+        {
+            return Err(Error::Refused("attachment larger than 100 MiB"));
+        }
+        Ok(found)
+    }
+
+    fn find_manifest(
         &self,
         workspace: Id,
         attachment: Id,

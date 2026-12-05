@@ -113,3 +113,47 @@ fn attachments_upload_in_chunks_before_their_manifest_and_download_on_demand() {
         Err(Error::Protocol(_))
     ));
 }
+
+#[test]
+fn a_manifest_naming_too_many_chunks_is_refused() {
+    use refmd_protocol::content::AttachmentManifest;
+    use refmd_protocol::wire::{decode, encode};
+    use rusqlite::params;
+
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let attachment = alice.add_attachment(workspace, plan, b"tiny", 4).unwrap();
+
+    // A manifest that claims a million chunks of an attachment.
+    let connection = alice.store().connection();
+    let stored: Vec<u8> = connection
+        .query_row(
+            "SELECT manifest FROM attachment_uploads WHERE attachment = ?1",
+            params![attachment.0.to_vec()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut manifest: AttachmentManifest = decode(&stored).unwrap();
+    manifest.tbs.chunk_count = 1_000_000;
+    connection
+        .execute(
+            "UPDATE attachment_uploads SET manifest = ?1 WHERE attachment = ?2",
+            params![encode(&manifest), attachment.0.to_vec()],
+        )
+        .unwrap();
+    assert!(matches!(
+        alice.missing_chunks(workspace, attachment),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        alice.attachment_data(workspace, attachment),
+        Err(Error::Refused(_))
+    ));
+}
