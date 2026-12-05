@@ -5,10 +5,9 @@
 
 use futures::future::LocalBoxFuture;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::*;
 use serde_json::json;
 
@@ -644,40 +643,38 @@ impl<B: Hooks> Workbench<B> {
         .detach();
     }
 
-    /// A menu of what plugins do with the open document, for the commands
-    /// above it: conversions and export formats.
-    pub fn plugin_document_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let actions: Vec<PluginAction> = self
-            .plugin_actions(cx)
+    /// What plugins do with the open document: conversions and export
+    /// formats, for the document menu.
+    pub(crate) fn plugin_document_actions(&self, cx: &mut Context<Self>) -> Vec<PluginAction> {
+        self.plugin_actions(cx)
             .into_iter()
             .filter(|action| matches!(action, PluginAction::Convert(_) | PluginAction::Export(_)))
-            .collect();
+            .collect()
+    }
+
+    /// `menu` with `actions` after a separator and a label naming them as
+    /// plugins' tools.
+    pub(crate) fn with_plugin_actions(
+        this: &WeakEntity<Self>,
+        mut menu: PopupMenu,
+        actions: &[PluginAction],
+    ) -> PopupMenu {
         if actions.is_empty() {
-            return None;
+            return menu;
         }
-        let this = cx.entity().downgrade();
-        Some(
-            Button::new("plugin-document-menu")
-                .ghost()
-                .small()
-                .label(tr("plugins.tools"))
-                .icon(IconName::ChevronDown)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for action in &actions {
-                        let (this, action) = (this.clone(), action.clone());
-                        menu = menu.item(PopupMenuItem::new(action.title()).on_click(
-                            move |_, window, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.run_plugin_action(action.clone(), window, cx)
-                                })
-                                .ok();
-                            },
-                        ));
-                    }
-                    menu
-                })
-                .into_any_element(),
-        )
+        menu = menu.separator().label(tr("plugins.tools"));
+        for action in actions {
+            let (this, action) = (this.clone(), action.clone());
+            menu = menu.item(
+                PopupMenuItem::new(action.title()).on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.run_plugin_action(action.clone(), window, cx)
+                    })
+                    .ok();
+                }),
+            );
+        }
+        menu
     }
 
     /// The documents open in tabs.

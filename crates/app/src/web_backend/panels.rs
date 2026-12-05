@@ -3,7 +3,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -151,13 +151,11 @@ pub fn show_trash<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>)
 pub fn workspace_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu) -> PopupMenu {
     let (members, trash) = (this.clone(), this.clone());
     menu.item(
-        PopupMenuItem::new(tr("members.menu"))
-            .icon(IconName::User)
-            .on_click(move |_, window, cx| {
-                members
-                    .update(cx, |this, cx| open_members(this, window, cx))
-                    .ok();
-            }),
+        PopupMenuItem::new(tr("members.menu")).on_click(move |_, window, cx| {
+            members
+                .update(cx, |this, cx| open_members(this, window, cx))
+                .ok();
+        }),
     )
     .item(crate::shared::audit::audit_menu_item(this))
     .separator()
@@ -165,36 +163,41 @@ pub fn workspace_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu
     .item(crate::shared::transfer::export_menu_item(this))
     .separator()
     .item(
-        PopupMenuItem::new(tr("tree.trash"))
-            .icon(IconName::Delete)
-            .on_click(move |_, _, cx| {
-                trash.update(cx, |this, cx| show_trash(this, cx)).ok();
-            }),
+        PopupMenuItem::new(tr("tree.trash")).on_click(move |_, _, cx| {
+            trash.update(cx, |this, cx| show_trash(this, cx)).ok();
+        }),
     )
 }
 
-/// The Share command above the open document.
-pub fn document_bar<T: Transport>(
+/// The Share command for the open document, in its pane's header.
+pub fn document_commands<T: Transport>(
     this: &Bench<T>,
     cx: &mut Context<Bench<T>>,
-) -> Option<AnyElement> {
-    this.editor.as_ref()?;
-    Some(
-        h_flex()
-            .justify_end()
-            .px_4()
-            .pt_2()
-            .child(crate::shared::tags::details_button(
-                &cx.entity().downgrade(),
-            ))
-            .child(
-                Button::new("share-document")
-                    .small()
-                    .ghost()
-                    .label(tr("tree.share"))
-                    .on_click(cx.listener(|this, _, window, cx| open_sharing(this, window, cx))),
-            )
+) -> Vec<AnyElement> {
+    if this.editor.is_none() {
+        return Vec::new();
+    }
+    vec![
+        Button::new("share-document")
+            .small()
+            .ghost()
+            .label(tr("tree.share"))
+            .on_click(cx.listener(|this, _, window, cx| open_sharing(this, window, cx)))
             .into_any_element(),
+    ]
+}
+
+/// The document menu's commands on the web: the document's tags and links.
+pub fn document_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu) -> PopupMenu {
+    let details = this.clone();
+    menu.item(
+        PopupMenuItem::new(tr("tags.menu")).on_click(move |_, window, cx| {
+            details
+                .update(cx, |this, cx| {
+                    crate::shared::tags::open_details(this, window, cx)
+                })
+                .ok();
+        }),
     )
 }
 

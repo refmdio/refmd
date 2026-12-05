@@ -59,9 +59,21 @@ pub trait Hooks: Backend + Sized {
 
     fn extra(window: &mut Window, cx: &mut Context<Workbench<Self>>) -> Self::Extra;
 
-    /// The commands above the open document.
-    fn document_bar(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Option<AnyElement> {
-        None
+    /// The few frequent commands for the focused document, such as Share,
+    /// shown in its pane's header before the document menu.
+    fn document_commands(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    /// The commands of the document menu in the focused pane's header, such
+    /// as its history or moving it; plugins' tools follow them.
+    fn document_menu(
+        _: &WeakEntity<Workbench<Self>>,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        menu
     }
 
     /// What shows in place of the open document's editor, such as its
@@ -831,13 +843,13 @@ impl<B: Hooks> Workbench<B> {
                             .dropdown_menu(move |popup, window, cx| {
                                 let folder = menu.clone();
                                 let popup = popup.item(
-                                    PopupMenuItem::new(tr("workbench.new_folder"))
-                                        .icon(IconName::Folder)
-                                        .on_click(move |_, window, cx| {
+                                    PopupMenuItem::new(tr("workbench.new_folder")).on_click(
+                                        move |_, window, cx| {
                                             folder
                                                 .update(cx, |this, cx| this.new_folder(window, cx))
                                                 .ok();
-                                        }),
+                                        },
+                                    ),
                                 );
                                 B::workspace_menu(&menu, popup, window, cx)
                             }),
@@ -880,7 +892,6 @@ impl<B: Hooks> Workbench<B> {
             let content = B::document_content(self, self.render_panes(cx), cx);
             return v_flex()
                 .size_full()
-                .when_some(B::document_bar(self, cx), |this, bar| this.child(bar))
                 .child(div().flex_1().min_h_0().child(content))
                 .into_any_element();
         }

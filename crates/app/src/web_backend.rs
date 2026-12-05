@@ -934,11 +934,20 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::WebPanels::default()
     }
 
-    fn document_bar(
+    fn document_commands(
         workbench: &Workbench<Self>,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
-    ) -> Option<gpui_kit::AnyElement> {
-        panels::document_bar(workbench, cx)
+    ) -> Vec<gpui_kit::AnyElement> {
+        panels::document_commands(workbench, cx)
+    }
+
+    fn document_menu(
+        this: &gpui_kit::WeakEntity<Workbench<Self>>,
+        menu: gpui_kit::component::menu::PopupMenu,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu {
+        panels::document_menu(this, menu)
     }
 
     fn place_view(

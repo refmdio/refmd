@@ -199,8 +199,17 @@ impl Hooks for Backend {
             || source.contains("](attachment:")
     }
 
-    fn document_bar(workbench: &Workbench, cx: &mut Context<Workbench>) -> Option<AnyElement> {
-        Some(workbench.render_document_bar(cx).into_any_element())
+    fn document_commands(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
+        workbench.document_commands(cx)
+    }
+
+    fn document_menu(
+        this: &WeakEntity<Workbench>,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        Workbench::document_menu(this, menu)
     }
 
     /// Saves a file a plugin exported where the user chooses.
@@ -289,13 +298,11 @@ impl Hooks for Backend {
     ) -> PopupMenu {
         let (members, trash) = (this.clone(), this.clone());
         menu.item(
-            PopupMenuItem::new(tr("members.menu"))
-                .icon(IconName::User)
-                .on_click(move |_, window, cx| {
-                    members
-                        .update(cx, |this, cx| this.open_members(window, cx))
-                        .ok();
-                }),
+            PopupMenuItem::new(tr("members.menu")).on_click(move |_, window, cx| {
+                members
+                    .update(cx, |this, cx| this.open_members(window, cx))
+                    .ok();
+            }),
         )
         .item(crate::shared::audit::audit_menu_item(this))
         .separator()
@@ -303,11 +310,9 @@ impl Hooks for Backend {
         .item(crate::shared::transfer::export_menu_item(this))
         .separator()
         .item(
-            PopupMenuItem::new(tr("tree.trash"))
-                .icon(IconName::Delete)
-                .on_click(move |_, _, cx| {
-                    trash.update(cx, |this, cx| this.show_trash(cx)).ok();
-                }),
+            PopupMenuItem::new(tr("tree.trash")).on_click(move |_, _, cx| {
+                trash.update(cx, |this, cx| this.show_trash(cx)).ok();
+            }),
         )
     }
 

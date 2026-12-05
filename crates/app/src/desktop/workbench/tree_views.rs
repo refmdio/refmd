@@ -4,8 +4,10 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 use refmd_engine::Id;
 use refmd_engine::document::KIND_FOLDER;
@@ -266,91 +268,61 @@ impl Workbench {
     }
 
     /// The commands above the open document.
-    pub(super) fn render_document_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let previewing = self.mode() == Some(crate::shared::layout::Mode::Preview);
+    /// The frequent commands for the open document, in its pane's header:
+    /// sharing it, when the account may, and its comments.
+    pub(super) fn document_commands(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let can_share = self
             .workspace
             .is_some_and(|workspace| self.backend.engine().can_share(Id::from(workspace)));
-        h_flex()
-            .px_6()
-            .pt_2()
-            .gap_1()
-            .flex_wrap()
-            .justify_end()
-            .when(can_share, |this| {
-                this.child(
-                    Button::new("share-document")
-                        .ghost()
-                        .small()
-                        .label(tr("tree.share"))
-                        .on_click(cx.listener(|this, _, window, cx| this.share_target(window, cx))),
-                )
-            })
-            .child(crate::shared::tags::details_button(
-                &cx.entity().downgrade(),
-            ))
-            .child(
-                Button::new("attach-file")
+        let comments = self.extra.comments.is_some();
+        let mut commands = Vec::new();
+        if can_share {
+            commands.push(
+                Button::new("share-document")
                     .ghost()
                     .small()
-                    .label(tr("tree.attach"))
-                    .on_click(cx.listener(|this, _, window, cx| this.attach_file(window, cx))),
-            )
-            .child(
-                Button::new("open-history")
-                    .ghost()
-                    .small()
-                    .label(tr("history.title"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
-            )
-            .child(
-                Button::new("toggle-comments")
-                    .ghost()
-                    .small()
-                    .label(if self.extra.comments.is_some() {
-                        tr("tree.hide_comments")
-                    } else {
-                        tr("comments.title")
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx))),
-            )
-            .child(
-                Button::new("toggle-preview")
-                    .ghost()
-                    .small()
-                    .label(if previewing {
-                        tr("tree.edit")
-                    } else {
-                        tr("tree.preview")
-                    })
-                    .tooltip_with_action(
-                        if previewing {
-                            tr("tree.edit_tooltip")
-                        } else {
-                            tr("tree.preview_tooltip")
-                        },
-                        &crate::TogglePreview,
-                        None,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
-            )
-            .children(self.plugin_document_menu(cx))
-            .child(
-                Button::new("move-document")
-                    .ghost()
-                    .small()
-                    .label(tr("tree.move"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.choose_move_target(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("trash-document")
-                    .ghost()
-                    .small()
-                    .label(tr("tree.move_to_trash"))
-                    .on_click(cx.listener(|this, _, window, cx| this.trash_target(window, cx))),
-            )
+                    .label(tr("tree.share"))
+                    .on_click(cx.listener(|this, _, window, cx| this.share_target(window, cx)))
+                    .into_any_element(),
+            );
+        }
+        commands.push(
+            Button::new("toggle-comments")
+                .ghost()
+                .small()
+                .label(tr("comments.title"))
+                .selected(comments)
+                .toggled(comments)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
+                .into_any_element(),
+        );
+        commands
+    }
+
+    /// The document menu's commands: its tags and links, attaching a file,
+    /// its history, moving it, and moving it to the trash.
+    pub(super) fn document_menu(this: &WeakEntity<Self>, menu: PopupMenu) -> PopupMenu {
+        let item =
+            |label: SharedString, run: fn(&mut Workbench, &mut Window, &mut Context<Workbench>)| {
+                let this = this.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| run(this, window, cx)).ok();
+                })
+            };
+        menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
+            .item(item(tr("tree.attach_menu"), |this, window, cx| {
+                this.attach_file(window, cx)
+            }))
+            .item(item(tr("history.menu"), |this, window, cx| {
+                this.open_history(window, cx)
+            }))
+            .separator()
+            .item(item(tr("tree.move_menu"), |this, window, cx| {
+                this.choose_move_target(window, cx)
+            }))
+            .item(item(tr("tree.move_to_trash"), |this, window, cx| {
+                this.trash_target(window, cx)
+            }))
     }
 
     pub(super) fn render_folder(&self, folder: ItemId, cx: &mut Context<Self>) -> AnyElement {

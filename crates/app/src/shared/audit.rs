@@ -177,9 +177,8 @@ pub fn audit_menu_item<H: super::workbench::Hooks + Audit>(
     workbench: &WeakEntity<super::workbench::Workbench<H>>,
 ) -> gpui_kit::component::menu::PopupMenuItem {
     let workbench = workbench.clone();
-    gpui_kit::component::menu::PopupMenuItem::new(tr("audit.menu"))
-        .icon(gpui_kit::component::IconName::BookOpen)
-        .on_click(move |_, window, cx| {
+    gpui_kit::component::menu::PopupMenuItem::new(tr("audit.menu")).on_click(
+        move |_, window, cx| {
             workbench
                 .update(cx, |this, cx| {
                     if let Some(workspace) = this.workspace {
@@ -187,7 +186,8 @@ pub fn audit_menu_item<H: super::workbench::Hooks + Audit>(
                     }
                 })
                 .ok();
-        })
+        },
+    )
 }
 
 /// The filter's choices: every item, then each resource the log names, by

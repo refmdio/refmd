@@ -724,7 +724,12 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
             workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
-        window.click("move-document", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "document-menu",
+            &crate::i18n::tr("tree.move_menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -794,7 +799,12 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
             workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
-        window.click("trash-document", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "document-menu",
+            &crate::i18n::tr("tree.move_to_trash"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -861,7 +871,7 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
             workbench.open_document(crate::shared::ItemId::from(document), window, cx)
         });
         window.render_frame(cx);
-        window.click("toggle-preview", cx);
+        window.click(("mode-Preview", 1u64), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1258,7 +1268,7 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("toggle-preview", cx);
+        window.click(("mode-Preview", 1u64), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1334,7 +1344,12 @@ fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
             workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
-        window.click("open-history", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "document-menu",
+            &crate::i18n::tr("history.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();

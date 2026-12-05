@@ -13,12 +13,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::*;
 
 use super::backend::{Backend, Reply};
@@ -110,13 +110,11 @@ pub fn import_menu_item<B: Hooks + Transfer>(
     workbench: &WeakEntity<Workbench<B>>,
 ) -> PopupMenuItem {
     let importing = workbench.clone();
-    PopupMenuItem::new(tr("transfer.import_menu"))
-        .icon(IconName::ArrowDown)
-        .on_click(move |_, window, cx| {
-            importing
-                .update(cx, |this, cx| start_import(this, window, cx))
-                .ok();
-        })
+    PopupMenuItem::new(tr("transfer.import_menu")).on_click(move |_, window, cx| {
+        importing
+            .update(cx, |this, cx| start_import(this, window, cx))
+            .ok();
+    })
 }
 
 /// The workspace menu's Export command: exports the folder shown, the open
@@ -125,13 +123,11 @@ pub fn export_menu_item<B: Hooks + Transfer>(
     workbench: &WeakEntity<Workbench<B>>,
 ) -> PopupMenuItem {
     let exporting = workbench.clone();
-    PopupMenuItem::new(tr("transfer.export_menu"))
-        .icon(IconName::ArrowUp)
-        .on_click(move |_, window, cx| {
-            exporting
-                .update(cx, |this, cx| confirm_export(this, window, cx))
-                .ok();
-        })
+    PopupMenuItem::new(tr("transfer.export_menu")).on_click(move |_, window, cx| {
+        exporting
+            .update(cx, |this, cx| confirm_export(this, window, cx))
+            .ok();
+    })
 }
 
 /// Imports into the folder shown, or the workspace's top level.

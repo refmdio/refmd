@@ -12,6 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command as Palette, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::text::TextView;
@@ -1362,26 +1363,76 @@ impl<B: Hooks> Workbench<B> {
         };
         let tab_bar = TabBar::new(ElementId::NamedInteger("tabs".into(), u64::from(id.0)))
             .underline()
+            .pl_2()
             .selected_index(pane.active)
             .children(tabs)
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
                 this.activate_tab(id, *index, window, cx)
             }));
-        // The tabs, and beside them the modes, which wrap under the tabs
-        // in a narrow pane (WCAG 1.4.10).
+        // The focused pane's header also carries the commands for its
+        // document, so that they name the document they act on.
+        let commands = if focused && pane.active_tab().is_some() {
+            let this = cx.entity().downgrade();
+            let plugin_actions = self.plugin_document_actions(cx);
+            B::document_commands(self, cx)
+                .into_iter()
+                .chain(std::iter::once(
+                    Button::new("document-menu")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Ellipsis)
+                        .tooltip(tr("tabs.document_menu"))
+                        .accessibility_label(tr("tabs.document_menu"))
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                            let menu = B::document_menu(&this, menu, window, cx);
+                            Workbench::<B>::with_plugin_actions(&this, menu, &plugin_actions)
+                        })
+                        .into_any_element(),
+                ))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // The tabs, and beside them the modes and the document's commands,
+        // which wrap under the tabs in a narrow pane (WCAG 1.4.10).
         let tab_bar = h_flex()
+            .id(ElementId::NamedInteger(
+                "pane-header".into(),
+                u64::from(id.0),
+            ))
             .w_full()
             .flex_wrap()
-            .items_center()
+            // The tab bar draws its own baseline; the controls continue it,
+            // so that the header reads as one bar, also when they wrap.
+            .items_end()
             .child(div().flex_1().min_w(px(160.)).child(tab_bar))
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_1()
-                    .px_1()
+                    .px_2()
+                    .py_1()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .when(!typed, |this| {
-                        this.child(mode_button("Source", Mode::Source, cx))
-                            .child(mode_button("Rendered", Mode::Rendered, cx))
-                            .child(mode_button("Preview", Mode::Preview, cx))
+                        this.child(
+                            h_flex()
+                                .id(ElementId::NamedInteger("modes".into(), u64::from(id.0)))
+                                .role(Role::Group)
+                                .aria_label(tr("tabs.modes"))
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().muted)
+                                .child(mode_button("Source", Mode::Source, cx))
+                                .child(mode_button("Rendered", Mode::Rendered, cx))
+                                .child(mode_button("Preview", Mode::Preview, cx)),
+                        )
+                    })
+                    .when(!commands.is_empty(), |this| {
+                        this.child(div().w_px().h_4().mx_1().bg(cx.theme().border))
+                            .children(commands)
                     })
                     .child(
                         Button::new(ElementId::NamedInteger(
