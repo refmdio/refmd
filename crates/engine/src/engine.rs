@@ -159,12 +159,16 @@ impl Engine {
     }
 
     /// Loads the account logs and workspace views from the records and
-    /// objects stored.
+    /// objects stored. Each was verified before it was stored, and the store
+    /// authenticates what it holds, so their signatures are not verified
+    /// again; every other check is.
     fn load_verified(&mut self) -> Result<(), Error> {
         self.accounts.clear();
         self.workspaces.clear();
-        self.load_accounts()?;
-        self.load_workspaces()
+        refmd_protocol::wire::ops::replay_verified(|| {
+            self.load_accounts()?;
+            self.load_workspaces()
+        })
     }
 
     /// Records which accepted key batches and update batches could not be

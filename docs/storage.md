@@ -96,6 +96,29 @@ memory.
   is written again as one snapshot. Changing a document marks it for the
   search index, which the client brings up to date a few documents at a time
   when it has been idle for a second, and completely before a search.
+- **Starting.** The client rebuilds the logs and workspace states from the
+  records and objects it accepted. It verified each signature before storing
+  the structure, and the database authenticates every page, so signatures are
+  not verified again; every other rule is.
+- **Signing.** Allocating a header sequence number, reserving sender counter
+  values, signing, and adding the submission to the outbox happen in one
+  transaction, before the submission is sent. A crash therefore never reuses a
+  sequence number or a counter value. Counter values are reserved in blocks of
+  256, so that most encryptions need no write; a restarted client continues
+  after the last reserved block.
+- **Sending.** A submission leaves the outbox only when the server replies. A
+  rejected submission is evaluated again, as in sync, section 6.
+- **Conflicts.** A submission of authorization log entries is queued with its
+  intent: the change the user asked for, such as adding an account with a
+  role. After a `conflict`, the client keeps it queued until it has caught up
+  past the entry that took its place. If the log already holds the queued
+  entry, the reply was lost and the submission is removed. Otherwise the client
+  builds the change again on the new last entry, with new key deliveries and,
+  for removals, new keys. It checks the change against the new state before
+  replacing the queued submission in place, and drops and reports a change
+  that the new state no longer permits. `pending` and `quota` rejections stay
+  queued and are sent again. Any other rejection drops the submission and is
+  reported.
 
 ## 6. Eviction
 

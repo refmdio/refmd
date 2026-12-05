@@ -320,3 +320,30 @@ proptest! {
         prop_assert_eq!(decode::<AuthorizationRef>(&encoded[..cut]), Err(Error::Truncated));
     }
 }
+
+#[test]
+fn replaying_verified_structures_skips_only_signature_checks() {
+    use crate::suite::signature::SigningKey;
+    use crate::wire::label::signature as label;
+    use crate::wire::ops::{replay_verified, signed, verify_signed};
+
+    let key = SigningKey::generate(crate::suite::SignatureSuite::MlDsa87).unwrap();
+    let other = SigningKey::generate(crate::suite::SignatureSuite::MlDsa87).unwrap();
+    let structure = signed(&key, label::UPDATE_BATCH, Id([1; 16])).unwrap();
+    let wrong = crate::wire::SignaturePublicKey(other.verifying_key());
+    assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
+    assert!(replay_verified(|| verify_signed(&wrong, label::UPDATE_BATCH, &structure)).is_ok());
+    // The scope ends with its body, even when the body panics.
+    assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
+    let panicked = std::panic::catch_unwind(|| replay_verified(|| panic!("in the body")));
+    assert!(panicked.is_err());
+    assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
+    // Other threads are not affected.
+    replay_verified(|| {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
+            });
+        });
+    });
+}

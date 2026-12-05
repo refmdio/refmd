@@ -91,6 +91,9 @@ pub fn verify(
     if signature.suite != key.0.suite() {
         return Err(crate::suite::Error::InvalidSignature.into());
     }
+    if replaying() {
+        return Ok(());
+    }
     key.0
         .verify(label.as_bytes(), &encode(tbs), &signature.value)?;
     Ok(())
@@ -291,4 +294,37 @@ impl SenderCounter {
         self.count += 1;
         Ok(self.generation)
     }
+}
+
+#[cfg(not(hax))]
+std::thread_local! {
+    static REPLAYING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[cfg(not(hax))]
+fn replaying() -> bool {
+    REPLAYING.with(core::cell::Cell::get)
+}
+
+#[cfg(hax)]
+fn replaying() -> bool {
+    false
+}
+
+/// Runs `body` with signature verification skipped on this thread, to
+/// rebuild state from structures that this client verified and accepted
+/// before keeping them in storage that authenticates its contents, such as
+/// its encrypted database. Everything else is still checked: encodings,
+/// hashes, chains, permissions, and keys. Structures from anywhere else must
+/// never be evaluated inside `body`.
+#[cfg(not(hax))]
+pub fn replay_verified<T>(body: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            REPLAYING.with(|replaying| replaying.set(self.0));
+        }
+    }
+    let _reset = Reset(REPLAYING.with(|replaying| replaying.replace(true)));
+    body()
 }
