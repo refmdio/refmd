@@ -592,6 +592,20 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             workspace,
             attachment,
         } => attachment_data(id(&workspace)?, id(&attachment)?).await,
+        Call::AttachmentStatus {
+            workspace,
+            attachment,
+        } => {
+            let (workspace, attachment) = (id(&workspace)?, id(&attachment)?);
+            let status = with_engine(|engine| engine.attachment_status(workspace, attachment))?;
+            Ok(Reply::AttachmentStatus {
+                status: status.map(|status| super::messages::AttachmentStatus {
+                    chunks: status.chunks,
+                    held: status.held,
+                    size: status.size,
+                }),
+            })
+        }
         Call::PluginState => with_engine(|engine| {
             let records = engine.device_setting("plugins")?;
             let mut modules = Vec::new();
@@ -1048,9 +1062,52 @@ async fn attachment_data(workspace: Id, attachment: Id) -> Result<Reply, String>
         })?;
     }
     let data = with_engine(|engine| engine.attachment_data(workspace, attachment))?;
+    if data.is_some() {
+        // The cache keeps to its limit, never dropping what was just opened.
+        let limit = cache_limit().await;
+        with_engine(|engine| {
+            engine.touch_attachment(workspace, attachment, now())?;
+            engine.evict_attachments(limit, &[(workspace, attachment)])
+        })?;
+    }
     Ok(Reply::Attachment {
         data: data.map(|data| super::messages::encode_bytes(&data)),
     })
+}
+
+/// The size limit of this browser's attachment chunk cache (docs/storage.md,
+/// section 6): the device setting if one is set, else the smaller of 500 MiB
+/// and a fifth of the storage the browser grants this origin.
+async fn cache_limit() -> u64 {
+    const DEFAULT: u64 = 500 * 1024 * 1024;
+    let setting =
+        with_engine(|engine| engine.device_setting(crate::attachments::CACHE_LIMIT_SETTING))
+            .ok()
+            .flatten()
+            .and_then(|value| String::from_utf8(value).ok()?.trim().parse::<u64>().ok());
+    if let Some(limit) = setting {
+        return limit;
+    }
+    match storage_quota().await {
+        Some(quota) => DEFAULT.min(quota / 5),
+        None => DEFAULT,
+    }
+}
+
+/// The storage quota of this origin, from `navigator.storage.estimate()`.
+async fn storage_quota() -> Option<u64> {
+    use js_sys::{Function, Promise, Reflect};
+    use wasm_bindgen::JsCast as _;
+    let navigator = Reflect::get(&js_sys::global(), &"navigator".into()).ok()?;
+    let storage = Reflect::get(&navigator, &"storage".into()).ok()?;
+    let estimate: Function = Reflect::get(&storage, &"estimate".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let promise: Promise = estimate.call0(&storage).ok()?.dyn_into().ok()?;
+    let estimate = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
+    let quota = Reflect::get(&estimate, &"quota".into()).ok()?.as_f64()?;
+    (quota > 0.).then_some(quota as u64)
 }
 
 /// A plugin a workspace recommends, as the page lists it.

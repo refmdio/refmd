@@ -186,6 +186,43 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
     /// Shows new text in a view from [`Hooks::markdown_view`].
     fn update_markdown_view(_view: &AnyView, _text: SharedString, _cx: &mut App) {}
 
+    /// The client's attachments, for saving and opening files that aren't
+    /// images; `None` offers neither.
+    fn attachment_source(
+        _backend: &Rc<Self>,
+    ) -> Option<Rc<dyn super::attachments::AttachmentSource>> {
+        None
+    }
+
+    /// Saves an attachment's contents, which the user agreed to write
+    /// without encryption, where the user chooses.
+    fn save_attachment(
+        _: &mut Workbench<Self>,
+        _name: String,
+        _content: Vec<u8>,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+
+    /// Opens an attachment's contents in another application, or a new
+    /// browser tab.
+    fn open_attachment(
+        _: &mut Workbench<Self>,
+        _name: String,
+        _content: Vec<u8>,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) -> Result<(), String> {
+        Err(tr("attachments.unavailable").to_string())
+    }
+
+    /// Whether opening an attachment keeps a copy without encryption on the
+    /// device for a while, which the confirmation says.
+    fn opening_keeps_copy() -> bool {
+        false
+    }
+
     /// Saves a file the user exported, such as with a plugin's format,
     /// where the user chooses.
     fn save_file(
@@ -347,6 +384,7 @@ impl<B: Hooks> Workbench<B> {
             this.update(cx, |this, cx| this.open_item(workspace, item, window, cx))
                 .ok();
         });
+        super::attachments::register(window, cx);
         workbench
     }
 

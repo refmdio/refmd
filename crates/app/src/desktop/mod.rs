@@ -1,6 +1,7 @@
 //! The desktop client: signing in, and the workbench of a signed-in account.
 
 pub mod appearance;
+pub mod attachments;
 pub mod backend;
 /// The shared document editor, over the desktop's backend.
 pub mod editor {

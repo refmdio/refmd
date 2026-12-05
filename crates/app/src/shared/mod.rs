@@ -4,6 +4,7 @@
 
 pub mod appearance;
 pub mod appearance_view;
+pub mod attachments;
 pub mod audit;
 pub mod backend;
 pub mod blocks;

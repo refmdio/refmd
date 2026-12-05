@@ -29,6 +29,9 @@ const IMAGE_NODE: &str = "refmd-attached-image";
 /// The name of the custom Markdown node of a paragraph that has attached
 /// images among its text.
 const MIXED_NODE: &str = "refmd-paragraph-with-images";
+/// The name of the custom Markdown node of an attached file that isn't an
+/// image, given as a link alone in its paragraph.
+const FILE_NODE: &str = "refmd-attached-file";
 
 pub use crate::shared::plugins::view::svg_size;
 
@@ -274,6 +277,7 @@ pub struct Preview {
     text: SharedString,
     renderer: Arc<dyn BlockRenderer>,
     images: Option<Arc<dyn AttachedImages>>,
+    files: Option<Arc<super::attachments::AttachedFiles>>,
     seen: u64,
     _poll: Option<Task<()>>,
 }
@@ -289,6 +293,7 @@ impl Preview {
             text: text.into(),
             renderer,
             images: None,
+            files: None,
             seen,
             _poll: None,
         }
@@ -300,6 +305,18 @@ impl Preview {
         self
     }
 
+    /// Draws the document's attached files that aren't images as cards with
+    /// their actions, from `files`.
+    pub fn with_files(
+        mut self,
+        files: Arc<super::attachments::AttachedFiles>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        files.watch(cx.entity_id());
+        self.files = Some(files);
+        self
+    }
+
     /// Whether an attached image is ready to draw.
     pub fn image_ready(&self, attachment: ItemId) -> bool {
         self.images
@@ -308,11 +325,15 @@ impl Preview {
     }
 
     fn generation(&self) -> u64 {
-        self.renderer.generation() + self.images.as_ref().map_or(0, |images| images.generation())
+        self.renderer.generation()
+            + self.images.as_ref().map_or(0, |images| images.generation())
+            + self.files.as_ref().map_or(0, |files| files.generation())
     }
 
     fn busy(&self) -> bool {
-        self.renderer.busy() || self.images.as_ref().is_some_and(|images| images.busy())
+        self.renderer.busy()
+            || self.images.as_ref().is_some_and(|images| images.busy())
+            || self.files.as_ref().is_some_and(|files| files.busy())
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -367,6 +388,7 @@ impl Render for Preview {
         let parser = self.renderer.clone();
         let images = self.images.clone();
         let mixed_images = self.images.clone();
+        let files = self.files.clone();
         // Blocks are drawn with the theme in use, and again when it changes.
         let theme: Arc<str> = crate::shared::plugins::view_theme(cx).to_string().into();
         let view = super::theme_parts::text_view(
@@ -393,6 +415,29 @@ impl Render for Preview {
                         } else {
                             image.alt.clone()
                         }),
+                    )
+                }
+                // A link alone to a file that isn't an image is drawn as the
+                // file's card.
+                [markdown_ast::Node::Link(link)] => {
+                    let attachment = attachment_of(&link.url)?;
+                    let name: String = link
+                        .children
+                        .iter()
+                        .map(|child| child.to_string())
+                        .collect::<String>()
+                        .trim()
+                        .to_owned();
+                    Some(
+                        MarkdownNode::new(
+                            FILE_NODE,
+                            super::attachments::EmbeddedFile {
+                                attachment,
+                                name: name.clone(),
+                            },
+                        )
+                        .text(name.clone())
+                        .accessibility_label(name),
                     )
                 }
                 // Images among other text are drawn too, each below the text
@@ -434,6 +479,13 @@ impl Render for Preview {
             let part = within(&content_chain("preview"), PartName::new("image"));
             let image = draw_image(&images, embedded, cx);
             div().themed(&part, cx).child(image).into_any_element()
+        })
+        .markdown_block_renderer(FILE_NODE, move |node, _, cx| {
+            let Some(file) = node.data::<super::attachments::EmbeddedFile>() else {
+                return div().into_any_element();
+            };
+            let key = node.source_range().map_or(0, |range| range.start);
+            super::attachments::file_card(&files, file, key, cx)
         })
         .markdown_block_renderer(MIXED_NODE, move |node, _, cx| {
             let Some(parts) = node.data::<Vec<ParagraphPart>>() else {

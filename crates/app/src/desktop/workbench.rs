@@ -52,6 +52,8 @@ impl Hooks for Backend {
     type Extra = Panels;
 
     fn extra(window: &mut Window, cx: &mut Context<Workbench>) -> Panels {
+        // Copies opened in other applications don't outlive an hour.
+        super::attachments::start_cleanup(cx);
         let folder_name = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&folder_name, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -169,13 +171,74 @@ impl Hooks for Backend {
             backend.api(),
             Id::from(workspace),
         );
+        let files = Self::attachment_source(backend)
+            .map(|source| crate::shared::attachments::AttachedFiles::new(source, workspace, cx));
         Some(
             cx.new(|cx| {
                 let renderers = std::sync::Arc::new(super::preview::Renderers::global(cx));
-                Preview::new(text, renderers, cx).with_images(std::sync::Arc::new(images))
+                let preview =
+                    Preview::new(text, renderers, cx).with_images(std::sync::Arc::new(images));
+                match files {
+                    Some(files) => preview.with_files(files, cx),
+                    None => preview,
+                }
             })
             .into(),
         )
+    }
+
+    fn attachment_source(
+        backend: &std::rc::Rc<Self>,
+    ) -> Option<std::rc::Rc<dyn crate::shared::attachments::AttachmentSource>> {
+        Some(std::rc::Rc::new(
+            super::attachments::DesktopAttachments::new(backend.shared_engine(), backend.api()),
+        ))
+    }
+
+    /// Saves an attachment where the user chooses.
+    fn save_attachment(
+        _: &mut Workbench,
+        name: String,
+        content: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let name = super::attachments::safe_file_name(&name);
+        let path = cx.prompt_for_new_path(&dirs_home(), Some(&name));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let result = std::fs::write(&path, &content);
+            cx.update(|window, cx| {
+                let message = match result {
+                    Ok(()) => tr_with(
+                        "attachments.saved",
+                        &[("name", &path.display().to_string())],
+                    ),
+                    Err(error) => tr_with("plugins.save_failed", &[("error", &error.to_string())]),
+                };
+                crate::shared::workbench::notify(window, message, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens an attachment with the system's application, from a private
+    /// copy kept for an hour.
+    fn open_attachment(
+        _: &mut Workbench,
+        name: String,
+        content: Vec<u8>,
+        _: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Result<(), String> {
+        super::attachments::open(&name, &content, cx)
+    }
+
+    fn opening_keeps_copy() -> bool {
+        true
     }
 
     fn update_markdown_view(view: &AnyView, text: SharedString, cx: &mut App) {

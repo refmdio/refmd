@@ -157,3 +157,95 @@ fn a_manifest_naming_too_many_chunks_is_refused() {
         Err(Error::Refused(_))
     ));
 }
+
+/// Uploads every pending chunk of `engine` to `server` and syncs it.
+fn upload(engine: &mut Engine, server: &mut LocalServer, workspace: crate::Id, created: u64) {
+    for chunk in engine.pending_chunks().unwrap() {
+        engine
+            .chunk_uploaded(workspace, chunk.attachment, chunk.index, created)
+            .unwrap();
+    }
+    server.sync(engine).unwrap();
+}
+
+#[test]
+fn the_status_of_an_attachment_says_what_this_device_holds() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let data = vec![7u8; 1_500_000];
+    let attachment = alice.add_attachment(workspace, plan, &data, 4).unwrap();
+    let status = alice
+        .attachment_status(workspace, attachment)
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.chunks, 2);
+    assert_eq!(status.held, 2);
+    assert_eq!(status.size, Some(data.len() as u64));
+    assert_eq!(
+        alice
+            .attachment_status(workspace, crate::Id([9; 16]))
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn the_cache_evicts_the_least_recently_opened_attachments_first() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let first = alice
+        .add_attachment(workspace, plan, &[1u8; 100_000], 10)
+        .unwrap();
+    let second = alice
+        .add_attachment(workspace, plan, &[2u8; 100_000], 11)
+        .unwrap();
+    let third = alice
+        .add_attachment(workspace, plan, &[3u8; 100_000], 12)
+        .unwrap();
+
+    // Chunks not yet uploaded are never evicted.
+    assert_eq!(alice.evict_attachments(0, &[]).unwrap(), 0);
+    assert!(alice.attachment_data(workspace, first).unwrap().is_some());
+
+    upload(&mut alice, &mut server, workspace, 13);
+    // The first is opened last, so the second goes first; the kept one
+    // stays even when the limit is exceeded.
+    alice.touch_attachment(workspace, first, 20).unwrap();
+    let total = alice.attachment_cache_size().unwrap();
+    let one = total / 3;
+    let freed = alice
+        .evict_attachments(total - one, &[(workspace, third)])
+        .unwrap();
+    assert!(freed >= one);
+    let held = |engine: &Engine, attachment| {
+        engine
+            .attachment_status(workspace, attachment)
+            .unwrap()
+            .unwrap()
+            .held
+    };
+    assert_eq!(held(&alice, second), 0);
+    assert_eq!(held(&alice, first), 1);
+    assert_eq!(held(&alice, third), 1);
+
+    // Down to nothing, only the kept attachment stays.
+    alice.evict_attachments(0, &[(workspace, third)]).unwrap();
+    assert_eq!(held(&alice, first), 0);
+    assert_eq!(held(&alice, third), 1);
+    // Evicted chunks are missing again, to be downloaded when opened.
+    assert_eq!(alice.missing_chunks(workspace, first).unwrap(), vec![0]);
+}

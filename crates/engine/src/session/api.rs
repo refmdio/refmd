@@ -319,6 +319,17 @@ impl Api {
                 .map_err(|_| Error::Internal("engine lock"))?
                 .store_downloaded_chunk(workspace, attachment, index, &bytes, accessed)?;
         }
+        let engine = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?;
+        engine.touch_attachment(workspace, attachment, now())?;
+        // The cache keeps to its limit, never dropping what was just fetched.
+        let limit = engine
+            .device_setting(crate::attachments::CACHE_LIMIT_SETTING)?
+            .and_then(|value| String::from_utf8(value).ok()?.trim().parse::<u64>().ok())
+            .unwrap_or(crate::attachments::DEFAULT_CACHE_LIMIT);
+        engine.evict_attachments(limit, &[(workspace, attachment)])?;
         Ok(())
     }
 

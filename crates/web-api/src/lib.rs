@@ -444,6 +444,12 @@ pub enum Call {
         workspace: String,
         attachment: String,
     },
+    /// What this browser holds of an attachment, without downloading it;
+    /// answered with [`Reply::AttachmentStatus`].
+    AttachmentStatus {
+        workspace: String,
+        attachment: String,
+    },
     /// The page's view of the browser's network, sent when the page starts
     /// and as it goes online or offline, since a worker may not hear of it
     /// itself; answered with [`Reply::Done`].
@@ -493,6 +499,17 @@ pub enum Call {
         /// The parameters, as JSON.
         params: String,
     },
+}
+
+/// What a browser holds of an attachment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentStatus {
+    /// The chunks the signed manifest names.
+    pub chunks: u32,
+    /// The chunks this browser holds.
+    pub held: u32,
+    /// The size of the contents, once every chunk is here.
+    pub size: Option<u64>,
 }
 
 /// A plugin a workspace recommends.
@@ -1035,6 +1052,10 @@ pub enum Reply {
     Attachment {
         /// The contents in base64, or `None` if they can't be had now.
         data: Option<String>,
+    },
+    AttachmentStatus {
+        /// `None` if the attachment's manifest isn't in this browser.
+        status: Option<AttachmentStatus>,
     },
     PluginState {
         /// The record of the installed plugins, in base64.

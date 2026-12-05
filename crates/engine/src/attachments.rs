@@ -1,7 +1,8 @@
 //! Attachments (sync, section 12): files embedded in documents, encrypted in
 //! chunks of at most 1 MiB under the attachment key of the document's key
 //! version. Chunks are uploaded over HTTPS before the signed manifest is
-//! submitted, and downloaded on demand into the local chunk cache
+//! submitted, and downloaded on demand into the local chunk cache, whose
+//! least recently opened attachments are evicted beyond a size limit
 //! (docs/storage.md, section 6).
 
 use refmd_protocol::acceptance::Context;
@@ -23,6 +24,27 @@ pub const MAX_ATTACHMENT: usize = 100 * 1024 * 1024;
 /// The most chunks an attachment has: 100 MiB in chunks of 1 MiB. A manifest
 /// naming more is refused before anything is allocated or fetched for it.
 pub const MAX_CHUNKS: u32 = 100;
+
+/// The length of the authentication tag that each encrypted chunk carries
+/// after its plaintext (AES-256-GCM).
+const TAG_LENGTH: usize = 16;
+
+/// The default size of the attachment chunk cache of a native client.
+pub const DEFAULT_CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
+
+/// The device setting that changes the cache's size limit, in bytes.
+pub const CACHE_LIMIT_SETTING: &str = "attachment-cache-limit";
+
+/// What this device holds of an attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachmentStatus {
+    /// The chunks the signed manifest names.
+    pub chunks: u32,
+    /// The chunks this device holds.
+    pub held: u32,
+    /// The size of the contents, once every chunk is here.
+    pub size: Option<u64>,
+}
 
 /// A chunk that waits to be uploaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +250,95 @@ impl Engine {
         )
     }
 
+    /// What this device holds of an attachment, or `None` if its manifest
+    /// isn't here.
+    pub fn attachment_status(
+        &self,
+        workspace: Id,
+        attachment: Id,
+    ) -> Result<Option<AttachmentStatus>, Error> {
+        let Some((manifest, _)) = self.manifest(workspace, attachment)? else {
+            return Ok(None);
+        };
+        let chunks = manifest.tbs.chunk_count;
+        let mut held = 0;
+        let mut size = 0u64;
+        for index in 0..chunks {
+            if let Some(chunk) =
+                load_chunk(self.store().connection(), workspace, attachment, index)?
+            {
+                held += 1;
+                size += chunk.ciphertext.len().saturating_sub(TAG_LENGTH) as u64;
+            }
+        }
+        Ok(Some(AttachmentStatus {
+            chunks,
+            held,
+            size: (held == chunks).then_some(size),
+        }))
+    }
+
+    /// The bytes the attachment chunk cache holds.
+    pub fn attachment_cache_size(&self) -> Result<u64, Error> {
+        let size: i64 = self.store().connection().query_row(
+            "SELECT coalesce(sum(length(ciphertext)), 0) FROM attachment_chunks",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(size as u64)
+    }
+
+    /// Deletes the chunks of the least recently opened attachments until the
+    /// cache holds at most `limit` bytes (docs/storage.md, section 6). Chunks
+    /// not yet uploaded, attachments that wait for their upload, and the
+    /// attachments in `keep`, such as those shown or being opened, stay.
+    /// Returns the bytes freed.
+    pub fn evict_attachments(&self, limit: u64, keep: &[(Id, Id)]) -> Result<u64, Error> {
+        let mut size = self.attachment_cache_size()?;
+        if size <= limit {
+            return Ok(0);
+        }
+        let connection = self.store().connection();
+        let candidates: Vec<(Vec<u8>, Vec<u8>, i64)> = {
+            let mut statement = connection.prepare(
+                "SELECT c.workspace, c.attachment, coalesce(sum(length(c.ciphertext)), 0)
+                 FROM attachment_chunks c
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM attachment_chunks p
+                     WHERE p.workspace = c.workspace AND p.attachment = c.attachment
+                       AND p.uploaded = 0)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM attachment_uploads u
+                     WHERE u.workspace = c.workspace AND u.attachment = c.attachment)
+                 GROUP BY c.workspace, c.attachment
+                 ORDER BY max(c.accessed_at), c.workspace, c.attachment",
+            )?;
+            let rows =
+                statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut freed = 0;
+        for (workspace, attachment, bytes) in candidates {
+            if size <= limit {
+                break;
+            }
+            if keep
+                .iter()
+                .any(|(w, a)| w.0[..] == workspace[..] && a.0[..] == attachment[..])
+            {
+                continue;
+            }
+            connection.execute(
+                "DELETE FROM attachment_chunks WHERE workspace = ?1 AND attachment = ?2
+                   AND uploaded = 1",
+                params![workspace, attachment],
+            )?;
+            size = size.saturating_sub(bytes as u64);
+            freed += bytes as u64;
+        }
+        Ok(freed)
+    }
+
     /// The contents of an attachment, once its manifest and every chunk are
     /// on this device; checked against the signed manifest.
     pub fn attachment_data(
@@ -258,6 +369,22 @@ impl Engine {
             chunks: AttachmentChunks { chunks },
         };
         Ok(Some(open_attachment(&sealed, &signing_key, &key)?))
+    }
+
+    /// Records that the user opened an attachment at `accessed`, for the
+    /// cache's eviction order.
+    pub fn touch_attachment(
+        &self,
+        workspace: Id,
+        attachment: Id,
+        accessed: Timestamp,
+    ) -> Result<(), Error> {
+        self.store().connection().execute(
+            "UPDATE attachment_chunks SET accessed_at = max(accessed_at, ?3)
+             WHERE workspace = ?1 AND attachment = ?2",
+            params![workspace.0.to_vec(), attachment.0.to_vec(), accessed as i64],
+        )?;
+        Ok(())
     }
 
     /// The manifest of an attachment and its signer's key: accepted from the

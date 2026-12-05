@@ -8,6 +8,8 @@
 //!   it in a dialog that shows the whole address. Addresses with user
 //!   information, control characters, or invisible formatting characters are
 //!   refused, since they can make an address look like another.
+//! - A link to an attachment, `attachment:{id}`, shows the file with its
+//!   actions, which ask before writing it without encryption.
 //! - Every other link, such as `javascript:`, `file:`, or `data:`, is refused.
 //! - Images are drawn only from `data:` URLs: SVG images after sanitizing,
 //!   raster images only when their header shows a bounded size. Images on
@@ -42,6 +44,8 @@ pub enum LinkTarget {
     /// Opens the address in the system's browser or mail client, after the
     /// user confirms it.
     External(String),
+    /// Shows an attachment of the document with its actions.
+    Attachment(ItemId),
     /// Nothing happens but a notice.
     Refused,
 }
@@ -73,6 +77,12 @@ pub fn classify(url: &str) -> LinkTarget {
     let Some((scheme, rest)) = url.split_once(':') else {
         return LinkTarget::Refused;
     };
+    if scheme.eq_ignore_ascii_case("attachment") {
+        return match ItemId::decode(rest) {
+            Some(attachment) => LinkTarget::Attachment(attachment),
+            None => LinkTarget::Refused,
+        };
+    }
     match scheme.to_ascii_lowercase().as_str() {
         "http" | "https" => {
             let Some(authority) = rest.strip_prefix("//") else {
@@ -141,12 +151,23 @@ pub fn on_document_link(
 
 /// Does what clicking `url` in content does.
 pub fn activate(url: &str, window: &mut Window, cx: &mut App) {
+    if let LinkTarget::Attachment(attachment) = classify(url) {
+        return super::attachments::activate(
+            None,
+            attachment,
+            None,
+            super::attachments::Request::Choose,
+            window,
+            cx,
+        );
+    }
     activate_with(url, |_| true, window, cx);
 }
 
 /// Does what clicking `url` does, opening external addresses only when
 /// `external_allowed` accepts them, as for plugin views, which may open only
-/// the origins they were granted.
+/// the origins they were granted. Attachment links are refused here: plugin
+/// views don't offer the user's files.
 pub fn activate_with(
     url: &str,
     external_allowed: impl Fn(&str) -> bool,
@@ -165,7 +186,7 @@ pub fn activate_with(
             }
         }
         LinkTarget::External(url) if external_allowed(&url) => confirm(url, window, cx),
-        LinkTarget::External(_) | LinkTarget::Refused => {
+        LinkTarget::External(_) | LinkTarget::Attachment(_) | LinkTarget::Refused => {
             window.push_notification(tr("links.refused"), cx)
         }
     }
@@ -306,6 +327,11 @@ mod tests {
             classify("mailto:someone@example.com"),
             LinkTarget::External("mailto:someone@example.com".into())
         );
+        let attachment = ItemId([1; 16]);
+        assert_eq!(
+            classify(&format!("attachment:{}", attachment.encode())),
+            LinkTarget::Attachment(attachment)
+        );
         for refused in [
             "javascript:alert(1)",
             "JavaScript:alert(1)",
@@ -314,7 +340,7 @@ mod tests {
             "smb://server/share",
             "vscode://file/x",
             "ms-settings:",
-            "attachment:AQEBAQEBAQEBAQEBAQEBAQ",
+            "attachment:not-an-id",
             "other.md",
             "#heading",
             "https://bank.example@evil.example/",

@@ -1053,12 +1053,52 @@ impl<T: Transport> Hooks for WebBackend<T> {
             .clone()
             .unwrap_or_else(|| std::sync::Arc::new(crate::shared::preview::NoRenderer));
         let images = backend.images_of(workspace, cx);
+        let files = crate::shared::attachments::AttachedFiles::new(
+            Rc::new(attachments::WebAttachments::new(backend)),
+            workspace,
+            cx,
+        );
         Some(
             cx.new(|cx| {
-                crate::shared::preview::Preview::new(text, renderer, cx).with_images(images)
+                crate::shared::preview::Preview::new(text, renderer, cx)
+                    .with_images(images)
+                    .with_files(files, cx)
             })
             .into(),
         )
+    }
+
+    fn attachment_source(
+        backend: &Rc<Self>,
+    ) -> Option<Rc<dyn crate::shared::attachments::AttachmentSource>> {
+        Some(Rc::new(attachments::WebAttachments::new(backend)))
+    }
+
+    /// Offers an attachment as a download.
+    fn save_attachment(
+        _: &mut Workbench<Self>,
+        name: String,
+        content: Vec<u8>,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) {
+        let message = match attachments::save(&name, &content) {
+            Ok(()) => crate::i18n::tr_with("attachments.downloaded", &[("name", &name)]),
+            Err(error) => crate::i18n::tr_with("plugins.save_failed", &[("error", &error)]),
+        };
+        crate::shared::workbench::notify(window, message, cx);
+    }
+
+    /// Opens an attachment in a new tab, or downloads it if the browser
+    /// can't show it.
+    fn open_attachment(
+        _: &mut Workbench<Self>,
+        name: String,
+        content: Vec<u8>,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Result<(), String> {
+        attachments::open(&name, &content)
     }
 
     fn update_markdown_view(view: &gpui_kit::AnyView, text: SharedString, cx: &mut gpui_kit::App) {
@@ -1162,6 +1202,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
     }
 }
 
+mod attachments;
 mod audit;
 mod palette;
 mod panels;

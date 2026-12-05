@@ -69,7 +69,7 @@ changes. If the request is denied, the client tells the user what may be lost.
 | Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
 | Outbox | Submissions that await the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
-| Device settings | Installed plugins and their grants, keyboard shortcuts, the window layout, the text size, the addresses of members, and the members the user verified, with the identity keys they were verified for |
+| Device settings | Installed plugins and their grants, keyboard shortcuts, the window layout, the text size, the attachment cache's size limit, the addresses of members, and the members the user verified, with the identity keys they were verified for |
 
 Decrypted document text exists only inside the encrypted database and in
 memory.
@@ -132,10 +132,15 @@ content of a workspace.
 
 ## 6. Eviction
 
-Attachment chunks are a cache: chunks of attachments that the user has not
-opened recently are deleted when the cache exceeds its size limit, and are
-downloaded again when needed. Chunks of attachments not yet uploaded are never
-evicted. Everything else is kept until it is deleted on purpose.
+Attachment chunks are a cache. When it holds more than its size limit after a
+download, the chunks of the attachments opened least recently are deleted,
+whole attachments at a time, until it fits again; they are downloaded again
+when they are next opened. The limit is 1 GiB on the desktop and in the
+command-line client, and in a browser the smaller of 500 MiB and a fifth of
+the storage the browser grants the client's origin; the device setting
+`attachment-cache-limit`, in bytes, overrides it. Never evicted are chunks not
+yet uploaded, attachments that wait for their upload, and the attachment that
+was just opened. Everything else is kept until it is deleted on purpose.
 
 ## 7. Deletion
 

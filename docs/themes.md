@@ -200,13 +200,14 @@ preview:
 | `link` | Links |
 | `rule` | Horizontal rules |
 | `image` | Images |
+| `attachment` | Cards of attached files that aren't images, with their actions and the preview of text files |
 | `diagram`, `formula` | Blocks rendered by plugins, such as Mermaid and mathematics |
 
 In rendered editing, each block of the document is its own part, so every
 property applies to it. The preview shows the document as one view, so that
 a selection can cross blocks; there, `content`, `code-block`, `code`,
-`blockquote`, `table`, `table-header`, `table-cell`, `image`, `diagram`, and
-`formula` take every property, and `heading` takes `font-size` per level. In
+`blockquote`, `table`, `table-header`, `table-cell`, `image`, `attachment`,
+`diagram`, and `formula` take every property, and `heading` takes `font-size` per level. In
 both, `link`, `list-item`, and `task` are drawn by the Markdown view inside
 a block, which offers no place for rules on them yet; they follow the design
 tokens instead (`link`, `link.hover`, and `muted.foreground`, and checked

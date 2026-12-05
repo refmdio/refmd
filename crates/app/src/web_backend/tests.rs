@@ -243,6 +243,16 @@ impl Worker {
                 self.settings.insert(name, value);
                 Answer::Done
             }
+            Call::AttachmentStatus { .. } => Answer::AttachmentStatus {
+                status: Some(refmd_web_api::AttachmentStatus {
+                    chunks: 1,
+                    held: 0,
+                    size: None,
+                }),
+            },
+            Call::Attachment { .. } => Answer::Attachment {
+                data: Some(refmd_web_api::encode_bytes(b"hello")),
+            },
             other => return Err(format!("unsupported request: {other:?}")),
         })
     }
@@ -1360,4 +1370,47 @@ fn devices_are_removed_through_the_worker() {
     // A wrong recovery key is named as such, for the panel to say so.
     let refused = futures::executor::block_on(backend.remove_device(device, Some("wrong".into())));
     assert_eq!(refused.unwrap_err(), WRONG_RECOVERY_KEY);
+}
+
+/// Attachments come from the worker, which downloads what the browser lacks,
+/// and leave the page as downloads or in a new tab.
+#[test]
+fn attachments_come_from_the_worker_and_leave_as_downloads_or_tabs() {
+    use crate::shared::attachments::AttachmentSource as _;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let source = super::attachments::WebAttachments::new(&backend);
+    let (workspace, attachment) = (ItemId([1; 16]), ItemId([2; 16]));
+    let status = futures::executor::block_on(source.status(workspace, attachment))
+        .unwrap()
+        .unwrap();
+    assert_eq!((status.chunks, status.held, status.size), (1, 0, None));
+    let data = futures::executor::block_on(source.data(workspace, attachment)).unwrap();
+    assert_eq!(data.as_deref(), Some(&b"hello"[..]));
+    let requests = worker.0.borrow().requests.clone();
+    assert!(requests.iter().any(|call| matches!(
+        call,
+        Call::AttachmentStatus { attachment: asked, .. } if *asked == attachment.encode()
+    )));
+    assert!(
+        requests
+            .iter()
+            .any(|call| matches!(call, Call::Attachment { .. }))
+    );
+
+    super::attachments::save("report.pdf", b"pdf").unwrap();
+    super::attachments::open("report.pdf", b"pdf").unwrap();
+    let offered = super::attachments::OFFERED.with(|offered| offered.borrow().clone());
+    assert_eq!(
+        offered,
+        vec![
+            ("save", "report.pdf".to_owned(), 3),
+            ("open", "report.pdf".to_owned(), 3)
+        ]
+    );
 }
