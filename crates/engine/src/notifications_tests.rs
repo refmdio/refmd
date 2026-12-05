@@ -301,3 +301,93 @@ fn removed_devices_and_replaced_keys_are_security_notifications() {
         NotificationKind::DeviceAdded | NotificationKind::DeviceRemoved
     )));
 }
+
+/// A sender who sends the same notification again, encrypted afresh, or
+/// floods a member, shows each notification once and at most
+/// MAX_PER_SENDER of them.
+#[test]
+fn repeated_and_flooding_notifications_are_bounded() {
+    use refmd_protocol::content::{NotificationBody, NotificationType};
+    use refmd_protocol::wire::Id;
+
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let a = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let mut bob = engine();
+    let b = bob.create_account(1).unwrap().account;
+    server.sync(&mut bob).unwrap();
+    for record in bob.account_records(b).unwrap() {
+        alice.add_account_record(b, &record).unwrap();
+    }
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &log, editor, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    let mention = |comment: u8, created| NotificationBody {
+        kind: NotificationType::Mention,
+        workspace,
+        resource: plan,
+        comment: Some(Id([comment; 16])),
+        excerpt: b"look".to_vec(),
+        created,
+    };
+    // The same mention, sealed three times.
+    for created in [10, 11, 12] {
+        bob.send_notification(a, &mention(1, created), 12).unwrap();
+    }
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    let mentions = |engine: &Engine| {
+        engine
+            .notifications()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.kind == NotificationKind::Mention)
+            .collect::<Vec<_>>()
+    };
+    let shown = mentions(&alice);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].at, 12);
+    // Once read, a repeat of it does not show as unread.
+    alice
+        .mark_notifications_read(&[shown[0].id.clone()])
+        .unwrap();
+    bob.send_notification(a, &mention(1, 13), 13).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    let shown = mentions(&alice);
+    assert_eq!((shown.len(), shown[0].read), (1, true));
+
+    // A flood of distinct mentions shows the sender's newest ones only.
+    for comment in 0..(super::MAX_PER_SENDER as u8 + 20) {
+        bob.send_notification(
+            a,
+            &mention(comment.wrapping_add(2), 20 + u64::from(comment)),
+            20,
+        )
+        .unwrap();
+    }
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    let shown = mentions(&alice);
+    assert_eq!(shown.len(), super::MAX_PER_SENDER);
+    assert!(
+        shown.iter().all(|item| item.at >= 40),
+        "the oldest are left out"
+    );
+}

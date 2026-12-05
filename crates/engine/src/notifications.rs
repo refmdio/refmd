@@ -3,7 +3,7 @@
 //! encryption key and signed by the sender's device; and about security
 //! events, which this device derives from the account logs it has verified.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use refmd_protocol::acceptance::{Context, Principal};
 use refmd_protocol::account::AccountRecordBody;
@@ -29,8 +29,12 @@ const CLOCK_SKEW: u64 = 5 * 60 * 1000;
 /// The longest excerpt a notification carries.
 const EXCERPT: usize = 1024;
 
+/// How many notifications of one sender in one workspace are shown, newest
+/// first, so that a member or guest cannot bury the others under a flood.
+pub const MAX_PER_SENDER: usize = 100;
+
 /// What a notification is about.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NotificationKind {
     /// Someone mentioned this account in a comment.
     Mention,
@@ -64,6 +68,52 @@ pub struct NotificationItem {
 }
 
 /// An excerpt of at most 1024 bytes, cut at a character boundary.
+/// The notifications sent to this account, with repeats collapsed and each
+/// sender bounded. A sender can encrypt the same notification again, which
+/// gives it another hash: a notification about the same comment, or the
+/// same share of a workspace, from the same sender is shown once, as its
+/// newest copy, and read if any copy was. Each sender in each workspace
+/// shows at most its [`MAX_PER_SENDER`] newest notifications.
+fn collapse_received(items: Vec<NotificationItem>) -> Vec<NotificationItem> {
+    let mut newest: BTreeMap<_, NotificationItem> = BTreeMap::new();
+    for item in items {
+        let key = (
+            item.account,
+            item.workspace,
+            item.kind,
+            item.resource,
+            item.comment,
+        );
+        match newest.get_mut(&key) {
+            Some(kept) => {
+                let read = kept.read || item.read;
+                if (item.at, &item.id) > (kept.at, &kept.id) {
+                    *kept = item;
+                }
+                kept.read = read;
+            }
+            None => {
+                newest.insert(key, item);
+            }
+        }
+    }
+    let mut by_sender: BTreeMap<_, Vec<NotificationItem>> = BTreeMap::new();
+    for item in newest.into_values() {
+        by_sender
+            .entry((item.account, item.workspace))
+            .or_default()
+            .push(item);
+    }
+    by_sender
+        .into_values()
+        .flat_map(|mut items| {
+            items.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
+            items.truncate(MAX_PER_SENDER);
+            items
+        })
+        .collect()
+}
+
 fn excerpt(text: &str) -> Vec<u8> {
     let mut end = text.len().min(EXCERPT);
     while !text.is_char_boundary(end) {
@@ -262,6 +312,7 @@ impl Engine {
             });
         }
         drop(statement);
+        let mut items = collapse_received(items);
 
         // Security events, from when this device joined the account.
         let keys = self.device_keys_only()?;
