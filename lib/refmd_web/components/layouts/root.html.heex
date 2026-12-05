@@ -9,7 +9,9 @@
          scripts or styles, as its content security policy requires. --%>
     <link rel="stylesheet" href={~p"/css/client.css"} data-rust-ui="gpui" />
     <%!-- Installed as a web app on phones and tablets (requirements, 2.1). --%>
-    <link rel="manifest" href={~p"/manifest.webmanifest"} />
+    <%!-- The manifest keeps its plain name: the static plug serves only the
+         names in RefmdWeb.static_paths/0, not digested copies of root files. --%>
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href={~p"/images/apple-touch-icon.png"} />
     <meta name="theme-color" content="#1f2937" />
     <meta name="mobile-web-app-capable" content="yes" />

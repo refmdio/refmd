@@ -28,7 +28,7 @@ const immutable = (url) => url.pathname.startsWith("/rekindle/web/");
 const current = (url) =>
   url.pathname === "/" ||
   url.pathname.startsWith("/s/") ||
-  url.pathname === "/rekindle/entry.js" ||
+  /^\/rekindle\/entry(-[0-9a-f]+)?\.js$/.test(url.pathname) ||
   /^\/(css\/client|js\/client|manifest|images\/(icon|apple-touch-icon))[-.]/.test(url.pathname);
 
 self.addEventListener("fetch", (event) => {
@@ -60,7 +60,7 @@ self.addEventListener("fetch", (event) => {
           if (response.ok) {
             const copy = response.clone();
             caches.open(CACHE).then((cache) => cache.put(key, copy));
-            if (url.pathname === "/rekindle/entry.js") prune(response.clone());
+            if (url.pathname.startsWith("/rekindle/entry")) prune(response.clone());
           }
           return response;
         })
