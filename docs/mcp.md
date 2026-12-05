@@ -28,7 +28,8 @@ only the workspaces it needs:
 The device's certificate then names its workspaces and permissions, and it
 receives the keys of those workspaces only (section 5). Without `--restricted`,
 `refmd login` asks for full access, which suits a person's own command line but
-gives an AI tool every workspace of the account.
+would give an AI tool every workspace of the account; `refmd mcp` therefore
+refuses to run on a device with full access unless `--full-device` is given.
 
 Then configure the AI tool to start `refmd mcp` with that data directory. Most
 tools accept a configuration like this:
@@ -49,6 +50,8 @@ tools accept a configuration like this:
 | `--read-only` | Offers only the tools that read (section 2). |
 | `--workspace WORKSPACE` | Makes only this workspace visible, by name or `@id`. May be given several times. Without it, every workspace the device can use is visible. |
 | `--offline` | Uses the copy on this device without connecting to the server. Changes are sent by the next `refmd` command that synchronizes. |
+| `--allow-shared` | Allows changes that share links expose (section 5). |
+| `--full-device` | Runs on a device with full access to the account, serving all its workspaces. |
 | `--server`, `--data-dir`, `--timeout` | As for every `refmd` command. |
 
 The server writes only protocol messages to standard output, and diagnostics
@@ -64,11 +67,11 @@ to standard error. It exits when standard input ends.
 | `read_document` | | Returns a document's text. |
 | `create_document` | Yes | Creates a Markdown document at a path that does not exist yet; `create_folders` creates missing folders. |
 | `edit_document` | Yes | Applies edits, each replacing `old_text`, which must occur exactly once, with `new_text`. Either every edit applies or none does. |
-| `replace_document` | Yes | Replaces a document's whole text. |
+| `replace_document` | Yes | Replaces a document's whole text, after the user confirms it. |
 | `create_folder` | Yes | Creates a folder. |
 | `move_item` | Yes | Moves a document or folder into a folder of the same workspace, or to its top level. |
 | `rename_item` | Yes | Gives a document or folder a new title. |
-| `trash_item` | Yes | Moves a document or folder, with everything in it, to the trash, from which the user can restore it. |
+| `trash_item` | Yes | Moves a document or folder, with everything in it, to the trash, from which the user can restore it, after the user confirms it. |
 
 Each tool declares a JSON Schema for its arguments and annotations that state
 whether it only reads, whether it may overwrite or remove what others see
@@ -85,6 +88,21 @@ while `replace_document` overwrites concurrent edits to the parts it replaces.
 
 No tool deletes permanently: `trash_item` moves to the trash, which the user
 empties.
+
+`replace_document` and `trash_item` need the user's confirmation of each call,
+which names the document or folder:
+
+- A client that can ask the user (MCP elicitation in form mode) is asked to,
+  and the change is made only if the user accepts. With revision 2026-07-28 the
+  call returns an `input_required` result that the client retries with the
+  user's answer; the request state it carries is valid once, for ten minutes,
+  and for the same arguments only. With earlier revisions the server sends an
+  `elicitation/create` request during the call, if the client declared
+  elicitation in its `initialize` request.
+- Otherwise the call fails with a message that asks the model to ask the user
+  and to call again with `confirm: true`. This relies on the model and the AI
+  tool's own confirmation of tool calls, so prefer clients that support
+  elicitation.
 
 ## 3. Referring to Documents
 
@@ -135,6 +153,16 @@ options, and by the account's role:
 Workspaces and documents outside these bounds are reported as not existing,
 in the same way as names that exist nowhere.
 
+**Share links.** Anyone holding a share link reads the document or folder it
+names and everything beneath it ([Authorization](security/authorization.md)).
+A model that was tricked by text in a document could copy private content into
+such a place. Without `--allow-shared`, the server therefore refuses to create
+documents or folders in a folder that an active share link covers, to move
+items into one, and to edit, replace, or rename an item that one covers; the
+result tells the model to leave the change to the user. Results describe a
+covered item with `share_link`: `view`, `comment`, or `edit`, the level of the
+most permissive link that covers it.
+
 ## 6. Synchronization
 
 The server synchronizes with the RefMD server in the background while it runs,
@@ -151,7 +179,11 @@ kept on the device, sent later, and the result carries a warning.
   `initialize` request, which selects the requested revision if it is one of
   these and 2025-11-25 otherwise.
 - **Capabilities:** tools and resources. The server sends no notifications and
-  does not support subscriptions, prompts, or completion.
+  does not support subscriptions, prompts, or completion. It uses the client's
+  elicitation capability, in form mode, to ask for confirmations (section 2):
+  through `input_required` results in revision 2026-07-28, and through
+  `elicitation/create` requests in earlier revisions. Responses that arrive
+  after the server stopped waiting for them are ignored.
 - **Errors:** unknown methods return `-32601`, unknown tools and malformed
   parameters `-32602`, unsupported protocol versions `-32022` with the
   supported versions, and resources that do not exist `-32602` with the URI.
@@ -168,7 +200,9 @@ kept on the device, sent later, and the result carries a warning.
   server with `--workspace` and `--read-only` to what the tool needs.
 - Documents may contain text written by others, including instructions aimed
   at the AI tool. Keep the AI tool's confirmation of tool calls enabled for
-  tools that change workspaces.
+  tools that change workspaces. The server asks the user before replacing
+  text or moving to the trash, and refuses changes that share links would
+  expose unless `--allow-shared` is given (sections 2 and 5).
 - Give the AI tool a device with limited access (section 1), so that a
   compromised tool or server process can reach only the workspaces of that
   device's certificate. A device's access is revoked from another device of

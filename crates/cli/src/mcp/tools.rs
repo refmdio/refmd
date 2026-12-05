@@ -2,7 +2,7 @@
 
 use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
 use refmd_engine::session::auth::encode_id;
-use refmd_engine::{DocumentSummary, Id};
+use refmd_engine::{DocumentSummary, Engine, Id};
 use serde_json::{Map, Value, json};
 
 use super::access::{Access, Action};
@@ -26,6 +26,8 @@ pub struct Tool {
     pub action: Action,
     pub destructive: bool,
     pub idempotent: bool,
+    /// Whether the user must confirm each call (docs/mcp.md, section 2).
+    pub confirm: bool,
     pub input: fn() -> Value,
 }
 
@@ -54,6 +56,10 @@ const ITEM: &str = "The document or folder: its `uri` from a previous result, or
 const PATH: &str = "A path: the workspace's name, then folder titles and the title, separated by `/`, such \
      as `Notes/Projects/Plan`. Write `\\/` for a slash inside a title.";
 
+const CONFIRM: &str = "Set to true only after the user has confirmed this exact change in the \
+     conversation. Clients that can ask the user themselves are asked instead, and this argument is \
+     ignored.";
+
 fn schema(properties: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
@@ -72,6 +78,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Read,
         destructive: false,
         idempotent: true,
+        confirm: false,
         input: || schema(json!({}), &[]),
     },
     Tool {
@@ -82,6 +89,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Read,
         destructive: false,
         idempotent: true,
+        confirm: false,
         input: || {
             schema(
                 json!({
@@ -102,6 +110,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Read,
         destructive: false,
         idempotent: true,
+        confirm: false,
         input: || {
             schema(
                 json!({
@@ -120,6 +129,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Read,
         destructive: false,
         idempotent: true,
+        confirm: false,
         input: || {
             schema(
                 json!({ "document": { "type": "string", "description": DOCUMENT } }),
@@ -134,6 +144,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Edit,
         destructive: false,
         idempotent: false,
+        confirm: false,
         input: || {
             schema(
                 json!({
@@ -155,6 +166,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Edit,
         destructive: false,
         idempotent: false,
+        confirm: false,
         input: || {
             schema(
                 json!({
@@ -180,16 +192,19 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "replace_document",
         title: "Replace a document's text",
-        description: "Replaces a document's whole text. Prefer edit_document for changes to parts of it; \
-                      concurrent edits by others to the replaced parts are overwritten.",
+        description: "Replaces a document's whole text, after the user confirms it. Prefer edit_document \
+                      for changes to parts of it; concurrent edits by others to the replaced parts are \
+                      overwritten.",
         action: Action::Edit,
         destructive: true,
         idempotent: true,
+        confirm: true,
         input: || {
             schema(
                 json!({
                     "document": { "type": "string", "description": DOCUMENT },
                     "text": { "type": "string", "description": "The new Markdown text." },
+                    "confirm": { "type": "boolean", "default": false, "description": CONFIRM },
                 }),
                 &["document", "text"],
             )
@@ -202,6 +217,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Edit,
         destructive: false,
         idempotent: false,
+        confirm: false,
         input: || {
             schema(
                 json!({
@@ -220,6 +236,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Edit,
         destructive: false,
         idempotent: true,
+        confirm: false,
         input: || {
             schema(
                 json!({
@@ -237,6 +254,7 @@ pub const TOOLS: &[Tool] = &[
         action: Action::Edit,
         destructive: false,
         idempotent: true,
+        confirm: false,
         input: || {
             schema(
                 json!({
@@ -251,13 +269,17 @@ pub const TOOLS: &[Tool] = &[
         name: "trash_item",
         title: "Move to the trash",
         description: "Moves a document or folder, with everything in it, to the trash, from which the user can \
-                      restore it.",
+                      restore it, after the user confirms it.",
         action: Action::Delete,
         destructive: true,
         idempotent: true,
+        confirm: true,
         input: || {
             schema(
-                json!({ "item": { "type": "string", "description": ITEM } }),
+                json!({
+                    "item": { "type": "string", "description": ITEM },
+                    "confirm": { "type": "boolean", "default": false, "description": CONFIRM },
+                }),
                 &["item"],
             )
         },
@@ -503,6 +525,74 @@ impl Runner<'_> {
         Ok(Output::data(value))
     }
 
+    /// Checks a change to an item that a share link may expose.
+    fn check_shared_item(
+        &self,
+        engine: &Engine,
+        workspace: Id,
+        resource: Id,
+        reference: &str,
+    ) -> Result<(), CliError> {
+        let documents = engine.documents(workspace)?;
+        let level = items::shared_by(engine, workspace, &documents, Some(resource));
+        self.access.check_shared(level, reference)
+    }
+
+    /// Checks creating an item at `path`, in the deepest folder on it that
+    /// exists, which a share link may expose.
+    fn check_shared_place(
+        &self,
+        engine: &Engine,
+        workspace: Id,
+        path: &Path,
+        reference: &str,
+    ) -> Result<(), CliError> {
+        let place = items::existing_parent(engine, workspace, path)?;
+        let documents = engine.documents(workspace)?;
+        let level = items::shared_by(engine, workspace, &documents, place);
+        self.access.check_shared(level, reference)
+    }
+
+    /// The question to ask the user before calling a tool that needs
+    /// confirmation. Fails, without asking, if the call would fail anyway.
+    pub fn question(
+        &mut self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<String, CliError> {
+        let arguments = Arguments(arguments);
+        let engine = self.remote.lock()?;
+        match name {
+            "replace_document" => {
+                let reference = arguments.string("document")?;
+                arguments.string("text")?;
+                let (workspace, item) =
+                    items::document(&engine, self.access, &reference, Action::Edit)?;
+                self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+                let documents = engine.documents(workspace)?;
+                let shown = items::describe(&engine, workspace, &documents, &item);
+                Ok(format!(
+                    "Replace the whole text of {}? Its current text is overwritten.",
+                    shown["path"].as_str().unwrap_or(&reference)
+                ))
+            }
+            "trash_item" => {
+                let reference = arguments.string("item")?;
+                let (workspace, item) =
+                    items::item(&engine, self.access, &reference, Action::Delete)?;
+                let documents = engine.documents(workspace)?;
+                let shown = items::describe(&engine, workspace, &documents, &item);
+                let path = shown["path"].as_str().unwrap_or(&reference);
+                Ok(if item.kind == KIND_FOLDER {
+                    format!("Move the folder {path}, with everything in it, to the trash?")
+                } else {
+                    format!("Move {path} to the trash?")
+                })
+            }
+            _ => Err(CliError::usage(format!("{name} needs no confirmation"))),
+        }
+    }
+
     fn create_document(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
         let target = arguments.string("path")?;
         let text = arguments.optional_string("text")?.unwrap_or_default();
@@ -513,6 +603,7 @@ impl Runner<'_> {
             let workspace = items::visible_workspace(&engine, self.access, &parsed, &target)?;
             items::check(&engine, self.access, workspace, None, Action::Edit, &target)?;
             let anchored = items::anchored(&parsed, workspace);
+            self.check_shared_place(&engine, workspace, &anchored, &target)?;
             let (workspace, parent, last) =
                 commands::parent_of(&mut engine, &anchored, create_folders)?;
             let documents = engine.documents(workspace)?;
@@ -544,6 +635,7 @@ impl Runner<'_> {
             let mut engine = self.remote.lock()?;
             let (workspace, item) =
                 items::document(&engine, self.access, &reference, Action::Edit)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
             let mut text = engine.document_text(workspace, item.resource)?;
             for (index, edit) in edits.iter().enumerate() {
                 let number = index + 1;
@@ -596,6 +688,7 @@ impl Runner<'_> {
             let mut engine = self.remote.lock()?;
             let (workspace, item) =
                 items::document(&engine, self.access, &reference, Action::Edit)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
             let changed = engine.set_document_text(workspace, item.resource, &text, now())?;
             (workspace, item.resource, changed)
         };
@@ -613,6 +706,7 @@ impl Runner<'_> {
             let workspace = items::visible_workspace(&engine, self.access, &parsed, &target)?;
             items::check(&engine, self.access, workspace, None, Action::Edit, &target)?;
             let anchored = items::anchored(&parsed, workspace);
+            self.check_shared_place(&engine, workspace, &anchored, &target)?;
             let (workspace, parent, last) =
                 commands::parent_of(&mut engine, &anchored, create_folders)?;
             let documents = engine.documents(workspace)?;
@@ -647,6 +741,9 @@ impl Runner<'_> {
                     if target != workspace {
                         return Err(CliError::usage("items move only within their workspace"));
                     }
+                    let documents = engine.documents(workspace)?;
+                    let level = items::shared_by(&engine, workspace, &documents, parent);
+                    self.access.check_shared(level, destination)?;
                     parent
                 }
             };
@@ -665,6 +762,7 @@ impl Runner<'_> {
         let (workspace, resource) = {
             let mut engine = self.remote.lock()?;
             let (workspace, item) = items::item(&engine, self.access, &reference, Action::Edit)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
             engine.rename_document(workspace, item.resource, &title, now())?;
             (workspace, item.resource)
         };

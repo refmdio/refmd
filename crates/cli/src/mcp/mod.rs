@@ -9,7 +9,9 @@ pub mod access;
 pub mod items;
 pub mod tools;
 
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Write};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -69,12 +71,90 @@ enum Era {
     Legacy,
 }
 
+/// How long a request for the user's confirmation stays valid.
+const CONFIRMATION_TTL: Duration = Duration::from_secs(600);
+/// The most confirmations awaited at once.
+const PENDING_CONFIRMATIONS: usize = 64;
+
+/// A tool call waiting for the user's confirmation, by the request state
+/// handed to the client.
+struct Pending {
+    tool: String,
+    arguments: Map<String, Value>,
+    expires: Instant,
+}
+
+/// The client's side of the connection, for asking the user while a
+/// request is handled.
+trait Client {
+    /// Sends a request to the client and returns its result, or `None` if
+    /// the client answered with an error or closed the connection.
+    fn request(&mut self, method: &str, params: Value) -> Option<Value>;
+}
+
+/// Newline-delimited JSON-RPC over a pair of streams.
+struct Connection<R, W> {
+    lines: std::io::Lines<R>,
+    /// Messages that arrived while the server waited for a response.
+    queued: VecDeque<String>,
+    output: W,
+    next: u64,
+}
+
+impl<R: BufRead, W: Write> Connection<R, W> {
+    fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        if let Some(line) = self.queued.pop_front() {
+            return Ok(Some(line));
+        }
+        self.lines.next().transpose()
+    }
+
+    fn send(&mut self, message: &Value) -> std::io::Result<()> {
+        let mut text = message.to_string();
+        text.push('\n');
+        self.output.write_all(text.as_bytes())?;
+        self.output.flush()
+    }
+}
+
+impl<R: BufRead, W: Write> Client for Connection<R, W> {
+    fn request(&mut self, method: &str, params: Value) -> Option<Value> {
+        self.next += 1;
+        let id = json!(format!("refmd-{}", self.next));
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .ok()?;
+        loop {
+            let line = self.lines.next()?.ok()?;
+            match serde_json::from_str::<Value>(&line) {
+                Ok(message)
+                    if message.get("method").is_none() && message.get("id") == Some(&id) =>
+                {
+                    return message.get("result").cloned();
+                }
+                _ => self.queued.push_back(line),
+            }
+        }
+    }
+}
+
+/// The outcome of asking for the user's confirmation.
+enum Confirmation {
+    Given,
+    /// The result that asks the client to obtain it.
+    Ask(Value),
+    /// Not given, with the message for the model.
+    Refused(String),
+}
+
 /// The MCP server.
 pub struct Server<'a> {
     remote: &'a mut dyn Remote,
     access: Access,
     /// The revision agreed by an `initialize` handshake.
     legacy: Option<&'static str>,
+    /// Whether the client of an `initialize` handshake can ask the user.
+    legacy_elicitation: bool,
+    pending: BTreeMap<String, Pending>,
 }
 
 impl<'a> Server<'a> {
@@ -83,29 +163,33 @@ impl<'a> Server<'a> {
             remote,
             access,
             legacy: None,
+            legacy_elicitation: false,
+            pending: BTreeMap::new(),
         }
     }
 
     /// Serves messages from `input` until it ends, writing replies to
     /// `output`.
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
+    pub fn serve(&mut self, input: impl BufRead, output: impl Write) -> std::io::Result<()> {
+        let mut connection = Connection {
+            lines: input.lines(),
+            queued: VecDeque::new(),
+            output,
+            next: 0,
+        };
+        while let Some(line) = connection.next_line()? {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Some(reply) = self.handle(&line) {
-                let mut text = reply.to_string();
-                text.push('\n');
-                output.write_all(text.as_bytes())?;
-                output.flush()?;
+            if let Some(reply) = self.handle(&line, &mut connection) {
+                connection.send(&reply)?;
             }
         }
         Ok(())
     }
 
     /// Handles one message and returns the reply, if it needs one.
-    pub fn handle(&mut self, line: &str) -> Option<Value> {
+    fn handle(&mut self, line: &str, client: &mut dyn Client) -> Option<Value> {
         let message: Value = match serde_json::from_str(line) {
             Ok(message) => message,
             Err(error) => {
@@ -129,7 +213,11 @@ impl<'a> Server<'a> {
             ));
         }
         let Some(method) = message.get("method").and_then(Value::as_str) else {
-            // A response or an invalid message; clients send no responses.
+            // A response that arrived after the server stopped waiting for
+            // it needs no reply; anything else is invalid.
+            if message.contains_key("result") || message.contains_key("error") {
+                return None;
+            }
             return id.map(|id| error_reply(id, RpcError::new(INVALID_REQUEST, "no method")));
         };
         let empty = Map::new();
@@ -159,7 +247,7 @@ impl<'a> Server<'a> {
         self.remote.refresh();
         let reply = match self.era(method, params) {
             Ok(era) => self
-                .request(era, method, params)
+                .request(era, method, params, client)
                 .map(|result| (era, result)),
             Err(error) => Err(error),
         };
@@ -214,6 +302,7 @@ impl<'a> Server<'a> {
         era: Era,
         method: &str,
         params: &Map<String, Value>,
+        client: &mut dyn Client,
     ) -> Result<Value, RpcError> {
         match (method, era) {
             ("initialize", Era::Legacy) => Ok(self.initialize(params)),
@@ -233,7 +322,7 @@ impl<'a> Server<'a> {
                 cache(&mut result, era, STATIC_TTL, "public");
                 Ok(result)
             }
-            ("tools/call", _) => self.call_tool(params),
+            ("tools/call", _) => self.call_tool(era, params, client),
             ("resources/list", _) => {
                 let mut result = self.list_resources(params)?;
                 cache(&mut result, era, 0, "private");
@@ -270,6 +359,10 @@ impl<'a> Server<'a> {
             .copied()
             .unwrap_or(LEGACY[0]);
         self.legacy = Some(version);
+        self.legacy_elicitation = params
+            .get("capabilities")
+            .and_then(|capabilities| capabilities.get("elicitation"))
+            .is_some_and(supports_form);
         json!({
             "protocolVersion": version,
             "capabilities": capabilities(),
@@ -293,17 +386,22 @@ impl<'a> Server<'a> {
         text
     }
 
-    fn call_tool(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
+    fn call_tool(
+        &mut self,
+        era: Era,
+        params: &Map<String, Value>,
+        client: &mut dyn Client,
+    ) -> Result<Value, RpcError> {
         let name = params
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(INVALID_PARAMS, "params.name must name a tool"))?;
-        if !tools::offered(&self.access).any(|tool| tool.name == name) {
+        let Some(tool) = tools::offered(&self.access).find(|tool| tool.name == name) else {
             return Err(RpcError::new(
                 INVALID_PARAMS,
                 format!("Unknown tool: {name}"),
             ));
-        }
+        };
         let empty = Map::new();
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => &empty,
@@ -315,6 +413,13 @@ impl<'a> Server<'a> {
                 ));
             }
         };
+        if tool.confirm {
+            match self.confirm(era, name, arguments, params, client) {
+                Confirmation::Given => {}
+                Confirmation::Ask(result) => return Ok(result),
+                Confirmation::Refused(message) => return Ok(tool_failure(&message)),
+            }
+        }
         let mut runner = Runner {
             remote: &mut *self.remote,
             access: &self.access,
@@ -331,11 +436,126 @@ impl<'a> Server<'a> {
                 result
             }
             // Errors the model can act on are tool results.
-            Err(error) => json!({
-                "content": [{ "type": "text", "text": tool_error(&error) }],
-                "isError": true,
-            }),
+            Err(error) => tool_failure(&tool_error(&error)),
         })
+    }
+
+    /// Obtains the user's confirmation of a tool call: through the client,
+    /// which asks the user, if it can; otherwise from the `confirm`
+    /// argument, which the model sets after asking the user.
+    fn confirm(
+        &mut self,
+        era: Era,
+        name: &str,
+        arguments: &Map<String, Value>,
+        params: &Map<String, Value>,
+        client: &mut dyn Client,
+    ) -> Confirmation {
+        let mut runner = Runner {
+            remote: &mut *self.remote,
+            access: &self.access,
+        };
+        let question = match runner.question(name, arguments) {
+            Ok(question) => question,
+            Err(error) => return Confirmation::Refused(tool_error(&error)),
+        };
+        let declined = || {
+            Confirmation::Refused(format!(
+                "The user did not confirm: {question} Nothing was changed."
+            ))
+        };
+        let schema = json!({
+            "type": "object",
+            "properties": { "confirm": {
+                "type": "boolean",
+                "title": "Confirm",
+                "description": question,
+                "default": false,
+            } },
+            "required": ["confirm"],
+        });
+        let modern_elicitation = era == Era::Modern
+            && params
+                .get("_meta")
+                .and_then(|meta| meta.get(CAPABILITIES_KEY))
+                .and_then(|capabilities| capabilities.get("elicitation"))
+                .is_some_and(supports_form);
+        if modern_elicitation {
+            // A retry carries the user's answer and the state handed out.
+            let state = params.get("requestState").and_then(Value::as_str);
+            let pending = state.and_then(|state| self.pending.remove(state));
+            let valid = pending.is_some_and(|pending| {
+                pending.tool == name
+                    && without_confirm(&pending.arguments) == without_confirm(arguments)
+                    && pending.expires > Instant::now()
+            });
+            if valid {
+                let answer = params
+                    .get("inputResponses")
+                    .and_then(|responses| responses.get("confirm"));
+                return if answer.is_some_and(accepted) {
+                    Confirmation::Given
+                } else {
+                    declined()
+                };
+            }
+            let Ok(nonce) = refmd_engine::Id::random() else {
+                return Confirmation::Refused("the server could not ask for confirmation".into());
+            };
+            let state = refmd_engine::session::auth::encode_id(&nonce);
+            self.remember(state.clone(), name, arguments);
+            return Confirmation::Ask(json!({
+                "resultType": "input_required",
+                "inputRequests": { "confirm": {
+                    "method": "elicitation/create",
+                    "params": { "mode": "form", "message": question, "requestedSchema": schema },
+                } },
+                "requestState": state,
+            }));
+        }
+        if era == Era::Legacy && self.legacy_elicitation {
+            let answer = client.request(
+                "elicitation/create",
+                json!({ "message": question, "requestedSchema": schema }),
+            );
+            return if answer.as_ref().is_some_and(accepted) {
+                Confirmation::Given
+            } else {
+                declined()
+            };
+        }
+        if arguments.get("confirm") == Some(&Value::Bool(true)) {
+            Confirmation::Given
+        } else {
+            Confirmation::Refused(format!(
+                "This needs the user's confirmation: {question} Ask the user, and only if they agree, \
+                 call {name} again with the same arguments and `confirm: true`."
+            ))
+        }
+    }
+
+    fn remember(&mut self, state: String, tool: &str, arguments: &Map<String, Value>) {
+        let now = Instant::now();
+        self.pending.retain(|_, pending| pending.expires > now);
+        while self.pending.len() >= PENDING_CONFIRMATIONS {
+            let oldest = self
+                .pending
+                .iter()
+                .min_by_key(|(_, pending)| pending.expires)
+                .map(|(state, _)| state.clone());
+            match oldest {
+                Some(oldest) => self.pending.remove(&oldest),
+                None => break,
+            };
+        }
+        self.pending.insert(
+            state,
+            Pending {
+                tool: tool.to_owned(),
+                arguments: arguments.clone(),
+                expires: now + CONFIRMATION_TTL,
+            },
+        );
     }
 
     fn list_resources(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
@@ -408,6 +628,37 @@ impl<'a> Server<'a> {
     }
 }
 
+/// Whether an `elicitation` capability includes form mode: an empty object
+/// stands for form mode.
+fn supports_form(capability: &Value) -> bool {
+    capability
+        .as_object()
+        .is_some_and(|modes| modes.is_empty() || modes.contains_key("form"))
+}
+
+/// Whether an elicitation result accepts with `confirm` set.
+fn accepted(result: &Value) -> bool {
+    result.get("action").and_then(Value::as_str) == Some("accept")
+        && result
+            .get("content")
+            .and_then(|content| content.get("confirm"))
+            == Some(&Value::Bool(true))
+}
+
+fn without_confirm(arguments: &Map<String, Value>) -> Map<String, Value> {
+    let mut arguments = arguments.clone();
+    arguments.remove("confirm");
+    arguments
+}
+
+/// A tool result that reports a failure the model can act on.
+fn tool_failure(message: &str) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": message }],
+        "isError": true,
+    })
+}
+
 /// Every supported revision.
 fn supported() -> Vec<&'static str> {
     std::iter::once(MODERN).chain(LEGACY).collect()
@@ -449,7 +700,9 @@ fn result_reply(id: Value, era: Era, mut result: Value) -> Value {
     if era == Era::Modern
         && let Value::Object(object) = &mut result
     {
-        object.insert("resultType".into(), json!("complete"));
+        object
+            .entry("resultType")
+            .or_insert_with(|| json!("complete"));
         let meta = object.entry("_meta").or_insert_with(|| json!({}));
         meta[SERVER_INFO_KEY] = server_info();
     }

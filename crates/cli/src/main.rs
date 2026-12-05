@@ -224,6 +224,14 @@ enum Command {
         /// by the next command that synchronizes.
         #[arg(long)]
         offline: bool,
+        /// Allows changes to documents and folders that share links expose,
+        /// such as creating a document in a shared folder.
+        #[arg(long)]
+        allow_shared: bool,
+        /// Runs on a device with full access to the account. Without it,
+        /// the server runs only on a device with limited access.
+        #[arg(long)]
+        full_device: bool,
     },
     /// Publishes a document as a public web page, as plaintext.
     Publish {
@@ -680,7 +688,18 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             read_only,
             workspaces,
             offline,
-        } => serve_mcp(&context, read_only, &workspaces, offline),
+            allow_shared,
+            full_device,
+        } => serve_mcp(
+            &context,
+            &McpOptions {
+                read_only,
+                workspaces,
+                offline,
+                allow_shared,
+                full_device,
+            },
+        ),
     }
 }
 
@@ -1090,14 +1109,15 @@ fn status(context: &Context) -> Result<Report, CliError> {
 
 /// `mcp`: serves the account's documents over standard input and output
 /// until standard input ends.
-fn serve_mcp(
-    context: &Context,
-    read_only: bool,
-    workspaces: &[String],
-    offline: bool,
-) -> Result<Report, CliError> {
+fn serve_mcp(context: &Context, options: &McpOptions) -> Result<Report, CliError> {
     let profile = context.profile()?;
-    let mut remote: Box<dyn Remote> = if offline {
+    {
+        let offline = context.open_offline(&profile)?;
+        let engine = offline.lock()?;
+        let restricted = engine.is_restricted_device()?;
+        mcp_device_allowed(restricted, engine.is_full_device()?, options.full_device)?;
+    }
+    let mut remote: Box<dyn Remote> = if options.offline {
         Box::new(context.open_offline(&profile)?)
     } else {
         let mut online = context.open_online(&profile)?;
@@ -1110,12 +1130,12 @@ fn serve_mcp(
         }
         Box::new(online)
     };
-    let visible = if workspaces.is_empty() {
+    let visible = if options.workspaces.is_empty() {
         None
     } else {
         let engine = remote.lock()?;
         let mut visible = std::collections::BTreeSet::new();
-        for workspace in workspaces {
+        for workspace in &options.workspaces {
             let parsed = Path::parse(workspace)?;
             if !parsed.items.is_empty() {
                 return Err(CliError::usage(format!(
@@ -1126,13 +1146,11 @@ fn serve_mcp(
         }
         Some(visible)
     };
-    let access = mcp::access::Access::for_device(&*remote.lock()?, visible, read_only);
+    let access = mcp::access::Access::for_device(&*remote.lock()?, visible, options.read_only)
+        .allowing_shared(options.allow_shared);
     let (device, _) = commands::device_access(&*remote.lock()?);
     if !access.is_restricted() {
-        eprintln!(
-            "refmd: this is a full device of the account; for AI tools, prefer a device with \
-             limited access (`refmd login --restricted`)"
-        );
+        eprintln!("refmd: serving every workspace of the account from a device with full access");
     }
     eprintln!(
         "refmd: serving the Model Context Protocol on standard input and output as a {device}"
@@ -1144,6 +1162,34 @@ fn serve_mcp(
         silent: true,
         ..Report::default()
     })
+}
+
+/// The options of `refmd mcp`.
+struct McpOptions {
+    read_only: bool,
+    workspaces: Vec<String>,
+    offline: bool,
+    allow_shared: bool,
+    full_device: bool,
+}
+
+/// Whether `refmd mcp` may run on this device: a device with limited access
+/// always, and a device with full access only when asked to, since an AI
+/// tool could then reach every workspace of the account.
+fn mcp_device_allowed(restricted: bool, full: bool, full_device: bool) -> Result<(), CliError> {
+    if restricted || (full && full_device) {
+        return Ok(());
+    }
+    if full {
+        return Err(CliError::usage(
+            "this device has full access to the account; give AI tools a device with limited access \
+             (`refmd login --restricted` with its own --data-dir), or pass --full-device to serve \
+             every workspace from this one",
+        ));
+    }
+    Err(CliError::signed_out(
+        "this device has not been added to the account yet; run `refmd login --restricted`",
+    ))
 }
 
 /// `publish`: uploads the document's Markdown text to the server, which
@@ -1200,4 +1246,22 @@ fn publication_error(error: refmd_engine::session::SessionError) -> CliError {
 /// Opens the text in the user's editor and returns the edited text.
 fn run_editor(text: &str) -> Result<String, CliError> {
     editor::edit(&editor::command(), &editor::base_directory()?, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serves_mcp_from_full_devices_only_when_asked() {
+        assert!(mcp_device_allowed(true, false, false).is_ok());
+        let refused = mcp_device_allowed(false, true, false).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Usage);
+        assert!(refused.message.contains("--full-device"));
+        assert!(mcp_device_allowed(false, true, true).is_ok());
+        assert_eq!(
+            mcp_device_allowed(false, false, true).unwrap_err().kind,
+            ErrorKind::SignedOut
+        );
+    }
 }

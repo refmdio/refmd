@@ -336,12 +336,23 @@ fn reads_writes_and_organizes_documents() {
     assert_eq!(results.len(), 1);
     assert!(results[0]["excerpt"].as_str().unwrap().contains("release"));
 
-    let replaced = one(
+    // Without a client that can ask the user, the model confirms with the
+    // `confirm` argument after asking.
+    let unconfirmed = one(
         &mut server,
         call(
             15,
             "replace_document",
             json!({ "document": "Notes/Projects/Plan", "text": "short" }),
+        ),
+    );
+    assert!(failed(&unconfirmed).contains("Replace the whole text of Notes/Projects/Plan?"));
+    let replaced = one(
+        &mut server,
+        call(
+            15,
+            "replace_document",
+            json!({ "document": "Notes/Projects/Plan", "text": "short", "confirm": true }),
         ),
     );
     assert_eq!(ok(&replaced)["changed"], true);
@@ -371,7 +382,11 @@ fn reads_writes_and_organizes_documents() {
     assert_eq!(ok(&top)["path"], "Notes/Plan\\/2026");
     let trashed = one(
         &mut server,
-        call(20, "trash_item", json!({ "item": "Notes/Archive" })),
+        call(
+            20,
+            "trash_item",
+            json!({ "item": "Notes/Archive", "confirm": true }),
+        ),
     );
     assert_eq!(ok(&trashed)["trashed"], true);
     assert!(
@@ -628,4 +643,280 @@ fn runs_as_a_restricted_device_within_its_certificate() {
         names(&one(&mut server, modern(8, "tools/list", json!({})))).len(),
         4
     );
+}
+
+/// A request of revision 2026-07-28 from a client that can ask the user.
+fn eliciting(id: u64, tool: &str, arguments: Value) -> Value {
+    let mut request = call(id, tool, arguments);
+    request["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] =
+        json!({ "elicitation": { "form": {} } });
+    request
+}
+
+/// The retry of `request` with the user's answer.
+fn answered(mut request: Value, id: u64, state: &Value, action: &str, confirm: bool) -> Value {
+    request["id"] = json!(id);
+    request["params"]["requestState"] = state.clone();
+    request["params"]["inputResponses"] =
+        json!({ "confirm": { "action": action, "content": { "confirm": confirm } } });
+    request
+}
+
+#[test]
+fn asks_the_user_through_clients_that_can() {
+    let mut local = device();
+    write(&local, "Notes/Plan", "keep", false).unwrap();
+    local.sync().unwrap();
+    let mut server = Server::new(&mut local, Access::default());
+    let arguments = json!({ "document": "Notes/Plan", "text": "replaced", "confirm": true });
+
+    // The client is asked to obtain the user's answer; `confirm` is ignored.
+    let first = eliciting(1, "replace_document", arguments.clone());
+    let asked = one(&mut server, first.clone());
+    let result = &asked["result"];
+    assert_eq!(result["resultType"], "input_required");
+    let request = &result["inputRequests"]["confirm"];
+    assert_eq!(request["method"], "elicitation/create");
+    assert_eq!(request["params"]["mode"], "form");
+    assert!(
+        request["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Notes/Plan")
+    );
+    assert_eq!(
+        request["params"]["requestedSchema"]["properties"]["confirm"]["type"],
+        "boolean"
+    );
+    let state = result["requestState"].clone();
+    assert!(state.is_string());
+    assert_eq!(
+        commands::cat(&*server.remote, "Notes/Plan").unwrap().text,
+        "keep"
+    );
+
+    // Declining changes nothing, and uses up the state.
+    let declined = one(
+        &mut server,
+        answered(first.clone(), 2, &state, "decline", false),
+    );
+    assert!(failed(&declined).contains("did not confirm"));
+    let replayed = one(
+        &mut server,
+        answered(first.clone(), 3, &state, "accept", true),
+    );
+    assert_eq!(
+        replayed["result"]["resultType"], "input_required",
+        "states are used once"
+    );
+
+    // A state presented with other arguments, or made up, is not accepted.
+    let state = replayed["result"]["requestState"].clone();
+    let other = eliciting(
+        4,
+        "replace_document",
+        json!({ "document": "Notes/Plan", "text": "other" }),
+    );
+    let mismatched = one(&mut server, answered(other, 4, &state, "accept", true));
+    assert_eq!(mismatched["result"]["resultType"], "input_required");
+    let forged = one(
+        &mut server,
+        answered(first.clone(), 5, &json!("forged"), "accept", true),
+    );
+    assert_eq!(forged["result"]["resultType"], "input_required");
+
+    // Accepting applies the change.
+    let state = forged["result"]["requestState"].clone();
+    let done = one(&mut server, answered(first, 6, &state, "accept", true));
+    assert_eq!(ok(&done)["changed"], true);
+    assert_eq!(
+        commands::cat(&*server.remote, "Notes/Plan").unwrap().text,
+        "replaced"
+    );
+
+    // A call that would fail anyway fails without asking.
+    let missing = one(
+        &mut server,
+        eliciting(7, "trash_item", json!({ "item": "Notes/None" })),
+    );
+    assert!(failed(&missing).contains("does not exist"));
+}
+
+#[test]
+fn asks_the_user_through_earlier_revisions_with_elicitation() {
+    let mut local = device();
+    write(&local, "Notes/Plan", "keep", false).unwrap();
+    write(&local, "Notes/Other", "keep", false).unwrap();
+    local.sync().unwrap();
+    let mut server = Server::new(&mut local, Access::default());
+    let replies = exchange(
+        &mut server,
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": { "elicitation": {} },
+                "clientInfo": { "name": "legacy", "version": "1" } } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "trash_item", "arguments": { "item": "Notes/Plan" } } }),
+            // A request that arrives while the server waits is answered after.
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }),
+            json!({ "jsonrpc": "2.0", "id": "refmd-1", "result": {
+                "action": "accept", "content": { "confirm": true } } }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+                "name": "replace_document", "arguments": { "document": "Notes/Other", "text": "x" } } }),
+            // A late response needs no reply.
+            json!({ "jsonrpc": "2.0", "id": "refmd-9", "result": {} }),
+            json!({ "jsonrpc": "2.0", "id": "refmd-2", "result": { "action": "cancel" } }),
+        ],
+    );
+    let kinds: Vec<String> = replies
+        .iter()
+        .map(|reply| match reply.get("method") {
+            Some(method) => method.as_str().unwrap().to_owned(),
+            None => reply["id"].to_string(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "1",
+            "elicitation/create",
+            "2",
+            "3",
+            "elicitation/create",
+            "4"
+        ]
+    );
+    assert_eq!(replies[1]["id"], "refmd-1");
+    assert!(
+        replies[1]["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("to the trash")
+    );
+    assert_eq!(replies[2]["result"]["structuredContent"]["trashed"], true);
+    assert!(
+        replies[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("did not confirm")
+    );
+}
+
+#[test]
+fn refuses_to_expose_content_through_share_links() {
+    use refmd_engine::ShareLevel;
+
+    let mut local = device();
+    write(&local, "Notes/Public/Readme", "public", true).unwrap();
+    write(&local, "Notes/Private", "private", false).unwrap();
+    local.sync().unwrap();
+    {
+        let mut engine = local.lock().unwrap();
+        let notes =
+            path::resolve_workspace(&engine, &path::Segment::Title("Notes".into())).unwrap();
+        let public = engine
+            .documents(notes)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.title == "Public")
+            .unwrap()
+            .resource;
+        engine
+            .create_share_link(notes, public, ShareLevel::View, None, commands::now())
+            .unwrap();
+    }
+    local.sync().unwrap();
+
+    let mut server = Server::new(&mut local, Access::default());
+    let listed = one(
+        &mut server,
+        call(1, "list_documents", json!({ "workspace": "Notes" })),
+    );
+    let shared: Vec<(String, Value)> = ok(&listed)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["path"].as_str().unwrap().to_owned(),
+                item["share_link"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shared,
+        [
+            ("Notes/Public".to_owned(), json!("view")),
+            ("Notes/Public/Readme".to_owned(), json!("view")),
+            ("Notes/Private".to_owned(), Value::Null),
+        ]
+    );
+
+    let refusals = [
+        call(
+            2,
+            "create_document",
+            json!({ "path": "Notes/Public/Leak", "text": "private" }),
+        ),
+        call(
+            3,
+            "create_document",
+            json!({ "path": "Notes/Public/New/Leak", "create_folders": true }),
+        ),
+        call(
+            4,
+            "move_item",
+            json!({ "item": "Notes/Private", "destination": "Notes/Public" }),
+        ),
+        call(
+            5,
+            "edit_document",
+            json!({ "document": "Notes/Public/Readme",
+            "edits": [{ "old_text": "public", "new_text": "private" }] }),
+        ),
+        call(
+            6,
+            "replace_document",
+            json!({ "document": "Notes/Public/Readme", "text": "x", "confirm": true }),
+        ),
+        call(
+            7,
+            "rename_item",
+            json!({ "item": "Notes/Public/Readme", "title": "private" }),
+        ),
+        call(8, "create_folder", json!({ "path": "Notes/Public/Sub" })),
+    ];
+    for request in refusals {
+        let reply = one(&mut server, request);
+        assert!(failed(&reply).contains("shared by a link"), "{reply}");
+    }
+    assert_eq!(
+        commands::cat(&*server.remote, "Notes/Public/Readme")
+            .unwrap()
+            .text,
+        "public"
+    );
+    assert!(commands::cat(&*server.remote, "Notes/Public/Leak").is_err());
+    assert!(
+        commands::cat(&*server.remote, "Notes/Public/New").is_err(),
+        "no folder was created"
+    );
+
+    // Elsewhere, changes need no permission; with --allow-shared, shared
+    // places take changes too, and results say they are shared.
+    ok(&one(
+        &mut server,
+        call(9, "create_document", json!({ "path": "Notes/Elsewhere" })),
+    ));
+    drop(server);
+    let mut server = Server::new(&mut local, Access::default().allowing_shared(true));
+    let created = one(
+        &mut server,
+        call(
+            10,
+            "create_document",
+            json!({ "path": "Notes/Public/Agreed" }),
+        ),
+    );
+    assert_eq!(ok(&created)["share_link"], "view");
 }

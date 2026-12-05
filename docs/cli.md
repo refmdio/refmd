@@ -92,7 +92,7 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
 | `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file or a directory into a workspace or folder (section 6). |
 | `refmd publish PATH [--withdraw]` | Publishes a document as a public web page, or withdraws it. |
-| `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). |
+| `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline] [--allow-shared] [--full-device]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). Runs only on a device with limited access unless `--full-device` is given. |
 
 `refmd help COMMAND` describes each command's options.
 

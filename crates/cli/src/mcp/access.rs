@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use refmd_engine::session::auth::encode_id;
 use refmd_engine::{Engine, Id, WorkspaceSummary};
 use refmd_protocol::account::ScopeEntry;
-use refmd_protocol::authorization::{Permission, Permissions};
+use refmd_protocol::authorization::{Permission, Permissions, ShareLevel};
 
 use crate::error::CliError;
 
@@ -53,6 +53,8 @@ pub struct Access {
     read_only: bool,
     /// The scope of a restricted device; `None` for a full device.
     device: Option<BTreeMap<Id, Grant>>,
+    /// Whether changes may put content where a share link exposes it.
+    allow_shared: bool,
 }
 
 impl Access {
@@ -61,6 +63,33 @@ impl Access {
             workspaces,
             read_only,
             device: None,
+            allow_shared: false,
+        }
+    }
+
+    /// Allows changes where a share link exposes them (`--allow-shared`).
+    pub fn allowing_shared(mut self, allow: bool) -> Self {
+        self.allow_shared = allow;
+        self
+    }
+
+    /// Checks a change that puts content at `place`, which share links at
+    /// `level` cover, if any. Anyone holding such a link reads what is put
+    /// there, so these changes need `--allow-shared`: text that a model was
+    /// tricked into copying there would otherwise leave the account.
+    pub fn check_shared(&self, level: Option<ShareLevel>, place: &str) -> Result<(), CliError> {
+        match level {
+            Some(level) if !self.allow_shared => Err(CliError::failure(format!(
+                "{place} is shared by a link that lets anyone holding it {}; this server does not \
+                 change shared documents or put content into shared folders unless it runs with \
+                 --allow-shared. Ask the user to make this change.",
+                match level {
+                    ShareLevel::View => "read it",
+                    ShareLevel::Comment => "read and comment on it",
+                    ShareLevel::Edit => "read and edit it",
+                }
+            ))),
+            _ => Ok(()),
         }
     }
 

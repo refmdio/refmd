@@ -3,7 +3,7 @@
 
 use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
 use refmd_engine::session::auth::{decode_id, encode_id};
-use refmd_engine::{DocumentSummary, Engine, Id};
+use refmd_engine::{DocumentSummary, Engine, Id, ShareLevel};
 use serde_json::{Value, json};
 
 use super::access::{Access, Action};
@@ -34,7 +34,55 @@ pub fn mime_type(kind: &str) -> &'static str {
     }
 }
 
-/// An item as tools and resources describe it.
+/// The share level of the most permissive active share link that covers
+/// `resource`: a link to it or to a folder above it.
+pub fn shared_by(
+    engine: &Engine,
+    workspace: Id,
+    documents: &[DocumentSummary],
+    resource: Option<Id>,
+) -> Option<ShareLevel> {
+    let resource = resource?;
+    let now = crate::commands::now();
+    let links: Vec<_> = engine
+        .share_links(workspace)
+        .ok()?
+        .into_iter()
+        .filter(|link| link.expires.is_none_or(|expires| expires > now))
+        .collect();
+    if links.is_empty() {
+        return None;
+    }
+    let mut level = None;
+    let mut current = Some(resource);
+    let mut steps = 0;
+    while let Some(id) = current {
+        for link in links.iter().filter(|link| link.resource == id) {
+            level = level.max(Some(link.level));
+        }
+        current = documents
+            .iter()
+            .find(|document| document.resource == id)
+            .and_then(|document| document.parent);
+        steps += 1;
+        if steps > documents.len() {
+            break;
+        }
+    }
+    level
+}
+
+/// The name of a share level in results.
+pub fn level_name(level: ShareLevel) -> &'static str {
+    match level {
+        ShareLevel::View => "view",
+        ShareLevel::Comment => "comment",
+        ShareLevel::Edit => "edit",
+    }
+}
+
+/// An item as tools and resources describe it, with the level of the share
+/// link that exposes it, if any.
 pub fn describe(
     engine: &Engine,
     workspace: Id,
@@ -42,14 +90,37 @@ pub fn describe(
     item: &DocumentSummary,
 ) -> Value {
     let name = engine.workspace_name(workspace).unwrap_or_default();
-    json!({
+    let mut value = json!({
         "uri": uri(workspace, item.resource),
         "id": encode_id(&item.resource),
         "workspace": encode_id(&workspace),
         "path": path::item_path(&name, documents, item),
         "title": item.title,
         "kind": item.kind,
-    })
+    });
+    if let Some(level) = shared_by(engine, workspace, documents, Some(item.resource)) {
+        value["share_link"] = json!(level_name(level));
+    }
+    value
+}
+
+/// The deepest folder on a new item's path that exists already: the folder
+/// that the new item and any folders created for it end up in.
+pub fn existing_parent(
+    engine: &Engine,
+    workspace: Id,
+    parsed: &Path,
+) -> Result<Option<Id>, CliError> {
+    let documents = engine.documents(workspace)?;
+    let mut parent = None;
+    let folders = parsed.items.len().saturating_sub(1);
+    for segment in &parsed.items[..folders] {
+        match path::find_child(&documents, parent, segment)? {
+            Some(item) if item.kind == KIND_FOLDER => parent = Some(item.resource),
+            _ => break,
+        }
+    }
+    Ok(parent)
 }
 
 /// Checks `action` in `workspace`, or on `resource`, for `reference`,
