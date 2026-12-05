@@ -233,6 +233,8 @@ mod workbench {
         }
     }
 
+    impl crate::shared::manage::Manage for Files {}
+
     impl Hooks for Files {
         type Extra = ();
 
