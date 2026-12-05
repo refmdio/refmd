@@ -210,7 +210,7 @@ depends on that workspace's authorization log.
 | --- | --- | --- |
 | `account:{account}` | Devices of the account | Account scope objects of the account |
 | `workspace:{workspace}` | Devices of members | Workspace scope objects, account log records of the workspace's principals |
-| `link:{workspace}:{link}` | Guests of the link | The workspace scope objects a guest of the link may receive (section 9.3) |
+| `link:{workspace}:{link}` | Guests of the link | The workspace scope objects a guest of the link may receive, and account log records of the workspace's principals (section 9.3) |
 | `resource:{workspace}:{resource}` | Members and guests with access to the resource | Presence messages (section 10) |
 
 Identifiers in topics are encoded as base64url without padding. The server
@@ -254,9 +254,10 @@ Clients push the following events and receive a reply to each.
 | `account_records` | `struct { Id account; uint64 from; } AccountRecordsRequest` | An `ObjectBatch` of the account's records from sequence number `from` on |
 | `resource` | `struct { Id resource; uint64 after; } ResourceObjectsRequest` | An `ObjectBatch` of the resource's retained objects after position `after`, of at most 4 MiB unless one object is larger, with `caught_up` set when no more remain |
 
-`account_records` serves the account log of any principal of the workspace.
-The log of an account being invited is returned by the lookup of section 11.3. When a principal's account log
-grows, the server pushes the new records on the workspace channels as
+`account_records` serves the account log of any principal of the workspace,
+on workspace and link channels. The log of an account being invited is
+returned by the lookup of section 11.3. When a principal's account log grows,
+the server pushes the new records on the workspace and link channels as
 `account_records` events with the same payload as the reply. `resource` lets a
 client open a document before its catch-up reaches it; the client repeats it
 with the last position received until `caught_up` is set.
