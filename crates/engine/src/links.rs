@@ -11,6 +11,7 @@ use refmd_protocol::keys::{LinkId, LinkKeyInput, LinkSecrets, ShareLinkUrl, wrap
 use refmd_protocol::sync::{AnyObject, Object, Submission};
 use refmd_protocol::wire::label::aead;
 use refmd_protocol::wire::{Id, SignaturePublicKey, Signer, Timestamp};
+use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::members::{Intent, KeyedVersion};
@@ -251,7 +252,15 @@ impl Engine {
         resource: Id,
         created: Timestamp,
     ) -> Result<(), Error> {
-        let links = self.share_links(workspace)?;
+        let links: Vec<_> = self
+            .share_links(workspace)?
+            .into_iter()
+            .filter(|link| link.has_secret)
+            .collect();
+        // Most workspaces have no link of this device to wrap for.
+        if links.is_empty() {
+            return Ok(());
+        }
         let ancestors = self.ancestors(workspace, resource)?;
         // The newest key held here, which may be one this device has just
         // created and the server has not returned yet.
@@ -444,14 +453,24 @@ impl Engine {
 
     /// The resource and the folders above it.
     pub(crate) fn ancestors(&self, workspace: Id, resource: Id) -> Result<Vec<Id>, Error> {
-        let documents = self.all_documents(workspace)?;
+        // The parent of each document on the path, read one at a time.
+        let mut statement = self.store().connection().prepare_cached(
+            "SELECT parent FROM documents WHERE workspace = ?1 AND resource = ?2",
+        )?;
+        let mut parent_of = |id: Id| -> Result<Option<Id>, Error> {
+            let parent: Option<Option<Vec<u8>>> = statement
+                .query_row(params![workspace.0.to_vec(), id.0.to_vec()], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            Ok(parent
+                .flatten()
+                .and_then(|parent| parent.try_into().ok())
+                .map(Id))
+        };
         let mut chain = vec![resource];
         let mut current = resource;
-        while let Some(parent) = documents
-            .iter()
-            .find(|document| document.resource == current)
-            .and_then(|document| document.parent)
-        {
+        while let Some(parent) = parent_of(current)? {
             if chain.contains(&parent) || chain.len() > 1024 {
                 break;
             }
