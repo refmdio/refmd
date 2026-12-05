@@ -1753,6 +1753,24 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     let account = alice.lock().unwrap().create_account(1).unwrap().account;
     shared.sync(&alice);
     let notes = alice.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    let ops = alice.lock().unwrap().create_workspace("Ops", 2).unwrap();
+    shared.sync(&alice);
+    let runbook = {
+        let mut engine = alice.lock().unwrap();
+        let runbook = engine
+            .create_document(
+                ops,
+                "Runbook",
+                refmd_engine::document::KIND_MARKDOWN,
+                None,
+                2,
+            )
+            .unwrap();
+        engine
+            .set_document_text(ops, runbook, "Restart", 2)
+            .unwrap();
+        runbook
+    };
     shared.sync(&alice);
     let bot = shared.engine();
     bot.lock().unwrap().prepare_device(account).unwrap();
@@ -1833,6 +1851,52 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     let permissions = bot.lock().unwrap().permissions(notes).unwrap();
     assert!(permissions.contains(Permission::Comment));
     assert!(!permissions.contains(Permission::Edit));
+
+    // Its workspaces change later: Ops is added, then Notes is taken away,
+    // and the device deletes Notes.
+    let device = bot.lock().unwrap().devices().unwrap()[0].device;
+    let click = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let sync_bot = |bot: &Arc<Mutex<Engine>>| {
+        for _ in 0..3 {
+            shared.sync(&alice);
+            shared.sync(bot);
+            bot.lock()
+                .unwrap()
+                .receive_scoped_keys(&mut Changes::default())
+                .unwrap();
+        }
+    };
+    click(cx, ("change-device-workspaces", 1usize).into());
+    assert_eq!(cx.read(|cx| panel.read(cx).changing()), Some(device.into()));
+    click(cx, ("change-workspace", 1usize).into());
+    click(cx, "save-workspaces".into());
+    assert_eq!(cx.read(|cx| panel.read(cx).changing()), None);
+    sync_bot(&bot);
+    assert_eq!(bot.lock().unwrap().scope_workspaces(), {
+        let mut both = vec![notes, ops];
+        both.sort();
+        Some(both)
+    });
+    assert_eq!(
+        bot.lock().unwrap().document_text(ops, runbook).unwrap(),
+        "Restart"
+    );
+
+    click(cx, ("change-device-workspaces", 1usize).into());
+    click(cx, ("change-workspace", 0usize).into());
+    click(cx, "save-workspaces".into());
+    shared.sync(&alice);
+    let changes = shared.sync(&bot);
+    assert!(changes.removed.contains(&notes), "{changes:?}");
+    assert!(bot.lock().unwrap().workspace(&notes).is_none());
+    assert_eq!(bot.lock().unwrap().scope_workspaces(), Some(vec![ops]));
 }
 
 #[gpui_kit::test]

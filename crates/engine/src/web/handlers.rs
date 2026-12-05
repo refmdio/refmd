@@ -34,6 +34,29 @@ pub(super) fn enrolling(progress: crate::Enrolling) -> Enrolling {
     }
 }
 
+/// The scope of a device with limited access to these workspaces: to
+/// comment and, if `edit`, to change documents.
+fn limited_scope(
+    workspaces: &[String],
+    edit: bool,
+) -> Result<Vec<refmd_protocol::account::ScopeEntry>, String> {
+    let mut permissions = vec![Permission::Comment];
+    if edit {
+        permissions.push(Permission::Edit);
+    }
+    let permissions = refmd_protocol::authorization::Permissions::of(&permissions);
+    workspaces
+        .iter()
+        .map(|workspace| {
+            Ok(refmd_protocol::account::ScopeEntry {
+                workspace: id(workspace)?,
+                resource: None,
+                permissions,
+            })
+        })
+        .collect()
+}
+
 fn adding(progress: crate::AddingDevice) -> AddingDevice {
     match progress {
         crate::AddingDevice::Idle => AddingDevice::Idle,
@@ -317,6 +340,8 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         full: device.full,
                         revoked: device.revoked,
                         this_device: device.this_device,
+                        scope: device.scope.iter().map(encode_id).collect(),
+                        edit: device.edit,
                     })
                     .collect(),
             })
@@ -337,22 +362,34 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             edit,
             code,
         } => {
-            let mut permissions = vec![Permission::Comment];
-            if edit {
-                permissions.push(Permission::Edit);
-            }
-            let permissions = refmd_protocol::authorization::Permissions::of(&permissions);
-            let scope = workspaces
-                .iter()
-                .map(|workspace| {
-                    Ok(refmd_protocol::account::ScopeEntry {
-                        workspace: id(workspace)?,
-                        resource: None,
-                        permissions,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
+            let scope = limited_scope(&workspaces, edit)?;
             change(|engine| engine.approve_restricted_device(scope, &code, now()))
+        }
+        Call::ChangeDeviceWorkspaces {
+            device,
+            workspaces,
+            edit,
+        } => {
+            let device = id(&device)?;
+            let scope = limited_scope(&workspaces, edit)?;
+            change(|engine| engine.change_restricted_scope(device, scope, now()))
+        }
+        Call::RemoveDevice {
+            device,
+            recovery_key,
+        } => {
+            let device = id(&device)?;
+            let removed = with_engine(|engine| {
+                match engine.revoke_device(device, recovery_key.as_deref(), now()) {
+                    Err(crate::Error::Refused("recovery key")) => Ok(false),
+                    other => other.map(|()| true),
+                }
+            })?;
+            if !removed {
+                return Err(super::messages::WRONG_RECOVERY_KEY.to_owned());
+            }
+            changed();
+            Ok(Reply::Done)
         }
         Call::SignOutEverywhere => sign_out_everywhere().await,
         Call::DocumentComments {

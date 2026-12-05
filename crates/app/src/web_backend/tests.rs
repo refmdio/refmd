@@ -199,7 +199,9 @@ impl Worker {
                     refmd_web_api::Invited::Pending
                 },
             },
-            Call::SetIdentityVerified { .. } | Call::RestoreDocument { .. } => Answer::Done,
+            Call::SetIdentityVerified { .. }
+            | Call::RestoreDocument { .. }
+            | Call::ChangeDeviceWorkspaces { .. } => Answer::Done,
             Call::TrashedDocuments { workspace } => Answer::Documents {
                 documents: self
                     .documents
@@ -1242,4 +1244,35 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
         .unwrap();
     cx.run_until_parked();
     assert!(cx.read(|cx| workbench.read(cx).extra.members.is_some()));
+}
+
+#[test]
+fn a_limited_device_s_workspaces_change_through_the_worker() {
+    use crate::shared::manage::Manage as _;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Offline(String::new()),
+    );
+    let (device, notes, ops) = (ItemId([4; 16]), ItemId([5; 16]), ItemId([6; 16]));
+    assert!(
+        futures::executor::block_on(backend.change_device_workspaces(device, vec![notes], false))
+            .is_err()
+    );
+    assert!(worker.0.borrow().requests.is_empty(), "nothing was sent");
+    backend.report(WorkerMessage::Status {
+        status: refmd_web_api::Status::Online,
+    });
+    futures::executor::block_on(backend.change_device_workspaces(device, vec![notes, ops], true))
+        .unwrap();
+    assert_eq!(
+        worker.0.borrow().requests.last(),
+        Some(&Call::ChangeDeviceWorkspaces {
+            device: device.encode(),
+            workspaces: vec![notes.encode(), ops.encode()],
+            edit: true,
+        })
+    );
 }

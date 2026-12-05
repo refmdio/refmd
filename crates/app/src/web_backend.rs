@@ -726,6 +726,41 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
+    fn change_device_workspaces(
+        &self,
+        device: ItemId,
+        workspaces: Vec<ItemId>,
+        edit: bool,
+    ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::ChangeDeviceWorkspaces {
+            device: device.encode(),
+            workspaces: workspaces.iter().map(ItemId::encode).collect(),
+            edit,
+        })
+    }
+
+    fn remove_device(&self, device: ItemId, recovery_key: Option<String>) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        let done = self.done(Call::RemoveDevice {
+            device: device.encode(),
+            recovery_key,
+        });
+        Box::pin(async move {
+            done.await.map_err(|error| {
+                if error == refmd_web_api::WRONG_RECOVERY_KEY {
+                    crate::shared::manage::WRONG_RECOVERY_KEY.to_owned()
+                } else {
+                    error
+                }
+            })
+        })
+    }
+
     fn recommended_plugins(
         &self,
         workspace: ItemId,
@@ -899,6 +934,8 @@ impl<T: Transport> Manage for WebBackend<T> {
                             full: device.full,
                             revoked: device.revoked,
                             this_device: device.this_device,
+                            scope: device.scope.iter().filter_map(|id| item(id)).collect(),
+                            edit: device.edit,
                         })
                     })
                     .collect(),

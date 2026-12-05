@@ -115,7 +115,10 @@ add its own, so both devices bind every step to the transcript:
   answered and names the certificate of a full device of the account that is
   not revoked. It accepts the account secrets, or completes enrollment as a
   restricted device, only after such a reveal, and only if the certificate
-  for its device identifier carries its own public keys.
+  for its device identifier carries its own public keys. A restricted device
+  certified again later, with another scope or after a full device was
+  revoked, adopts its latest certificate on the same condition, without
+  another code comparison (authorization, section 6).
 
 **With the recovery key.** The new device derives the recovery key pair,
 retrieves and decrypts the recovery backup, checks that its contents match the

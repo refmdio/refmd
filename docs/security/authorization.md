@@ -152,8 +152,12 @@ A restricted device's certificate lists the workspaces or resources and the
 permissions it is granted. Its effective permissions in a workspace are the
 intersection of that list with the permissions of its account's role. An entry
 for a resource covers that resource only. A full device of the account delivers
-to it only the keys within its scope. Narrowing the scope by a new certificate
-does not replace keys already delivered. A restricted device cannot perform
+to it only the keys within its scope. A full device changes the scope by
+certifying the device again, with the same keys and the new scope; deliveries
+name the device's valid certificate, so the certifying device delivers every
+key within the new scope again. Narrowing the scope by a new certificate
+does not replace keys already delivered; the device deletes what it held of
+workspaces outside its new scope ([Local Storage](../storage.md), section 7). A restricted device cannot perform
 operations reserved to owners or replace keys.
 
 ## 7. Evaluation

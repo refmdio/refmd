@@ -139,9 +139,11 @@ impl Engine {
             Scope::Workspace(workspace) => vec![workspace],
             Scope::Account(_) => {
                 // A restricted device certified again adopts its latest
-                // certificate, whose scope decides below.
+                // certificate, whose scope decides below. A certificate
+                // that does not carry its keys is not adopted, and does not
+                // fail the batch.
                 if self.is_restricted_device()? {
-                    self.complete_restricted_enrollment()?;
+                    let _ = self.complete_restricted_enrollment();
                 }
                 self.workspace_ids()
             }

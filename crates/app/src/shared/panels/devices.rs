@@ -52,6 +52,11 @@ pub struct AccountPanel<B: Manage> {
     limited: bool,
     limited_workspaces: BTreeSet<ItemId>,
     limited_edit: bool,
+    /// A device with limited access whose workspaces are being changed, and
+    /// the workspaces and editing chosen for it.
+    changing: Option<DeviceItem>,
+    changing_workspaces: BTreeSet<ItemId>,
+    changing_edit: bool,
     signing_out: bool,
     /// The outcome of adding a passkey, and whether it failed.
     passkey: Option<(SharedString, bool)>,
@@ -77,6 +82,9 @@ impl<B: Manage> AccountPanel<B> {
             limited: false,
             limited_workspaces: BTreeSet::new(),
             limited_edit: false,
+            changing: None,
+            changing_workspaces: BTreeSet::new(),
+            changing_edit: false,
             signing_out: false,
             passkey: None,
             adding_passkey: false,
@@ -101,6 +109,68 @@ impl<B: Manage> AccountPanel<B> {
 
     pub fn removing(&self) -> Option<ItemId> {
         self.removing.as_ref().map(|device| device.device)
+    }
+
+    /// The device with limited access whose workspaces are being changed.
+    pub fn changing(&self) -> Option<ItemId> {
+        self.changing.as_ref().map(|device| device.device)
+    }
+
+    /// Whether this device is a full device, which certifies others.
+    fn is_full(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.this_device && device.full)
+    }
+
+    /// Starts changing the workspaces of a device with limited access.
+    pub fn start_changing(&mut self, device: ItemId, cx: &mut Context<Self>) {
+        let Some(device) = self.devices.iter().find(|item| item.device == device) else {
+            return;
+        };
+        self.changing_workspaces = device.scope.iter().copied().collect();
+        self.changing_edit = device.edit;
+        self.changing = Some(device.clone());
+        self.removing = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    /// Chooses whether the device being changed may use `workspace`.
+    pub fn choose_workspace(&mut self, workspace: ItemId, chosen: bool, cx: &mut Context<Self>) {
+        if chosen {
+            self.changing_workspaces.insert(workspace);
+        } else {
+            self.changing_workspaces.remove(&workspace);
+        }
+        cx.notify();
+    }
+
+    /// Certifies the device being changed again for the chosen workspaces.
+    pub fn save_workspaces(&mut self, cx: &mut Context<Self>) {
+        let Some(device) = self.changing.clone() else {
+            return;
+        };
+        if self.changing_workspaces.is_empty() {
+            self.error = Some(tr("account.choose_workspaces"));
+            cx.notify();
+            return;
+        }
+        let reply = self.backend.change_device_workspaces(
+            device.device,
+            self.changing_workspaces.iter().copied().collect(),
+            self.changing_edit,
+        );
+        settle(self, cx, reply, |this, result, cx| {
+            match result {
+                Ok(()) => {
+                    this.changing = None;
+                    this.error = None;
+                }
+                Err(error) => this.error = Some(error.into()),
+            }
+            this.refresh(cx);
+        });
     }
 
     /// Whether signing out every device is offered.
@@ -414,6 +484,76 @@ impl<B: Manage> AccountPanel<B> {
             .into_any_element()
     }
 
+    /// The workspaces a device with limited access may use, and whether it
+    /// may edit, while they are being changed.
+    fn render_changing(&self, device: &DeviceItem, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                Label::new(tr_with(
+                    "account.change_workspaces_title",
+                    &[("name", &device_label(device))],
+                ))
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                Label::new(tr("account.change_workspaces_hint"))
+                    .text_sm()
+                    .text_color(muted),
+            )
+            .children(
+                self.workspaces
+                    .iter()
+                    .enumerate()
+                    .map(|(index, workspace)| {
+                        let id = workspace.workspace;
+                        Checkbox::new(("change-workspace", index))
+                            .label(workspace_name(workspace))
+                            .checked(self.changing_workspaces.contains(&id))
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.choose_workspace(id, *checked, cx)
+                            }))
+                    }),
+            )
+            .child(
+                Checkbox::new("change-edit")
+                    .label(tr("account.can_edit"))
+                    .checked(self.changing_edit)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.changing_edit = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-change-workspaces")
+                            .ghost()
+                            .label(tr("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.changing = None;
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("save-workspaces")
+                            .primary()
+                            .label(tr("account.save_workspaces"))
+                            .on_click(cx.listener(|this, _, _, cx| this.save_workspaces(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// What the device being added may do: everything, or only some
     /// workspaces, as for an automation client.
     fn render_access(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -460,13 +600,8 @@ impl<B: Manage> AccountPanel<B> {
                         .enumerate()
                         .map(|(index, workspace)| {
                             let id = workspace.workspace;
-                            let name = workspace
-                                .name
-                                .clone()
-                                .filter(|name| !name.is_empty())
-                                .unwrap_or_else(|| tr("common.unnamed_workspace").into());
                             Checkbox::new(("limited-workspace", index))
-                                .label(name)
+                                .label(workspace_name(workspace))
                                 .checked(self.limited_workspaces.contains(&id))
                                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                     if *checked {
@@ -541,6 +676,16 @@ impl<B: Manage> AccountPanel<B> {
     }
 }
 
+/// A workspace's name, or a placeholder for one without.
+fn workspace_name(workspace: &WorkspaceItem) -> SharedString {
+    workspace
+        .name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .map(SharedString::from)
+        .unwrap_or_else(|| tr("common.unnamed_workspace"))
+}
+
 /// A short, stable label for a device without a name.
 fn device_label(device: &DeviceItem) -> String {
     if device.this_device {
@@ -577,7 +722,9 @@ impl<B: Manage> Render for AccountPanel<B> {
                             (false, false) => tr("account.limited_access"),
                         };
                         let removable = !device.this_device && !device.revoked;
+                        let changeable = removable && !device.full && self.is_full();
                         let target = device.clone();
+                        let changed = device.device;
                         h_flex()
                             .id(("device", index))
                             .gap_2()
@@ -589,6 +736,17 @@ impl<B: Manage> Render for AccountPanel<B> {
                                     .child(Label::new(device_label(device))),
                             )
                             .child(Label::new(detail).text_sm().text_color(muted))
+                            .when(changeable, |this| {
+                                this.child(
+                                    Button::new(("change-device-workspaces", index))
+                                        .ghost()
+                                        .small()
+                                        .label(tr("account.change_workspaces"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_changing(changed, cx)
+                                        })),
+                                )
+                            })
                             .when(removable, |this| {
                                 this.child(
                                     Button::new(("remove-device", index))
@@ -606,6 +764,9 @@ impl<B: Manage> Render for AccountPanel<B> {
             )
             .when_some(self.removing.clone(), |this, device| {
                 this.child(self.render_removing(&device, cx))
+            })
+            .when_some(self.changing.clone(), |this, device| {
+                this.child(self.render_changing(&device, cx))
             })
             .when_some(
                 self.removed

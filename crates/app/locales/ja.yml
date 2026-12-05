@@ -712,3 +712,9 @@ plugins.older_version: "インストール済みの %{version} より古いバ�
 # deleted its data; %{name} is the workspace.
 notifications.removed_from_workspace: "%{name} にアクセスできなくなりました。このデバイスからその文書を削除しました。"
 notifications.removed_from_unnamed: "ワークスペースにアクセスできなくなりました。このデバイスからその文書を削除しました。"
+
+# A device with limited access: choosing its workspaces again.
+account.change_workspaces: "ワークスペースを変更…"
+account.change_workspaces_title: "%{name} のワークスペース"
+account.change_workspaces_hint: "選んだワークスペースだけを使えるようになり、それ以外のデータはデバイスから削除されます。受け取り済みの鍵は有効なままです。アクセスを完全に断つにはデバイスを削除してください。"
+account.save_workspaces: "保存"

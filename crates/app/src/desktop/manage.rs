@@ -425,6 +425,8 @@ impl Manage for Backend {
                         full: device.full,
                         revoked: device.revoked,
                         this_device: device.this_device,
+                        scope: device.scope.into_iter().map(ItemId::from).collect(),
+                        edit: device.edit,
                     })
                     .collect()
             })
@@ -490,6 +492,31 @@ impl Manage for Backend {
             })
             .collect();
         self.change(move |engine| engine.approve_restricted_device(scope, &code, now()))
+    }
+
+    fn change_device_workspaces(
+        &self,
+        device: ItemId,
+        workspaces: Vec<ItemId>,
+        edit: bool,
+    ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let mut permissions = vec![Permission::Comment];
+        if edit {
+            permissions.push(Permission::Edit);
+        }
+        let permissions = Permissions::of(&permissions);
+        let scope = workspaces
+            .into_iter()
+            .map(|workspace| ScopeEntry {
+                workspace: workspace.into(),
+                resource: None,
+                permissions,
+            })
+            .collect();
+        self.change(move |engine| engine.change_restricted_scope(device.into(), scope, now()))
     }
 
     fn cancel_adding_device(&self) -> Reply<()> {

@@ -143,6 +143,10 @@ pub struct DeviceItem {
     pub full: bool,
     pub revoked: bool,
     pub this_device: bool,
+    /// For a device with limited access, its workspaces, and whether it may
+    /// edit in them.
+    pub scope: Vec<ItemId>,
+    pub edit: bool,
 }
 
 /// The progress of adding another device from this one.
@@ -271,6 +275,17 @@ pub trait Manage: Backend {
         _workspaces: Vec<ItemId>,
         _edit: bool,
         _code: String,
+    ) -> Reply<()> {
+        unsupported()
+    }
+    /// Changes the workspaces of a device with limited access, to comment
+    /// and, if `edit`, to change documents. The device deletes what it held
+    /// of workspaces it no longer has.
+    fn change_device_workspaces(
+        &self,
+        _device: ItemId,
+        _workspaces: Vec<ItemId>,
+        _edit: bool,
     ) -> Reply<()> {
         unsupported()
     }

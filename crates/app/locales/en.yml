@@ -714,3 +714,9 @@ plugins.older_version: "It is an older version than the installed %{version}."
 # deleted its data; %{name} is the workspace.
 notifications.removed_from_workspace: "You no longer have access to %{name}. Its documents were deleted from this device."
 notifications.removed_from_unnamed: "You no longer have access to a workspace. Its documents were deleted from this device."
+
+# A device with limited access: choosing its workspaces again.
+account.change_workspaces: "Change workspaces…"
+account.change_workspaces_title: "Workspaces of %{name}"
+account.change_workspaces_hint: "The device can use only the workspaces you choose, and deletes what it holds of the others. Keys it already received stay valid: to end its access to them, remove the device."
+account.save_workspaces: "Save"

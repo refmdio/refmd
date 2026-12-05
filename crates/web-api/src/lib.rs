@@ -359,6 +359,13 @@ pub enum Call {
         edit: bool,
         code: String,
     },
+    /// Certifies a device with limited access again for these workspaces,
+    /// to comment and, if `edit`, to change documents.
+    ChangeDeviceWorkspaces {
+        device: String,
+        workspaces: Vec<String>,
+        edit: bool,
+    },
     /// Signs out every device of the account.
     SignOutEverywhere,
     /// The comment threads of a document, answered with
@@ -642,6 +649,12 @@ pub struct Device {
     pub full: bool,
     pub revoked: bool,
     pub this_device: bool,
+    /// For a device with limited access, its workspaces, and whether it may
+    /// edit in them.
+    #[serde(default)]
+    pub scope: Vec<String>,
+    #[serde(default)]
+    pub edit: bool,
 }
 
 /// The progress of adding this browser to an account.
