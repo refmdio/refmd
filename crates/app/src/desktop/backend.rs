@@ -598,6 +598,27 @@ impl crate::shared::transfer::Transfer for Backend {
             };
             let mut report = crate::shared::transfer::ImportReport::default();
             for path in paths {
+                // A picked file that is not Markdown is for plugins' import
+                // formats, which the workbench runs.
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let other = std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file())
+                    && !refmd_engine::transfer::is_markdown(&name);
+                if other {
+                    let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
+                    if size > crate::shared::plugins::processing::MAX_CONTENT as u64 {
+                        report.skipped.push((name, "larger than 64 MiB".into()));
+                        continue;
+                    }
+                    match std::fs::read(&path) {
+                        Ok(content) => report.other_files.push((name, content)),
+                        Err(error) => report.skipped.push((name, error.to_string())),
+                    }
+                    continue;
+                }
                 let mut source = DirectorySource::open_named(&path)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
                 let summary = self

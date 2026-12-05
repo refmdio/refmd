@@ -92,6 +92,7 @@ impl Transfer for Fake {
             folders: 1,
             attachments: 1,
             skipped: vec![("unused.pdf".into(), "not a Markdown file".into())],
+            other_files: Vec::new(),
         })))
     }
 
@@ -120,6 +121,7 @@ fn reports_read_as_sentences() {
         folders: 0,
         attachments: 2,
         skipped: vec![("a.pdf".into(), "not a Markdown file".into())],
+        other_files: Vec::new(),
     };
     assert_eq!(
         import_message(&report),
@@ -193,4 +195,23 @@ fn imports_into_the_workspace_and_exports_it_after_confirming(cx: &mut TestAppCo
         *backend.exports.borrow(),
         [(WORKSPACE, None, "Team".to_owned())]
     );
+}
+
+#[test]
+fn import_formats_are_matched_by_extension() {
+    use crate::shared::plugins::{Processor, ProcessorKind};
+    let format = |id: &str, extensions: &[&str]| Processor {
+        plugin: "org.example".into(),
+        id: id.into(),
+        title: id.into(),
+        kind: ProcessorKind::Import {
+            extensions: extensions.iter().map(|e| (*e).to_owned()).collect(),
+        },
+    };
+    let formats = [format("a", &["csv", "tsv"]), format("b", &["csv"])];
+    assert_eq!(super::extension_of("Ideas.CSV").as_deref(), Some("csv"));
+    assert_eq!(super::extension_of(".csv"), None);
+    assert_eq!(super::formats_for(&formats, "csv").len(), 2, "a choice");
+    assert_eq!(super::formats_for(&formats, "tsv")[0].id, "a");
+    assert!(super::formats_for(&formats, "pdf").is_empty());
 }

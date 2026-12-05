@@ -54,3 +54,18 @@ count.files.one:
 count.files.other:
   en: "%{count} files"
   ja: "%{count} 個のファイル"
+transfer.choose_format:
+  en: "Which plugin should read “%{name}”?"
+  ja: "「%{name}」をどのプラグインで読み込みますか？"
+transfer.choose_format_hint:
+  en: "Several plugins read files of this type. Your choice applies to every picked file of this type."
+  ja: "この種類のファイルを読み込めるプラグインが複数あります。選んだプラグインで、この種類のファイルをすべて読み込みます。"
+transfer.skip:
+  en: "Skip These Files"
+  ja: "これらのファイルは読み込まない"
+transfer.export_title_any:
+  en: "Export “%{name}”?"
+  ja: "「%{name}」を書き出しますか？"
+transfer.export_markdown:
+  en: "Export as Markdown…"
+  ja: "Markdown として書き出す…"

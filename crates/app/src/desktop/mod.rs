@@ -310,3 +310,5 @@ mod offline_tests;
 mod plugin_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfer_tests;

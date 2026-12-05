@@ -37,6 +37,8 @@ impl<T: Transport> Transfer for WebBackend<T> {
                     folders: folders as usize,
                     attachments: attachments as usize,
                     skipped,
+                    // The web client runs no plugins yet.
+                    other_files: Vec::new(),
                 }),
                 _ => None,
             });

@@ -1,0 +1,146 @@
+//! Importing and exporting from the workbench with the sample plugin's
+//! formats (plugins/sample): a picked CSV file is read by its import format
+//! beside Markdown files, and a document goes out in its export format or as
+//! Markdown files. Build the plugins first: `cargo build --release --target
+//! wasm32-unknown-unknown` in `plugins/`; the test is skipped without them.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext};
+use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+use refmd_engine::session::auth::encode_id;
+use refmd_plugins::capability::Capability;
+
+use super::tests::{init, local_backend, window_options};
+use super::workbench::Workbench;
+
+const SAMPLE: &str = "org.example.sample";
+
+fn sample_module() -> Option<Vec<u8>> {
+    std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/target/wasm32-unknown-unknown/release/refmd_plugin_sample.wasm"),
+    )
+    .ok()
+}
+
+/// Runs the interface until `done`; plugins answer on their own threads.
+fn settle(cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    panic!("the workbench did not {what}");
+}
+
+#[gpui_kit::test]
+fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
+    init(cx);
+    let Some(module) = sample_module() else {
+        eprintln!("the sample plugin isn't built; build plugins/ to run this test");
+        return;
+    };
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let manager = backend.plugins();
+    manager.install(manager.inspect(module).unwrap()).unwrap();
+    for capability in [Capability::ReadDocuments, Capability::WriteDocuments] {
+        manager.set_grant(SAMPLE, capability, true).unwrap();
+    }
+    manager.set_workspace(SAMPLE, &encode_id(&workspace), true);
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    // A CSV file picked with a Markdown file goes through the plugin's
+    // format, and the Markdown file through the Markdown import.
+    let files = tempfile::tempdir().unwrap();
+    let csv = files.path().join("ideas.csv");
+    std::fs::write(&csv, "First,one\nSecond,two\n").unwrap();
+    let markdown = files.path().join("Plan.md");
+    std::fs::write(&markdown, "# Plan\n").unwrap();
+    click(cx, "import-files");
+    cx.simulate_path_prompt_response(move |_| Some(vec![csv, markdown]));
+    let titles = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
+        let mut titles: Vec<(String, String)> = engine
+            .lock()
+            .unwrap()
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .map(|document| (document.title, document.kind))
+            .collect();
+        titles.sort();
+        titles
+    };
+    settle(cx, "import the files", &|_| titles(&engine).len() == 4);
+    assert_eq!(
+        titles(&engine),
+        [
+            ("First".to_owned(), KIND_MARKDOWN.to_owned()),
+            ("Imported".to_owned(), KIND_FOLDER.to_owned()),
+            ("Plan".to_owned(), KIND_MARKDOWN.to_owned()),
+            ("Second".to_owned(), KIND_MARKDOWN.to_owned()),
+        ]
+    );
+
+    // The open document goes out in the plugin's format, after the dialog
+    // offers it beside Markdown.
+    let plan = engine
+        .lock()
+        .unwrap()
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|document| document.title == "Plan")
+        .unwrap()
+        .resource;
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, "export-files");
+    click(cx, "export-format-0");
+    settle(cx, "export the document", &|cx| {
+        cx.did_prompt_for_new_path()
+    });
+    let saved = files.path().join("Plan.txt");
+    let target = saved.clone();
+    cx.simulate_new_path_selection(move |_| Some(target));
+    settle(cx, "save the file", &|_| saved.exists());
+    assert!(std::fs::read_to_string(&saved).unwrap().starts_with("Plan"));
+
+    // Or as Markdown files, into a new directory named after it.
+    click(cx, "export-files");
+    click(cx, "export-markdown");
+    let destination = tempfile::tempdir().unwrap();
+    let chosen = destination.path().to_path_buf();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    let written = destination.path().join("Plan/Plan.md");
+    settle(cx, "write the Markdown file", &|_| written.exists());
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), "# Plan\n");
+}
