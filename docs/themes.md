@@ -1,0 +1,236 @@
+# Themes
+
+This document specifies how the desktop and web clients can be themed:
+the theme package, the names of the interface's parts that themes can style,
+the stylesheet language, and the rules that keep themed clients usable and
+safe. The requirements are F-APP-1 to F-APP-5 of
+[Requirements](requirements.md).
+
+## 1. Overview
+
+A theme is data. It contains no code, so it needs no capabilities and runs
+nothing. A theme can:
+
+1. set the design tokens of the interface: colors, fonts, radii, shadows,
+   and syntax highlighting (section 3);
+2. style named parts of the interface and of documents with stylesheet rules
+   (sections 4 and 5);
+3. declare settings that users adjust, such as an accent color (section 6);
+4. bring its own fonts and background images (section 7).
+
+A client applies one theme at a time, chosen per device. Themes take effect
+in both clients alike.
+
+## 2. Theme Packages
+
+A theme package is a ZIP archive with the extension `.refmd-theme`, of at
+most 20 MiB, holding:
+
+| Path | Content | Required |
+| --- | --- | --- |
+| `theme.json` | The manifest and design tokens (section 3) | Yes |
+| `style.css` | Stylesheet rules (sections 4 and 5) | No |
+| `fonts/` | OpenType or WOFF2 font files (section 7) | No |
+| `images/` | PNG, JPEG, or WebP images (section 7) | No |
+
+Any other entry, an entry outside these paths, a path with `..`, or a
+compressed size ratio above 100 makes the package invalid.
+
+The manifest names the theme:
+
+```json
+{
+  "id": "org.example.nord",
+  "name": "Nord",
+  "version": "1.2.0",
+  "author": "Example",
+  "names": 1,
+  "themes": [ ... ],
+  "settings": [ ... ]
+}
+```
+
+- `id` identifies the theme, as for plugins: a reverse domain name of at
+  most 255 bytes.
+- `names` is the version of the list of names (section 4.3) that the
+  stylesheet was written for.
+- `themes` holds one or more design token sets (section 3), typically a
+  light and a dark one.
+- `settings` declares user settings (section 6).
+
+## 3. Design Tokens
+
+The entries of `themes` use the theme format of GPUI Kit, the component
+library of the clients: a name, a mode (`light` or `dark`), fonts and their
+sizes, the radius of controls, shadows, about 180 named colors of
+components and states, and a `highlight` section for syntax highlighting in
+the format Zed uses. A package with both a light and a dark entry follows
+the system's appearance unless the user chooses one.
+
+Tokens cover everything that GPUI Kit draws, including the inside of its
+components, such as buttons, inputs, menus, and lists. Stylesheet rules do
+not reach inside components (section 4).
+
+## 4. Stylesheet
+
+### 4.1 Selectors
+
+`style.css` uses a subset of CSS. A rule's selector names parts of the
+interface (section 4.3) or of documents (section 5):
+
+| Selector | Matches |
+| --- | --- |
+| `sidebar` | the part named `sidebar` |
+| `sidebar tree-item` | a `tree-item` anywhere inside `sidebar` |
+| `tab-bar > tab` | a `tab` directly inside `tab-bar` |
+| `tree-item:selected` | a `tree-item` in the selected state |
+| `heading[level="2"]` | a part with that attribute |
+| `a, b` | either selector |
+
+The states are `:hover`, `:active`, `:focus`, `:focus-visible`,
+`:selected`, `:disabled`, and `:checked`, where a part has them. The editor
+and its contents also match `[mode="source"]`, `[mode="rendered"]`, or
+`[mode="preview"]`. Specificity and order decide between rules as in CSS. The
+universal selector, sibling combinators, and other pseudo-classes and
+pseudo-elements are not supported; a rule that uses them is ignored.
+
+`@media (prefers-color-scheme: dark)` and `light` select rules by the
+appearance in use. Custom properties (`--accent: #5e81ac`) and `var()` are
+supported, including the variables of settings (section 6).
+
+### 4.2 Properties
+
+| Property | Values |
+| --- | --- |
+| `background` | a color, a `linear-gradient()`, or for areas an image (section 7) |
+| `color` | a color |
+| `font-family` | an installed font, a font of the theme, or a generic family |
+| `font-size` | 10px to 40px, scaled with the user's zoom |
+| `font-weight` | 100 to 900 |
+| `font-style` | `normal`, `italic` |
+| `line-height` | 1 to 3 |
+| `text-decoration` | `none`, `underline`, `line-through` |
+| `border`, `border-width`, `border-color`, `border-style` | widths of 0 to 4px; `solid` or `dashed` |
+| `border-radius` | 0 to 24px |
+| `box-shadow` | up to three shadows |
+| `padding`, `gap` | 0 to 32px |
+| `opacity` | 0.4 to 1 |
+
+Values outside these ranges are clamped. Other properties are ignored.
+Properties that would move, hide, or resize parts beyond their padding,
+such as `display`, `position`, `width`, or `margin`, are not supported:
+themes change how the interface looks, not how it is laid out or operated.
+
+### 4.3 Names
+
+The parts of the interface that rules can name form a versioned list. A
+version may add names; a name is renamed or removed only in a new version,
+and clients keep accepting the names of the previous version for at least
+one major release. Rules with unknown names are ignored, and the client
+reports them in the theme's details.
+
+Version 1:
+
+| Name | Part |
+| --- | --- |
+| `window` | The window's background |
+| `sidebar`, `sidebar-header`, `tree`, `tree-item` | The sidebar, its header, the document tree, and its items (`[kind="folder"]` or `[kind="document"]`) |
+| `workspace-switcher` | The workspace menu of the sidebar |
+| `tab-bar`, `tab` | The tabs of a pane |
+| `pane`, `pane-header` | A pane and its header with the mode buttons |
+| `editor` | The editor of a document, with `[mode]` |
+| `status-bar` | The status bar |
+| `command-palette` | The command palette |
+| `dialog`, `sheet` | Dialogs and side sheets |
+| `panel` | Panels such as members, sharing, history, and comments |
+| `notification`, `banner` | Notifications and banners |
+| `comment`, `presence-caret`, `presence-selection` | Comments and other editors' carets and selections |
+
+## 5. Documents
+
+Rules also style the rendered parts of documents, in rendered editing and
+preview:
+
+| Name | Part |
+| --- | --- |
+| `content` | The document as a whole |
+| `heading` | A heading, with `[level="1"]` to `[level="6"]` |
+| `paragraph`, `list`, `list-item`, `task` | Paragraphs, lists, items, and task items (`:checked`) |
+| `blockquote` | A block quote |
+| `code-block`, `code` | Code blocks and inline code |
+| `table`, `table-header`, `table-cell` | Tables |
+| `link` | Links |
+| `rule` | Horizontal rules |
+| `image` | Images |
+| `diagram`, `formula` | Blocks rendered by plugins, such as Mermaid and mathematics |
+
+Syntax highlighting inside code blocks follows the `highlight` tokens
+(section 3). Source mode shows the Markdown text and is styled through
+`editor[mode="source"]` and the tokens.
+
+## 6. Settings
+
+A theme may declare settings that users adjust in the client's appearance
+preferences, each bound to a custom property:
+
+```json
+"settings": [
+  { "id": "accent", "label": { "en": "Accent", "ja": "アクセント" },
+    "type": "color", "default": "#5e81ac" },
+  { "id": "content-width", "label": { "en": "Line width", "ja": "行の幅" },
+    "type": "choice", "default": "normal",
+    "options": { "narrow": "38rem", "normal": "46rem", "wide": "60rem" } }
+]
+```
+
+The types are `color`, `number` (with `min`, `max`, and a unit), `choice`,
+and `toggle` (two values). A setting's value is the variable `--{id}`. Labels
+are given per language, with English as the fallback. Settings are kept per
+device and per theme.
+
+## 7. Fonts and Images
+
+Font files in `fonts/` are added to the client's fonts while the theme is in
+use and can be named in `font-family`. A theme declares its fonts' licenses
+in the manifest (`"fonts": [{ "file", "family", "license" }]`), and the
+client shows them in the theme's details.
+
+Images in `images/` can be the background of the areas `window`,
+`sidebar`, `editor`, and `content`, as
+`background: url("images/name.webp") cover` (or `contain`, or `repeat`),
+behind their content. Each image is at most 16 megapixels; images are checked
+before they are decoded, as attachments are.
+
+## 8. Safety and Accessibility
+
+- A theme is data: it cannot run code, contact the network, or read
+  documents. Images and fonts in a package are the only resources it loads,
+  and only from the package.
+- After a theme's tokens and rules are applied, the client checks the
+  contrast of text against its background (4.5:1, or 3:1 for large text) and
+  of control borders and focus indicators (3:1), and adjusts colors that
+  fall short, as it does for its own themes (requirement 2.5). The theme's
+  details list the adjustments.
+- Controls keep a target size of at least 24 by 24 pixels, focus indicators
+  stay visible, and nothing can be hidden or moved.
+- The command palette always offers "Use the Default Theme", and starting
+  the desktop client with `--default-theme`, or opening the web client with
+  `?theme=default`, starts it with the default theme, so that a theme that
+  makes the interface hard to use can always be turned off.
+- The clients include a high-contrast theme.
+
+## 9. Installation
+
+Themes are installed like plugins ([Plugins](plugins.md), section 7):
+
+- from a file, or from an HTTPS address, whose package is recorded with its
+  SHA-384 hash;
+- an update is offered when the package at the recorded address changes;
+- a package from another source that claims an installed theme's `id` is not
+  an update: the client offers to replace the installed theme, which resets
+  its settings;
+- uninstalling removes the package and its settings.
+
+Installed themes and the choice of theme are device settings
+([Local storage](storage.md), section 4). Themes are not synchronized
+between devices or shared through workspaces.

@@ -112,6 +112,25 @@ product does and the qualities it must have.
   entries describing who performed which action on which resource. Members with
   the corresponding permission can read the audit log of their workspace.
 
+### 1.7 Appearance
+
+- **F-APP-1** The interface follows the system's light or dark appearance, and
+  users can choose light or dark instead. The clients include a high-contrast
+  theme.
+- **F-APP-2** Users can install themes that change the interface's colors,
+  fonts, radii, shadows, and syntax highlighting, and the look of named parts
+  of the interface and of rendered documents. Themes are data: they cannot run
+  code, and they cannot hide or move parts of the interface.
+- **F-APP-3** A theme can declare settings, such as an accent color, that
+  users adjust, and can bring its own fonts and background images.
+- **F-APP-4** Themes are installed from a file or an address and updated like
+  plugins, and are chosen per device.
+- **F-APP-5** Every theme keeps the interface accessible (section 2.5), and a
+  theme can always be turned off, even when it makes the interface hard to
+  use.
+
+The theme format is specified in [Themes](themes.md).
+
 ## 2. Non-Functional Requirements
 
 ### 2.1 Platforms
@@ -208,15 +227,18 @@ specified in [Technology](technology.md).
 
 RefMD is under development. These requirements are not met yet:
 
-- **Plugins in the web client** (F-EDIT-6, F-EXT-1 to F-EXT-3, F-EXT-6). The
-  web client does not run plugins yet, so it shows Mermaid diagrams and
-  formulas as their source and offers no plugin features; the desktop client
-  runs them.
+- **Plugins in the web client** (F-EXT-1 to F-EXT-3, F-EXT-6). The web
+  client runs the official renderers, but its plugins cannot yet use
+  documents, plugin data, credentials, or notifications, and it has no screen
+  for installing other plugins or granting capabilities.
 - **Performance** (section 2.3). Opening a document of 100 KiB that is not
   cached, and members' devices taking in a key replacement of a large
   workspace, did not meet their targets when last measured
   ([Technology](technology.md), section 9).
-- **Accessibility** (section 2.5). Conformance with WCAG 2.2 level AA has not
-  been evaluated.
+- **Accessibility** (section 2.5). The web client does not expose its
+  interface to screen readers yet ([Accessibility](accessibility.md),
+  section 5).
 - **Platforms** (section 2.1). The web client has not been tested on iOS
   devices.
+- **Appearance** (section 1.7). Themes are specified but not implemented
+  yet.
