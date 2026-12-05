@@ -378,6 +378,7 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "futures",
+ "gpui-fast-platform",
  "gpui-kit",
  "js-sys",
  "refmd-engine",

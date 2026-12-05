@@ -171,6 +171,90 @@ pub fn keep_accessible_colors(cx: &mut App) {
         .detach();
 }
 
+/// The display server to connect to on Linux: Wayland when `WAYLAND_DISPLAY`
+/// names a socket that exists, else X11 when `DISPLAY` is set, so that a
+/// stale `WAYLAND_DISPLAY`, as in a session started over SSH with X
+/// forwarding, falls back to X11 instead of failing (requirement 2.1).
+#[cfg(target_os = "linux")]
+pub fn linux_windowing() -> gpui_kit::WindowingRequest {
+    gpui_kit::WindowingRequest::Windowed(
+        reachable_display(gpui_kit::GraphicalEnvironment::detect()),
+    )
+}
+
+/// `environment`, without its Wayland display when that names no socket
+/// and an X11 display is set.
+#[cfg(target_os = "linux")]
+fn reachable_display(
+    mut environment: gpui_kit::GraphicalEnvironment,
+) -> gpui_kit::GraphicalEnvironment {
+    let socket = environment.wayland_display.as_ref().and_then(|name| {
+        let name = std::path::Path::new(name);
+        if name.is_absolute() {
+            Some(name.to_path_buf())
+        } else {
+            environment
+                .xdg_runtime_dir
+                .as_ref()
+                .map(|directory| std::path::Path::new(directory).join(name))
+        }
+    });
+    let wayland = socket.is_some_and(|socket| socket.exists());
+    let x11 = environment
+        .x11_display
+        .as_ref()
+        .is_some_and(|display| !display.is_empty());
+    if !wayland && x11 {
+        environment.wayland_display = None;
+    }
+    environment
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod display_tests {
+    use super::reachable_display;
+
+    fn environment(
+        wayland: Option<&str>,
+        x11: Option<&str>,
+        runtime: &std::path::Path,
+    ) -> gpui_kit::GraphicalEnvironment {
+        gpui_kit::GraphicalEnvironment {
+            wayland_display: wayland.map(Into::into),
+            x11_display: x11.map(Into::into),
+            xdg_runtime_dir: Some(runtime.as_os_str().to_owned()),
+            current_desktop: None,
+            activation_token: None,
+        }
+    }
+
+    #[test]
+    fn prefers_wayland_and_falls_back_to_x11() {
+        let runtime = tempfile::tempdir().unwrap();
+        std::fs::write(runtime.path().join("wayland-1"), b"").unwrap();
+        // A Wayland socket that exists is used.
+        let chosen = reachable_display(environment(Some("wayland-1"), Some(":0"), runtime.path()));
+        assert_eq!(
+            chosen.wayland_display.as_deref(),
+            Some("wayland-1".as_ref())
+        );
+        // A stale one gives way to X11.
+        let chosen = reachable_display(environment(Some("wayland-9"), Some(":0"), runtime.path()));
+        assert_eq!(chosen.wayland_display, None);
+        assert_eq!(chosen.x11_display.as_deref(), Some(":0".as_ref()));
+        // Without X11 it is kept, and connecting reports the error.
+        let chosen = reachable_display(environment(Some("wayland-9"), None, runtime.path()));
+        assert_eq!(
+            chosen.wayland_display.as_deref(),
+            Some("wayland-9".as_ref())
+        );
+        // An absolute socket path.
+        let absolute = runtime.path().join("wayland-1");
+        let chosen = reachable_display(environment(absolute.to_str(), Some(":0"), runtime.path()));
+        assert!(chosen.wayland_display.is_some());
+    }
+}
+
 /// The smallest window in which every screen keeps its primary task.
 pub fn minimum_window_size() -> Size<Pixels> {
     size(px(720.), px(480.))

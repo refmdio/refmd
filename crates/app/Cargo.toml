@@ -35,6 +35,12 @@ zeroize = "1.9.2"
 [dev-dependencies]
 gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "test-support"] }
 
+# Linux: Wayland beside X11 (GPUI Kit's `x11` feature). GPUI Kit has no
+# Wayland feature, so it is enabled on the platform crate it builds on, which
+# Cargo unifies; the backend is chosen at run time (src/lib.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui-fast-platform = { version = "0.1.20", default-features = false, features = ["wayland"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
 refmd-protocol = { path = "../protocol" }

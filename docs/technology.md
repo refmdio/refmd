@@ -91,6 +91,15 @@ roles, names, and states, and actions that assistive technology performs on
 those elements are returned to GPUI. This requires changes to GPUI Fast, which
 RefMD contributes upstream and carries as a patch until they are released.
 
+On Linux, the desktop client includes GPUI's Wayland and X11 backends. It
+connects to Wayland when `WAYLAND_DISPLAY` names a socket that exists, and
+otherwise to X11 when `DISPLAY` is set, so that a stale `WAYLAND_DISPLAY`
+does not keep it from starting. Input methods reach it through
+text-input-v3 on Wayland and XIM on X11. Under a headless Sway compositor,
+a window opens on Wayland, and fcitx5 with Mozc composes Japanese in a text
+field through text-input-v3 (preedit, then committed text); under Xvfb, a
+window opens on X11.
+
 On iOS and Android, the web client runs as an installed web app. It requests
 persistent storage, because browsers may otherwise evict an origin's data,
 including device keys and unsent changes. On iOS, persistent storage is granted
