@@ -275,7 +275,11 @@ async fn joined_loop(
                         flush_all(context, client, &mut joined, &sender).await?;
                     }
                     SocketStatus::Connected => {}
-                    SocketStatus::Closed => {
+                    // The socket stopped for good, as when the server ends
+                    // the sign-in after "Sign out all devices": the session
+                    // starts again, which asks for a socket token and so
+                    // learns whether the user was signed out.
+                    now if socket_gave_up(&now) => {
                         return Err(SessionError::Connection("the connection closed".into()));
                     }
                     _ => {
@@ -288,6 +292,12 @@ async fn joined_loop(
             }
         }
     }
+}
+
+/// Whether the socket stopped for good: closed, or disconnected with no
+/// attempt to reconnect scheduled.
+fn socket_gave_up(status: &SocketStatus) -> bool {
+    matches!(status, SocketStatus::Closed | SocketStatus::Disconnected)
 }
 
 /// Waits on the account channel until another device adds this one, or the
@@ -805,4 +815,23 @@ async fn refresh_principals(
     }
     changes.extend(context.engine()?.retry_pending(workspace)?);
     Ok(changes)
+}
+
+#[cfg(test)]
+mod socket_tests {
+    use phoenix_channel_client::SocketStatus;
+
+    use super::socket_gave_up;
+
+    /// A socket that stopped without a retry ends the session, which then
+    /// asks for a token and learns of a sign-out; one that is reconnecting
+    /// does not.
+    #[test]
+    fn the_session_ends_when_the_socket_gives_up() {
+        assert!(socket_gave_up(&SocketStatus::Closed));
+        assert!(socket_gave_up(&SocketStatus::Disconnected));
+        assert!(!socket_gave_up(&SocketStatus::WaitingToReconnect));
+        assert!(!socket_gave_up(&SocketStatus::Connecting));
+        assert!(!socket_gave_up(&SocketStatus::Connected));
+    }
 }
