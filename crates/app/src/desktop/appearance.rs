@@ -8,7 +8,9 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 use super::Platform;
-use crate::shared::appearance::{Appearance, AppearanceStorage, NoStorage};
+use crate::shared::appearance::{Appearance, AppearanceHost, NoStorage};
+use crate::shared::theme_package::MAX_PACKAGE;
+use futures::future::LocalBoxFuture;
 
 /// The command-line flag that starts the client with the default theme
 /// (themes section 8).
@@ -36,7 +38,7 @@ impl DataDirectory {
     }
 }
 
-impl AppearanceStorage for DataDirectory {
+impl AppearanceHost for DataDirectory {
     fn read(&self, name: &str) -> Option<Vec<u8>> {
         std::fs::read(self.path(name)?).ok()
     }
@@ -58,13 +60,82 @@ impl AppearanceStorage for DataDirectory {
             let _ = std::fs::remove_file(path);
         }
     }
+
+    fn pick_package(
+        &self,
+        cx: &mut App,
+    ) -> LocalBoxFuture<'static, Result<Option<Vec<u8>>, String>> {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        let reader = cx.background_executor().clone();
+        Box::pin(async move {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return Ok(None);
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return Ok(None);
+            };
+            reader
+                .spawn(async move { read_package_file(&path) })
+                .await
+                .map(Some)
+        })
+    }
+
+    fn download(
+        &self,
+        address: &str,
+        cx: &mut App,
+    ) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
+        let address = address.to_owned();
+        let task = cx
+            .background_executor()
+            .spawn(async move { download(&address) });
+        Box::pin(task)
+    }
+}
+
+/// Reads a package file the user picked, refusing a file too large to be a
+/// package before reading it.
+fn read_package_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if metadata.len() > MAX_PACKAGE as u64 {
+        return Err(crate::i18n::tr("theme.invalid.too_large").to_string());
+    }
+    std::fs::read(path).map_err(|error| error.to_string())
+}
+
+/// Downloads a package; blocks, so it runs on a background thread.
+fn download(address: &str) -> Result<Vec<u8>, String> {
+    let url: url::Url = address.parse().map_err(|_| "invalid address".to_owned())?;
+    let response = refmd_engine::session::run_blocking(refmd_engine::session::fetch::fetch(
+        refmd_engine::session::fetch::FetchRequest {
+            method: "GET".into(),
+            url,
+            headers: vec![("Accept".into(), "application/zip".into())],
+            body: Vec::new(),
+        },
+    ))
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    if response.status != 200 {
+        return Err(format!("HTTP {}", response.status));
+    }
+    if response.body.len() > MAX_PACKAGE {
+        return Err(crate::i18n::tr("theme.invalid.too_large").to_string());
+    }
+    Ok(response.body)
 }
 
 /// Reads the appearance from the data directory, uses the default theme when
 /// the client was started with [`DEFAULT_THEME_FLAG`], and follows the
 /// window's appearance.
 pub fn init(platform: &Platform, window: &mut Window, cx: &mut App) {
-    let storage: Rc<dyn AppearanceStorage> = match &platform.options {
+    let storage: Rc<dyn AppearanceHost> = match &platform.options {
         Some(options) => Rc::new(DataDirectory {
             root: options.paths.root().to_path_buf(),
         }),
@@ -78,7 +149,7 @@ pub fn init(platform: &Platform, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::DataDirectory;
-    use crate::shared::appearance::AppearanceStorage as _;
+    use crate::shared::appearance::AppearanceHost as _;
 
     #[test]
     fn names_stay_inside_the_data_directory() {

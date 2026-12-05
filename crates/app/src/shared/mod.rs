@@ -26,6 +26,8 @@ pub mod tabs;
 pub mod tags;
 pub mod text;
 pub mod theme_builtin;
+pub mod theme_package;
+pub mod theme_store;
 pub mod transfer;
 pub mod workbench;
 

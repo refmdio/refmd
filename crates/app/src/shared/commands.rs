@@ -43,10 +43,14 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ResetZoom,
+    /// Uses the default theme until the next start, so that a theme that
+    /// makes the interface hard to use can always be turned off (themes
+    /// section 8).
+    UseDefaultTheme,
 }
 
 impl Command {
-    pub const ALL: [Command; 27] = [
+    pub const ALL: [Command; 28] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -74,6 +78,7 @@ impl Command {
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ResetZoom,
+        Command::UseDefaultTheme,
     ];
 
     /// The stable name in the stored keymap.
@@ -106,6 +111,7 @@ impl Command {
             Command::ZoomIn => "zoom_in",
             Command::ZoomOut => "zoom_out",
             Command::ResetZoom => "reset_zoom",
+            Command::UseDefaultTheme => "use_default_theme",
         }
     }
 

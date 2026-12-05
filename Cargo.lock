@@ -427,6 +427,7 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "base64ct",
+ "crc32fast",
  "futures",
  "gpui-fast-platform",
  "gpui-kit",
@@ -434,6 +435,7 @@ dependencies = [
  "icu_locale_core",
  "icu_plurals",
  "js-sys",
+ "miniz_oxide 0.9.1",
  "refmd-engine",
  "refmd-plugins",
  "refmd-protocol",
@@ -441,6 +443,7 @@ dependencies = [
  "rust-i18n",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sys-locale",
  "tempfile",
  "url",

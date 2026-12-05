@@ -24,6 +24,11 @@ icu_plurals = { version = "2.4.0", default-features = false, features = ["compil
 refmd-plugins = { path = "../plugins" }
 # Plugin requests carry files in base64 (src/shared/plugins).
 base64ct = { version = "1.8.3", features = ["alloc"] }
+# Theme packages: ZIP entries stored or deflated, checked by CRC-32, and
+# recorded by their SHA-384 hash (src/shared/theme_package.rs).
+crc32fast = "1.5.6"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+sha2 = { version = "0.11.3", default-features = false }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.

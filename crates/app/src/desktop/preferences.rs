@@ -132,6 +132,7 @@ pub struct PreferencesPanel {
     choice: Option<Language>,
     /// The font to suggest, when none covers the language's script.
     missing_font: Option<&'static str>,
+    appearance: Entity<crate::shared::appearance_view::AppearancePanel>,
 }
 
 impl PreferencesPanel {
@@ -142,6 +143,7 @@ impl PreferencesPanel {
         Self {
             choice,
             missing_font: missing_font_for_language(cx),
+            appearance: cx.new(crate::shared::appearance_view::AppearancePanel::new),
         }
     }
 
@@ -214,7 +216,7 @@ impl Render for PreferencesPanel {
                         .text_color(muted),
                 )
             })
-            .child(crate::shared::appearance_view::appearance_section(cx))
+            .child(self.appearance.clone())
     }
 }
 

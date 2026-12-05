@@ -249,12 +249,13 @@ pub fn account_menu<T: Transport>(
     .when_some(store, |menu, store| {
         menu.item(
             PopupMenuItem::new(tr("language.menu")).on_click(move |_, window, cx| {
-                window.open_sheet(cx, move |sheet, _, cx| {
+                let appearance = cx.new(crate::shared::appearance_view::AppearancePanel::new);
+                window.open_sheet(cx, move |sheet, _, _| {
                     sheet
                         .title(tr("language.label"))
                         .size(px(360.))
                         .child(language_choice(store))
-                        .child(crate::shared::appearance_view::appearance_section(cx))
+                        .child(appearance.clone())
                 });
             }),
         )

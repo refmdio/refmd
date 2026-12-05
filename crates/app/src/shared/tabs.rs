@@ -603,6 +603,9 @@ impl<B: Hooks> Workbench<B> {
             Command::ZoomIn => self.zoom(Some(ZOOM_STEP), cx),
             Command::ZoomOut => self.zoom(Some(-ZOOM_STEP), cx),
             Command::ResetZoom => self.zoom(None, cx),
+            Command::UseDefaultTheme => {
+                crate::shared::appearance::Appearance::use_default_theme(Some(window), cx)
+            }
             Command::GrowPane => self.resize_focused_pane(PANE_STEP, window, cx),
             Command::ShrinkPane => self.resize_focused_pane(-PANE_STEP, window, cx),
         }
