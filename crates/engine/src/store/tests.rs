@@ -222,3 +222,22 @@ fn version_six_moves_document_states_and_keeps_search_entries() {
         .collect();
     assert_eq!(pending, vec![vec![2]]);
 }
+
+/// Stores open on many threads at once, as tests and workers do; each keys
+/// its own database without changing SQLCipher's settings for the others.
+#[test]
+fn stores_open_on_many_threads_at_once() {
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                (0..25)
+                    .map(|_| Store::open_in_memory(&DatabaseKey::generate().unwrap()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|stores| stores.len())
+            })
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap().unwrap(), 25);
+    }
+}

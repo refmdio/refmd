@@ -85,6 +85,34 @@ pub struct Store {
     connection: Connection,
 }
 
+/// Makes SQLCipher's settings for the whole process, once, before any
+/// database is keyed: a wrong key is reported as an error rather than
+/// logged, and memory that held keys is locked and wiped when freed. Both
+/// are global to SQLCipher; setting them from each connection as it opened
+/// changed SQLCipher's allocator while other threads were keying their
+/// databases.
+fn configure_process() -> Result<(), StoreError> {
+    static CONFIGURED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    CONFIGURED
+        .get_or_init(|| {
+            Connection::open_in_memory()
+                .and_then(|connection| {
+                    connection.execute_batch(
+                        "PRAGMA cipher_log_level = NONE;
+                         PRAGMA cipher_memory_security = ON;",
+                    )
+                })
+                .map_err(|error| error.to_string())
+        })
+        .clone()
+        .map_err(|message| {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                Some(message),
+            ))
+        })
+}
+
 impl Store {
     /// Opens or creates the database at `path` with `key`.
     pub fn open(path: &Path, key: &DatabaseKey) -> Result<Self, StoreError> {
@@ -100,8 +128,7 @@ impl Store {
     }
 
     fn unlock(connection: Connection, key: &DatabaseKey) -> Result<Self, StoreError> {
-        // A wrong key is reported as an error, not logged.
-        connection.execute_batch("PRAGMA cipher_log_level = NONE;")?;
+        configure_process()?;
         connection.execute_batch(&key.pragma())?;
         // SQLCipher reports a wrong key on the first read.
         let readable = connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
@@ -110,10 +137,7 @@ impl Store {
         if readable.is_err() {
             return Err(StoreError::WrongKey);
         }
-        connection.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA cipher_memory_security = ON;",
-        )?;
+        connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         #[cfg(not(target_arch = "wasm32"))]
         connection.execute_batch("PRAGMA journal_mode = WAL;")?;
         let mut store = Self { connection };
