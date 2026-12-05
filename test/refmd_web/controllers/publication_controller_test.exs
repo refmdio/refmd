@@ -91,6 +91,9 @@ defmodule RefmdWeb.PublicationControllerTest do
            |> post("/api/publications/withdraw", %{"request" => requests["owner_withdraw"]})
            |> response(204)
 
-    assert build_conn() |> get("/p/" <> slug) |> response(404)
+    missing = build_conn() |> get("/p/" <> slug)
+    assert missing.status == 404
+    assert missing.resp_body =~ ~r/<html lang="[a-z]+">/
+    assert missing.resp_body =~ "This page is not published."
   end
 end

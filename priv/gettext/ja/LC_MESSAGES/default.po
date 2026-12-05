@@ -288,3 +288,8 @@ msgstr "サインイン用のワンタイムコードをメールで送ります
 #, elixir-autogen, elixir-format
 msgid "or"
 msgstr "または"
+
+#: lib/refmd_web/controllers/publication_controller.ex:56
+#, elixir-autogen, elixir-format
+msgid "This page is not published."
+msgstr "このページは公開されていません。"

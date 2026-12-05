@@ -288,3 +288,8 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "or"
 msgstr ""
+
+#: lib/refmd_web/controllers/publication_controller.ex:56
+#, elixir-autogen, elixir-format
+msgid "This page is not published."
+msgstr ""

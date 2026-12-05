@@ -45,8 +45,36 @@ defmodule RefmdWeb.PublicationController do
       |> put_resp_content_type("text/html")
       |> send_resp(200, page(publication))
     else
-      _ -> send_resp(conn, 404, "Not found")
+      _ -> not_published(conn)
     end
+  end
+
+  # A complete page in the visitor's language, under the same policy as
+  # published pages, without links into the client's origin.
+  defp not_published(conn) do
+    locale = Gettext.get_locale(RefmdWeb.Gettext)
+    message = gettext("This page is not published.")
+    escape = &(&1 |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string())
+
+    conn
+    |> put_resp_header(
+      "content-security-policy",
+      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    |> put_resp_header("x-content-type-options", "nosniff")
+    |> put_resp_header("referrer-policy", "no-referrer")
+    |> put_resp_content_type("text/html")
+    |> send_resp(404, """
+    <!doctype html>
+    <html lang="#{escape.(locale)}">
+    <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>#{escape.(message)}</title>
+    <style>body { max-width: 46rem; margin: 4rem auto; padding: 0 1rem; font: 16px/1.6 system-ui, sans-serif; }
+    @media (prefers-color-scheme: dark) { body { background: #0d1117; color: #f0f6fc; } }</style>
+    </head>
+    <body><p>#{escape.(message)}</p></body>
+    </html>
+    """)
   end
 
   # With a separate origin configured, pages are served only there, so that
