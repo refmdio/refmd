@@ -15,12 +15,14 @@ futures = "0.3.34"
 refmd-web-api = { path = "../web-api" }
 # The interface's languages (src/i18n.rs, locales/).
 rust-i18n = "4.2.4"
+# Sanitizing of images in content (src/shared/links.rs), and on the desktop
+# the official renderer plugins in Wasmtime.
+refmd-plugins = { path = "../plugins" }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
-refmd-plugins = { path = "../plugins" }
 sys-locale = "0.3.2"
 refmd-protocol = { path = "../protocol" }
 base64ct = { version = "1.8.3", features = ["alloc"] }

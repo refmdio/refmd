@@ -7,6 +7,7 @@ pub mod blocks;
 pub mod commands;
 pub mod editor;
 pub mod layout;
+pub mod links;
 pub mod manage;
 pub mod model;
 pub mod panels;

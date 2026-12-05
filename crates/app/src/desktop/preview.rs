@@ -461,12 +461,12 @@ impl AttachmentImages {
                 Err(error) => Rendered::Failed(error.to_string()),
             });
         }
-        // Raster images draw at their own size, up to the render width.
-        Some(Rendered::Image(
-            Arc::new(Image::from_bytes(format, data.to_vec())),
-            0.,
-            0.,
-        ))
+        // Raster images draw at their own size, up to the render width, and
+        // only when their header shows a size small enough to decode.
+        Some(match crate::shared::links::raster_image(data.to_vec()) {
+            Some(image) => Rendered::Image(image, 0., 0.),
+            None => Rendered::Failed(tr("preview.image_too_large").into()),
+        })
     }
 }
 
@@ -583,119 +583,121 @@ impl Render for Preview {
         let renderers = self.renderers.clone();
         let images = self.images.clone();
         let dark = cx.theme().mode.is_dark();
-        let view = TextView::markdown("document-preview", self.text.clone())
-            .selectable(true)
-            .markdown_block_parser(|node, _| match node {
-                markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
-                    [markdown_ast::Node::Image(image)] => {
-                        let attachment = super::attach::attachment_of(&image.url)?;
+        let view =
+            crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone()))
+                .selectable(true)
+                .markdown_block_parser(|node, _| match node {
+                    markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice()
+                    {
+                        [markdown_ast::Node::Image(image)] => {
+                            let attachment = super::attach::attachment_of(&image.url)?;
+                            Some(
+                                MarkdownNode::new(
+                                    IMAGE_NODE,
+                                    EmbeddedImage {
+                                        attachment,
+                                        alt: image.alt.clone(),
+                                    },
+                                )
+                                .text(image.alt.clone())
+                                .accessibility_label(
+                                    if image.alt.is_empty() {
+                                        tr("preview.attached_image").to_string()
+                                    } else {
+                                        image.alt.clone()
+                                    },
+                                ),
+                            )
+                        }
+                        _ => None,
+                    },
+                    markdown_ast::Node::Code(code) => {
+                        let language = code.lang.as_deref()?.to_ascii_lowercase();
+                        plugin_of(&language)?;
                         Some(
                             MarkdownNode::new(
-                                IMAGE_NODE,
-                                EmbeddedImage {
-                                    attachment,
-                                    alt: image.alt.clone(),
+                                NODE,
+                                Block {
+                                    language: language.clone(),
+                                    source: code.value.clone(),
                                 },
                             )
-                            .text(image.alt.clone())
-                            .accessibility_label(
-                                if image.alt.is_empty() {
-                                    tr("preview.attached_image").to_string()
-                                } else {
-                                    image.alt.clone()
-                                },
-                            ),
+                            .text(code.value.clone())
+                            .accessibility_label(format!("{language} diagram")),
                         )
                     }
                     _ => None,
-                },
-                markdown_ast::Node::Code(code) => {
-                    let language = code.lang.as_deref()?.to_ascii_lowercase();
-                    plugin_of(&language)?;
-                    Some(
-                        MarkdownNode::new(
-                            NODE,
-                            Block {
-                                language: language.clone(),
-                                source: code.value.clone(),
-                            },
-                        )
-                        .text(code.value.clone())
-                        .accessibility_label(format!("{language} diagram")),
-                    )
-                }
-                _ => None,
-            })
-            .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
-                let Some(embedded) = node.data::<EmbeddedImage>() else {
-                    return div().into_any_element();
-                };
-                let muted = cx.theme().muted_foreground;
-                match images
-                    .as_ref()
-                    .map(|images| images.get(embedded.attachment))
-                {
-                    Some(Rendered::Image(image, width, height)) if width > 0. => {
-                        img(image).w(px(width)).h(px(height)).into_any_element()
-                    }
-                    Some(Rendered::Image(image, _, _)) => {
-                        img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
-                    }
-                    Some(Rendered::Pending) => {
-                        Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
-                            .text_sm()
-                            .text_color(muted)
-                            .into_any_element()
-                    }
-                    Some(Rendered::Failed(error)) => Label::new(tr_with(
-                        "preview.show_failed",
-                        &[("name", &embedded.alt), ("error", &error.to_string())],
-                    ))
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .into_any_element(),
-                    None => div().into_any_element(),
-                }
-            })
-            .markdown_block_renderer(NODE, move |node, _, cx| {
-                let Some(block) = node.data::<Block>() else {
-                    return div().into_any_element();
-                };
-                let key = Key {
-                    language: block.language.clone(),
-                    source: block.source.clone(),
-                    dark,
-                };
-                match renderers.get(&key) {
-                    Rendered::Image(image, width, height) => {
-                        img(image).w(px(width)).h(px(height)).into_any_element()
-                    }
-                    Rendered::Pending => Label::new(tr("preview.rendering"))
+                })
+                .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
+                    let Some(embedded) = node.data::<EmbeddedImage>() else {
+                        return div().into_any_element();
+                    };
+                    let muted = cx.theme().muted_foreground;
+                    match images
+                        .as_ref()
+                        .map(|images| images.get(embedded.attachment))
+                    {
+                        Some(Rendered::Image(image, width, height)) if width > 0. => {
+                            img(image).w(px(width)).h(px(height)).into_any_element()
+                        }
+                        Some(Rendered::Image(image, _, _)) => {
+                            img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
+                        }
+                        Some(Rendered::Pending) => {
+                            Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
+                                .text_sm()
+                                .text_color(muted)
+                                .into_any_element()
+                        }
+                        Some(Rendered::Failed(error)) => Label::new(tr_with(
+                            "preview.show_failed",
+                            &[("name", &embedded.alt), ("error", &error.to_string())],
+                        ))
                         .text_sm()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().danger)
                         .into_any_element(),
-                    Rendered::Failed(error) => v_flex()
-                        .p_2()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .gap_1()
-                        .child(
-                            Label::new(tr_with(
-                                "preview.render_failed",
-                                &[("language", &key.language)],
-                            ))
+                        None => div().into_any_element(),
+                    }
+                })
+                .markdown_block_renderer(NODE, move |node, _, cx| {
+                    let Some(block) = node.data::<Block>() else {
+                        return div().into_any_element();
+                    };
+                    let key = Key {
+                        language: block.language.clone(),
+                        source: block.source.clone(),
+                        dark,
+                    };
+                    match renderers.get(&key) {
+                        Rendered::Image(image, width, height) => {
+                            img(image).w(px(width)).h(px(height)).into_any_element()
+                        }
+                        Rendered::Pending => Label::new(tr("preview.rendering"))
                             .text_sm()
-                            .text_color(cx.theme().danger),
-                        )
-                        .child(
-                            Label::new(error)
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                        .into_any_element(),
-                }
-            });
+                            .text_color(cx.theme().muted_foreground)
+                            .into_any_element(),
+                        Rendered::Failed(error) => v_flex()
+                            .p_2()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .gap_1()
+                            .child(
+                                Label::new(tr_with(
+                                    "preview.render_failed",
+                                    &[("language", &key.language)],
+                                ))
+                                .text_sm()
+                                .text_color(cx.theme().danger),
+                            )
+                            .child(
+                                Label::new(error)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .into_any_element(),
+                    }
+                });
         let element = div()
             .id("preview")
             .size_full()
@@ -710,7 +712,70 @@ impl Render for Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{RENDER_WIDTH, svg_size};
+    use super::{Preview, RENDER_WIDTH, svg_size};
+
+    /// Links in a document's preview follow the client's link policy rather
+    /// than opening whatever the text names.
+    #[gpui_kit::test]
+    fn preview_links_do_not_open_scripts_or_unconfirmed_addresses(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        struct Probe(gpui_kit::Entity<Preview>);
+        impl gpui_kit::Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                use gpui_kit::base::TestSupportExt as _;
+                use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+                gpui_kit::div()
+                    .id("probe")
+                    .test_support()
+                    .size_full()
+                    .child(self.0.clone())
+            }
+        }
+        let click = |cx: &mut gpui_kit::TestAppContext, text: &'static str| {
+            let (handle, _) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(Default::default(), cx, |_, cx| {
+                        let preview = cx.new(|cx| Preview::new(text, cx));
+                        cx.new(|_| Probe(preview))
+                    })
+                })
+                .expect("open test window");
+            // The text starts inside the preview's padding.
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click_at(
+                    "probe",
+                    gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(24.)),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+            handle
+        };
+        click(cx, "[run](javascript:alert(1))");
+        assert_eq!(cx.opened_url(), None);
+        let handle = click(cx, "[site](https://example.com/page)");
+        assert_eq!(cx.opened_url(), None, "opened without asking");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("ok", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/page"));
+    }
 
     #[test]
     fn reads_svg_sizes() {

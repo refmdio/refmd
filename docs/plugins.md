@@ -202,7 +202,10 @@ sends `command.run` with the command and the active document and selection.
 A renderer turns a fenced code block of a language into an image. The client
 sends `render` with the source, the theme, and the available width, and the
 plugin returns SVG. The client removes scripts, event handler attributes,
-`foreignObject` elements, and references to anything outside the image, and
+`foreignObject` elements, and references to anything outside the image,
+whatever namespace prefix an attribute carries; it keeps embedded PNG, JPEG,
+GIF, and WebP images only when their header shows a bounded size, and scales
+an image larger than 4096 pixels in either direction down to fit. It then
 draws the result. Rendering is cached by source, theme, and width.
 
 ### 5.3 Document types

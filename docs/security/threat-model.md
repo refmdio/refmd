@@ -188,6 +188,24 @@ plugin never receives private keys or symmetric keys. Protected content leaves
 end-to-end encryption through a plugin only when a user has granted that plugin
 both access to the content and access to a network origin (N13).
 
+### C11. Content does not act on the device — enforced
+
+Documents, comments, and plugin views are written by other people and
+plugins, so the clients treat what they contain as untrusted:
+
+- A link to a RefMD document opens it in the application. An `http`, `https`,
+  or `mailto` link opens only after the user confirms it in a dialog that
+  shows the whole address; addresses with user information, control
+  characters, or invisible formatting characters are refused. Every other
+  link, such as `javascript:` or `file:`, is refused. A plugin's view opens
+  only addresses of origins the plugin was granted.
+- Images are drawn only from data carried in the content or in attachments,
+  never fetched from other servers, which would learn who reads the document
+  and when. SVG images are sanitized as for plugins (plugins, section 5.2)
+  and drawn at most 4096 pixels wide and high. Raster images are decoded only
+  when their header shows at most 16,384 pixels in each direction and 50
+  million pixels in all frames.
+
 ## 4. Not Protected
 
 - **N1. Availability.** A malicious server can delete, withhold, delay, or

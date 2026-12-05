@@ -240,6 +240,11 @@ impl<B: Hooks> Workbench<B> {
         workbench.refresh_lists(cx);
         window.focus(&workbench.focus, cx);
         workbench.start_editing(window, cx);
+        let this = cx.entity().downgrade();
+        super::links::on_document_link(window, cx, move |workspace, item, window, cx| {
+            this.update(cx, |this, cx| this.open_item(workspace, item, window, cx))
+                .ok();
+        });
         workbench
     }
 
@@ -406,6 +411,32 @@ impl<B: Hooks> Workbench<B> {
         self.place = Place::Nothing;
         self.folder = document.parent;
         self.open_tab(workspace, resource, &document.title, window, cx);
+    }
+
+    /// Opens a document of one of the user's workspaces that a link names.
+    pub fn open_item(
+        &mut self,
+        workspace: ItemId,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspaces.iter().any(|w| w.workspace == workspace) {
+            window.push_notification(tr("links.unavailable"), cx);
+            return;
+        }
+        self.select_workspace(workspace, cx);
+        let reply = self.backend.documents(workspace);
+        settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            if let Ok(documents) = result {
+                this.documents = documents;
+            }
+            if this.documents.iter().any(|d| d.resource == resource) {
+                this.open_document(resource, window, cx);
+            } else {
+                window.push_notification(tr("links.unavailable"), cx);
+            }
+        });
     }
 
     fn open_hit(&mut self, hit: &SearchItem, window: &mut Window, cx: &mut Context<Self>) {

@@ -313,11 +313,26 @@ impl PluginView {
                 }
                 .into_any_element()
             }
-            "markdown" => TextView::markdown(
-                SharedString::from(format!("plugin-markdown-{}", text("text").len())),
-                text("text"),
-            )
-            .into_any_element(),
+            "markdown" => {
+                // A plugin's view opens only addresses of origins the plugin
+                // was granted.
+                let grants = self
+                    .manager
+                    .plugin(&self.plugin)
+                    .map(|plugin| plugin.record.grants)
+                    .unwrap_or_default();
+                crate::shared::links::guard_with(
+                    TextView::markdown(
+                        SharedString::from(format!("plugin-markdown-{}", text("text").len())),
+                        text("text"),
+                    ),
+                    move |url| {
+                        refmd_plugins::capability::Capability::network_for(url)
+                            .is_some_and(|origin| grants.allows(&origin))
+                    },
+                )
+                .into_any_element()
+            }
             "image" => match sanitize_svg(component["svg"].as_str().unwrap_or_default()) {
                 Ok(svg) => {
                     let (width, height) = super::super::preview::svg_size(&svg);

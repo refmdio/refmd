@@ -1120,10 +1120,10 @@ impl<B: Hooks> Workbench<B> {
                         .overflow_y_scroll()
                         .px_6()
                         .py_4()
-                        .child(TextView::markdown(
+                        .child(super::links::guard(TextView::markdown(
                             ElementId::NamedInteger("preview-text".into(), u64::from(id.0)),
                             text,
-                        ))
+                        )))
                         .into_any_element()
                 }
             },

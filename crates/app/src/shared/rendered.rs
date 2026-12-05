@@ -354,10 +354,10 @@ impl<B: Hooks> RenderedEditor<B> {
         };
         let content = match view {
             Some(view) => view.into_any_element(),
-            None => TextView::markdown(
+            None => super::links::guard(TextView::markdown(
                 ElementId::NamedInteger("rendered-text".into(), index as u64),
                 source.clone(),
-            )
+            ))
             .into_any_element(),
         };
         let border = here
