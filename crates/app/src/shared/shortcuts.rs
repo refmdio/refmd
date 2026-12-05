@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use super::commands::{self, Command, Keymap, assignable};
 use super::workbench::{Hooks, Workbench};
+use crate::i18n::{tr, tr_with};
 
 pub struct ShortcutsView<B: Hooks> {
     workbench: WeakEntity<Workbench<B>>,
@@ -68,7 +69,10 @@ impl<B: Hooks> ShortcutsView<B> {
             self.recording = Some(command);
             self.message = Some(refusal.message().into());
         } else if let Some(other) = self.keymap.conflict(command, shortcut) {
-            self.message = Some(format!("{} is used by {}.", show(shortcut), other.title()).into());
+            self.message = Some(tr_with(
+                "shortcuts.conflict",
+                &[("shortcut", &show(shortcut)), ("command", &other.title())],
+            ));
             self.conflict = Some((command, shortcut.to_owned(), other));
         } else {
             self.keymap.assign(command, Some(shortcut.to_owned()));
@@ -106,14 +110,10 @@ impl<B: Hooks> ShortcutsView<B> {
                 self.apply(cx);
             }
             Err(other) => {
-                self.message = Some(
-                    format!(
-                        "The default shortcut of {} is used by {}. Change that one first.",
-                        command.title(),
-                        other.title()
-                    )
-                    .into(),
-                );
+                self.message = Some(tr_with(
+                    "shortcuts.default_conflict",
+                    &[("command", &command.title()), ("other", &other.title())],
+                ));
                 cx.notify();
             }
         }
@@ -159,7 +159,7 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                     .py_1()
                     .child(Label::new(command.title()).flex_1().min_w_0())
                     .child(match (&shortcut, recording) {
-                        (_, true) => Label::new("Press the new shortcut, or Esc to cancel")
+                        (_, true) => Label::new(tr("shortcuts.press"))
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .into_any_element(),
@@ -167,7 +167,7 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                             Some(keystroke) => Kbd::new(keystroke).into_any_element(),
                             None => Label::new(shortcut.clone()).into_any_element(),
                         },
-                        (None, false) => Label::new("None")
+                        (None, false) => Label::new(tr("shortcuts.none"))
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .into_any_element(),
@@ -176,10 +176,10 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                         Button::new(id("change-shortcut"))
                             .ghost()
                             .xsmall()
-                            .label("Change")
-                            .accessibility_label(format!(
-                                "Change the shortcut of {}",
-                                command.title()
+                            .label(tr("shortcuts.change"))
+                            .accessibility_label(tr_with(
+                                "shortcuts.change_named",
+                                &[("command", &command.title())],
                             ))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -192,10 +192,10 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                             Button::new(id("remove-shortcut"))
                                 .ghost()
                                 .xsmall()
-                                .label("Remove")
-                                .accessibility_label(format!(
-                                    "Remove the shortcut of {}",
-                                    command.title()
+                                .label(tr("common.remove"))
+                                .accessibility_label(tr_with(
+                                    "shortcuts.remove_named",
+                                    &[("command", &command.title())],
                                 ))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.remove(command, cx)),
@@ -207,10 +207,10 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                             Button::new(id("reset-shortcut"))
                                 .ghost()
                                 .xsmall()
-                                .label("Reset")
-                                .accessibility_label(format!(
-                                    "Reset the shortcut of {}",
-                                    command.title()
+                                .label(tr("shortcuts.reset"))
+                                .accessibility_label(tr_with(
+                                    "shortcuts.reset_named",
+                                    &[("command", &command.title())],
                                 ))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.reset(command, cx)),
@@ -236,13 +236,13 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                                 Button::new("replace-shortcut")
                                     .primary()
                                     .small()
-                                    .label("Replace")
+                                    .label(tr("plugins.replace"))
                                     .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                             )
                             .child(
                                 Button::new("keep-shortcut")
                                     .small()
-                                    .label("Cancel")
+                                    .label(tr("common.cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                             )
                         }),
@@ -260,7 +260,7 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                     Button::new("reset-all-shortcuts")
                         .ghost()
                         .small()
-                        .label("Reset All Shortcuts")
+                        .label(tr("shortcuts.reset_all"))
                         .on_click(cx.listener(|this, _, _, cx| this.reset_all(cx))),
                 ),
             )

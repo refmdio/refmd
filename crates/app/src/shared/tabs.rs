@@ -30,6 +30,7 @@ use super::rendered::RenderedEditor;
 use super::shortcuts::ShortcutsView;
 use super::text::display_title;
 use super::workbench::{Hooks, Place, Workbench};
+use crate::i18n::{tr, tr_with};
 
 /// How long the layout waits for more changes before it is saved.
 const SAVE_LAYOUT_DELAY: Duration = Duration::from_millis(300);
@@ -663,16 +664,16 @@ impl<B: Hooks> Workbench<B> {
                 .map(|this| this.read(cx).editing.keymap.clone())
                 .unwrap_or_default();
             let items = found.iter().map(|command| {
-                let title = command.title();
+                let title = SharedString::from(command.title());
                 let keystroke = keymap
                     .shortcut(*command)
                     .and_then(|shortcut| commands::keystroke(&shortcut));
-                CommandItem::new().label(title).child(move |_, _| {
+                CommandItem::new().label(title.clone()).child(move |_, _| {
                     h_flex()
                         .w_full()
                         .justify_between()
                         .gap_4()
-                        .child(Label::new(title))
+                        .child(Label::new(title.clone()))
                         .when_some(keystroke.clone(), |row, keystroke| {
                             row.child(Kbd::new(keystroke))
                         })
@@ -680,9 +681,9 @@ impl<B: Hooks> Workbench<B> {
             });
             let confirm_this = this.clone();
             let confirmed = found.clone();
-            dialog.title("Commands").w(px(520.)).child(
+            dialog.title(tr("tabs.commands")).w(px(520.)).child(
                 Palette::new(&state)
-                    .placeholder("Type a command")
+                    .placeholder(tr("tabs.type_command"))
                     .filterable(false)
                     .items(items)
                     .on_query(|_, window, _| window.refresh())
@@ -708,7 +709,7 @@ impl<B: Hooks> Workbench<B> {
         self.editing.shortcuts = Some(view.downgrade());
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Keyboard Shortcuts")
+                .title(tr("command.keyboard_shortcuts"))
                 .w(px(560.))
                 .child(view.clone())
         });
@@ -971,22 +972,22 @@ impl<B: Hooks> Workbench<B> {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
-                    .tooltip(format!("Close {title}"))
-                    .accessibility_label(format!("Close {title}"))
+                    .tooltip(tr_with("tabs.close_named", &[("title", &title)]))
+                    .accessibility_label(tr_with("tabs.close_named", &[("title", &title)]))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_tab(id, index, window, cx)
                     })),
                 )
         });
-        let mode_button = |label: &'static str, target: Mode, cx: &mut Context<Self>| {
+        let mode_button = |name: &'static str, target: Mode, cx: &mut Context<Self>| {
             Button::new(ElementId::NamedInteger(
-                format!("mode-{label}").into(),
+                format!("mode-{name}").into(),
                 u64::from(id.0),
             ))
             .ghost()
             .xsmall()
-            .label(label)
+            .label(tr(&format!("tabs.mode_{}", target.name())))
             .selected(mode == Some(target))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.editing.layout.focus(id);
@@ -1015,8 +1016,8 @@ impl<B: Hooks> Workbench<B> {
                         .ghost()
                         .xsmall()
                         .icon(IconName::PanelRight)
-                        .tooltip("Split Right")
-                        .accessibility_label("Split Right")
+                        .tooltip(tr("command.split_right"))
+                        .accessibility_label(tr("command.split_right"))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.editing.layout.focus(id);
@@ -1097,7 +1098,7 @@ impl<B: Hooks> Workbench<B> {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(Label::new("No document open").text_color(cx.theme().muted_foreground))
+                .child(Label::new(tr("tabs.no_document")).text_color(cx.theme().muted_foreground))
                 .into_any_element();
         };
         let Some(open) = self.editing.open.get(&(id, tab.workspace, tab.resource)) else {

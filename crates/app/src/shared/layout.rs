@@ -23,7 +23,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Mode::Source => "source",
             Mode::Rendered => "rendered",

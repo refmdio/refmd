@@ -35,7 +35,49 @@ pub struct Members {
     pub roles: Vec<RoleItem>,
     /// Whether this account may add, change, and remove members.
     pub can_manage: bool,
+    /// Whether this account may change the workspace's settings.
+    pub can_configure: bool,
 }
+
+/// The settings of a workspace that its members change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceSettings {
+    pub name: String,
+    pub trash_days: u32,
+    pub history_days: u32,
+}
+
+/// The days a retention period may last on the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DayRange {
+    pub min: u32,
+    pub max: u32,
+}
+
+impl DayRange {
+    pub fn contains(&self, days: u32) -> bool {
+        (self.min..=self.max).contains(&days)
+    }
+}
+
+/// The retention periods the server accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retention {
+    pub trash_days: DayRange,
+    pub history_days: DayRange,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            trash_days: DayRange { min: 1, max: 3650 },
+            history_days: DayRange { min: 1, max: 3650 },
+        }
+    }
+}
+
+/// Why a device could not be removed.
+pub const WRONG_RECOVERY_KEY: &str = "wrong recovery key";
 
 /// The result of inviting an email address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,9 +144,10 @@ pub enum AddingDevice {
 }
 
 fn unsupported<T: 'static>() -> Reply<T> {
-    Box::pin(futures::future::ready(Err(
-        "This isn't available in this client yet.".to_owned(),
-    )))
+    Box::pin(futures::future::ready(Err(crate::i18n::tr(
+        "manage.unavailable",
+    )
+    .to_string())))
 }
 
 /// Members, share links, devices, and the trash. Every method has a default
@@ -138,6 +181,22 @@ pub trait Manage: Backend {
     fn accepted_invitations(&self) -> Reply<Vec<InvitationItem>> {
         unsupported()
     }
+    /// The workspace's settings, if this device can read them.
+    fn workspace_settings(&self, _workspace: ItemId) -> Reply<Option<WorkspaceSettings>> {
+        unsupported()
+    }
+    /// The retention periods the server accepts; the last known ones while it
+    /// cannot be reached.
+    fn retention(&self) -> Reply<Retention> {
+        Box::pin(futures::future::ready(Ok(Retention::default())))
+    }
+    fn save_workspace_settings(
+        &self,
+        _workspace: ItemId,
+        _settings: WorkspaceSettings,
+    ) -> Reply<()> {
+        unsupported()
+    }
     fn settle_invitation(&self, _invitation: InvitationItem, _add: bool) -> Reply<()> {
         unsupported()
     }
@@ -161,6 +220,17 @@ pub trait Manage: Backend {
     fn revoke_share_link(&self, _workspace: ItemId, _link: ItemId) -> Reply<()> {
         unsupported()
     }
+    /// Whether this account may publish the document as a web page.
+    fn can_publish(&self, _workspace: ItemId, _resource: ItemId) -> Reply<bool> {
+        Box::pin(futures::future::ready(Ok(false)))
+    }
+    /// Publishes the document's text without encryption; answers its address.
+    fn publish(&self, _workspace: ItemId, _resource: ItemId) -> Reply<String> {
+        unsupported()
+    }
+    fn withdraw_publication(&self, _workspace: ItemId, _resource: ItemId) -> Reply<()> {
+        unsupported()
+    }
 
     fn devices(&self) -> Reply<Vec<DeviceItem>> {
         unsupported()
@@ -172,6 +242,23 @@ pub trait Manage: Backend {
         unsupported()
     }
     fn approve_device(&self) -> Reply<()> {
+        unsupported()
+    }
+    /// Approves the device for only these workspaces, to comment and, if
+    /// `edit`, to change documents.
+    fn approve_limited_device(&self, _workspaces: Vec<ItemId>, _edit: bool) -> Reply<()> {
+        unsupported()
+    }
+    /// Removes a device of the account. A full device needs the recovery
+    /// key; a wrong key answers [`WRONG_RECOVERY_KEY`].
+    fn remove_device(&self, _device: ItemId, _recovery_key: Option<String>) -> Reply<()> {
+        unsupported()
+    }
+    /// Whether every device can be signed out from here.
+    fn can_sign_out_everywhere(&self) -> bool {
+        false
+    }
+    fn sign_out_everywhere(&self) -> Reply<()> {
         unsupported()
     }
     fn cancel_adding_device(&self) -> Reply<()> {

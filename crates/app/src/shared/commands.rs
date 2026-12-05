@@ -89,29 +89,10 @@ impl Command {
         Self::ALL.into_iter().find(|command| command.id() == id)
     }
 
-    /// The name shown in the palette and the shortcut settings.
-    pub fn title(self) -> &'static str {
-        match self {
-            Command::ShowCommands => "Show All Commands",
-            Command::KeyboardShortcuts => "Keyboard Shortcuts",
-            Command::NewDocument => "New Document",
-            Command::NewFolder => "New Folder",
-            Command::NewWorkspace => "New Workspace",
-            Command::SearchDocuments => "Search Documents",
-            Command::EditSource => "Edit Markdown Source",
-            Command::EditRendered => "Edit Rendered Document",
-            Command::ShowPreview => "Show Preview",
-            Command::TogglePreview => "Toggle Preview",
-            Command::SplitRight => "Split Right",
-            Command::SplitDown => "Split Down",
-            Command::CloseTab => "Close Tab",
-            Command::NextTab => "Next Tab",
-            Command::PreviousTab => "Previous Tab",
-            Command::FocusNextPane => "Focus Next Pane",
-            Command::FocusPreviousPane => "Focus Previous Pane",
-            Command::MoveTabToNextPane => "Move Tab to Next Pane",
-            Command::ClosePane => "Close Pane",
-        }
+    /// The name shown in the palette and the shortcut settings, in the
+    /// interface's language.
+    pub fn title(self) -> String {
+        crate::i18n::tr(&format!("command.{}", self.id())).to_string()
     }
 
     /// Whether the command needs an open document.
@@ -244,13 +225,12 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub fn message(&self) -> &'static str {
-        match self {
-            Refusal::NeedsModifier => {
-                "Use a shortcut with Ctrl, Alt, or Cmd, or a function key, so that it doesn't replace typing."
-            }
-            Refusal::Reserved => "Text editing uses this shortcut. Choose another one.",
-        }
+    pub fn message(&self) -> String {
+        crate::i18n::tr(match self {
+            Refusal::NeedsModifier => "shortcuts.needs_modifier",
+            Refusal::Reserved => "shortcuts.reserved",
+        })
+        .to_string()
     }
 }
 
@@ -441,7 +421,7 @@ pub fn search(query: &str, commands: &[Command]) -> Vec<(Command, Vec<usize>)> {
         .iter()
         .enumerate()
         .filter_map(|(order, command)| {
-            fuzzy_match(query, command.title())
+            fuzzy_match(query, &command.title())
                 .map(|(score, positions)| (score, order, *command, positions))
         })
         .collect();
