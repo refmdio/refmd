@@ -43,6 +43,8 @@ pub struct Backend {
     plugins: std::cell::OnceCell<std::rc::Rc<super::plugins::PluginManager>>,
     on_change: Box<dyn Fn()>,
     label: String,
+    /// Whether the session last reported that it is online.
+    connected: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl Backend {
@@ -58,6 +60,7 @@ impl Backend {
             session: RefCell::new(Some(session)),
             on_change: Box::new(|| {}),
             label,
+            connected: std::rc::Rc::new(std::cell::Cell::new(false)),
         }
     }
 
@@ -72,6 +75,7 @@ impl Backend {
             plugins: std::cell::OnceCell::new(),
             on_change: Box::new(on_change),
             label: label.to_owned(),
+            connected: std::rc::Rc::new(std::cell::Cell::new(true)),
         }
     }
 
@@ -144,6 +148,16 @@ impl Backend {
     /// Returns the session's events for the next view to take.
     pub fn restore_events(&self, events: UnboundedReceiver<SessionEvent>) {
         *self.events.borrow_mut() = Some(events);
+    }
+
+    /// Refuses a change that needs the server while it can't be reached:
+    /// membership, roles, share links, and devices (requirement 2.4).
+    pub fn require_connection(&self) -> Result<(), String> {
+        if self.connected.get() {
+            Ok(())
+        } else {
+            Err(tr("offline.needs_connection").to_string())
+        }
     }
 
     /// Whether this device holds the account secrets.
@@ -420,10 +434,16 @@ mod shared_backend {
 
         fn take_events(&self) -> Option<futures::stream::LocalBoxStream<'static, BackendEvent>> {
             let events = self.take_session_events()?;
+            let connected = self.connected.clone();
             Some(
                 stream::unfold(events, |mut events| async move {
                     let event = events.recv().await?;
                     Some((event, events))
+                })
+                .inspect(move |event| {
+                    if let SessionEvent::Status(status) = event {
+                        connected.set(matches!(status, SyncStatus::Online));
+                    }
                 })
                 .filter_map(|event| ready(translate(event)))
                 .boxed_local(),
@@ -469,6 +489,10 @@ mod shared_backend {
             if let Some(session) = self.session.borrow().as_ref() {
                 session.presence().close(workspace.into(), resource.into());
             }
+        }
+
+        fn connected(&self) -> bool {
+            self.connected.get()
         }
 
         fn plugin_host(&self) -> Option<crate::shared::plugins::Host> {

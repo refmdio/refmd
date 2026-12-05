@@ -656,7 +656,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     assert!(member_of(&alice, workspace, d));
 }
 
-fn member_of(
+pub(super) fn member_of(
     engine: &Arc<Mutex<Engine>>,
     workspace: refmd_engine::Id,
     account: refmd_engine::Id,

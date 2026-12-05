@@ -140,6 +140,9 @@ impl Manage for Backend {
     }
 
     fn invite(&self, workspace: ItemId, email: String, role: ItemId) -> Reply<Invited> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let (workspace, role) = (Id::from(workspace), Id::from(role));
         let inviter = self.inviter();
         let engine = self.shared_engine();
@@ -169,6 +172,9 @@ impl Manage for Backend {
         role: ItemId,
         email: String,
     ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let (account, role) = (Id::from(account), Id::from(role));
         self.change(|engine| {
             let _ = engine.remember_member_email(account, &email);
@@ -177,6 +183,9 @@ impl Manage for Backend {
     }
 
     fn change_member_role(&self, workspace: ItemId, account: ItemId, role: ItemId) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let intent = Intent::ChangeMemberRole {
             account: account.into(),
             role: role.into(),
@@ -185,6 +194,9 @@ impl Manage for Backend {
     }
 
     fn remove_member(&self, workspace: ItemId, account: ItemId) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let intent = Intent::RemoveMember {
             account: account.into(),
         };
@@ -208,6 +220,9 @@ impl Manage for Backend {
     }
 
     fn settle_invitation(&self, invitation: InvitationItem, add: bool) -> Reply<()> {
+        if add && let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let accepted = refmd_engine::AcceptedInvitation {
             email: invitation.email,
             account: invitation.account.into(),
@@ -276,6 +291,9 @@ impl Manage for Backend {
         level: ShareLevel,
         expires: Option<u64>,
     ) -> Reply<(ItemId, Option<String>)> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let result = {
             let mut engine = self.engine();
             engine
@@ -308,6 +326,9 @@ impl Manage for Backend {
     }
 
     fn revoke_share_link(&self, workspace: ItemId, link: ItemId) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         self.change(|engine| engine.revoke_share_link(workspace.into(), link.into(), now()))
     }
 
@@ -368,6 +389,9 @@ impl Manage for Backend {
     }
 
     fn start_adding_device(&self) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         self.change(|engine| engine.start_adding_device(now()))
     }
 
@@ -393,6 +417,9 @@ impl Manage for Backend {
     }
 
     fn approve_device(&self, code: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         self.change(move |engine| engine.approve_device(&code, now()))
     }
 
@@ -402,6 +429,9 @@ impl Manage for Backend {
         edit: bool,
         code: String,
     ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let mut permissions = vec![Permission::Comment];
         if edit {
             permissions.push(Permission::Edit);
@@ -424,6 +454,9 @@ impl Manage for Backend {
     }
 
     fn remove_device(&self, device: ItemId, recovery_key: Option<String>) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let result = self
             .engine()
             .revoke_device(device.into(), recovery_key.as_deref(), now());
@@ -444,6 +477,9 @@ impl Manage for Backend {
     }
 
     fn sign_out_everywhere(&self) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };

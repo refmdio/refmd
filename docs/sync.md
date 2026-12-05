@@ -17,6 +17,12 @@ depends on the order in which the server delivers it.
   ([Local Storage](storage.md)), so that they can work offline and search on
   the device. They catch up from the last position they have seen and receive
   new objects as they are stored.
+- Offline, documents open, change, and are created on the device, and their
+  changes are sent and merged when the connection returns. Changes to
+  membership, roles, share links, and devices are refused until then, with a
+  message that they need a connection, and the panels that make them say so
+  (requirement 2.4): they change who may read what, and the client then
+  needs the latest authorization states and the server's checks.
 - Logs, keys, and content changes travel over Phoenix Channels on one WebSocket
   connection per server. Attachment chunks travel over HTTPS.
 

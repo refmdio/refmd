@@ -104,6 +104,12 @@ pub trait Backend: 'static {
         None
     }
 
+    /// Whether the server can be reached now. Changes to membership,
+    /// roles, share links, and devices need a connection (requirement 2.4).
+    fn connected(&self) -> bool {
+        true
+    }
+
     /// The plugins of this client, if it runs them (docs/plugins.md).
     fn plugin_host(&self) -> Option<super::plugins::Host> {
         None

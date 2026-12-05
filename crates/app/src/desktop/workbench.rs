@@ -544,6 +544,10 @@ impl Workbench {
                 .on_ok(move |_, window, cx| {
                     let invitation = invitation.clone();
                     this.update(cx, |this, cx| {
+                        if let Err(error) = this.backend.require_connection() {
+                            window.push_notification(error, cx);
+                            return;
+                        }
                         let result =
                             this.backend
                                 .engine()

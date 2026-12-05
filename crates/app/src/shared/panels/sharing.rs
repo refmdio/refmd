@@ -199,6 +199,7 @@ impl<B: Manage> Render for SharingPanel<B> {
         v_flex()
             .id("share-panel")
             .test_support()
+            .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()
             .min_w_0()
             .gap_4()

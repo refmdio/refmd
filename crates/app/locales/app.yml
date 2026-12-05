@@ -1264,3 +1264,6 @@ plugins.import_prompt:
 plugins.tools:
   en: "Tools"
   ja: "ツール"
+offline.needs_connection:
+  en: "Changes to members, roles, share links, and devices need a connection to the server. Try again when you're online; documents can still be edited."
+  ja: "メンバー、ロール、共有リンク、デバイスの変更にはサーバーへの接続が必要です。オンラインになってからもう一度お試しください。文書の編集は引き続きできます。"

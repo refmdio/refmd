@@ -499,6 +499,7 @@ impl<B: Manage> Render for AccountPanel<B> {
         v_flex()
             .id("account-panel")
             .test_support()
+            .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()
             .min_w_0()
             .gap_4()
