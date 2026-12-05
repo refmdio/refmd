@@ -174,10 +174,7 @@ impl<B: History> HistoryPanel<B> {
         } else {
             match version.author {
                 Some(account) => email.cloned().unwrap_or_else(|| {
-                    let short: String = account.0[..3]
-                        .iter()
-                        .map(|byte| format!("{byte:02X}"))
-                        .collect();
+                    let short = crate::shared::text::short_id(&account.0);
                     tr_with("common.account_named", &[("short", &short)]).to_string()
                 }),
                 None => tr("common.someone").to_string(),

@@ -546,10 +546,7 @@ fn device_label(device: &DeviceItem) -> String {
     if device.this_device {
         return tr("account.this_device").to_string();
     }
-    let short: String = device.device.0[..3]
-        .iter()
-        .map(|byte| format!("{byte:02X}"))
-        .collect();
+    let short = crate::shared::text::short_id(&device.device.0);
     tr_with("account.device_named", &[("short", &short)]).to_string()
 }
 

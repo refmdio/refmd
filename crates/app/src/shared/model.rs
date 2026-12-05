@@ -92,10 +92,7 @@ impl Person {
             Self::OwnDevice => crate::i18n::tr("presence.own_device").to_string(),
             Self::Member { account, email } => known(email).unwrap_or_else(|| {
                 // The start of the account's identifier tells members apart.
-                let short: String = account.0[..3]
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect();
+                let short = crate::shared::text::short_id(&account.0);
                 crate::i18n::tr_with("presence.member", &[("id", &short)]).to_string()
             }),
             Self::Guest { name } => {

@@ -35,6 +35,16 @@ pub fn line_and_column(text: &str, offset: usize) -> (u32, u32) {
     (line as u32, column as u32)
 }
 
+/// The start of an identifier, as an account or device without a name is
+/// told apart: its first three bytes in uppercase hexadecimal, such as
+/// `D8624E`, the same everywhere the interface shows one.
+pub fn short_id(id: &[u8]) -> String {
+    id.iter()
+        .take(3)
+        .map(|byte| format!("{byte:02X}"))
+        .collect()
+}
+
 /// The time now, in milliseconds since 1970-01-01T00:00:00Z.
 pub fn now_millis() -> u64 {
     #[cfg(target_arch = "wasm32")]

@@ -230,10 +230,7 @@ impl<B: Manage> MembersPanel<B> {
             return tr("common.you").to_string();
         }
         member.email.clone().unwrap_or_else(|| {
-            let short: String = member.account.0[..3]
-                .iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect();
+            let short = crate::shared::text::short_id(&member.account.0);
             tr_with("common.account_named", &[("short", &short)]).to_string()
         })
     }

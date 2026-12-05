@@ -81,10 +81,7 @@ impl NotificationsPanel {
             return tr("common.you").to_string();
         }
         engine.member_email(account).unwrap_or_else(|| {
-            let short: String = account.0[..3]
-                .iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect();
+            let short = crate::shared::text::short_id(&account.0);
             tr_with("common.account_named", &[("short", &short)]).to_string()
         })
     }
