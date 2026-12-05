@@ -761,7 +761,8 @@ fn parse_response(response: &str) -> Result<Value, PluginError> {
 struct Key {
     language: String,
     source: String,
-    dark: bool,
+    /// The theme, as the JSON text of `shared::plugins::view_theme`.
+    theme: String,
 }
 
 /// The renderings of the web client's renderer plugins, for previews. The
@@ -808,7 +809,8 @@ impl WebRenderers {
                         json!({
                             "language": key.language,
                             "source": key.source,
-                            "theme": if key.dark { "dark" } else { "light" },
+                            "theme": serde_json::from_str::<Value>(&key.theme)
+                                .unwrap_or(Value::Null),
                             "width": RENDER_WIDTH,
                         }),
                         Vec::new(),
@@ -870,11 +872,11 @@ impl BlockRenderer for WebRenderers {
             .is_ok_and(|languages| languages.contains_key(language))
     }
 
-    fn get(&self, language: &str, source: &str, dark: bool) -> Rendered {
+    fn get(&self, language: &str, source: &str, theme: &str) -> Rendered {
         let key = Key {
             language: language.to_owned(),
             source: source.to_owned(),
-            dark,
+            theme: theme.to_owned(),
         };
         let mut cache = self
             .cache

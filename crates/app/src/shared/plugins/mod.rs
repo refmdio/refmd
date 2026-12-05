@@ -97,6 +97,48 @@ pub fn parse_document_id(text: &str) -> Option<(ItemId, ItemId)> {
     Some((ItemId::decode(workspace)?, ItemId::decode(resource)?))
 }
 
+/// A color as `#rrggbb`.
+fn hex(color: gpui_kit::Hsla) -> String {
+    let rgb = color.to_rgb();
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        channel(rgb.r),
+        channel(rgb.g),
+        channel(rgb.b)
+    )
+}
+
+/// The theme in use as plugins receive it in `view.open`, `view.event`,
+/// `view.theme`, and `render` (docs/plugins.md, section 5.8): its mode, key
+/// colors, and fonts, so that their drawings follow it.
+pub fn view_theme(cx: &gpui_kit::App) -> Value {
+    use gpui_kit::component::ActiveTheme as _;
+    let theme = cx.theme();
+    serde_json::json!({
+        "mode": if theme.mode.is_dark() { "dark" } else { "light" },
+        "colors": {
+            "background": hex(theme.background),
+            "foreground": hex(theme.foreground),
+            "muted": hex(theme.muted_foreground),
+            "accent": hex(theme.primary),
+            "border": hex(theme.border),
+            "success": hex(theme.success),
+            "warning": hex(theme.warning),
+            "danger": hex(theme.danger),
+        },
+        "fonts": {
+            "text": theme.font_family.to_string(),
+            "mono": theme.mono_font_family.to_string(),
+        },
+    })
+}
+
+/// Whether a theme description, as [`view_theme`] gives it, is dark.
+pub fn theme_is_dark(theme: &Value) -> bool {
+    theme["mode"] == "dark"
+}
+
 /// Text shown to users, given as a string or keyed by language tag.
 pub fn localized(value: &Value) -> String {
     match value {

@@ -24,8 +24,15 @@ pub struct Mermaid;
 #[derive(Deserialize)]
 struct RenderParams {
     source: String,
+    /// The client's theme (docs/plugins.md, section 5.8), or the mode alone
+    /// as clients before it sent it.
     #[serde(default)]
-    theme: Option<String>,
+    theme: Value,
+}
+
+/// Whether a request's theme is dark: `{"mode": "dark", …}` or `"dark"`.
+fn dark(theme: &Value) -> bool {
+    theme == "dark" || theme["mode"] == "dark"
 }
 
 impl Plugin for Mermaid {
@@ -34,7 +41,8 @@ impl Plugin for Mermaid {
             "plugin.activate" => Ok(Value::Null),
             "render" => {
                 let request: RenderParams = params(request)?;
-                Ok(json!({ "svg": render(&request.source, request.theme.as_deref())? }))
+                let theme = dark(&request.theme).then_some("dark");
+                Ok(json!({ "svg": render(&request.source, theme)? }))
             }
             other => Err(Error::new("not_found", other)),
         }
@@ -70,5 +78,21 @@ mod tests {
         assert!(svg.contains("Start"));
         assert!(!svg.contains("foreignObject"));
         assert!(render("not a diagram ((", None).is_err());
+    }
+
+    #[test]
+    fn the_theme_is_read_as_an_object_or_a_mode() {
+        assert!(dark(&json!({ "mode": "dark", "colors": {} })));
+        assert!(dark(&json!("dark")));
+        assert!(!dark(&json!({ "mode": "light" })));
+        assert!(!dark(&Value::Null));
+        let mut mermaid = Mermaid;
+        let svg = mermaid
+            .handle(
+                "render",
+                json!({ "language": "mermaid", "source": "flowchart LR\n  A --> B", "theme": { "mode": "dark" } }),
+            )
+            .unwrap();
+        assert!(svg["svg"].as_str().unwrap().starts_with("<svg"));
     }
 }

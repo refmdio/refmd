@@ -126,6 +126,9 @@ pub struct PluginView {
     fields: HashMap<String, Field>,
     busy: bool,
     error: Option<SharedString>,
+    /// The theme last sent to the plugin, as JSON text.
+    theme: String,
+    _theme: Option<Subscription>,
 }
 
 impl EventEmitter<PluginViewEvent> for PluginView {}
@@ -150,7 +153,10 @@ impl PluginView {
             fields: HashMap::new(),
             busy: false,
             error: None,
+            theme: super::view_theme(cx).to_string(),
+            _theme: None,
         };
+        this.follow_theme(cx);
         this.sync_fields(window, cx);
         this
     }
@@ -175,9 +181,50 @@ impl PluginView {
             fields: HashMap::new(),
             busy: false,
             error: None,
+            theme: super::view_theme(cx).to_string(),
+            _theme: None,
         };
+        this.follow_theme(cx);
         this.reopen(cx);
         this
+    }
+
+    /// Tells the plugin when the theme changes, with `view.theme`, and shows
+    /// the view it returns (section 5.8).
+    fn follow_theme(&mut self, cx: &mut Context<Self>) {
+        self._theme = Some(cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
+            let theme = super::view_theme(cx);
+            let text = theme.to_string();
+            if text == this.theme || this.tree.is_null() {
+                return;
+            }
+            this.theme = text;
+            let mut params = json!({ "view": this.view, "theme": theme });
+            if let Some(document) = &this.document {
+                params["document"] = document.clone().into();
+            }
+            let reply = this.host.request(
+                &this.plugin,
+                "view.theme",
+                params,
+                this.document.iter().cloned().collect(),
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                // A plugin that does not answer keeps its view as it is.
+                if let Ok(tree) = reply.await
+                    && tree.is_object()
+                {
+                    this.update(cx, |this, cx| {
+                        this.tree = tree;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+            cx.notify();
+        }));
     }
 
     pub fn plugin(&self) -> &str {
@@ -199,7 +246,7 @@ impl PluginView {
 
     /// Asks the plugin for the view again, as when its document changed.
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
-        let mut params = json!({ "view": self.view });
+        let mut params = json!({ "view": self.view, "theme": super::view_theme(cx) });
         if let Some(document) = &self.document {
             params["document"] = document.clone().into();
         }
@@ -340,7 +387,10 @@ impl PluginView {
         );
         cx.spawn(async move |this, cx| {
             for (control, value) in events {
-                let mut params = json!({ "view": view, "control": control, "value": value });
+                let theme = cx.update(|cx| super::view_theme(cx));
+                let mut params = json!({
+                    "view": view, "control": control, "value": value, "theme": theme,
+                });
                 if let Some(document) = &document {
                     params["document"] = document.clone().into();
                 }

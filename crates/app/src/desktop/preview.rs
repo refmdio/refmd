@@ -58,7 +58,8 @@ pub(crate) fn module(name: &str) -> Option<Vec<u8>> {
 struct Key {
     language: String,
     source: String,
-    dark: bool,
+    /// The theme, as the JSON text of `shared::plugins::view_theme`.
+    theme: String,
 }
 
 /// The renderer plugins, shared by every preview.
@@ -174,12 +175,14 @@ impl Renderers {
         source: &str,
         dark: bool,
     ) -> Option<Result<(f32, f32), String>> {
-        let key = Key {
-            language: language.to_owned(),
-            source: source.to_owned(),
-            dark,
-        };
-        match self.cache.lock().ok()?.get(&key)? {
+        let cache = self.cache.lock().ok()?;
+        let (_, rendered) = cache.iter().find(|(key, _)| {
+            key.language == language
+                && key.source == source
+                && serde_json::from_str::<serde_json::Value>(&key.theme)
+                    .is_ok_and(|theme| crate::shared::plugins::theme_is_dark(&theme) == dark)
+        })?;
+        match rendered {
             Rendered::Pending => None,
             Rendered::Image(_, width, height) => Some(Ok((*width, *height))),
             Rendered::Failed(error) => Some(Err(error.clone())),
@@ -227,7 +230,8 @@ fn render(
             json!({
                 "language": key.language,
                 "source": key.source,
-                "theme": if key.dark { "dark" } else { "light" },
+                "theme": serde_json::from_str::<serde_json::Value>(&key.theme)
+                    .unwrap_or(serde_json::Value::Null),
                 "width": RENDER_WIDTH,
             }),
             vec![],
@@ -384,13 +388,13 @@ impl BlockRenderer for Renderers {
         plugin_of(language).is_some()
     }
 
-    fn get(&self, language: &str, source: &str, dark: bool) -> Rendered {
+    fn get(&self, language: &str, source: &str, theme: &str) -> Rendered {
         Renderers::get(
             self,
             &Key {
                 language: language.to_owned(),
                 source: source.to_owned(),
-                dark,
+                theme: theme.to_owned(),
             },
         )
     }

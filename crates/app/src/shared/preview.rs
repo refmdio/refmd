@@ -63,8 +63,9 @@ impl Rendered {
 pub trait BlockRenderer: Send + Sync + 'static {
     /// Whether blocks of `language` are rendered.
     fn renders(&self, language: &str) -> bool;
-    /// The rendering of a block, starting it if needed.
-    fn get(&self, language: &str, source: &str, dark: bool) -> Rendered;
+    /// The rendering of a block with a theme, the JSON text of
+    /// [`crate::shared::plugins::view_theme`], starting it if needed.
+    fn get(&self, language: &str, source: &str, theme: &str) -> Rendered;
     /// Increases whenever a rendering finishes.
     fn generation(&self) -> u64;
     /// Whether any rendering is still under way.
@@ -90,7 +91,7 @@ impl BlockRenderer for NoRenderer {
     fn renders(&self, _: &str) -> bool {
         false
     }
-    fn get(&self, _: &str, _: &str, _: bool) -> Rendered {
+    fn get(&self, _: &str, _: &str, _: &str) -> Rendered {
         Rendered::Failed(tr("preview.no_renderer").to_string())
     }
     fn generation(&self) -> u64 {
@@ -366,7 +367,8 @@ impl Render for Preview {
         let parser = self.renderer.clone();
         let images = self.images.clone();
         let mixed_images = self.images.clone();
-        let dark = cx.theme().mode.is_dark();
+        // Blocks are drawn with the theme in use, and again when it changes.
+        let theme: Arc<str> = crate::shared::plugins::view_theme(cx).to_string().into();
         let view = super::theme_parts::text_view(
             crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone())),
             &content_chain("preview"),
@@ -482,7 +484,7 @@ impl Render for Preview {
                 &content_chain("preview"),
                 PartName::new(if formula { "formula" } else { "diagram" }),
             );
-            let drawn = match renderer.get(&block.language, &block.source, dark) {
+            let drawn = match renderer.get(&block.language, &block.source, &theme) {
                 Rendered::Image(image, width, height) => {
                     img(image).w(px(width)).h(px(height)).into_any_element()
                 }
