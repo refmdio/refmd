@@ -137,7 +137,14 @@ impl Engine {
     pub(crate) fn forget_lost(&mut self, scope: Scope, at: u64) -> Result<Changes, Error> {
         let candidates = match scope {
             Scope::Workspace(workspace) => vec![workspace],
-            Scope::Account(_) => self.workspace_ids(),
+            Scope::Account(_) => {
+                // A restricted device certified again adopts its latest
+                // certificate, whose scope decides below.
+                if self.is_restricted_device()? {
+                    self.complete_restricted_enrollment()?;
+                }
+                self.workspace_ids()
+            }
         };
         let mut changes = Changes::default();
         for workspace in candidates {

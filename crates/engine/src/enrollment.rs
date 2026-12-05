@@ -96,6 +96,10 @@ pub struct DeviceSummary {
     pub full: bool,
     pub revoked: bool,
     pub this_device: bool,
+    /// For a restricted device, the workspaces of its scope, and whether it
+    /// may edit in them.
+    pub scope: Vec<Id>,
+    pub edit: bool,
 }
 
 /// An account-scope object stored on this device.
@@ -154,11 +158,30 @@ impl Engine {
             secrets::get_fixed::<16>(self.store().connection(), name::DEVICE_ID)?.map(|id| Id(*id));
         let mut devices: Vec<DeviceSummary> = log
             .devices()
-            .map(|device| DeviceSummary {
-                device: device.certificate.device,
-                full: device.certificate.kind == DeviceKind::Full,
-                revoked: device.revoked_at.is_some(),
-                this_device: Some(device.certificate.device) == this,
+            .map(|device| {
+                let (scope, edit) = match &device.certificate.kind {
+                    DeviceKind::Full => (Vec::new(), false),
+                    DeviceKind::Restricted(entries) => {
+                        let mut workspaces: Vec<Id> =
+                            entries.iter().map(|entry| entry.workspace).collect();
+                        workspaces.sort();
+                        workspaces.dedup();
+                        let edit = entries.iter().any(|entry| {
+                            entry
+                                .permissions
+                                .contains(refmd_protocol::authorization::Permission::Edit)
+                        });
+                        (workspaces, edit)
+                    }
+                };
+                DeviceSummary {
+                    device: device.certificate.device,
+                    full: device.certificate.kind == DeviceKind::Full,
+                    revoked: device.revoked_at.is_some(),
+                    this_device: Some(device.certificate.device) == this,
+                    scope,
+                    edit,
+                }
             })
             .collect();
         devices.sort_by(|a, b| {

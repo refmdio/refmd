@@ -131,7 +131,9 @@ impl LocalServer {
                         .members()
                         .contains_key(&account)
                 });
-            if !known {
+            // Sessions of a restricted device join only the workspaces of
+            // its scope, whatever the server lists.
+            if !known || !engine.works_in(workspace) {
                 continue;
             }
             // A former member's device is refused the channel and told of

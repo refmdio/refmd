@@ -97,10 +97,28 @@ impl Engine {
             return Ok(false);
         }
         let certificate = entry.certificate_hash;
-        let completed =
-            secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
-                .is_some_and(|stored| *stored == certificate.0);
-        if completed {
+        let stored = secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?;
+        if stored
+            .as_ref()
+            .is_some_and(|stored| **stored == certificate.0)
+        {
+            return Ok(true);
+        }
+        // Certified again, with another scope or by a new certification key
+        // (key hierarchy, section 2.6): the device adopts its latest
+        // certificate if it carries its own keys. It compared codes when it
+        // was first certified.
+        let enrolled = stored.is_some_and(|stored| {
+            self.account_log(&account)
+                .is_some_and(|log| log.contains_certificate(&Hash(*stored)))
+        });
+        if enrolled {
+            self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
+            secrets::put(
+                self.store().connection(),
+                name::DEVICE_CERTIFICATE,
+                &certificate.0,
+            )?;
             return Ok(true);
         }
         // The certificate must carry this device's own keys, after a code
@@ -165,6 +183,62 @@ impl Engine {
                 )?;
                 Ok(())
             })?;
+        self.deliver_scoped_keys(created)?;
+        Ok(())
+    }
+
+    /// Certifies a restricted device of the account again with another
+    /// scope (authorization, section 6), and delivers it the keys within the
+    /// new scope, to its new certificate. Narrowing the scope replaces no keys: the device
+    /// deletes what it no longer works in, and a device that must lose what
+    /// it holds is removed instead.
+    pub fn change_restricted_scope(
+        &mut self,
+        device: Id,
+        scope: Vec<ScopeEntry>,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        if scope.is_empty() {
+            return Err(Error::Refused("empty scope"));
+        }
+        if !self.is_full_device()? {
+            return Err(Error::Refused("only a full device certifies devices"));
+        }
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
+        let current = log
+            .device(&device)
+            .filter(|entry| entry.revoked_at.is_none())
+            .ok_or(Error::Refused("no such device"))?
+            .certificate
+            .clone();
+        if !matches!(current.kind, DeviceKind::Restricted(_)) {
+            return Err(Error::Refused("not a restricted device"));
+        }
+        let certification = self.account_secrets()?.certification_key()?;
+        let record = signed(
+            &certification,
+            label::DEVICE_CERTIFICATE,
+            log.next_content(
+                created,
+                AccountRecordBody::DeviceCertificate(DeviceCertificate {
+                    kind: DeviceKind::Restricted(scope),
+                    ..current
+                }),
+            ),
+        )?;
+        self.add_account_record(account, &record)?;
+        outbox::queue(
+            self.store().connection(),
+            Scope::Account(account),
+            &Submission {
+                objects: vec![AnyObject::AccountRecord(record).to_object()],
+            },
+            created,
+        )?;
+        // Deliveries name the device's valid certificate, which is now the
+        // new one: every key within the new scope is delivered again.
+        self.set_device_setting(&delivered_setting(device), None)?;
         self.deliver_scoped_keys(created)?;
         Ok(())
     }

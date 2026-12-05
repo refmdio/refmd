@@ -236,3 +236,98 @@ fn a_restricted_device_works_only_in_its_scope() {
     assert!(!bot.works_in(private));
     assert!(alice.works_in(notes) && alice.works_in(private));
 }
+
+/// A full device changes a restricted device's workspaces by certifying it
+/// again: the restricted device adopts the new certificate, deletes the
+/// workspace it no longer works in, and receives the keys of one added.
+#[test]
+fn changing_a_restricted_device_s_workspaces_deletes_or_delivers() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let account = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let notes = alice.create_workspace("Notes", 2).unwrap();
+    let private = alice.create_workspace("Private", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut documents = Vec::new();
+    for (workspace, text) in [(notes, "Shopping list"), (private, "Zanzibar diary")] {
+        let document = alice
+            .create_document(workspace, "Doc", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        alice
+            .set_document_text(workspace, document, text, 3)
+            .unwrap();
+        documents.push(document);
+    }
+    server.sync(&mut alice).unwrap();
+    let entry = |workspace| ScopeEntry {
+        workspace,
+        resource: None,
+        permissions: Permissions::of(&[Permission::Comment]),
+    };
+    let mut bot = enroll_restricted(&mut server, &mut alice, account, vec![entry(notes)]);
+    let device = bot.device_keys_only().unwrap().device;
+    for _ in 0..2 {
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bot).unwrap();
+    }
+    assert!(!bot.works_in(private));
+    assert!(bot.workspace(&private).is_none());
+
+    // Widened: the device receives the added workspace's keys.
+    alice
+        .change_restricted_scope(device, vec![entry(notes), entry(private)], 200)
+        .unwrap();
+    // The session takes delivered keys after each batch.
+    for _ in 0..3 {
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bot).unwrap();
+        bot.receive_scoped_keys(&mut Changes::default()).unwrap();
+    }
+    assert!(bot.works_in(private));
+    assert_eq!(
+        bot.document_text(private, documents[1]).unwrap(),
+        "Zanzibar diary"
+    );
+    let summary = alice
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.device == device)
+        .unwrap();
+    let mut both = vec![notes, private];
+    both.sort();
+    assert_eq!((summary.scope, summary.edit), (both, false));
+
+    // Narrowed: the device deletes the workspace it no longer works in.
+    alice
+        .change_restricted_scope(device, vec![entry(notes)], 300)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let changes = server.sync(&mut bot).unwrap();
+    assert!(changes.removed.contains(&private), "{changes:?}");
+    assert!(bot.workspace(&private).is_none());
+    assert!(bot.search("Zanzibar").unwrap().is_empty());
+    assert_eq!(
+        bot.document_text(notes, documents[0]).unwrap(),
+        "Shopping list"
+    );
+    assert!(server.sync(&mut bot).unwrap().removed.is_empty());
+
+    // Only a full device certifies, only restricted devices, never empty.
+    assert!(
+        bot.change_restricted_scope(device, vec![entry(notes)], 400)
+            .is_err()
+    );
+    let own = alice.device_keys_only().unwrap().device;
+    assert!(
+        alice
+            .change_restricted_scope(own, vec![entry(notes)], 400)
+            .is_err()
+    );
+    assert!(
+        alice
+            .change_restricted_scope(device, Vec::new(), 400)
+            .is_err()
+    );
+}

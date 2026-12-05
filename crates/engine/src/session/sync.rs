@@ -522,6 +522,14 @@ async fn handle(
 ) -> Result<(), SessionError> {
     match event {
         ScopeEvent::Ingested(mut changes) => {
+            // Workspaces this device lost are deleted; their channels are
+            // left (storage, section 7).
+            for workspace in &changes.removed {
+                if let Some(channel) = joined.remove(&Scope::Workspace(*workspace)) {
+                    let _ = client.leave(channel).await;
+                }
+            }
+            let lost = matches!(scope, Scope::Workspace(workspace) if changes.removed.contains(&workspace));
             // Another device removed a device and sent this one new keys.
             if matches!(scope, Scope::Account(_))
                 && (changes.account_messages || !changes.accounts.is_empty())
@@ -535,7 +543,17 @@ async fn handle(
             if context.engine()?.receive_scoped_keys(&mut changes)? {
                 changes.accounts.insert(context.account);
             }
-            if let Scope::Workspace(workspace) = scope {
+            // A restricted device certified again for more workspaces joins
+            // them.
+            if matches!(scope, Scope::Account(_)) && !changes.accounts.is_empty() {
+                let scope_workspaces = context.engine()?.scope_workspaces().unwrap_or_default();
+                for workspace in scope_workspaces {
+                    join_workspace(context, client, joined, sender, workspace).await;
+                }
+            }
+            if let Scope::Workspace(workspace) = scope
+                && !lost
+            {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
                 // A member's departure leaves a key replacement to the
                 // remaining members.
