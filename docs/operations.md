@@ -26,16 +26,17 @@ The server reads its configuration from environment variables when it starts.
 | Variable | Meaning |
 | --- | --- |
 | `PHX_HOST` | The public host name |
+| `PORT` | The port the server listens on, 4000 by default |
 | `DATABASE_URL` | The PostgreSQL connection, `ecto://user:password@host/database` |
 | `SECRET_KEY_BASE`, `TOKEN_SIGNING_SECRET`, `REFMD_OAUTH_REFRESH_SECRET` | Random secrets of at least 48 bytes |
 | `REFMD_OAUTH_SIGNING_JWK` | The ML-DSA-87 key that signs access tokens, from `bin/gen_oauth_key` |
-| `REFMD_LOGIN_METHODS` | Enabled login methods: `password`, `email_code`, `oidc`, `passkey` |
+| `REFMD_LOGIN_METHODS` | Enabled login methods, separated by commas: `password`, `email_code`, `oidc`, `passkey`; `password,email_code,passkey` by default |
 | `REFMD_REGISTRATION` | `open`, or `invite_only` to admit only invited addresses |
 | `REFMD_OIDC_BASE_URL`, `REFMD_OIDC_CLIENT_ID`, `REFMD_OIDC_CLIENT_SECRET`, `REFMD_OIDC_REDIRECT_URI` | An OpenID Connect provider, when `oidc` is enabled |
-| `REFMD_SMTP_RELAY`, `REFMD_SMTP_PORT`, `REFMD_SMTP_USERNAME`, `REFMD_SMTP_PASSWORD` | The SMTP relay |
+| `REFMD_SMTP_RELAY`, `REFMD_SMTP_PORT`, `REFMD_SMTP_USERNAME`, `REFMD_SMTP_PASSWORD` | The SMTP relay; port 587 by default |
 | `REFMD_MAIL_FROM` | The sender address of login codes and invitations |
 | `REFMD_STORAGE_DIR` | The attachment directory, `/var/lib/refmd/storage` by default |
-| `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory |
+| `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory when `REFMD_S3_BUCKET` is set; the region is `us-east-1` by default |
 | `REFMD_PUBLICATION_URL` | A separate origin, such as `https://pages.example.com`, from which published pages are served; it must reach the same server |
 | `REFMD_TRASH_RETENTION_DAYS`, `REFMD_HISTORY_RETENTION_DAYS` | Bounds and default of the retention periods that workspaces choose, as `MIN:MAX:DEFAULT`; `1:365:30` and `1:3650:365` by default |
 | `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13). Everything stored in a workspace, by any member or guest, counts toward the quota of the account that created it |
@@ -132,7 +133,7 @@ bin/admin login-code user@example.com
 The code restores access to the account's login only. Content stays encrypted
 under keys that the user's devices or recovery key hold (threat model, C9).
 
-## Web App and Offline Start
+## 8. Web App and Offline Start
 
 The web client can be installed as an app from the browser, including on
 phones and tablets, through its web app manifest (`/manifest.webmanifest`).
