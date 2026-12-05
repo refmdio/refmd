@@ -28,7 +28,7 @@ defmodule Refmd.Sync.ScopeServer do
 
   @idle_timeout :timer.minutes(10)
 
-  defstruct [:kind, :id, :view, position: 0, accounts: MapSet.new()]
+  defstruct [:kind, :id, :view, :library, position: 0, accounts: MapSet.new()]
 
   def start_link({kind, id}) do
     GenServer.start_link(__MODULE__, {kind, id}, name: Scopes.via(kind, id))
@@ -155,7 +155,12 @@ defmodule Refmd.Sync.ScopeServer do
       end
   end
 
-  defp reset(state), do: %{state | view: nil, position: 0}
+  defp reset(state), do: %{state | view: nil, position: 0, library: library()}
+
+  # The loaded build of the native protocol library. Views are resources of
+  # the build that made them, so a view made before the library was loaded
+  # again (by the development code reloader) is rebuilt.
+  defp library, do: Refmd.Protocol.module_info(:md5)
 
   # Only authorization entries, resource keys, link keys, and guest
   # certificates change a server view; a failed submission without them
@@ -427,7 +432,10 @@ defmodule Refmd.Sync.ScopeServer do
   defp ensure_view(state) do
     last = current_position(state)
     # A view ahead of the database holds objects that were never stored.
-    state = if state.view == nil or state.position > last, do: reset(state), else: state
+    state =
+      if state.view == nil or state.position > last or state.library != library(),
+        do: reset(state),
+        else: state
 
     case catch_up(state, last) do
       {:ok, state} -> {:ok, state}
