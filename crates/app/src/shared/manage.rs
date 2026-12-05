@@ -291,6 +291,22 @@ pub trait Manage: Backend {
     fn remove_device(&self, _device: ItemId, _recovery_key: Option<String>) -> Reply<()> {
         unsupported()
     }
+    /// The plugins a workspace recommends to its members.
+    fn recommended_plugins(
+        &self,
+        _workspace: ItemId,
+    ) -> Reply<Vec<crate::shared::plugins::recommend::Recommendation>> {
+        unsupported()
+    }
+    /// Changes the plugins a workspace recommends, which needs
+    /// manage_workspace.
+    fn set_recommended_plugins(
+        &self,
+        _workspace: ItemId,
+        _plugins: Vec<crate::shared::plugins::recommend::Recommendation>,
+    ) -> Reply<()> {
+        unsupported()
+    }
     /// Whether this client can add a passkey to the account, with which the
     /// user signs in to the server without a password.
     fn can_add_passkey(&self) -> bool {

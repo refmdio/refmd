@@ -8,6 +8,7 @@ pub mod decorations;
 pub mod manager;
 pub mod panel;
 pub mod processing;
+pub mod recommend;
 pub mod ui;
 pub mod view;
 

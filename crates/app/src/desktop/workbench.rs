@@ -37,7 +37,8 @@ pub struct Panels {
     /// The trash of the selected workspace, while it is shown.
     pub trash: Option<Entity<TrashView<Backend>>>,
     /// The plugins the workspace of the members sheet recommends.
-    pub recommendations: Option<Entity<super::plugins::recommend::RecommendationsPanel>>,
+    pub recommendations:
+        Option<Entity<crate::shared::plugins::recommend::RecommendationsPanel<Backend>>>,
     pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
     /// When the unread notifications were last counted, and how many.
     pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
@@ -622,10 +623,16 @@ impl Workbench {
                 let backend = self.backend.clone();
                 let panel = cx.new(|cx| MembersPanel::new(backend.clone(), workspace, window, cx));
                 // The plugins the workspace recommends follow its settings.
+                let admin: std::rc::Rc<dyn crate::shared::plugins::panel::PluginAdmin> =
+                    std::rc::Rc::new(super::plugins::DesktopAdmin {
+                        backend: backend.clone(),
+                        manager: backend.plugins(),
+                    });
                 let recommendations = cx.new(|cx| {
-                    super::plugins::recommend::RecommendationsPanel::new(
+                    crate::shared::plugins::recommend::RecommendationsPanel::new(
                         backend,
-                        Id::from(workspace),
+                        Some(admin),
+                        workspace,
                         window,
                         cx,
                     )

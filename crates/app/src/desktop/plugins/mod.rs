@@ -6,7 +6,6 @@
 //! disabled until the user turns it on and grants it what it needs.
 
 pub mod host;
-pub mod recommend;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -365,7 +364,7 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
                     name.clone(),
                     String::from_utf8_lossy(&plugin.id).into_owned(),
                     String::from_utf8_lossy(&plugin.url).into_owned(),
-                    recommend::hash_text(&plugin.module),
+                    hex(&plugin.module.0),
                 ));
             }
         }
@@ -407,6 +406,11 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
             renderers.set_enabled(&renderer.language, enabled);
         }
     }
+}
+
+/// Bytes in lowercase hexadecimal.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The shared interface runs plugins through the manager (docs/plugins.md).
