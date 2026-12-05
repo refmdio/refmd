@@ -1031,6 +1031,7 @@ pub fn version(workspace: Id, resource: Id, version: u64) -> ResourceVersion {
     }
 }
 
-#[cfg(test)]
+// The tests use files; the web client is tested in tests/web.rs.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "document_tests.rs"]
 mod tests;
