@@ -925,3 +925,6 @@ editor.title:
 editor.text:
   en: "Document text"
   ja: "文書のテキスト"
+preferences.title:
+  en: "Preferences"
+  ja: "設定"

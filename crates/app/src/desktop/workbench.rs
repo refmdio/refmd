@@ -267,6 +267,14 @@ impl Hooks for Backend {
                     this.open_notifications(window, cx);
                 }))
                 .into_any_element(),
+            Button::new("open-preferences")
+                .ghost()
+                .xsmall()
+                .label(tr("preferences.title"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_preferences(window, cx);
+                }))
+                .into_any_element(),
             Button::new("open-plugins")
                 .ghost()
                 .xsmall()
@@ -376,6 +384,23 @@ impl Workbench {
             account: changes.account_messages || !changes.accounts.is_empty(),
         };
         self.on_event(event, window, cx);
+    }
+
+    /// Opens this device's preferences: the interface's language.
+    pub fn open_preferences(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<super::preferences::PreferencesPanel> {
+        let panel = cx.new(super::preferences::PreferencesPanel::new);
+        let shown = panel.clone();
+        window.open_sheet(cx, move |sheet, _, _| {
+            sheet
+                .title(tr("preferences.title"))
+                .size(px(400.))
+                .child(shown.clone())
+        });
+        panel
     }
 
     /// The plugins sheet, once opened.

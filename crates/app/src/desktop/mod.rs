@@ -14,6 +14,7 @@ pub mod history;
 pub mod members;
 pub mod notifications;
 pub mod plugins;
+pub mod preferences;
 pub mod preview;
 pub mod share;
 pub mod sign_in;
@@ -113,6 +114,8 @@ pub struct RefmdApp {
 
 impl RefmdApp {
     pub fn new(platform: Platform, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(preferences::PlatformGlobal(platform.clone()));
+        preferences::warn_missing_japanese_font(window, cx);
         let mut app = Self {
             platform,
             screen: Screen::Starting,
