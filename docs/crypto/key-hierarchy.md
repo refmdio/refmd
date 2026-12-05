@@ -404,7 +404,14 @@ Clients send these notifications:
   the notification is the workspace itself.
 
 The excerpt is the comment's text, or for a share the workspace's name, cut
-to at most 1024 bytes at a character boundary. A client shows only the
+to at most 1024 bytes at a character boundary. The body carries the time the
+sender created it, which the client shows instead of the time the server
+stored it, so that a server cannot present an old notification as new; a
+body created more than five minutes after the server stored it is discarded.
+Before showing a notification, the client checks its body against its sender
+in the referenced authorization state: a share comes from a member holding
+`manage_members` and names the workspace, and a mention or reply names a
+comment in a resource on which the sender holds `comment`. A client shows only the
 notifications it can open with its account encryption key, which restricted
 devices do not hold.
 

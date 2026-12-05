@@ -893,6 +893,7 @@ struct {
     Id resource;
     optional<Id> comment;
     opaque excerpt<0..1024>;
+    Timestamp created;        /* when the sender created it */
 } NotificationBody;
 
 struct {
@@ -910,6 +911,13 @@ struct {
 
 Signed NotificationContent Notification;  /* label refmd.v1.notification */
 ```
+
+A client shows a notification once, identified by the SHA-384 hash of its
+`NotificationContent`, and with the time in `created`, which the signature
+covers through the ciphertext. It discards a notification whose `created` is
+more than five minutes after the time the server stored it, since a sender's
+clock may differ from the server's by that much but a later time cannot be
+genuine.
 
 ### 8.8 Server requests
 

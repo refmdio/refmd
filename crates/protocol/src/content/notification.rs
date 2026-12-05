@@ -24,6 +24,10 @@ pub struct NotificationBody {
     pub resource: Id,
     pub comment: Option<Id>,
     pub excerpt: Vec<u8>,
+    /// When the sender created the notification, in milliseconds since the
+    /// Unix epoch. It is inside the signed ciphertext, so that the server
+    /// cannot present an old notification as new.
+    pub created: crate::wire::Timestamp,
 }
 
 /// `NotificationContext`.
@@ -119,6 +123,7 @@ impl Encode for NotificationBody {
         self.resource.encode(writer);
         writer.optional(self.comment.as_ref());
         writer.opaque(1024, &self.excerpt);
+        writer.u64(self.created);
     }
 }
 
@@ -130,6 +135,7 @@ impl Decode for NotificationBody {
             resource: Id::decode(reader)?,
             comment: reader.optional()?,
             excerpt: reader.opaque(0, 1024)?.to_vec(),
+            created: reader.u64()?,
         })
     }
 }

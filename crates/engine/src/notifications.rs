@@ -8,12 +8,13 @@ use std::collections::BTreeSet;
 use refmd_protocol::acceptance::{Context, Principal};
 use refmd_protocol::account::AccountRecordBody;
 use refmd_protocol::content::{
-    NotificationBody, NotificationContext, NotificationType, open_notification, seal_notification,
+    NotificationBody, NotificationContext, NotificationType, notification_hash, open_notification,
+    seal_notification,
 };
 use refmd_protocol::suite::{KemSuite, kem};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
-use refmd_protocol::wire::{Id, Timestamp, decode};
-use rusqlite::params;
+use refmd_protocol::wire::{Hash, Id, Timestamp, decode, encode};
+use rusqlite::{OptionalExtension, params};
 
 use crate::secrets::{self, name};
 use crate::{Engine, Error, Scope, outbox};
@@ -22,6 +23,9 @@ use crate::{Engine, Error, Scope, outbox};
 const SHARES: &str = "notifications.shares";
 /// The device setting that records which notifications were read.
 const READ: &str = "notifications.read";
+/// How much later than the server stored it a sender may say it created a
+/// notification, for clocks that differ.
+const CLOCK_SKEW: u64 = 5 * 60 * 1000;
 /// The longest excerpt a notification carries.
 const EXCERPT: usize = 1024;
 
@@ -153,6 +157,7 @@ impl Engine {
                         resource,
                         comment: Some(comment),
                         excerpt: excerpt(text),
+                        created,
                     },
                     created,
                 )?;
@@ -180,6 +185,7 @@ impl Engine {
                         resource,
                         comment: Some(comment),
                         excerpt: excerpt(text),
+                        created,
                     },
                     created,
                 )?;
@@ -211,77 +217,51 @@ impl Engine {
             _ => None,
         };
         if let Some((generation, key)) = &account_key {
-            let mut statement = connection.prepare(
-                "SELECT scope_id, position, stored_at, object FROM objects
-                 WHERE scope_kind = 1 AND object_type = 30 AND status = ?1",
-            )?;
-            let rows =
-                statement.query_map(params![crate::engine::Status::Accepted as i64], |row| {
-                    Ok((
-                        row.get::<_, Vec<u8>>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, Vec<u8>>(3)?,
-                    ))
-                })?;
-            for row in rows {
-                let (scope, position, stored, bytes) = row?;
-                let Ok(workspace) = <[u8; 16]>::try_from(scope.as_slice()).map(Id) else {
-                    continue;
-                };
-                let Ok(AnyObject::Notification(notification)) =
-                    decode::<Object>(&bytes).and_then(|object| object.parse())
-                else {
-                    continue;
-                };
-                let context = &notification.tbs.context;
-                if context.recipient_account != account
-                    || context.encryption_generation != *generation
-                    || context.workspace != workspace
-                {
-                    continue;
-                }
-                let Some(view) = self.workspace(&workspace) else {
-                    continue;
-                };
-                let checking = Context::new(view.log(), view.directory());
-                let Ok(signer) = checking.signer(&context.signer) else {
-                    continue;
-                };
-                let Ok(body) = open_notification(&notification, signer.signing_key, key) else {
-                    continue;
-                };
-                if body.workspace != workspace {
-                    continue;
-                }
-                let id = format!(
-                    "n.{}.{position}",
-                    workspace
-                        .0
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                );
-                items.push(NotificationItem {
-                    read: read.contains(&id),
-                    id,
-                    kind: match body.kind {
-                        NotificationType::Mention => NotificationKind::Mention,
-                        NotificationType::Reply => NotificationKind::Reply,
-                        NotificationType::Share => NotificationKind::Share,
-                    },
-                    workspace: Some(workspace),
-                    resource: Some(body.resource),
-                    comment: body.comment,
-                    excerpt: String::from_utf8_lossy(&body.excerpt).into_owned(),
-                    account: match signer.principal {
-                        Principal::Account(account) => Some(account),
-                        Principal::Guest { .. } => None,
-                    },
-                    at: stored as u64,
-                });
-            }
+            self.open_new_notifications(account, *generation, key)?;
         }
+        let mut statement =
+            connection.prepare("SELECT hash, workspace, body, sender FROM opened_notifications")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (hash, workspace, body, sender) = row?;
+            let (Ok(workspace), Ok(body)) = (
+                <[u8; 16]>::try_from(workspace.as_slice()).map(Id),
+                decode::<NotificationBody>(&body),
+            ) else {
+                continue;
+            };
+            let id = format!(
+                "n.{}",
+                hash.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            );
+            items.push(NotificationItem {
+                read: read.contains(&id),
+                id,
+                kind: match body.kind {
+                    NotificationType::Mention => NotificationKind::Mention,
+                    NotificationType::Reply => NotificationKind::Reply,
+                    NotificationType::Share => NotificationKind::Share,
+                },
+                workspace: Some(workspace),
+                resource: Some(body.resource),
+                comment: body.comment,
+                excerpt: String::from_utf8_lossy(&body.excerpt).into_owned(),
+                account: sender
+                    .and_then(|sender| <[u8; 16]>::try_from(sender.as_slice()).ok())
+                    .map(Id),
+                at: body.created,
+            });
+        }
+        drop(statement);
 
         // Security events, from when this device joined the account.
         let keys = self.device_keys_only()?;
@@ -427,6 +407,7 @@ impl Engine {
                     resource: workspace,
                     comment: None,
                     excerpt: excerpt(&name),
+                    created,
                 },
                 created,
             )?;
@@ -434,6 +415,105 @@ impl Engine {
         }
         self.save_shares(&shares)?;
         Ok(true)
+    }
+
+    /// Opens and checks the notifications sent to this account that this
+    /// device has not opened yet, and keeps those that pass: each once, by
+    /// its hash (L9). A notification passes if its signer was valid, its
+    /// body fits what its signer may send, and the sender did not claim to
+    /// create it more than five minutes after the server stored it.
+    fn open_new_notifications(
+        &self,
+        account: Id,
+        generation: u32,
+        key: &kem::DecapsulationKey,
+    ) -> Result<(), Error> {
+        let connection = self.store().connection();
+        let mut statement = connection.prepare(
+            "SELECT o.scope_id, o.stored_at, o.object FROM objects o
+             WHERE o.scope_kind = 1 AND o.object_type = 30 AND o.status = ?1",
+        )?;
+        let rows = statement.query_map(params![crate::engine::Status::Accepted as i64], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut opened: Vec<(Hash, Id, NotificationBody, Option<Id>, i64)> = Vec::new();
+        let mut seen: BTreeSet<Hash> = BTreeSet::new();
+        for row in rows {
+            let (scope, stored, bytes) = row?;
+            let Ok(workspace) = <[u8; 16]>::try_from(scope.as_slice()).map(Id) else {
+                continue;
+            };
+            let Ok(AnyObject::Notification(notification)) =
+                decode::<Object>(&bytes).and_then(|object| object.parse())
+            else {
+                continue;
+            };
+            let context = &notification.tbs.context;
+            if context.recipient_account != account
+                || context.encryption_generation != generation
+                || context.workspace != workspace
+            {
+                continue;
+            }
+            let hash = notification_hash(&notification);
+            if !seen.insert(hash) {
+                continue;
+            }
+            let known: bool = connection
+                .query_row(
+                    "SELECT 1 FROM opened_notifications WHERE hash = ?1",
+                    [hash.0.to_vec()],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if known {
+                continue;
+            }
+            let Some(view) = self.workspace(&workspace) else {
+                continue;
+            };
+            let checking = Context::new(view.log(), view.directory());
+            let Ok(signer) = checking.signer(&context.signer) else {
+                continue;
+            };
+            let sender = match signer.principal {
+                Principal::Account(account) => Some(account),
+                Principal::Guest { .. } => None,
+            };
+            let Ok(body) = open_notification(&notification, signer.signing_key, key) else {
+                continue;
+            };
+            if checking
+                .accept_notification_body(&notification, &body, view.resource_keys(&body.resource))
+                .is_err()
+            {
+                continue;
+            }
+            if body.created > (stored as u64).saturating_add(CLOCK_SKEW) {
+                continue;
+            }
+            opened.push((hash, workspace, body, sender, stored));
+        }
+        drop(statement);
+        for (hash, workspace, body, sender, stored) in opened {
+            connection.execute(
+                "INSERT OR IGNORE INTO opened_notifications (hash, workspace, body, sender, stored_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    hash.0.to_vec(),
+                    workspace.0.to_vec(),
+                    encode(&body),
+                    sender.map(|sender| sender.0.to_vec()),
+                    stored
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     fn read_notifications(&self) -> Result<BTreeSet<String>, Error> {

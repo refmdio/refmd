@@ -242,6 +242,7 @@ fn audit_entries_and_notifications_open_for_their_recipients() {
         resource: Id([2; 16]),
         comment: Some(Id([3; 16])),
         excerpt: b"@ada".to_vec(),
+        created: 1_796_428_800_000,
     };
     let notification = seal_notification(
         context,

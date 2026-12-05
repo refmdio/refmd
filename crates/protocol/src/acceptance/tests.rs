@@ -1336,6 +1336,7 @@ mod principals {
                     resource: p.fixture.resource,
                     comment: None,
                     excerpt: Vec::new(),
+                    created: 0,
                 },
                 &recipient,
                 &device.key,
@@ -1657,6 +1658,7 @@ mod principals {
             resource,
             comment,
             excerpt: Vec::new(),
+            created: 0,
         };
         let check = |signer: Signer,
                      device: &TestDevice,

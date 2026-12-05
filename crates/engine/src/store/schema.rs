@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// The schema version that this client writes.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 const VERSION_1: &str = "
 CREATE TABLE settings (
@@ -155,6 +155,18 @@ CREATE TABLE attachment_uploads (
 ) STRICT;
 ";
 
+/// Version 5: notifications this device has opened and checked, so that
+/// listing them does not open every one again.
+const VERSION_5: &str = "
+CREATE TABLE opened_notifications (
+    hash BLOB PRIMARY KEY,
+    workspace BLOB NOT NULL,
+    body BLOB NOT NULL,
+    sender BLOB,
+    stored_at INTEGER NOT NULL
+) STRICT;
+";
+
 /// Brings the schema to [`SCHEMA_VERSION`].
 pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
     let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -183,6 +195,12 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
         let transaction = connection.transaction()?;
         transaction.execute_batch(VERSION_4)?;
         transaction.pragma_update(None, "user_version", 4)?;
+        transaction.commit()?;
+    }
+    if version < 5 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(VERSION_5)?;
+        transaction.pragma_update(None, "user_version", 5)?;
         transaction.commit()?;
     }
     Ok(())

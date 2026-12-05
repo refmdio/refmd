@@ -118,3 +118,100 @@ fn members_are_told_of_shares_mentions_replies_and_new_devices() {
             .any(|item| item.kind == NotificationKind::DeviceAdded && item.account == Some(b))
     );
 }
+
+#[test]
+fn notifications_are_checked_shown_once_and_dated_by_their_sender() {
+    use refmd_protocol::content::{NotificationBody, NotificationType};
+    use refmd_protocol::wire::Id;
+
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    let a = alice.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    let mut bob = engine();
+    let b = bob.create_account(1).unwrap().account;
+    server.sync(&mut bob).unwrap();
+    for record in bob.account_records(b).unwrap() {
+        alice.add_account_record(b, &record).unwrap();
+    }
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &log, editor, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    let body = |kind, resource: Id, comment: Option<Id>, created| NotificationBody {
+        kind,
+        workspace,
+        resource,
+        comment,
+        excerpt: b"text".to_vec(),
+        created,
+    };
+    // An editor may not announce a share, and a mention names a comment.
+    bob.send_notification(a, &body(NotificationType::Share, workspace, None, 4), 4)
+        .unwrap();
+    bob.send_notification(a, &body(NotificationType::Mention, plan, None, 4), 4)
+        .unwrap();
+    // A notification dated long after the server stored it is not genuine.
+    bob.send_notification(
+        a,
+        &body(
+            NotificationType::Mention,
+            plan,
+            Some(Id([1; 16])),
+            3_600_000,
+        ),
+        4,
+    )
+    .unwrap();
+    // A genuine one, shown with the time its sender gave it.
+    bob.send_notification(
+        a,
+        &body(NotificationType::Mention, plan, Some(Id([2; 16])), 1_234),
+        4,
+    )
+    .unwrap();
+    // The same notification stored twice is shown once.
+    let queued =
+        crate::outbox::pending(bob.store().connection(), crate::Scope::Workspace(workspace))
+            .unwrap();
+    let last = queued.last().unwrap().submission.clone();
+    crate::outbox::queue(
+        bob.store().connection(),
+        crate::Scope::Workspace(workspace),
+        &last,
+        4,
+    )
+    .unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let items = alice.notifications().unwrap();
+    let mentions: Vec<_> = items
+        .iter()
+        .filter(|item| item.kind == NotificationKind::Mention)
+        .collect();
+    assert_eq!(mentions.len(), 1, "{items:?}");
+    assert_eq!(mentions[0].comment, Some(Id([2; 16])));
+    assert_eq!(mentions[0].at, 1_234);
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.kind == NotificationKind::Share)
+    );
+    // Listing again reads the opened notifications instead of opening them.
+    assert_eq!(alice.notifications().unwrap(), items);
+}
