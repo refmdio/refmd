@@ -1053,6 +1053,14 @@ fn shares_a_document_by_link_and_revokes_it(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+    // Revoking asks first.
+    assert_eq!(cx.read(|cx| panel.read(cx).links().len()), 1);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     assert!(cx.read(|cx| panel.read(cx).links().is_empty()));
     assert!(
         engine

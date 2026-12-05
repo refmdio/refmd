@@ -256,6 +256,25 @@ impl<B: Manage> SharingPanel<B> {
         );
     }
 
+    /// Asks before revoking a link: whoever has it loses access, and the
+    /// link cannot be restored.
+    fn confirm_revoke(&mut self, link: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(tr("share.revoke_title"))
+                .description(tr("share.revoke_hint"))
+                .confirm()
+                .ok_text(tr("share.revoke_link"))
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.revoke(link, cx)).ok();
+                    true
+                })
+        });
+    }
+
     fn revoke(&mut self, link: ItemId, cx: &mut Context<Self>) {
         let reply = self.backend.revoke_share_link(self.workspace, link);
         settle(self, cx, reply, |this, result, cx| {
@@ -302,6 +321,10 @@ impl<B: Manage> Render for SharingPanel<B> {
             .child(
                 v_flex()
                     .gap_2()
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-share-links",
+                        tr("share.links"),
+                    ))
                     .children(self.links.iter().enumerate().map(|(index, link)| {
                         let id = link.link;
                         let level = LEVELS
@@ -329,9 +352,9 @@ impl<B: Manage> Render for SharingPanel<B> {
                                         .small()
                                         .ghost()
                                         .label(tr("share.revoke"))
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| this.revoke(id, cx)),
-                                        ),
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.confirm_revoke(id, window, cx)
+                                        })),
                                 )
                             })
                     }))
@@ -339,6 +362,19 @@ impl<B: Manage> Render for SharingPanel<B> {
                         this.child(Label::new(tr("share.no_links")).text_color(muted))
                     }),
             )
+            // The result of creating, copying, or revoking a link, next to
+            // the links.
+            .when_some(self.message.clone(), |this, (message, error)| {
+                this.child(
+                    div()
+                        .id("share-message")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .test_support()
+                        .text_color(if error { cx.theme().danger } else { muted })
+                        .child(message),
+                )
+            })
             .when(self.can_share, |this| {
                 this.child(
                     v_flex()
@@ -481,17 +517,6 @@ impl<B: Manage> Render for SharingPanel<B> {
                                         })),
                                 ),
                         ),
-                )
-            })
-            .when_some(self.message.clone(), |this, (message, error)| {
-                this.child(
-                    div()
-                        .id("share-message")
-                        .role(Role::Status)
-                        .aria_label(message.clone())
-                        .test_support()
-                        .text_color(if error { cx.theme().danger } else { muted })
-                        .child(message),
                 )
             })
     }
