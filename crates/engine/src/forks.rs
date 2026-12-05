@@ -35,8 +35,63 @@ use crate::{Engine, Error, Scope};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fork {
     pub scope: Scope,
-    /// What the server served, in a sentence.
-    pub evidence: String,
+    /// What the server served.
+    pub evidence: Evidence,
+}
+
+/// What the server served that shows a fork.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    /// A second authorization entry at an accepted sequence number.
+    SecondEntry { sequence: u64 },
+    /// An entry at the next sequence number that follows another history.
+    OtherHistory { sequence: u64 },
+    /// An object whose signer names another state of the workspace, or that
+    /// gives an accepted resource key version other keys.
+    ConflictingObject,
+    /// A second account record at an accepted sequence number.
+    SecondRecord { sequence: u64 },
+}
+
+impl Evidence {
+    /// The stored form.
+    fn to_text(self) -> String {
+        match self {
+            Self::SecondEntry { sequence } => format!("second-entry:{sequence}"),
+            Self::OtherHistory { sequence } => format!("other-history:{sequence}"),
+            Self::ConflictingObject => "conflicting-object".to_owned(),
+            Self::SecondRecord { sequence } => format!("second-record:{sequence}"),
+        }
+    }
+
+    fn from_text(text: &str) -> Self {
+        let (kind, sequence) = text.split_once(':').unwrap_or((text, ""));
+        let sequence = sequence.parse().unwrap_or(0);
+        match kind {
+            "second-entry" => Self::SecondEntry { sequence },
+            "other-history" => Self::OtherHistory { sequence },
+            "second-record" => Self::SecondRecord { sequence },
+            _ => Self::ConflictingObject,
+        }
+    }
+
+    /// The evidence in an English sentence, for logs and warnings.
+    pub fn describe(self) -> String {
+        match self {
+            Self::SecondEntry { sequence } => {
+                format!("a second authorization entry at sequence number {sequence}")
+            }
+            Self::OtherHistory { sequence } => format!(
+                "an authorization entry at sequence number {sequence} that follows another history"
+            ),
+            Self::ConflictingObject => {
+                "an object that conflicts with the workspace's accepted history".to_owned()
+            }
+            Self::SecondRecord { sequence } => {
+                format!("a second account record at sequence number {sequence}")
+            }
+        }
+    }
 }
 
 fn setting_name(scope: Scope) -> String {
@@ -76,7 +131,7 @@ impl Engine {
             };
             forks.push(Fork {
                 scope,
-                evidence: String::from_utf8_lossy(&value).into_owned(),
+                evidence: Evidence::from_text(&String::from_utf8_lossy(&value)),
             });
         }
         Ok(forks)
@@ -170,17 +225,21 @@ impl Engine {
     }
 
     /// Records a fork once; returns whether it is new.
-    pub(crate) fn record_fork(&self, scope: Scope, evidence: &str) -> Result<bool, Error> {
+    pub(crate) fn record_fork(&self, scope: Scope, evidence: &Evidence) -> Result<bool, Error> {
         let inserted = self.store().connection().execute(
             "INSERT OR IGNORE INTO settings (name, value) VALUES (?1, ?2)",
-            params![setting_name(scope), evidence.as_bytes()],
+            params![setting_name(scope), evidence.to_text().as_bytes()],
         )?;
         Ok(inserted > 0)
     }
 
     /// The evidence of a fork that a workspace object the core refused as
     /// conflicting carries, if it is one.
-    pub(crate) fn workspace_fork_evidence(&self, workspace: Id, object: &Object) -> Option<String> {
+    pub(crate) fn workspace_fork_evidence(
+        &self,
+        workspace: Id,
+        object: &Object,
+    ) -> Option<Evidence> {
         let log = self.workspace(&workspace)?.log();
         let current = log.current().sequence();
         match object.parse() {
@@ -188,7 +247,7 @@ impl Engine {
             // The core refuses other objects as conflicting only when their
             // signer refers to another state of the workspace, or when they
             // give a resource key version already accepted.
-            Ok(_) => Some("an object that conflicts with the workspace's accepted history".into()),
+            Ok(_) => Some(Evidence::ConflictingObject),
             Err(_) => None,
         }
     }
@@ -199,7 +258,7 @@ impl Engine {
         &self,
         account: Id,
         record: &AccountRecord,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<Evidence>, Error> {
         let stored: Option<Vec<u8>> = self
             .store()
             .connection()
@@ -209,12 +268,11 @@ impl Engine {
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(stored.filter(|stored| *stored != encode(record)).map(|_| {
-            format!(
-                "a second account record at sequence number {}",
-                record.tbs.sequence
-            )
-        }))
+        Ok(stored
+            .filter(|stored| *stored != encode(record))
+            .map(|_| Evidence::SecondRecord {
+                sequence: record.tbs.sequence,
+            }))
     }
 }
 
@@ -222,7 +280,7 @@ fn entry_fork(
     log: &refmd_protocol::authorization::AuthorizationLog,
     current: u64,
     entry: &AuthorizationEntry,
-) -> Option<String> {
+) -> Option<Evidence> {
     let sequence = entry.tbs.sequence;
     if sequence <= current {
         let reference = AuthorizationRef {
@@ -233,13 +291,11 @@ fn entry_fork(
         return log
             .state(&reference)
             .is_err()
-            .then(|| format!("a second authorization entry at sequence number {sequence}"));
+            .then_some(Evidence::SecondEntry { sequence });
     }
     // The next entry must follow the accepted ones; a later one may only be
     // waiting for those between.
-    (sequence == current + 1).then(|| {
-        format!("an authorization entry at sequence number {sequence} that follows another history")
-    })
+    (sequence == current + 1).then_some(Evidence::OtherHistory { sequence })
 }
 
 fn parse_hex_id(hex: &str) -> Option<Id> {

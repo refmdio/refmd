@@ -131,6 +131,12 @@ pub enum Call {
     TrashedDocuments {
         workspace: String,
     },
+    /// The forks detected and not dismissed, answered with [`Reply::Forks`].
+    Forks,
+    /// Dismisses a fork, trusting the history the server shows now.
+    DismissFork {
+        scope: ForkScope,
+    },
     /// A document's tags, answered with [`Reply::Tags`].
     DocumentTags {
         workspace: String,
@@ -532,6 +538,33 @@ pub struct Document {
     pub trashed: Option<u64>,
 }
 
+/// A fork the engine detected (threat model, C4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fork {
+    pub scope: ForkScope,
+    pub evidence: ForkEvidence,
+    /// The position in the history the evidence concerns, if any.
+    pub sequence: u64,
+}
+
+/// Where a fork was detected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ForkScope {
+    Workspace { id: String },
+    Account { id: String, own: bool },
+}
+
+/// What the server served that shows a fork.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkEvidence {
+    SecondEntry,
+    OtherHistory,
+    ConflictingObject,
+    SecondRecord,
+}
+
 /// A search result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hit {
@@ -658,6 +691,9 @@ pub enum Reply {
         id: String,
     },
     Done,
+    Forks {
+        forks: Vec<Fork>,
+    },
     Members {
         members: Vec<Member>,
         roles: Vec<Role>,

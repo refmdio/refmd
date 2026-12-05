@@ -62,6 +62,16 @@ pub trait Backend: 'static {
         unsupported()
     }
 
+    /// The forks the engine detected and the user has not dismissed
+    /// (threat model, C4).
+    fn forks(&self) -> Reply<Vec<super::forks::ForkItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+    /// Dismisses a fork, trusting the history the server shows now.
+    fn dismiss_fork(&self, _scope: super::forks::ForkScope) -> Reply<()> {
+        unsupported()
+    }
+
     /// What the backend reports while the interface is open; taken once.
     fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>>;
 

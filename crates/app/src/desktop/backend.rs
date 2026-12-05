@@ -371,6 +371,53 @@ mod shared_backend {
             answer(result.map_err(|error| describe(&error)))
         }
 
+        fn forks(&self) -> Reply<Vec<crate::shared::forks::ForkItem>> {
+            use crate::shared::forks::{ForkEvidence, ForkItem, ForkScope};
+            use refmd_engine::{ForkEvidence as Evidence, Scope};
+            let engine = self.engine();
+            let own = engine.account().ok().flatten();
+            let forks = engine.forks().map_err(|error| describe(&error));
+            drop(engine);
+            answer(forks.map(|forks| {
+                forks
+                    .into_iter()
+                    .map(|fork| ForkItem {
+                        scope: match fork.scope {
+                            Scope::Workspace(workspace) => ForkScope::Workspace(workspace.into()),
+                            Scope::Account(account) => ForkScope::Account {
+                                account: account.into(),
+                                own: Some(account) == own,
+                            },
+                        },
+                        evidence: match fork.evidence {
+                            Evidence::SecondEntry { sequence } => {
+                                ForkEvidence::SecondEntry(sequence)
+                            }
+                            Evidence::OtherHistory { sequence } => {
+                                ForkEvidence::OtherHistory(sequence)
+                            }
+                            Evidence::ConflictingObject => ForkEvidence::ConflictingObject,
+                            Evidence::SecondRecord { sequence } => {
+                                ForkEvidence::SecondRecord(sequence)
+                            }
+                        },
+                    })
+                    .collect()
+            }))
+        }
+
+        fn dismiss_fork(&self, scope: crate::shared::forks::ForkScope) -> Reply<()> {
+            use crate::shared::forks::ForkScope;
+            let scope = match scope {
+                ForkScope::Workspace(workspace) => refmd_engine::Scope::Workspace(workspace.into()),
+                ForkScope::Account { account, .. } => refmd_engine::Scope::Account(account.into()),
+            };
+            let result = self.engine().dismiss_fork(scope);
+            // What the fork held back is sent now.
+            self.changed();
+            answer(result.map_err(|error| describe(&error)))
+        }
+
         fn take_events(&self) -> Option<futures::stream::LocalBoxStream<'static, BackendEvent>> {
             let events = self.take_session_events()?;
             Some(

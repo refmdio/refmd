@@ -202,6 +202,26 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             let workspace = id(&workspace)?;
             with_engine(|engine| engine.audit_rows(workspace)).map(|log| Reply::AuditLog { log })
         }
+        Call::Forks => with_engine(|engine| {
+            let own = engine.account()?;
+            Ok(engine
+                .forks()?
+                .iter()
+                .map(|fork| web_fork(fork, own))
+                .collect())
+        })
+        .map(|forks| Reply::Forks { forks }),
+        Call::DismissFork { scope } => {
+            let scope = match scope {
+                refmd_web_api::ForkScope::Workspace { id: workspace } => {
+                    crate::Scope::Workspace(id(&workspace)?)
+                }
+                refmd_web_api::ForkScope::Account { id: account, .. } => {
+                    crate::Scope::Account(id(&account)?)
+                }
+            };
+            change(|engine| engine.dismiss_fork(scope))
+        }
         Call::TrashedDocuments { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| engine.trashed_documents(workspace)).map(documents)
@@ -587,4 +607,30 @@ async fn invite(workspace: Id, email: &str, role: Id) -> Result<Reply, String> {
         }
     };
     Ok(Reply::Invited { invited })
+}
+
+/// A fork as the page shows it.
+fn web_fork(fork: &crate::Fork, own: Option<Id>) -> refmd_web_api::Fork {
+    use crate::ForkEvidence as Evidence;
+    use refmd_web_api::ForkEvidence as Web;
+    let scope = match fork.scope {
+        crate::Scope::Workspace(workspace) => refmd_web_api::ForkScope::Workspace {
+            id: refmd_web_api::encode_id(&workspace.0),
+        },
+        crate::Scope::Account(account) => refmd_web_api::ForkScope::Account {
+            id: refmd_web_api::encode_id(&account.0),
+            own: Some(account) == own,
+        },
+    };
+    let (evidence, sequence) = match fork.evidence {
+        Evidence::SecondEntry { sequence } => (Web::SecondEntry, sequence),
+        Evidence::OtherHistory { sequence } => (Web::OtherHistory, sequence),
+        Evidence::ConflictingObject => (Web::ConflictingObject, 0),
+        Evidence::SecondRecord { sequence } => (Web::SecondRecord, sequence),
+    };
+    refmd_web_api::Fork {
+        scope,
+        evidence,
+        sequence,
+    }
 }

@@ -178,6 +178,8 @@ pub struct Workbench<B: Hooks> {
     pub extra: B::Extra,
     /// The open tabs and panes, commands, and the carets of others.
     pub editing: super::tabs::Editing<B>,
+    /// The banner shown while forks are not dismissed.
+    pub forks: Entity<super::forks::ForkBanner<B>>,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
 }
@@ -218,6 +220,7 @@ impl<B: Hooks> Workbench<B> {
             })
         });
         let extra = B::extra(window, cx);
+        let forks = cx.new(|cx| super::forks::ForkBanner::new(backend.clone(), cx));
         let mut workbench = Self {
             backend,
             status: Status::Connecting,
@@ -234,6 +237,7 @@ impl<B: Hooks> Workbench<B> {
             focus: cx.focus_handle(),
             extra,
             editing: Default::default(),
+            forks,
             _events: events,
             subscriptions,
         };
@@ -290,6 +294,13 @@ impl<B: Hooks> Workbench<B> {
 
     /// Handles what the backend reports.
     pub fn on_event(&mut self, event: BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A fork is reported with a warning and changes (forks.rs).
+        if matches!(
+            event,
+            BackendEvent::Changed { .. } | BackendEvent::Warning(_)
+        ) {
+            self.forks.update(cx, |banner, cx| banner.refresh(cx));
+        }
         match event {
             BackendEvent::Status(status) => {
                 if status == Status::SignedOut {
@@ -1001,6 +1012,7 @@ impl<B: Hooks> Render for Workbench<B> {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .child(self.forks.clone())
                     .child(div().flex_1().min_h_0().child(self.render_main(cx)))
                     .child(self.render_status(cx)),
             )

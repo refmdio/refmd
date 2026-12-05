@@ -1,0 +1,267 @@
+//! Forks the engine detected (threat model, C4): a banner over the workbench
+//! while any is not dismissed, and a dialog that says what the server served,
+//! what the device holds back because of it, and lets the user dismiss a fork
+//! after an explicit confirmation, which means trusting the history the
+//! server shows now.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::*;
+
+use super::backend::{Backend, settle, settle_in};
+use super::model::ItemId;
+use crate::i18n::{tr, tr_with};
+
+/// Where a fork was detected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForkScope {
+    Workspace(ItemId),
+    Account {
+        account: ItemId,
+        /// The account of this device's user.
+        own: bool,
+    },
+}
+
+/// What the server served that shows the fork.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForkEvidence {
+    /// A second membership change at an accepted position of the
+    /// workspace's history.
+    SecondEntry(u64),
+    /// A membership change that continues another history.
+    OtherHistory(u64),
+    /// A change signed against another state of the workspace, or keys that
+    /// contradict accepted ones.
+    ConflictingObject,
+    /// A second record at an accepted position of an account's history.
+    SecondRecord(u64),
+}
+
+/// A fork the engine detected and the user has not dismissed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkItem {
+    pub scope: ForkScope,
+    pub evidence: ForkEvidence,
+}
+
+impl ForkItem {
+    /// A fork as the web client's worker reports it.
+    pub fn from_web(fork: &refmd_web_api::Fork) -> Option<Self> {
+        let scope = match &fork.scope {
+            refmd_web_api::ForkScope::Workspace { id } => ForkScope::Workspace(ItemId::decode(id)?),
+            refmd_web_api::ForkScope::Account { id, own } => ForkScope::Account {
+                account: ItemId::decode(id)?,
+                own: *own,
+            },
+        };
+        let evidence = match fork.evidence {
+            refmd_web_api::ForkEvidence::SecondEntry => ForkEvidence::SecondEntry(fork.sequence),
+            refmd_web_api::ForkEvidence::OtherHistory => ForkEvidence::OtherHistory(fork.sequence),
+            refmd_web_api::ForkEvidence::ConflictingObject => ForkEvidence::ConflictingObject,
+            refmd_web_api::ForkEvidence::SecondRecord => ForkEvidence::SecondRecord(fork.sequence),
+        };
+        Some(Self { scope, evidence })
+    }
+}
+
+impl ForkScope {
+    /// The scope as the web client's worker names it.
+    pub fn to_web(self) -> refmd_web_api::ForkScope {
+        match self {
+            Self::Workspace(workspace) => refmd_web_api::ForkScope::Workspace {
+                id: workspace.encode(),
+            },
+            Self::Account { account, own } => refmd_web_api::ForkScope::Account {
+                id: account.encode(),
+                own,
+            },
+        }
+    }
+}
+
+/// What the user reads about a fork: where, what was observed, and what is
+/// held back until it is dismissed.
+pub fn describe(fork: &ForkItem, names: &BTreeMap<ItemId, SharedString>) -> [SharedString; 3] {
+    let place = match fork.scope {
+        ForkScope::Workspace(workspace) => match names.get(&workspace) {
+            Some(name) => tr_with("forks.workspace", &[("name", name)]),
+            None => tr("forks.unknown_workspace"),
+        },
+        ForkScope::Account { own: true, .. } => tr("forks.own_account"),
+        ForkScope::Account { own: false, .. } => tr("forks.other_account"),
+    };
+    let observed = match fork.evidence {
+        ForkEvidence::SecondEntry(sequence) => tr_with(
+            "forks.evidence.second_entry",
+            &[("sequence", &sequence.to_string())],
+        ),
+        ForkEvidence::OtherHistory(sequence) => tr_with(
+            "forks.evidence.other_history",
+            &[("sequence", &sequence.to_string())],
+        ),
+        ForkEvidence::ConflictingObject => tr("forks.evidence.conflicting_object"),
+        ForkEvidence::SecondRecord(sequence) => tr_with(
+            "forks.evidence.second_record",
+            &[("sequence", &sequence.to_string())],
+        ),
+    };
+    let held = match fork.scope {
+        ForkScope::Workspace(_) => tr("forks.held.workspace"),
+        ForkScope::Account { own: true, .. } => tr("forks.held.own_account"),
+        ForkScope::Account { own: false, .. } => tr("forks.held.other_account"),
+    };
+    [place, observed, held]
+}
+
+/// The banner shown over the workbench while forks are not dismissed.
+pub struct ForkBanner<B: Backend> {
+    backend: Rc<B>,
+    forks: Vec<ForkItem>,
+    /// Workspace names, for saying where a fork is.
+    names: BTreeMap<ItemId, SharedString>,
+}
+
+impl<B: Backend> ForkBanner<B> {
+    pub fn new(backend: Rc<B>, cx: &mut Context<Self>) -> Self {
+        let mut banner = Self {
+            backend,
+            forks: Vec::new(),
+            names: BTreeMap::new(),
+        };
+        banner.refresh(cx);
+        banner
+    }
+
+    /// The forks shown.
+    pub fn forks(&self) -> &[ForkItem] {
+        &self.forks
+    }
+
+    /// Reads the forks and workspace names again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let reply = self.backend.forks();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(forks) = result {
+                this.forks = forks;
+                cx.notify();
+            }
+        });
+        let reply = self.backend.workspaces();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(workspaces) = result {
+                this.names = workspaces
+                    .iter()
+                    .map(|workspace| {
+                        (
+                            workspace.workspace,
+                            super::workbench::workspace_name(workspace),
+                        )
+                    })
+                    .collect();
+                cx.notify();
+            }
+        });
+    }
+
+    /// Opens the dialog that explains each fork and offers to dismiss it.
+    pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let forks = self.forks.clone();
+        let names = self.names.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let items = forks.iter().enumerate().map(|(index, fork)| {
+                let [place, observed, held] = describe(fork, &names);
+                let this = this.clone();
+                let scope = fork.scope;
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(place).font_weight(FontWeight::SEMIBOLD))
+                    .child(Label::new(observed).text_sm())
+                    .child(Label::new(held).text_sm().text_color(muted))
+                    .child(
+                        h_flex().justify_end().child(
+                            Button::new(SharedString::from(format!("fork-dismiss-{index}")))
+                                .small()
+                                .danger()
+                                .label(tr("forks.dismiss"))
+                                .on_click(move |_, window, cx| {
+                                    this.update(cx, |banner, cx| {
+                                        banner.confirm_dismiss(scope, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                        ),
+                    )
+            });
+            dialog.title(tr("forks.dialog_title")).child(
+                v_flex()
+                    .gap_4()
+                    .child(Label::new(tr("forks.dialog_text")).text_sm())
+                    .children(items),
+            )
+        });
+    }
+
+    /// Asks before dismissing a fork, which means trusting the history the
+    /// server shows now.
+    fn confirm_dismiss(&mut self, scope: ForkScope, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.close_dialog(cx);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(tr("forks.confirm_title"))
+                .description(tr("forks.confirm_text"))
+                .confirm()
+                .ok_text(tr("forks.confirm_ok"))
+                .cancel_text(tr("common.cancel"))
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |banner, cx| banner.dismiss(scope, window, cx))
+                        .ok();
+                    true
+                })
+        });
+    }
+
+    fn dismiss(&mut self, scope: ForkScope, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.dismiss_fork(scope);
+        settle_in(self, window, cx, reply, |this, result, window, cx| {
+            if let Err(error) = result {
+                window.push_notification(error, cx);
+            }
+            this.refresh(cx);
+        });
+    }
+}
+
+impl<B: Backend> Render for ForkBanner<B> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.forks.is_empty() {
+            return div().id("forks").into_any_element();
+        }
+        h_flex()
+            .id("forks")
+            .test_support()
+            .w_full()
+            .p_2()
+            .gap_2()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(
+                Alert::error("fork-alert", tr("forks.banner_text")).title(tr("forks.banner_title")),
+            ))
+            .child(
+                Button::new("fork-review")
+                    .label(tr("forks.review"))
+                    .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
+            )
+            .into_any_element()
+    }
+}

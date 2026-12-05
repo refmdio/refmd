@@ -311,6 +311,24 @@ impl<T: Transport> Backend for WebBackend<T> {
         })
     }
 
+    fn forks(&self) -> Reply<Vec<crate::shared::forks::ForkItem>> {
+        self.ask(Call::Forks, |answer| match answer {
+            Answer::Forks { forks } => Some(
+                forks
+                    .iter()
+                    .filter_map(crate::shared::forks::ForkItem::from_web)
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
+    fn dismiss_fork(&self, scope: crate::shared::forks::ForkScope) -> Reply<()> {
+        self.done(Call::DismissFork {
+            scope: scope.to_web(),
+        })
+    }
+
     fn trash(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
         self.done(Call::TrashDocument {
             workspace: workspace.encode(),
@@ -815,5 +833,7 @@ mod transfer;
 mod zip;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod fork_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

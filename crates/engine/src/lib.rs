@@ -47,7 +47,7 @@ pub mod web;
 pub use comments::{Comment, CommentThread};
 pub use engine::{Changes, Engine};
 pub use enrollment::{AddingDevice, DeviceSummary, Enrolling};
-pub use forks::Fork;
+pub use forks::{Evidence as ForkEvidence, Fork};
 pub use history::DocumentVersion;
 pub use invitations::AcceptedInvitation;
 pub use links::LinkSummary;
