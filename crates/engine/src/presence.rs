@@ -57,12 +57,25 @@ pub struct Peer {
     pub device: Hash,
     /// The member the device belongs to, if it is a member's device.
     pub account: Option<Id>,
-    /// What to call the person: an email address, or a short account name.
-    pub name: String,
+    /// Who sent it, for the client to name in its language.
+    pub sender: Sender,
     /// Character offsets in the document's text, now.
     pub anchor: usize,
     pub head: usize,
     pub sent: u64,
+}
+
+/// Who sent a presence message. The clients name the person in the
+/// interface's language from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sender {
+    /// Another device of this device's own account.
+    OwnDevice,
+    /// A device of another member, with the email address this device knows
+    /// for the member, if any.
+    Member { account: Id, email: Option<String> },
+    /// A guest's device, with the display name the guest published, if any.
+    Guest { name: Option<String> },
 }
 
 /// The encryptions reserved for presence messages, per presence key.
@@ -165,19 +178,21 @@ impl Engine {
                 .any(|known| known.certificate_hash == device)
                 .then_some(member.account)
         });
-        let name = match account {
-            Some(account) => self.member_email(account).unwrap_or_else(|| {
-                let short: String = account.0[..3].iter().map(|b| format!("{b:02x}")).collect();
-                format!("Account {short}")
-            }),
-            None => self
-                .guest_name(workspace, &device)
-                .unwrap_or_else(|| "Guest".to_owned()),
+        let own_account = self.account()?;
+        let sender = match account {
+            Some(account) if Some(account) == own_account => Sender::OwnDevice,
+            Some(account) => Sender::Member {
+                account,
+                email: self.member_email(account),
+            },
+            None => Sender::Guest {
+                name: self.guest_name(workspace, &device),
+            },
         };
         Ok(Peer {
             device,
             account,
-            name,
+            sender,
             anchor,
             head,
             sent: state.sent,
@@ -498,6 +513,26 @@ mod tests {
         let peer = bob.open_presence(workspace, plan, &sealed).unwrap();
         assert_eq!((peer.anchor, peer.head, peer.sent), (10, 14, 42));
         assert_eq!(peer.account, alice.account().unwrap());
+        // Bob knows no address for Alice; the client names her.
+        assert_eq!(
+            peer.sender,
+            Sender::Member {
+                account: alice.account().unwrap().unwrap(),
+                email: None
+            }
+        );
+        // Alice knows Bob's address, from inviting him.
+        alice.remember_member_email(b, "bob@example.com").unwrap();
+        let back = bob
+            .seal_presence(workspace, plan, 0, 0, 44, &mut Generations::default())
+            .unwrap();
+        assert_eq!(
+            alice.open_presence(workspace, plan, &back).unwrap().sender,
+            Sender::Member {
+                account: b,
+                email: Some("bob@example.com".into())
+            }
+        );
 
         // A device ignores its own messages and messages about another
         // document.
@@ -508,6 +543,42 @@ mod tests {
             .seal_presence(workspace, plan, 0, 0, 43, &mut generations)
             .unwrap();
         assert_eq!(bob.open_presence(workspace, plan, &again).unwrap().sent, 43);
+    }
+
+    /// A device of one's own account is told apart from other members.
+    #[test]
+    fn the_account_s_other_devices_are_named_as_its_own() {
+        let mut server = LocalServer::default();
+        let mut desktop = engine();
+        let created = desktop.create_account(1).unwrap();
+        server.sync(&mut desktop).unwrap();
+        let workspace = desktop.create_workspace("Notes", 2).unwrap();
+        server.sync(&mut desktop).unwrap();
+        let plan = desktop
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        desktop
+            .set_document_text(workspace, plan, "Plan", 3)
+            .unwrap();
+        server.sync(&mut desktop).unwrap();
+
+        let mut laptop = engine();
+        laptop.prepare_device(created.account).unwrap();
+        server.sync(&mut laptop).unwrap();
+        laptop
+            .restore_with_recovery_key(&created.recovery_key, 4)
+            .unwrap();
+        server.sync(&mut laptop).unwrap();
+        server.sync(&mut laptop).unwrap();
+        server.sync(&mut desktop).unwrap();
+        assert_eq!(laptop.document_text(workspace, plan).unwrap(), "Plan");
+
+        let sealed = laptop
+            .seal_presence(workspace, plan, 0, 4, 5, &mut Generations::default())
+            .unwrap();
+        let peer = desktop.open_presence(workspace, plan, &sealed).unwrap();
+        assert_eq!(peer.sender, Sender::OwnDevice);
+        assert_eq!(peer.account, Some(created.account));
     }
 
     #[test]

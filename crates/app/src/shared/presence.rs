@@ -8,6 +8,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::TextDecoration;
 use gpui_kit::{App, HighlightStyle, Hsla, UnderlineStyle, px};
 
+#[cfg(test)]
+use super::model::Person;
 use super::model::{ItemId, PresenceUpdate};
 
 /// How often this device repeats its caret while a document stays open, and
@@ -56,7 +58,7 @@ impl Peers {
                 update.device.clone(),
                 Caret {
                     device: update.device,
-                    name: update.name,
+                    name: update.person.name(),
                     anchor: update.anchor,
                     head: update.head,
                     color,
@@ -188,7 +190,10 @@ mod tests {
             workspace: ItemId([1; 16]),
             resource: ItemId([2; 16]),
             device: device.into(),
-            name: format!("{device}@example.com"),
+            person: Person::Member {
+                account: ItemId([3; 16]),
+                email: Some(format!("{device}@example.com")),
+            },
             anchor: head,
             head,
         }

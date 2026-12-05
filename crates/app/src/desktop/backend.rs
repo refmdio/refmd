@@ -539,7 +539,7 @@ mod shared_backend {
                         .iter()
                         .map(|byte| format!("{byte:02x}"))
                         .collect(),
-                    name: event.peer.name,
+                    person: super::person(event.peer.sender),
                     anchor: event.peer.anchor,
                     head: event.peer.head,
                 })
@@ -768,5 +768,47 @@ impl crate::shared::tags::References for Backend {
             })
             .map_err(|error| describe(&error));
         Box::pin(futures::future::ready(result))
+    }
+}
+
+/// Whose caret a presence message from the engine is.
+fn person(sender: refmd_engine::presence::Sender) -> crate::shared::model::Person {
+    use crate::shared::model::Person;
+    use refmd_engine::presence::Sender;
+    match sender {
+        Sender::OwnDevice => Person::OwnDevice,
+        Sender::Member { account, email } => Person::Member {
+            account: account.into(),
+            email,
+        },
+        Sender::Guest { name } => Person::Guest { name },
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use refmd_engine::Id;
+    use refmd_engine::presence::Sender;
+
+    use super::person;
+    use crate::shared::model::Person;
+
+    #[test]
+    fn the_engine_s_senders_become_people() {
+        assert_eq!(person(Sender::OwnDevice), Person::OwnDevice);
+        assert_eq!(
+            person(Sender::Member {
+                account: Id([4; 16]),
+                email: Some("bob@example.com".into())
+            }),
+            Person::Member {
+                account: crate::shared::ItemId([4; 16]),
+                email: Some("bob@example.com".into())
+            }
+        );
+        assert_eq!(
+            person(Sender::Guest { name: None }),
+            Person::Guest { name: None }
+        );
     }
 }

@@ -145,13 +145,27 @@ fn a_guest_reads_and_edits_what_its_link_shares() {
         .unwrap();
     let peer = guest.open_presence(plan, &sealed).unwrap();
     assert_eq!((peer.anchor, peer.head), (0, 5));
-    assert_eq!(peer.name, "Member");
+    assert_eq!(
+        peer.sender,
+        crate::presence::Sender::Member {
+            account: alice.account().unwrap().unwrap(),
+            email: None
+        }
+    );
     let mut guest_generations = crate::presence::Generations::default();
     let sealed = guest
         .seal_presence(plan, 6, 6, 2, &mut guest_generations)
         .unwrap();
     let seen = alice.open_presence(workspace, plan, &sealed).unwrap();
-    assert_eq!((seen.anchor, seen.name.as_str()), (6, "Ada"));
+    assert_eq!(
+        (seen.anchor, seen.sender),
+        (
+            6,
+            crate::presence::Sender::Guest {
+                name: Some("Ada".into())
+            }
+        )
+    );
     assert!(guest.open_presence(plan, &sealed).is_err(), "own presence");
 
     // A document a member adds to the shared folder is wrapped for the link.

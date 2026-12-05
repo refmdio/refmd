@@ -687,3 +687,10 @@ theme.rule_shortfall: "%{part}: text below %{ratio}:1"
 theme.rule_adjustment: "%{part}: text raised to %{ratio}:1"
 theme.issue.outside: "Line %{line}: outside the plugin's own views “%{text}”"
 theme.invalid.font_name: "This theme contains a font named after one RefMD uses: %{path}"
+
+# Whose caret another one is: the user on another device, a member whose
+# address this device doesn't know (%{id} starts the account's identifier),
+# or a guest without a name.
+presence.own_device: "You, on another device"
+presence.member: "Member %{id}"
+presence.guest: "Guest"

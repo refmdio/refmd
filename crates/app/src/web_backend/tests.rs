@@ -469,19 +469,53 @@ fn settings_and_presence_go_through_the_worker() {
 
     // Others' selections arrive apart from the interface's events.
     let mut updates = backend.take_presence().unwrap();
-    backend.report(WorkerMessage::Presence {
+    let report = |sender: refmd_web_api::PresenceSender| WorkerMessage::Presence {
         workspace: workspace.encode(),
         resource: resource.encode(),
         device: "ab".into(),
-        name: "ada@example.com".into(),
+        sender,
         anchor: 1,
         head: 4,
-    });
+    };
+    let member = ItemId([5; 16]);
+    backend.report(report(refmd_web_api::PresenceSender::Member {
+        account: member.encode(),
+        email: Some("ada@example.com".into()),
+    }));
     let update = futures::executor::block_on(updates.next()).unwrap();
     assert_eq!(
-        (update.name.as_str(), update.anchor, update.head),
+        (update.person.name().as_str(), update.anchor, update.head),
         ("ada@example.com", 1, 4)
     );
+    // The worker says who sent it; the page names the person.
+    for (sender, person) in [
+        (
+            refmd_web_api::PresenceSender::OwnDevice,
+            crate::shared::model::Person::OwnDevice,
+        ),
+        (
+            refmd_web_api::PresenceSender::Guest {
+                name: Some("Ada".into()),
+            },
+            crate::shared::model::Person::Guest {
+                name: Some("Ada".into()),
+            },
+        ),
+        (
+            refmd_web_api::PresenceSender::Member {
+                account: member.encode(),
+                email: None,
+            },
+            crate::shared::model::Person::Member {
+                account: member,
+                email: None,
+            },
+        ),
+    ] {
+        backend.report(report(sender));
+        let update = futures::executor::block_on(updates.next()).unwrap();
+        assert_eq!(update.person, person);
+    }
     assert!(backend.take_presence().is_none(), "taken once");
 }
 

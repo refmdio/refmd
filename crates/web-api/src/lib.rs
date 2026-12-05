@@ -1067,10 +1067,26 @@ pub enum WorkerMessage {
         workspace: String,
         resource: String,
         device: String,
-        name: String,
+        sender: PresenceSender,
         anchor: u64,
         head: u64,
     },
+}
+
+/// Who sent a presence message; the page names the person in the
+/// interface's language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "sender", rename_all = "snake_case")]
+pub enum PresenceSender {
+    /// Another device of this browser's own account.
+    OwnDevice,
+    /// Another member, with the email address this browser knows, if any.
+    Member {
+        account: String,
+        email: Option<String>,
+    },
+    /// A guest, with the display name the guest published, if any.
+    Guest { name: Option<String> },
 }
 
 #[cfg(test)]

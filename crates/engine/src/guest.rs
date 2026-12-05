@@ -1008,17 +1008,20 @@ impl GuestEngine {
                 .any(|known| known.certificate_hash == device)
                 .then_some(*account)
         });
-        let name = match account {
-            Some(_) => "Member".to_owned(),
-            None => self
-                .guest_names()?
-                .remove(&device)
-                .unwrap_or_else(|| "Guest".to_owned()),
+        // A guest knows members only by their accounts.
+        let sender = match account {
+            Some(account) => crate::presence::Sender::Member {
+                account,
+                email: None,
+            },
+            None => crate::presence::Sender::Guest {
+                name: self.guest_names()?.remove(&device),
+            },
         };
         Ok(crate::presence::Peer {
             device,
             account,
-            name,
+            sender,
             anchor,
             head,
             sent: state.sent,

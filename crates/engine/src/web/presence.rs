@@ -189,7 +189,18 @@ pub fn message(event: PresenceEvent) -> super::messages::WorkerMessage {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect(),
-        name: event.peer.name,
+        sender: match event.peer.sender {
+            crate::presence::Sender::OwnDevice => super::messages::PresenceSender::OwnDevice,
+            crate::presence::Sender::Member { account, email } => {
+                super::messages::PresenceSender::Member {
+                    account: encode_id(&account),
+                    email,
+                }
+            }
+            crate::presence::Sender::Guest { name } => {
+                super::messages::PresenceSender::Guest { name }
+            }
+        },
         anchor: event.peer.anchor as u64,
         head: event.peer.head as u64,
     }

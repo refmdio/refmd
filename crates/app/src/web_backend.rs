@@ -201,18 +201,30 @@ pub fn presence(message: &WorkerMessage) -> Option<PresenceUpdate> {
         workspace,
         resource,
         device,
-        name,
+        sender,
         anchor,
         head,
     } = message
     else {
         return None;
     };
+    let person = match sender {
+        refmd_web_api::PresenceSender::OwnDevice => crate::shared::model::Person::OwnDevice,
+        refmd_web_api::PresenceSender::Member { account, email } => {
+            crate::shared::model::Person::Member {
+                account: ItemId::decode(account)?,
+                email: email.clone(),
+            }
+        }
+        refmd_web_api::PresenceSender::Guest { name } => {
+            crate::shared::model::Person::Guest { name: name.clone() }
+        }
+    };
     Some(PresenceUpdate {
         workspace: ItemId::decode(workspace)?,
         resource: ItemId::decode(resource)?,
         device: device.clone(),
-        name: name.clone(),
+        person,
         anchor: *anchor as usize,
         head: *head as usize,
     })

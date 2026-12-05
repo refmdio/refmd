@@ -685,3 +685,10 @@ theme.rule_shortfall: "%{part}：文字が %{ratio}:1 未満"
 theme.rule_adjustment: "%{part}：文字を %{ratio}:1 まで調整"
 theme.issue.outside: "%{line} 行目：プラグイン自身の表示の外を指す「%{text}」"
 theme.invalid.font_name: "このテーマには、RefMD が使うフォントと同じ名前のフォントがあります：%{path}"
+
+# Whose caret another one is: the user on another device, a member whose
+# address this device doesn't know (%{id} starts the account's identifier),
+# or a guest without a name.
+presence.own_device: "あなた(別のデバイス)"
+presence.member: "メンバー %{id}"
+presence.guest: "ゲスト"

@@ -57,11 +57,52 @@ pub struct PresenceUpdate {
     pub resource: ItemId,
     /// The device that sent it.
     pub device: String,
-    /// What to call the person.
-    pub name: String,
+    /// Whose caret it is.
+    pub person: Person,
     /// Character offsets in the document's text.
     pub anchor: usize,
     pub head: usize,
+}
+
+/// Whose caret another one is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Person {
+    /// The user, on another of their devices.
+    OwnDevice,
+    /// Another member, with the email address this device knows, if any.
+    Member {
+        account: ItemId,
+        email: Option<String>,
+    },
+    /// A guest, with the display name the guest published, if any.
+    Guest { name: Option<String> },
+}
+
+impl Person {
+    /// What to call the person, in the interface's language: an address or
+    /// a name the device knows, else a description.
+    pub fn name(&self) -> String {
+        let known = |text: &Option<String>| {
+            text.as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        match self {
+            Self::OwnDevice => crate::i18n::tr("presence.own_device").to_string(),
+            Self::Member { account, email } => known(email).unwrap_or_else(|| {
+                // The start of the account's identifier tells members apart.
+                let short: String = account.0[..3]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                crate::i18n::tr_with("presence.member", &[("id", &short)]).to_string()
+            }),
+            Self::Guest { name } => {
+                known(name).unwrap_or_else(|| crate::i18n::tr("presence.guest").to_string())
+            }
+        }
+    }
 }
 
 /// The state of the connection.

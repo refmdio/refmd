@@ -528,7 +528,10 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
             workspace: WORKSPACE,
             resource: BETA,
             device: "d1".into(),
-            name: "ana@example.com".into(),
+            person: crate::shared::model::Person::Member {
+                account: ItemId([7; 16]),
+                email: Some("ana@example.com".into()),
+            },
             anchor: 0,
             head: 4,
         })
