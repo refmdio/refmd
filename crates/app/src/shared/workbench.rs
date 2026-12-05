@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -624,9 +624,17 @@ impl<B: Hooks> Workbench<B> {
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
+            // The dialog's own confirmation runs the creation, which closes
+            // the dialog once it succeeds and keeps it open with the name
+            // otherwise.
             dialog
                 .title(title.clone())
                 .w(px(420.))
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| this.commit_name(window, cx))
+                        .ok();
+                    false
+                })
                 .child(
                     v_flex()
                         .gap_2()
@@ -639,13 +647,12 @@ impl<B: Hooks> Workbench<B> {
                             DialogClose::new().trigger(|button| button.label(tr("common.cancel"))),
                         )
                         .child(
-                            Button::new("create-named")
-                                .primary()
-                                .label(action.clone())
-                                .on_click(move |_, window, cx| {
-                                    this.update(cx, |this, cx| this.commit_name(window, cx))
-                                        .ok();
-                                }),
+                            DialogAction::new().child(
+                                Button::new("create-named")
+                                    .primary()
+                                    .w_full()
+                                    .label(action.clone()),
+                            ),
                         ),
                 )
         });
@@ -1086,15 +1093,18 @@ impl<B: Hooks> Workbench<B> {
     fn render_account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let server = self.backend.label();
+        let host = server_host(&server);
         Button::new("account-menu")
             .ghost()
             .small()
             .icon(IconName::CircleUser)
-            .label(server_host(&server))
+            .label(tr("account.title"))
             .tooltip(server.clone())
             .accessibility_label(tr_with("workbench.account_menu", &[("server", &server)]))
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |popup, window, cx| {
                 let (shortcuts, sign_out) = (this.clone(), this.clone());
+                // The server the account is on heads the menu.
+                let popup = popup.label(tr_with("workbench.signed_in_to", &[("server", &host)]));
                 B::account_menu(&this, popup, window, cx)
                     .item(
                         PopupMenuItem::new(tr("workbench.keyboard_shortcuts")).on_click(

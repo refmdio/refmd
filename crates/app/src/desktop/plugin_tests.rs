@@ -116,7 +116,7 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
             .collect()
     });
     for title in [
-        "Insert Greeting",
+        "Insert greeting",
         "New Counter",
         "Show Outline",
         "Shout",
@@ -161,7 +161,7 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
     // The command inserts text at the caret, and the caret follows it.
     let end = "# Plan\nTODO ship\n".len();
     cx.update(|cx| body.update(cx, |body, cx| body.set_selected_range(end..end, cx)));
-    let greet = action(cx, "Insert Greeting");
+    let greet = action(cx, "Insert greeting");
     run(cx, greet);
     settle(cx, "insert text", &|cx| {
         cx.read(|cx| body.read(cx).value().ends_with("Hello"))

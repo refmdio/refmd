@@ -22,7 +22,7 @@ use refmd_plugin_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert Greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch Address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a Secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run Forever","ja":"終わらない処理"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}]}}"#
+    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch Address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a Secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run Forever","ja":"終わらない処理"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}]}}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Sample);
@@ -154,7 +154,7 @@ fn counter(params: &Value) -> Result<Value, Error> {
         "type": "column",
         "children": [
             { "type": "heading", "text": format!("Count: {count}") },
-            { "type": "button", "id": "add", "label": "Add One", "primary": true },
+            { "type": "button", "id": "add", "label": "Add one", "primary": true },
         ],
     }))
 }

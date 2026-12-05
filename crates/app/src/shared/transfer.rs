@@ -322,12 +322,15 @@ fn choose_import_format<B: Hooks + Transfer>(
         for (index, processor) in candidates.iter().enumerate() {
             let (go_on, chosen) = (go_on.clone(), processor.clone());
             footer = footer.child(
-                Button::new(SharedString::from(format!("import-format-{index}")))
-                    .label(processor.title.trim_end_matches('…').to_owned())
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        go_on(Some(chosen.clone()), window, cx);
-                    }),
+                div().size_full().child(
+                    Button::new(SharedString::from(format!("import-format-{index}")))
+                        .w_full()
+                        .label(processor.title.trim_end_matches('…').to_owned())
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            go_on(Some(chosen.clone()), window, cx);
+                        }),
+                ),
             );
         }
         let skip = go_on.clone();
@@ -429,33 +432,39 @@ fn choose_export_format<B: Hooks + Transfer>(
         for (index, processor) in formats.iter().enumerate() {
             let (this, processor) = (this.clone(), processor.clone());
             footer = footer.child(
-                Button::new(SharedString::from(format!("export-format-{index}")))
-                    .label(processor.title.clone())
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let processor = processor.clone();
-                        this.update(cx, |this, cx| this.export_document(processor, window, cx))
-                            .ok();
-                    }),
+                div().size_full().child(
+                    Button::new(SharedString::from(format!("export-format-{index}")))
+                        .w_full()
+                        .label(processor.title.clone())
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let processor = processor.clone();
+                            this.update(cx, |this, cx| this.export_document(processor, window, cx))
+                                .ok();
+                        }),
+                ),
             );
         }
         let (this, name) = (this.clone(), name.clone());
         footer = footer.child(
-            Button::new("export-markdown")
-                .primary()
-                .label(tr("transfer.export_markdown"))
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    let name = name.clone();
-                    this.update(cx, |this, cx| {
-                        let reply = this
-                            .backend
-                            .clone()
-                            .export(workspace, root, name, window, cx);
-                        super::backend::settle_in(this, window, cx, reply, report_export);
-                    })
-                    .ok();
-                }),
+            div().size_full().child(
+                Button::new("export-markdown")
+                    .primary()
+                    .w_full()
+                    .label(tr("transfer.export_markdown"))
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let name = name.clone();
+                        this.update(cx, |this, cx| {
+                            let reply = this
+                                .backend
+                                .clone()
+                                .export(workspace, root, name, window, cx);
+                            super::backend::settle_in(this, window, cx, reply, report_export);
+                        })
+                        .ok();
+                    }),
+            ),
         );
         dialog
             .title(title.clone())
