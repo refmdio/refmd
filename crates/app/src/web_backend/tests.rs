@@ -640,3 +640,41 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             .any(|call| matches!(call, Call::RestoreDocument { .. }))
     );
 }
+
+#[test]
+fn membership_sharing_and_devices_wait_for_a_connection() {
+    use crate::shared::Backend as _;
+    use crate::shared::manage::Manage as _;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Offline(String::new()),
+    );
+    assert!(!backend.connected());
+    let (workspace, account, role) = (ItemId([1; 16]), ItemId([5; 16]), ItemId([8; 16]));
+    let refused =
+        futures::executor::block_on(backend.invite(workspace, "ada@example.com".into(), role));
+    assert_eq!(
+        refused.unwrap_err(),
+        crate::i18n::tr("offline.needs_connection").to_string()
+    );
+    assert!(
+        futures::executor::block_on(backend.add_member(workspace, account, role, "a".into()))
+            .is_err()
+    );
+    assert!(futures::executor::block_on(backend.start_adding_device()).is_err());
+    assert!(worker.0.borrow().requests.is_empty(), "nothing was sent");
+    // Documents still work offline.
+    assert!(futures::executor::block_on(backend.workspaces()).is_ok());
+
+    backend.report(WorkerMessage::Status {
+        status: refmd_web_api::Status::Online,
+    });
+    assert!(backend.connected());
+    assert!(
+        futures::executor::block_on(backend.invite(workspace, "ada@example.com".into(), role))
+            .is_ok()
+    );
+}

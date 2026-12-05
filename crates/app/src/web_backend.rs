@@ -38,6 +38,8 @@ pub struct WebBackend<T: Transport> {
     presence_sender: mpsc::UnboundedSender<PresenceUpdate>,
     presence: RefCell<Option<mpsc::UnboundedReceiver<PresenceUpdate>>>,
     language: std::cell::Cell<Option<LanguageStore>>,
+    /// Whether the worker last reported that it is online.
+    connected: std::cell::Cell<bool>,
 }
 
 /// How the client keeps the user's choice of the interface's language.
@@ -56,6 +58,7 @@ impl<T: Transport> WebBackend<T> {
     /// A backend that sends requests over `transport`, labelled with the
     /// server's origin, which starts in the connection state `status`.
     pub fn new(transport: Rc<T>, label: impl Into<SharedString>, status: Status) -> Self {
+        let connected = matches!(status, Status::Online);
         let (sender, events) = mpsc::unbounded();
         let _ = sender.unbounded_send(BackendEvent::Status(status));
         let (presence_sender, presence) = mpsc::unbounded();
@@ -67,7 +70,19 @@ impl<T: Transport> WebBackend<T> {
             presence_sender,
             presence: RefCell::new(Some(presence)),
             language: std::cell::Cell::new(None),
+            connected: std::cell::Cell::new(connected),
         }
+    }
+
+    /// Refuses a change that needs the server while it can't be reached:
+    /// membership, roles, share links, and devices (requirement 2.4).
+    fn offline<R: 'static>(&self) -> Option<Reply<R>> {
+        (!self.connected.get()).then(|| {
+            Box::pin(futures::future::ready(Err(crate::i18n::tr(
+                "offline.needs_connection",
+            )
+            .to_string()))) as Reply<R>
+        })
     }
 
     /// Lets the workbench offer the choice of language.
@@ -77,6 +92,10 @@ impl<T: Transport> WebBackend<T> {
 
     /// Passes on a report of the worker that the interface shows.
     pub fn report(&self, message: WorkerMessage) {
+        if let WorkerMessage::Status { status } = &message {
+            self.connected
+                .set(matches!(status, refmd_web_api::Status::Online));
+        }
         if let Some(update) = presence(&message) {
             let _ = self.presence_sender.unbounded_send(update);
         } else if let Some(event) = event(message) {
@@ -343,6 +362,10 @@ impl<T: Transport> Backend for WebBackend<T> {
         })
     }
 
+    fn connected(&self) -> bool {
+        self.connected.get()
+    }
+
     fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
         self.events
             .borrow_mut()
@@ -459,6 +482,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn invite(&self, workspace: ItemId, email: String, role: ItemId) -> Reply<Invited> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         let call = Call::Invite {
             workspace: workspace.encode(),
             email,
@@ -487,6 +513,9 @@ impl<T: Transport> Manage for WebBackend<T> {
         role: ItemId,
         email: String,
     ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::AddMember {
             workspace: workspace.encode(),
             account: account.encode(),
@@ -496,6 +525,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn change_member_role(&self, workspace: ItemId, account: ItemId, role: ItemId) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::ChangeMemberRole {
             workspace: workspace.encode(),
             account: account.encode(),
@@ -504,6 +536,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn remove_member(&self, workspace: ItemId, account: ItemId) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::RemoveMember {
             workspace: workspace.encode(),
             account: account.encode(),
@@ -530,6 +565,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn settle_invitation(&self, invitation: InvitationItem, add: bool) -> Reply<()> {
+        if add && let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::SettleInvitation {
             invitation: refmd_web_api::Invitation {
                 email: invitation.email,
@@ -619,6 +657,9 @@ impl<T: Transport> Manage for WebBackend<T> {
         edit: bool,
         code: String,
     ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::ApproveLimitedDevice {
             workspaces: workspaces.iter().map(ItemId::encode).collect(),
             edit,
@@ -631,6 +672,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn sign_out_everywhere(&self) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::SignOutEverywhere)
     }
 
@@ -665,6 +709,9 @@ impl<T: Transport> Manage for WebBackend<T> {
         level: ShareLevel,
         expires: Option<u64>,
     ) -> Reply<(ItemId, Option<String>)> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         let call = Call::CreateShareLink {
             workspace: workspace.encode(),
             resource: resource.encode(),
@@ -689,6 +736,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn revoke_share_link(&self, workspace: ItemId, link: ItemId) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::RevokeShareLink {
             workspace: workspace.encode(),
             link: link.encode(),
@@ -715,6 +765,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn start_adding_device(&self) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::StartAddingDevice)
     }
 
@@ -730,6 +783,9 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 
     fn approve_device(&self, code: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
         self.done(Call::ApproveDevice { code })
     }
 
