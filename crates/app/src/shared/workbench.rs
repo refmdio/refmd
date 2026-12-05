@@ -296,6 +296,9 @@ pub struct Workbench<B: Hooks> {
     /// when the workbench opens after signing in (WCAG 2.4.3).
     land_pending: bool,
     lists_loaded: bool,
+    /// How many invitations wait for this account, shown while it has no
+    /// workspace.
+    waiting_invitations: u32,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
     /// The request to join the account shown in a dialog, if any.
@@ -372,6 +375,7 @@ impl<B: Hooks> Workbench<B> {
             document_tree: cx.new(|cx| TreeState::new(cx)),
             land_pending: true,
             lists_loaded: false,
+            waiting_invitations: 0,
             _events: events,
             subscriptions,
             enrollment_prompt: None,
@@ -554,6 +558,14 @@ impl<B: Hooks> Workbench<B> {
             };
             this.workspaces = workspaces;
             this.lists_loaded = true;
+            // Without a workspace, say whether one is about to come.
+            if this.workspaces.is_empty() {
+                let reply = this.backend.waiting_invitations();
+                settle(this, cx, reply, |this, result, cx| {
+                    this.waiting_invitations = result.unwrap_or(0);
+                    cx.notify();
+                });
+            }
             // A role or a device's scope may have changed what may be edited.
             this.sync_editability(cx);
             if this
@@ -1178,7 +1190,11 @@ impl<B: Hooks> Workbench<B> {
         ) = if self.workspaces.is_empty() {
             (
                 tr("workbench.no_workspaces"),
-                tr("workbench.no_workspaces_hint"),
+                if self.waiting_invitations > 0 {
+                    tr("workbench.invited_hint")
+                } else {
+                    tr("workbench.no_workspaces_hint")
+                },
                 Some((tr("workbench.new_workspace"), true)),
             )
         } else if self.documents.is_empty() {
@@ -1204,7 +1220,14 @@ impl<B: Hooks> Workbench<B> {
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(Label::new(description).text_color(cx.theme().muted_foreground))
+            .child(
+                div()
+                    .id("empty-hint")
+                    .role(Role::Status)
+                    .aria_label(description.clone())
+                    .test_support()
+                    .child(Label::new(description).text_color(cx.theme().muted_foreground)),
+            )
             .when_some(button, |this_element, (label, workspace)| {
                 this_element.child(
                     Button::new("empty-action")

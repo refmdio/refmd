@@ -127,13 +127,33 @@ defmodule RefmdWeb.AccountBindingTest do
 
     refute Accounts.Invitations.pending?("invitee@example.com")
 
+    # The invitee's own devices learn that one invitation waits, and nothing
+    # more about it.
+    invitee_topic = "account:" <> member64
+
+    assert_receive %Phoenix.Socket.Message{
+                     topic: ^invitee_topic,
+                     event: "invitations_waiting",
+                     payload: %{count: 1}
+                   },
+                   1000
+
     # Until the account is a member, the managers' devices are told again
     # whenever they join.
     {:ok, _, _} = subscribe_and_join(manager, "account:" <> id64(owner), %{})
     assert_push "invitation_accepted", %{account: ^member64}
 
-    # Once it is a member, the server forgets the invitation.
+    # Once it is a member, the server forgets the invitation, and the
+    # invitee's devices learn that nothing waits any more.
     stored.(add)
+
+    assert_receive %Phoenix.Socket.Message{
+                     topic: ^invitee_topic,
+                     event: "invitations_waiting",
+                     payload: %{count: 0}
+                   },
+                   1000
+
     {:ok, _, _} = subscribe_and_join(manager, "account:" <> id64(owner), %{})
     refute_push "invitation_accepted", _
     assert Ash.read!(Accounts.Invitation) == []

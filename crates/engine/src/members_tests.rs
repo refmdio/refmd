@@ -337,6 +337,18 @@ fn members_see_the_invitations_the_server_holds_as_signed() {
 }
 
 #[test]
+fn the_number_of_waiting_invitations_is_kept() {
+    let mut server = LocalServer::default();
+    let (alice, _) = person(&mut server);
+    assert_eq!(alice.waiting_invitations(), 0);
+    assert!(alice.set_waiting_invitations(2).unwrap());
+    assert!(!alice.set_waiting_invitations(2).unwrap(), "unchanged");
+    assert_eq!(alice.waiting_invitations(), 2);
+    assert!(alice.set_waiting_invitations(0).unwrap());
+    assert_eq!(alice.waiting_invitations(), 0);
+}
+
+#[test]
 fn members_who_may_not_add_members_neither_invite_nor_add() {
     use crate::invitations::InvitationAction;
     let mut server = LocalServer::default();

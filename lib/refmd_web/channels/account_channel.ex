@@ -190,6 +190,9 @@ defmodule RefmdWeb.AccountChannel do
   def handle_info(:invitations, socket) do
     {:account, account} = socket.assigns.scope
     Enum.each(Invitations.accepted_for(account), &push_invitation(socket, &1))
+    # The invitee's own devices learn how many invitations wait for it, and
+    # nothing about them (docs/sync.md, section 11.3).
+    push(socket, "invitations_waiting", %{count: Invitations.waiting_count(account)})
     {:noreply, socket}
   end
 

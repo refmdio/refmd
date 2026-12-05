@@ -286,6 +286,12 @@ pub(crate) mod shared_backend {
             self.label().to_owned().into()
         }
 
+        fn waiting_invitations(&self) -> Reply<u32> {
+            Box::pin(futures::future::ready(Ok(self
+                .engine()
+                .waiting_invitations())))
+        }
+
         fn features(&self) -> Features {
             Features {
                 tree_operations: true,

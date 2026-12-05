@@ -873,6 +873,14 @@ async fn handle(
             }
             flush_dismissals(context, client, joined).await?;
         }
+        ScopeEvent::InvitationsWaiting(count) => {
+            if context.with(|engine| engine.set_waiting_invitations(count))? {
+                context.changed(Changes {
+                    account_messages: true,
+                    ..Changes::default()
+                });
+            }
+        }
         ScopeEvent::TrashState(marks) => {
             if let Scope::Workspace(workspace) = scope {
                 let restored = context.with(|engine| engine.reconcile_trash(workspace, &marks))?;

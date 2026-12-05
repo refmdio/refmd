@@ -213,6 +213,8 @@ pub enum Call {
         workspace: String,
         account: String,
     },
+    /// How many invitations wait for this account to be added.
+    WaitingInvitations,
     /// The invitations the server holds for a workspace.
     PendingInvitations {
         workspace: String,
@@ -1024,6 +1026,9 @@ pub enum Reply {
     },
     PendingInvitations {
         invitations: Vec<PendingInvitation>,
+    },
+    WaitingInvitations {
+        count: u32,
     },
     Devices {
         devices: Vec<Device>,

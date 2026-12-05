@@ -332,6 +332,11 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 engine.change_members(workspace, Intent::RemoveMember { account }, now())
             })
         }
+        Call::WaitingInvitations => with_engine(|engine| {
+            Ok(Reply::WaitingInvitations {
+                count: engine.waiting_invitations(),
+            })
+        }),
         Call::PendingInvitations { workspace } => {
             let workspace = id(&workspace)?;
             let held = http::held_invitations(workspace)

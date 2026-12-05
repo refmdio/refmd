@@ -299,6 +299,13 @@ impl<T: Transport> Backend for WebBackend<T> {
         }
     }
 
+    fn waiting_invitations(&self) -> Reply<u32> {
+        self.ask(Call::WaitingInvitations, |answer| match answer {
+            Answer::WaitingInvitations { count } => Some(count),
+            _ => None,
+        })
+    }
+
     fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
         self.ask(Call::Workspaces, |answer| match answer {
             Answer::Workspaces { workspaces } => Some(

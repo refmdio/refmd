@@ -94,6 +94,9 @@ pub enum ScopeEvent {
     /// How many full devices of the account are connected (sync, section
     /// 11.2).
     DevicesOnline(u32),
+    /// How many invitations wait for this account to be added (sync, section
+    /// 11.3).
+    InvitationsWaiting(u32),
 }
 
 /// Obtains a fresh socket token for each connection attempt.
@@ -206,6 +209,7 @@ impl Client {
         let mut invitations = channel.subscribe("invitation_accepted");
         let mut expired = channel.subscribe("enrollment_expired");
         let mut online = channel.subscribe("devices_online");
+        let mut waiting = channel.subscribe("invitations_waiting");
         let mut trash = channel.subscribe("trash_state");
         let reply = match channel.join().await {
             Ok(reply) => reply,
@@ -363,6 +367,18 @@ impl Client {
                             invitation,
                         },
                     ));
+                }
+            }
+        });
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = waiting.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(count) = json_payload(&payload)
+                        .and_then(|value| value["count"].as_u64())
+                        .and_then(|count| u32::try_from(count).ok())
+                {
+                    let _ = sender.send((scope, ScopeEvent::InvitationsWaiting(count)));
                 }
             }
         });

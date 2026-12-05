@@ -118,6 +118,38 @@ pub(super) fn local_backend() -> (Rc<Backend>, Arc<Mutex<Engine>>) {
 }
 
 #[gpui_kit::test]
+fn an_invited_account_without_workspaces_is_told_it_will_be_added(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let hint = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("empty-hint").label().map(str::to_owned)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some(crate::i18n::tr("workbench.no_workspaces_hint").as_ref())
+    );
+    // The server says an invitation waits for this account.
+    engine.lock().unwrap().set_waiting_invitations(1).unwrap();
+    cx.update(|cx| workbench.update(cx, |workbench, cx| workbench.refresh_lists(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some(crate::i18n::tr("workbench.invited_hint").as_ref())
+    );
+}
+
+#[gpui_kit::test]
 fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
     init(cx);
     cx.update(crate::bind_keys);

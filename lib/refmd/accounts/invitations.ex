@@ -65,6 +65,18 @@ defmodule Refmd.Accounts.Invitations do
   end
 
   @doc """
+  How many invitations wait for `account` to be added: those its address
+  accepted, of workspaces it is not a member of yet. The invitee's devices
+  learn only this number.
+  """
+  def waiting_count(account) do
+    Invitation
+    |> Ash.Query.filter(accepted_account == ^account and not is_nil(grant))
+    |> Ash.read!()
+    |> Enum.count(&(not Memberships.member?(&1.workspace, account)))
+  end
+
+  @doc """
   The signed invitations the server holds for `workspace`, newest first.
   Invitations whose accounts became members are forgotten.
   """
@@ -95,13 +107,17 @@ defmodule Refmd.Accounts.Invitations do
     |> Enum.each(&forget/1)
   end
 
-  # Deletes an invitation, which another channel may have deleted already.
+  # Deletes an invitation, which another channel may have deleted already,
+  # and tells the invitee's devices.
   defp forget(invitation) do
     id = invitation.id
 
     Invitation
     |> Ash.Query.filter(id == ^id)
     |> Ash.bulk_destroy!(:destroy, %{}, return_errors?: true)
+
+    if invitation.accepted_account,
+      do: Phoenix.PubSub.broadcast(Refmd.PubSub, topic(invitation.accepted_account), :invitations)
   end
 
   @doc """

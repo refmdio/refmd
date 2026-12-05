@@ -31,6 +31,11 @@ pub trait Backend: 'static {
     fn features(&self) -> Features;
 
     fn workspaces(&self) -> Reply<Vec<WorkspaceItem>>;
+    /// How many invitations wait for this account to be added to a
+    /// workspace, as the server last said (sync, section 11.3).
+    fn waiting_invitations(&self) -> Reply<u32> {
+        Box::pin(futures::future::ready(Ok(0)))
+    }
     fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>>;
     fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String>;
 

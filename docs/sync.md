@@ -698,7 +698,20 @@ entry again, and drops it. The server forgets the invitation once the account
 is a member, or when a member holding `manage_members` sends
 `dismiss_invitation` with the email address and the workspace, as a device
 does for an invitation that has expired or whose inviter may no longer give
-its role. Additions appear in the audit log as the adding member's. When
+its role. Additions appear in the audit log as the adding member's.
+
+Members holding `manage_members` list the invitations the server holds for a
+workspace with `GET /api/invitations?workspace=...`, which returns
+`{"invitations": [{"email", "invitation", "accepted"}]}`, each with its signed
+invitation and whether the address has an account, or 403. Clients check each
+invitation and show the address, the role, when and by whom it was signed,
+and whether it expired; cancelling one sends `dismiss_invitation`.
+
+The account channel of an invited account receives `invitations_waiting` with
+`{"count": n}`: the number of its accepted invitations to workspaces it is not
+a member of yet, when it joins and whenever the number changes. It says
+nothing else about them, and lets the client tell the user that a workspace
+will follow while it has none. When
 registration is restricted to invited users, a pending invitation also admits
 its email address to register.
 

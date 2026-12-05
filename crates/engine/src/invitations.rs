@@ -266,6 +266,35 @@ impl Engine {
             .collect()
     }
 
+    /// Records how many invitations wait for this account to be added, as the
+    /// server last said. Returns whether the number changed.
+    pub fn set_waiting_invitations(&self, count: u32) -> Result<bool, Error> {
+        if self.waiting_invitations() == count {
+            return Ok(false);
+        }
+        self.store().connection().execute(
+            "INSERT INTO settings (name, value) VALUES ('invitations.waiting', ?1)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            [count.to_be_bytes().to_vec()],
+        )?;
+        Ok(true)
+    }
+
+    /// How many invitations wait for this account to be added.
+    pub fn waiting_invitations(&self) -> u32 {
+        self.store()
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE name = 'invitations.waiting'",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .ok()
+            .and_then(|value| value.try_into().ok())
+            .map(u32::from_be_bytes)
+            .unwrap_or(0)
+    }
+
     /// Queues `dismiss_invitation` for the account channel.
     pub fn queue_dismissal(&self, workspace: Id, email: &str) -> Result<(), Error> {
         self.store().connection().execute(
