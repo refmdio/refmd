@@ -51,7 +51,7 @@ Windows, and on touch devices. Results marked *not verified* need them.
 
 | Interface | Result |
 | --- | --- |
-| Desktop client | Fails 2.4.3: focus falls back to the window when a screen changes or the New Workspace dialog closes. Passes the other criteria evaluated. Read with Orca on Linux; not verified with VoiceOver, NVDA, or Narrator (section 4). |
+| Desktop client | Fails 2.4.3 on one screen: a new device's request to join the account leaves focus on the window. Passes the other criteria evaluated. Read with Orca on Linux; not verified with VoiceOver, NVDA, or Narrator (section 4). |
 | Web client | **Does not conform.** The browser receives no accessibility tree: assistive technology finds only a canvas and a text field (section 5). |
 | Server pages | Passes the criteria evaluated (section 6). |
 
@@ -79,7 +79,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 1.4.11 Non-text Contrast | Pass: input edges and focus ring 3:1 | Pass | Pass |
 | 1.4.12 Text Spacing | N/A: no user style sheets in native software | N/A: canvas text has no style properties | Pass |
 | 1.4.13 Content on Hover or Focus | NV: GPUI Kit tooltips dismiss on press | NV | N/A |
-| 2.1.1 Keyboard | Pass: every function, including panes and sizes; workspaces and documents are reached with Switch Workspace, Go to Document, and search, since the sidebar's trees take no keyboard focus (4.1) | Pass for the same interface | Pass |
+| 2.1.1 Keyboard | Pass: every function, including the sidebar's trees, panes, and sizes (4.1) | Pass for the same interface | Pass |
 | 2.1.2 No Keyboard Trap | Pass: Escape leaves the text | Pass | Pass |
 | 2.1.4 Character Key Shortcuts | Pass: shortcuts need a modifier | Pass | N/A |
 | 2.2.1 Timing Adjustable | NV: notifications hide after a few seconds; they are also announced | NV | Pass |
@@ -87,7 +87,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 2.3.1 Three Flashes | Pass | Pass | Pass |
 | 2.4.1 Bypass Blocks | Pass: search, Go to Document, focus moves between panes | Fail (5) | Pass: `main` landmark |
 | 2.4.2 Page Titled | Pass: the window names the open document | Pass: the tab names the open document | Pass: each page names its purpose, such as "Sign in — RefMD" |
-| 2.4.3 Focus Order | Fail: after signing in, after a step of signing in, and after the New Workspace dialog closes, focus is on the window rather than a control (4.1) | Fail for the same interface | Pass |
+| 2.4.3 Focus Order | Fail: on a new device, the screen that asks to join the account leaves focus on the window; elsewhere focus moves to a control when a screen, step, sheet, or dialog changes (4.1) | Pass for the same interface | Pass |
 | 2.4.4 Link Purpose | Pass | Fail (5) | Pass |
 | 2.4.5 Multiple Ways | Pass: tree, search, Go to Document | Pass | N/A |
 | 2.4.6 Headings and Labels | Pass | Fail (5) | Pass (6) |
@@ -147,21 +147,32 @@ and each step was compared with what Orca said.
 
 What Orca read:
 
-- Sign-in: the heading, the server field by its label with its address
-  ("Server entry http://127.0.0.1:4124"), "Continue in browser button", the
-  language and appearance choices as toggle buttons with their pressed
-  state ("System toggle button pressed"), each step of signing in as it
-  appeared ("Set up your account. This device will hold your account's
-  keys. …"), the recovery key when Tab reaches it, and the check box with
-  its state ("checked").
+- Sign-in: each step as it appears, with focus on its main control: "Sign
+  in to RefMD. Your notes are encrypted on this device. …", "Server entry
+  http://127.0.0.1:4473"; "Continue in your browser. …", "Open the sign-in
+  page again button"; "Set up your account. …", "Create account button";
+  "Save your recovery key. …", then the recovery key itself with "Recovery
+  key"; the check box with its state ("checked"); and the language and
+  appearance choices as toggle buttons with their pressed state ("System
+  toggle button pressed").
+- The workbench: focus on the search field when it opens without a
+  document; the window title with the open document ("Plan — RefMD"); the
+  sidebar's trees, "Workspaces tree" and the documents, read row by row as
+  Up, Down, Home, and End move ("Plan", "Notes"), with Enter opening the
+  row; the tabs as page tabs with their selected state; and the view modes
+  as toggle buttons ("Source toggle button pressed").
 - Dialogs and sheets: "New workspace dialog", then the focused field,
-  "Workspace name entry"; Escape closes a sheet and returns focus to the
-  button that opened it.
-- The workbench: the window title with the open document ("Untitled —
-  RefMD" for a new one),
-  the search field, the buttons of the sidebar, the tabs as page tabs with
-  their selected state, the view modes as toggle buttons, and the
-  document's title and text fields.
+  "Workspace name entry", and afterwards the new workspace in its tree
+  ("Team"); a sheet as a dialog with its content ("Notifications dialog No
+  unread notifications. …"), and Escape returning focus to the button that
+  opened it.
+- A new device asking to join: on the existing device, without any action,
+  the prompt came to the front and Orca read "A new device wants to join
+  your account dialog The new device calls itself “RefMD on Linux”, …",
+  then "Full access toggle button pressed". Its emoji are a group named by
+  the seven names in order ("Elephant, Trophy, Cake, Moon, Banana, Anchor,
+  Hourglass"). Approving closed the prompt and returned focus to the
+  workbench.
 - Text: each typed character, the line on Up and Down, the character on
   Left, Right, and Home, "blank" at the end of a line, "entire document
   selected" for Select All, the selected text and "selected" for Shift with
@@ -169,31 +180,41 @@ What Orca read:
   the text for the title field.
 - Live regions: "Synced" when the connection was ready, and "Offline.
   Changes are saved on this device and sent when the connection returns."
-  when it was lost.
+  when it was lost, each once.
 
-Fixed after the check: the recovery key was missing from the tree; the
-sign-in titles were not headings; the server field was named by its
-placeholder; the steps of signing in were not announced; the view modes
-and other buttons that mark a choice did not report their state; and the
-window title kept a document's old name after it was renamed.
+Fixed after the check: the recovery key was missing from the tree and is
+now reached with Tab; the sign-in titles were not headings; the server
+field was named by its placeholder; the steps of signing in were neither
+announced nor given focus; the sidebar's trees, GPUI Kit's sidebar menus,
+had no name and took no keyboard focus, and are now trees of the
+client's own; sheets had no role or name and kept focus on themselves,
+and their content is now a dialog named by the sheet's title that takes
+focus; dialogs with composed titles, the new device prompt among them,
+were announced as "dialog" alone and are now named by their titles; focus
+fell back to the window after dialogs and when it had nowhere to return,
+and now lands on a control; the connection status was read twice, and an
+empty status preceded the first notification; buttons that mark a choice
+did not report their state; the window title kept a document's old name;
+and the theme address field was named by its placeholder.
 
 Found and not fixed:
 
-- The sidebar's trees of workspaces and documents have no name, and their
-  items take no keyboard focus, so Orca cannot move through them. This is
-  GPUI Kit's sidebar menu.
-- Sheets, such as Notifications and Account, have no role or name, and
-  focus stays on the window when one opens until Tab moves into it. This is
-  GPUI Kit's sheet.
-- A form field's label is not passed to its input; the client names its
-  inputs itself. This is GPUI Kit's form field.
-- Focus falls back to the window after signing in, after each step of
-  signing in, and after the New Workspace dialog closes (2.4.3).
-- The connection status is read twice by a reader moving through the
-  window, once as the status and once as its live region, and an empty
-  status precedes the first notification.
+- On the existing device, Orca read the prompt's text but not its emoji,
+  which no key reaches; a reader hears them only by moving through the
+  dialog.
+- On the new device, the screen that asks to join leaves focus on the
+  window, and its title is not a heading (2.4.3).
+- A form field's label is not passed to its input; the client names each
+  input itself. This is GPUI Kit's form field.
+- A dialog is named only by a plain-text title. This is GPUI Kit's
+  dialog; the client's titles are plain text.
 - Ctrl+Right read a space rather than the word reached: word boundaries
   come from AccessKit's text support.
+
+Attached files were not checked with Orca, since the container had no file
+chooser to attach one; the tests check that a file's card is a group named
+by the file, that its actions name the file ("Save as… notes.txt"), and
+that the question before saving it is a dialog named by its title.
 
 Not checked with Orca: notifications as they arrive, the members, share,
 history, comments, and plugin panels, the command palette, the Japanese
