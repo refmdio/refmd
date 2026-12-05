@@ -240,5 +240,7 @@ RefMD is under development. These requirements are not met yet:
 - **Accessibility** (section 2.5). The web client does not expose its
   interface to screen readers yet ([Accessibility](accessibility.md),
   section 5).
-- **Platforms** (section 2.1). The web client has not been tested on iOS
-  devices.
+- **Platforms** (section 2.1). The desktop client has been tested on Linux
+  only: its macOS and Windows packages are built by the release workflow but
+  have not been run on those systems. The web client has been tested in
+  Chromium; Safari, Firefox, and iOS devices have not been tested.
