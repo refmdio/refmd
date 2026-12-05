@@ -1,12 +1,12 @@
 //! The values of the theme stylesheet's properties (themes section 4.2):
-//! each property is parsed into the longhands it sets, with values outside
-//! the allowed ranges clamped. A value that is not understood leaves the
-//! declaration out.
+//! each property is parsed into the longhands it sets, as CSS does. Values
+//! are taken as written; a value that CSS would reject, or that is not
+//! understood, leaves the declaration out.
 
 use cssparser::{ParseError, Parser, Token};
 use gpui_kit::{Hsla, Rgba};
 
-/// A property the stylesheet supports.
+/// A property the stylesheet supports: those GPUI can apply to a part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Property {
     Background,
@@ -17,19 +17,107 @@ pub enum Property {
     FontStyle,
     LineHeight,
     TextDecoration,
+    TextAlign,
+    WhiteSpace,
+    TextOverflow,
+    LineClamp,
     Border,
+    BorderSide(Side),
     BorderWidth,
+    BorderSideWidth(Side),
     BorderColor,
     BorderStyle,
     BorderRadius,
     BoxShadow,
     Padding,
+    PaddingSide(Side),
+    Margin,
+    MarginSide(Side),
     Gap,
+    RowGap,
+    ColumnGap,
     Opacity,
+    Display,
+    Visibility,
+    Overflow,
+    OverflowX,
+    OverflowY,
+    Position,
+    Inset,
+    InsetSide(Side),
+    Width,
+    Height,
+    MinWidth,
+    MinHeight,
+    MaxWidth,
+    MaxHeight,
+    AspectRatio,
+    FlexDirection,
+    FlexWrap,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    Flex,
+    AlignItems,
+    AlignSelf,
+    AlignContent,
+    JustifyContent,
+    Cursor,
+}
+
+/// A side of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl Side {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "top" => Self::Top,
+            "right" => Self::Right,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            _ => return None,
+        })
+    }
+
+    /// The index of the side in top, right, bottom, left order.
+    pub fn index(self) -> usize {
+        match self {
+            Self::Top => 0,
+            Self::Right => 1,
+            Self::Bottom => 2,
+            Self::Left => 3,
+        }
+    }
 }
 
 impl Property {
     pub fn from_name(name: &str) -> Option<Self> {
+        let sided = |prefix: &str, suffix: &str| {
+            name.strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .and_then(Side::from_name)
+        };
+        if let Some(side) = sided("padding-", "") {
+            return Some(Self::PaddingSide(side));
+        }
+        if let Some(side) = sided("margin-", "") {
+            return Some(Self::MarginSide(side));
+        }
+        if let Some(side) = sided("border-", "-width") {
+            return Some(Self::BorderSideWidth(side));
+        }
+        if let Some(side) = sided("border-", "") {
+            return Some(Self::BorderSide(side));
+        }
+        if let Some(side) = Side::from_name(name) {
+            return Some(Self::InsetSide(side));
+        }
         Some(match name {
             "background" | "background-color" => Self::Background,
             "color" => Self::Color,
@@ -39,6 +127,10 @@ impl Property {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-decoration" | "text-decoration-line" => Self::TextDecoration,
+            "text-align" => Self::TextAlign,
+            "white-space" => Self::WhiteSpace,
+            "text-overflow" => Self::TextOverflow,
+            "line-clamp" | "-webkit-line-clamp" => Self::LineClamp,
             "border" => Self::Border,
             "border-width" => Self::BorderWidth,
             "border-color" => Self::BorderColor,
@@ -46,27 +138,53 @@ impl Property {
             "border-radius" => Self::BorderRadius,
             "box-shadow" => Self::BoxShadow,
             "padding" => Self::Padding,
+            "margin" => Self::Margin,
             "gap" => Self::Gap,
+            "row-gap" => Self::RowGap,
+            "column-gap" => Self::ColumnGap,
             "opacity" => Self::Opacity,
+            "display" => Self::Display,
+            "visibility" => Self::Visibility,
+            "overflow" => Self::Overflow,
+            "overflow-x" => Self::OverflowX,
+            "overflow-y" => Self::OverflowY,
+            "position" => Self::Position,
+            "inset" => Self::Inset,
+            "width" => Self::Width,
+            "height" => Self::Height,
+            "min-width" => Self::MinWidth,
+            "min-height" => Self::MinHeight,
+            "max-width" => Self::MaxWidth,
+            "max-height" => Self::MaxHeight,
+            "aspect-ratio" => Self::AspectRatio,
+            "flex-direction" => Self::FlexDirection,
+            "flex-wrap" => Self::FlexWrap,
+            "flex-grow" => Self::FlexGrow,
+            "flex-shrink" => Self::FlexShrink,
+            "flex-basis" => Self::FlexBasis,
+            "flex" => Self::Flex,
+            "align-items" => Self::AlignItems,
+            "align-self" => Self::AlignSelf,
+            "align-content" => Self::AlignContent,
+            "justify-content" => Self::JustifyContent,
+            "cursor" => Self::Cursor,
             _ => return None,
         })
     }
 }
 
-/// Font sizes, in pixels (before the user's zoom).
-pub const FONT_SIZE: (f32, f32) = (10., 40.);
-pub const FONT_WEIGHT: (f32, f32) = (100., 900.);
-pub const LINE_HEIGHT: (f32, f32) = (1., 3.);
-pub const BORDER_WIDTH: (f32, f32) = (0., 4.);
-pub const BORDER_RADIUS: (f32, f32) = (0., 24.);
-pub const SPACING: (f32, f32) = (0., 32.);
-pub const OPACITY: (f32, f32) = (0.4, 1.);
-/// Shadows: offsets and spread, and blur.
-pub const SHADOW_OFFSET: (f32, f32) = (-32., 32.);
-pub const SHADOW_BLUR: (f32, f32) = (0., 64.);
-pub const MAX_SHADOWS: usize = 3;
 /// Pixels per `rem`.
 const REM: f32 = 16.;
+
+/// A length: pixels, a percentage of the parent's size, or automatic.
+/// `rem` is taken as 16 pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Length {
+    Px(f32),
+    /// A fraction of the parent's size, from a percentage.
+    Fraction(f32),
+    Auto,
+}
 
 /// How a background image fills its area (themes section 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +236,90 @@ pub enum BorderStyle {
     Dashed,
 }
 
+/// A line height: a multiple of the font size, or a length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeight {
+    Multiple(f32),
+    Px(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    Block,
+    Flex,
+    Grid,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    Clip,
+    Scroll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Relative,
+    Absolute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    Column,
+    RowReverse,
+    ColumnReverse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+/// The alignment keywords of `align-*` and `justify-content`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    End,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Baseline,
+    Stretch,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Default,
+    Pointer,
+    Text,
+    Crosshair,
+    Grab,
+    Grabbing,
+    NotAllowed,
+    ColumnResize,
+    RowResize,
+    HorizontalResize,
+    VerticalResize,
+    ContextMenu,
+    Copy,
+    Alias,
+}
+
 /// A shadow. Without a color, the text color is used.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shadow {
@@ -129,7 +331,9 @@ pub struct Shadow {
     pub inset: bool,
 }
 
-/// One value a declaration sets.
+/// One value a declaration sets. Box values of four sides are in top,
+/// right, bottom, left order; radii in top left, top right, bottom right,
+/// bottom left order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Longhand {
     Background(Background),
@@ -138,25 +342,55 @@ pub enum Longhand {
     FontSize(f32),
     FontWeight(f32),
     Italic(bool),
-    LineHeight(f32),
+    LineHeight(LineHeight),
     TextDecoration(TextDecoration),
-    BorderWidth(f32),
+    TextAlign(TextAlign),
+    /// Whether text wraps.
+    Wrap(bool),
+    /// Whether text that does not fit ends with an ellipsis.
+    Ellipsis(bool),
+    /// The most lines of text, or `None` for any.
+    LineClamp(Option<usize>),
+    BorderWidth(Side, f32),
     BorderColor(Hsla),
     BorderStyle(BorderStyle),
-    /// Top left, top right, bottom right, bottom left.
     BorderRadius([f32; 4]),
     BoxShadow(Vec<Shadow>),
-    /// Top, right, bottom, left.
-    Padding([f32; 4]),
-    Gap(f32),
+    Padding(Side, Length),
+    Margin(Side, Length),
+    /// Between columns (horizontal) and between rows (vertical).
+    ColumnGap(Length),
+    RowGap(Length),
     Opacity(f32),
+    Display(Display),
+    Visible(bool),
+    OverflowX(Overflow),
+    OverflowY(Overflow),
+    Position(Position),
+    Inset(Side, Length),
+    Width(Length),
+    Height(Length),
+    MinWidth(Length),
+    MinHeight(Length),
+    MaxWidth(Length),
+    MaxHeight(Length),
+    AspectRatio(Option<f32>),
+    FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
+    FlexGrow(f32),
+    FlexShrink(f32),
+    FlexBasis(Length),
+    AlignItems(Align),
+    AlignSelf(Align),
+    AlignContent(Align),
+    JustifyContent(Align),
+    Cursor(Cursor),
 }
 
-/// A parsed value: its longhands, and whether a value was clamped.
+/// A parsed value: the longhands it sets.
 #[derive(Debug, PartialEq)]
 pub struct Parsed {
     pub longhands: Vec<Longhand>,
-    pub clamped: bool,
 }
 
 type Fail = ();
@@ -169,116 +403,327 @@ pub struct Invalid;
 /// left over fails it. `!important` is accepted and has no effect.
 pub fn parse_value(property: Property, text: &str) -> Result<Parsed, Invalid> {
     let mut parser = Parser::new(text);
-    let mut clamped = false;
-    let longhands = parse_longhands(property, &mut parser, &mut clamped).map_err(|()| Invalid)?;
+    let longhands = parse_longhands(property, &mut parser).map_err(|()| Invalid)?;
     let _ = parser.try_parse(cssparser::parse_important);
     if !parser.is_exhausted() {
         return Err(Invalid);
     }
-    Ok(Parsed { longhands, clamped })
+    Ok(Parsed { longhands })
 }
 
-fn clamp(value: f32, (low, high): (f32, f32), clamped: &mut bool) -> f32 {
-    if !value.is_finite() {
-        *clamped = true;
-        return low;
-    }
-    if value < low || value > high {
-        *clamped = true;
-    }
-    value.clamp(low, high)
+const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
+
+fn keyword<T: Copy>(input: &mut Parser, table: &[(&str, T)]) -> Result<T, Fail> {
+    let name = input
+        .expect_ident_cloned()
+        .map_err(drop)?
+        .to_ascii_lowercase();
+    table
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, value)| *value)
+        .ok_or(())
 }
 
-fn parse_longhands(
-    property: Property,
-    input: &mut Parser,
-    clamped: &mut bool,
-) -> Result<Vec<Longhand>, Fail> {
+fn number(input: &mut Parser) -> Result<f32, Fail> {
+    match input.next().map_err(drop)?.clone() {
+        Token::Number { value, .. } => Ok(value),
+        _ => Err(()),
+    }
+}
+
+fn non_negative(input: &mut Parser) -> Result<f32, Fail> {
+    number(input).and_then(|value| if value >= 0. { Ok(value) } else { Err(()) })
+}
+
+const ALIGN: &[(&str, Align)] = &[
+    ("start", Align::Start),
+    ("end", Align::End),
+    ("flex-start", Align::FlexStart),
+    ("flex-end", Align::FlexEnd),
+    ("center", Align::Center),
+    ("baseline", Align::Baseline),
+    ("stretch", Align::Stretch),
+    ("space-between", Align::SpaceBetween),
+    ("space-around", Align::SpaceAround),
+    ("space-evenly", Align::SpaceEvenly),
+];
+
+const OVERFLOW: &[(&str, Overflow)] = &[
+    ("visible", Overflow::Visible),
+    ("hidden", Overflow::Hidden),
+    ("clip", Overflow::Clip),
+    ("scroll", Overflow::Scroll),
+    ("auto", Overflow::Scroll),
+];
+
+fn parse_longhands(property: Property, input: &mut Parser) -> Result<Vec<Longhand>, Fail> {
+    let all = |make: &dyn Fn(Side) -> Longhand| SIDES.iter().map(|side| make(*side)).collect();
     Ok(match property {
         Property::Background => vec![Longhand::Background(background(input)?)],
         Property::Color => vec![Longhand::Color(color(input)?)],
         Property::FontFamily => vec![Longhand::FontFamily(font_family(input)?)],
-        Property::FontSize => vec![Longhand::FontSize(clamp(
-            length(input)?,
-            FONT_SIZE,
-            clamped,
-        ))],
+        Property::FontSize => {
+            let size = absolute(input)?;
+            if size < 0. {
+                return Err(());
+            }
+            vec![Longhand::FontSize(size)]
+        }
         Property::FontWeight => {
             let weight = match input.next().map_err(drop)?.clone() {
-                Token::Number { value, .. } => value,
+                Token::Number { value, .. } if (1. ..=1000.).contains(&value) => value,
                 Token::Ident(name) if name.eq_ignore_ascii_case("normal") => 400.,
                 Token::Ident(name) if name.eq_ignore_ascii_case("bold") => 700.,
                 _ => return Err(()),
             };
-            vec![Longhand::FontWeight(clamp(weight, FONT_WEIGHT, clamped))]
+            vec![Longhand::FontWeight(weight)]
         }
-        Property::FontStyle => {
-            let name = input.expect_ident_cloned().map_err(drop)?;
-            let italic = match &*name.to_ascii_lowercase() {
-                "normal" => false,
-                "italic" | "oblique" => true,
-                _ => return Err(()),
-            };
-            vec![Longhand::Italic(italic)]
-        }
+        Property::FontStyle => vec![Longhand::Italic(keyword(
+            input,
+            &[("normal", false), ("italic", true), ("oblique", true)],
+        )?)],
         Property::LineHeight => {
             let value = match input.next().map_err(drop)?.clone() {
-                Token::Number { value, .. } => value,
-                Token::Percentage { unit_value, .. } => unit_value,
-                Token::Ident(name) if name.eq_ignore_ascii_case("normal") => 1.4,
+                Token::Number { value, .. } if value >= 0. => LineHeight::Multiple(value),
+                Token::Percentage { unit_value, .. } if unit_value >= 0. => {
+                    LineHeight::Multiple(unit_value)
+                }
+                Token::Dimension { value, unit, .. } if value >= 0. => {
+                    match &*unit.to_ascii_lowercase() {
+                        "px" => LineHeight::Px(value),
+                        "rem" => LineHeight::Px(value * REM),
+                        _ => return Err(()),
+                    }
+                }
+                Token::Ident(name) if name.eq_ignore_ascii_case("normal") => {
+                    LineHeight::Multiple(1.4)
+                }
                 _ => return Err(()),
             };
-            vec![Longhand::LineHeight(clamp(value, LINE_HEIGHT, clamped))]
+            vec![Longhand::LineHeight(value)]
         }
-        Property::TextDecoration => {
-            let name = input.expect_ident_cloned().map_err(drop)?;
-            vec![Longhand::TextDecoration(
-                match &*name.to_ascii_lowercase() {
-                    "none" => TextDecoration::None,
-                    "underline" => TextDecoration::Underline,
-                    "line-through" => TextDecoration::LineThrough,
-                    _ => return Err(()),
-                },
-            )]
+        Property::TextDecoration => vec![Longhand::TextDecoration(keyword(
+            input,
+            &[
+                ("none", TextDecoration::None),
+                ("underline", TextDecoration::Underline),
+                ("line-through", TextDecoration::LineThrough),
+            ],
+        )?)],
+        Property::TextAlign => vec![Longhand::TextAlign(keyword(
+            input,
+            &[
+                ("left", TextAlign::Left),
+                ("start", TextAlign::Left),
+                ("center", TextAlign::Center),
+                ("right", TextAlign::Right),
+                ("end", TextAlign::Right),
+            ],
+        )?)],
+        Property::WhiteSpace => vec![Longhand::Wrap(keyword(
+            input,
+            &[("normal", true), ("nowrap", false), ("pre-wrap", true)],
+        )?)],
+        Property::TextOverflow => vec![Longhand::Ellipsis(keyword(
+            input,
+            &[("ellipsis", true), ("clip", false)],
+        )?)],
+        Property::LineClamp => {
+            let lines = match input.next().map_err(drop)?.clone() {
+                Token::Number {
+                    int_value: Some(lines),
+                    ..
+                } if lines >= 1 => Some(lines as usize),
+                Token::Ident(name) if name.eq_ignore_ascii_case("none") => None,
+                _ => return Err(()),
+            };
+            vec![Longhand::LineClamp(lines)]
         }
-        Property::Border => border(input, clamped)?,
-        Property::BorderWidth => vec![Longhand::BorderWidth(clamp(
-            length(input)?,
-            BORDER_WIDTH,
-            clamped,
-        ))],
+        Property::Border => border(input, None)?,
+        Property::BorderSide(side) => border(input, Some(side))?,
+        Property::BorderWidth => {
+            let widths = sides(input, &|input| {
+                absolute(input).and_then(|width| if width >= 0. { Ok(width) } else { Err(()) })
+            })?;
+            SIDES
+                .iter()
+                .zip(widths)
+                .map(|(side, width)| Longhand::BorderWidth(*side, width))
+                .collect()
+        }
+        Property::BorderSideWidth(side) => {
+            let width = absolute(input)?;
+            if width < 0. {
+                return Err(());
+            }
+            vec![Longhand::BorderWidth(side, width)]
+        }
         Property::BorderColor => vec![Longhand::BorderColor(color(input)?)],
         Property::BorderStyle => {
             let name = input.expect_ident_cloned().map_err(drop)?;
             match &*name.to_ascii_lowercase() {
                 "solid" => vec![Longhand::BorderStyle(BorderStyle::Solid)],
                 "dashed" => vec![Longhand::BorderStyle(BorderStyle::Dashed)],
-                "none" => vec![Longhand::BorderWidth(0.)],
+                "none" => all(&|side| Longhand::BorderWidth(side, 0.)),
                 _ => return Err(()),
             }
         }
         Property::BorderRadius => {
-            let [a, b, c, d] = sides(input, BORDER_RADIUS, clamped)?;
-            // Corners in the order top left, top right, bottom right, bottom
-            // left, which the sides' shorthand order gives as well.
+            let [a, b, c, d] = sides(input, &|input| {
+                absolute(input).and_then(|radius| if radius >= 0. { Ok(radius) } else { Err(()) })
+            })?;
             vec![Longhand::BorderRadius([a, b, c, d])]
         }
-        Property::BoxShadow => vec![Longhand::BoxShadow(shadows(input, clamped)?)],
-        Property::Padding => vec![Longhand::Padding(sides(input, SPACING, clamped)?)],
-        Property::Gap => vec![Longhand::Gap(clamp(length(input)?, SPACING, clamped))],
+        Property::BoxShadow => vec![Longhand::BoxShadow(shadows(input)?)],
+        Property::Padding => {
+            let values = sides(input, &definite_non_negative)?;
+            SIDES
+                .iter()
+                .zip(values)
+                .map(|(side, value)| Longhand::Padding(*side, value))
+                .collect()
+        }
+        Property::PaddingSide(side) => vec![Longhand::Padding(side, definite_non_negative(input)?)],
+        Property::Margin => {
+            let values = sides(input, &length)?;
+            SIDES
+                .iter()
+                .zip(values)
+                .map(|(side, value)| Longhand::Margin(*side, value))
+                .collect()
+        }
+        Property::MarginSide(side) => vec![Longhand::Margin(side, length(input)?)],
+        Property::Gap => {
+            let row = definite_non_negative(input)?;
+            let column = input.try_parse(definite_non_negative).unwrap_or(row);
+            vec![Longhand::RowGap(row), Longhand::ColumnGap(column)]
+        }
+        Property::RowGap => vec![Longhand::RowGap(definite_non_negative(input)?)],
+        Property::ColumnGap => vec![Longhand::ColumnGap(definite_non_negative(input)?)],
         Property::Opacity => {
+            // As CSS does, values outside 0 to 1 are taken as the nearest.
             let value = match input.next().map_err(drop)?.clone() {
                 Token::Number { value, .. } => value,
                 Token::Percentage { unit_value, .. } => unit_value,
                 _ => return Err(()),
             };
-            vec![Longhand::Opacity(clamp(value, OPACITY, clamped))]
+            vec![Longhand::Opacity(value.clamp(0., 1.))]
         }
+        Property::Display => vec![Longhand::Display(keyword(
+            input,
+            &[
+                ("block", Display::Block),
+                ("flex", Display::Flex),
+                ("grid", Display::Grid),
+                ("none", Display::None),
+            ],
+        )?)],
+        Property::Visibility => vec![Longhand::Visible(keyword(
+            input,
+            &[("visible", true), ("hidden", false), ("collapse", false)],
+        )?)],
+        Property::Overflow => {
+            let x = keyword(input, OVERFLOW)?;
+            let y = input
+                .try_parse(|input| keyword(input, OVERFLOW))
+                .unwrap_or(x);
+            vec![Longhand::OverflowX(x), Longhand::OverflowY(y)]
+        }
+        Property::OverflowX => vec![Longhand::OverflowX(keyword(input, OVERFLOW)?)],
+        Property::OverflowY => vec![Longhand::OverflowY(keyword(input, OVERFLOW)?)],
+        Property::Position => vec![Longhand::Position(keyword(
+            input,
+            &[
+                ("relative", Position::Relative),
+                ("absolute", Position::Absolute),
+            ],
+        )?)],
+        Property::Inset => {
+            let values = sides(input, &length)?;
+            SIDES
+                .iter()
+                .zip(values)
+                .map(|(side, value)| Longhand::Inset(*side, value))
+                .collect()
+        }
+        Property::InsetSide(side) => vec![Longhand::Inset(side, length(input)?)],
+        Property::Width => vec![Longhand::Width(size(input)?)],
+        Property::Height => vec![Longhand::Height(size(input)?)],
+        Property::MinWidth => vec![Longhand::MinWidth(size(input)?)],
+        Property::MinHeight => vec![Longhand::MinHeight(size(input)?)],
+        Property::MaxWidth => vec![Longhand::MaxWidth(max_size(input)?)],
+        Property::MaxHeight => vec![Longhand::MaxHeight(max_size(input)?)],
+        Property::AspectRatio => {
+            if input
+                .try_parse(|input| input.expect_ident_matching("auto"))
+                .is_ok()
+            {
+                vec![Longhand::AspectRatio(None)]
+            } else {
+                let width = non_negative(input)?;
+                let height = input
+                    .try_parse(|input| {
+                        input.expect_delim('/').map_err(drop)?;
+                        non_negative(input)
+                    })
+                    .unwrap_or(1.);
+                if width <= 0. || height <= 0. {
+                    return Err(());
+                }
+                vec![Longhand::AspectRatio(Some(width / height))]
+            }
+        }
+        Property::FlexDirection => vec![Longhand::FlexDirection(keyword(
+            input,
+            &[
+                ("row", FlexDirection::Row),
+                ("column", FlexDirection::Column),
+                ("row-reverse", FlexDirection::RowReverse),
+                ("column-reverse", FlexDirection::ColumnReverse),
+            ],
+        )?)],
+        Property::FlexWrap => vec![Longhand::FlexWrap(keyword(
+            input,
+            &[
+                ("nowrap", FlexWrap::NoWrap),
+                ("wrap", FlexWrap::Wrap),
+                ("wrap-reverse", FlexWrap::WrapReverse),
+            ],
+        )?)],
+        Property::FlexGrow => vec![Longhand::FlexGrow(non_negative(input)?)],
+        Property::FlexShrink => vec![Longhand::FlexShrink(non_negative(input)?)],
+        Property::FlexBasis => vec![Longhand::FlexBasis(size(input)?)],
+        Property::Flex => flex(input)?,
+        Property::AlignItems => vec![Longhand::AlignItems(keyword(input, ALIGN)?)],
+        Property::AlignSelf => vec![Longhand::AlignSelf(keyword(input, ALIGN)?)],
+        Property::AlignContent => vec![Longhand::AlignContent(keyword(input, ALIGN)?)],
+        Property::JustifyContent => vec![Longhand::JustifyContent(keyword(input, ALIGN)?)],
+        Property::Cursor => vec![Longhand::Cursor(keyword(
+            input,
+            &[
+                ("auto", Cursor::Default),
+                ("default", Cursor::Default),
+                ("pointer", Cursor::Pointer),
+                ("text", Cursor::Text),
+                ("crosshair", Cursor::Crosshair),
+                ("grab", Cursor::Grab),
+                ("grabbing", Cursor::Grabbing),
+                ("not-allowed", Cursor::NotAllowed),
+                ("col-resize", Cursor::ColumnResize),
+                ("row-resize", Cursor::RowResize),
+                ("ew-resize", Cursor::HorizontalResize),
+                ("ns-resize", Cursor::VerticalResize),
+                ("context-menu", Cursor::ContextMenu),
+                ("copy", Cursor::Copy),
+                ("alias", Cursor::Alias),
+            ],
+        )?)],
     })
 }
 
-/// A length in pixels: `px`, `rem`, or a unitless zero.
-fn length(input: &mut Parser) -> Result<f32, Fail> {
+/// An absolute length in pixels: `px`, `rem`, or a unitless zero.
+fn absolute(input: &mut Parser) -> Result<f32, Fail> {
     match input.next().map_err(drop)?.clone() {
         Token::Dimension { value, unit, .. } => match &*unit.to_ascii_lowercase() {
             "px" => Ok(value),
@@ -290,12 +735,55 @@ fn length(input: &mut Parser) -> Result<f32, Fail> {
     }
 }
 
-/// One to four lengths, expanded to four as for `padding`.
-fn sides(input: &mut Parser, range: (f32, f32), clamped: &mut bool) -> Result<[f32; 4], Fail> {
+/// A length: absolute, a percentage, or `auto`.
+fn length(input: &mut Parser) -> Result<Length, Fail> {
+    if let Ok(pixels) = input.try_parse(absolute) {
+        return Ok(Length::Px(pixels));
+    }
+    match input.next().map_err(drop)?.clone() {
+        Token::Percentage { unit_value, .. } => Ok(Length::Fraction(unit_value)),
+        Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Ok(Length::Auto),
+        _ => Err(()),
+    }
+}
+
+/// A length that cannot be negative or automatic, as of padding and gaps.
+fn definite_non_negative(input: &mut Parser) -> Result<Length, Fail> {
+    match length(input)? {
+        Length::Px(value) | Length::Fraction(value) if value < 0. => Err(()),
+        Length::Auto => Err(()),
+        length => Ok(length),
+    }
+}
+
+/// A size: a length that cannot be negative.
+fn size(input: &mut Parser) -> Result<Length, Fail> {
+    match length(input)? {
+        Length::Px(value) | Length::Fraction(value) if value < 0. => Err(()),
+        length => Ok(length),
+    }
+}
+
+/// A maximum size, which may also be `none`.
+fn max_size(input: &mut Parser) -> Result<Length, Fail> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Length::Auto);
+    }
+    size(input)
+}
+
+/// One to four values, expanded to four as for `padding`.
+fn sides<T: Copy>(
+    input: &mut Parser,
+    one: &dyn Fn(&mut Parser) -> Result<T, Fail>,
+) -> Result<[T; 4], Fail> {
     let mut values = Vec::new();
     while values.len() < 4 {
-        match input.try_parse(length) {
-            Ok(value) => values.push(clamp(value, range, clamped)),
+        match input.try_parse(|input| one(input)) {
+            Ok(value) => values.push(value),
             Err(()) => break,
         }
     }
@@ -308,26 +796,67 @@ fn sides(input: &mut Parser, range: (f32, f32), clamped: &mut bool) -> Result<[f
     })
 }
 
-fn border(input: &mut Parser, clamped: &mut bool) -> Result<Vec<Longhand>, Fail> {
+/// `flex`: `none`, `auto`, or a grow factor, a shrink factor, and a basis.
+fn flex(input: &mut Parser) -> Result<Vec<Longhand>, Fail> {
+    let keyword = input.try_parse(|input| {
+        let name = input
+            .expect_ident_cloned()
+            .map_err(drop)?
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "none" => Ok((0., 0., Length::Auto)),
+            "auto" => Ok((1., 1., Length::Auto)),
+            _ => Err(()),
+        }
+    });
+    let (grow, shrink, basis) = match keyword {
+        Ok(values) => values,
+        Err(()) => {
+            let grow = input.try_parse(non_negative).ok();
+            let shrink = grow.and_then(|_| input.try_parse(non_negative).ok());
+            let basis = input.try_parse(size).ok();
+            match (grow, shrink, basis) {
+                (None, _, None) => return Err(()),
+                (grow, shrink, basis) => (
+                    grow.unwrap_or(1.),
+                    shrink.unwrap_or(1.),
+                    basis.unwrap_or(Length::Fraction(0.)),
+                ),
+            }
+        }
+    };
+    Ok(vec![
+        Longhand::FlexGrow(grow),
+        Longhand::FlexShrink(shrink),
+        Longhand::FlexBasis(basis),
+    ])
+}
+
+/// `border` or `border-{side}`: a width, a style, and a color in any order.
+fn border(input: &mut Parser, side: Option<Side>) -> Result<Vec<Longhand>, Fail> {
     let mut width = None;
     let mut style = None;
     let mut color_value = None;
     while !input.is_exhausted() {
         if width.is_none()
-            && let Ok(value) = input.try_parse(length)
+            && let Ok(value) = input.try_parse(absolute)
         {
-            width = Some(clamp(value, BORDER_WIDTH, clamped));
+            if value < 0. {
+                return Err(());
+            }
+            width = Some(value);
             continue;
         }
         if style.is_none()
             && let Ok(value) = input.try_parse(|input| {
-                let name = input.expect_ident_cloned().map_err(drop)?;
-                match &*name.to_ascii_lowercase() {
-                    "solid" => Ok(Some(BorderStyle::Solid)),
-                    "dashed" => Ok(Some(BorderStyle::Dashed)),
-                    "none" => Ok(None),
-                    _ => Err(()),
-                }
+                keyword(
+                    input,
+                    &[
+                        ("solid", Some(BorderStyle::Solid)),
+                        ("dashed", Some(BorderStyle::Dashed)),
+                        ("none", None),
+                    ],
+                )
             })
         {
             style = Some(value);
@@ -347,15 +876,20 @@ fn border(input: &mut Parser, clamped: &mut bool) -> Result<Vec<Longhand>, Fail>
     if width.is_none() && style.is_none() && color_value.is_none() {
         return Err(());
     }
-    let mut longhands = Vec::new();
-    match style {
-        // `border: none` removes the border.
-        Some(None) => longhands.push(Longhand::BorderWidth(0.)),
-        Some(Some(style)) => {
-            longhands.push(Longhand::BorderStyle(style));
-            longhands.push(Longhand::BorderWidth(width.unwrap_or(1.)));
-        }
-        None => longhands.push(Longhand::BorderWidth(width.unwrap_or(1.))),
+    let width = match style {
+        Some(None) => 0.,
+        _ => width.unwrap_or(1.),
+    };
+    let sides: Vec<Side> = match side {
+        Some(side) => vec![side],
+        None => SIDES.to_vec(),
+    };
+    let mut longhands: Vec<Longhand> = sides
+        .into_iter()
+        .map(|side| Longhand::BorderWidth(side, width))
+        .collect();
+    if let Some(Some(style)) = style {
+        longhands.push(Longhand::BorderStyle(style));
     }
     if let Some(color) = color_value {
         longhands.push(Longhand::BorderColor(color));
@@ -363,7 +897,7 @@ fn border(input: &mut Parser, clamped: &mut bool) -> Result<Vec<Longhand>, Fail>
     Ok(longhands)
 }
 
-fn shadows(input: &mut Parser, clamped: &mut bool) -> Result<Vec<Shadow>, Fail> {
+fn shadows(input: &mut Parser) -> Result<Vec<Shadow>, Fail> {
     if input
         .try_parse(|input| input.expect_ident_matching("none"))
         .is_ok()
@@ -372,12 +906,7 @@ fn shadows(input: &mut Parser, clamped: &mut bool) -> Result<Vec<Shadow>, Fail> 
     }
     let mut shadows = Vec::new();
     loop {
-        let shadow = shadow(input, clamped)?;
-        if shadows.len() < MAX_SHADOWS {
-            shadows.push(shadow);
-        } else {
-            *clamped = true;
-        }
+        shadows.push(shadow(input)?);
         if input.try_parse(|input| input.expect_comma()).is_err() {
             break;
         }
@@ -385,7 +914,7 @@ fn shadows(input: &mut Parser, clamped: &mut bool) -> Result<Vec<Shadow>, Fail> 
     Ok(shadows)
 }
 
-fn shadow(input: &mut Parser, clamped: &mut bool) -> Result<Shadow, Fail> {
+fn shadow(input: &mut Parser) -> Result<Shadow, Fail> {
     let mut inset = false;
     let mut lengths = Vec::new();
     let mut shadow_color = None;
@@ -399,7 +928,7 @@ fn shadow(input: &mut Parser, clamped: &mut bool) -> Result<Shadow, Fail> {
             continue;
         }
         if lengths.len() < 4
-            && let Ok(value) = input.try_parse(length)
+            && let Ok(value) = input.try_parse(absolute)
         {
             lengths.push(value);
             continue;
@@ -418,11 +947,14 @@ fn shadow(input: &mut Parser, clamped: &mut bool) -> Result<Shadow, Fail> {
         [x, y, blur, spread] => (x, y, blur, spread),
         _ => return Err(()),
     };
+    if blur < 0. {
+        return Err(());
+    }
     Ok(Shadow {
-        x: clamp(x, SHADOW_OFFSET, clamped),
-        y: clamp(y, SHADOW_OFFSET, clamped),
-        blur: clamp(blur, SHADOW_BLUR, clamped),
-        spread: clamp(spread, SHADOW_OFFSET, clamped),
+        x,
+        y,
+        blur,
+        spread,
         color: shadow_color,
         inset,
     })
@@ -453,14 +985,11 @@ fn font_family(input: &mut Parser) -> Result<Vec<FontFamily>, Fail> {
             _ => return Err(()),
         };
         if let FontFamily::Named(name) = &family
-            && (name.is_empty() || name.len() > 128)
+            && name.is_empty()
         {
             return Err(());
         }
         families.push(family);
-        if families.len() > 8 {
-            return Err(());
-        }
         if input.try_parse(|input| input.expect_comma()).is_err() {
             break;
         }
@@ -961,44 +1490,139 @@ mod tests {
     }
 
     #[test]
-    fn values_outside_their_range_are_clamped() {
-        let parsed = parse("font-size", "64px").unwrap();
-        assert_eq!(parsed.longhands, vec![Longhand::FontSize(40.)]);
-        assert!(parsed.clamped);
-        let parsed = parse("font-size", "1rem").unwrap();
-        assert_eq!(parsed.longhands, vec![Longhand::FontSize(16.)]);
-        assert!(!parsed.clamped);
-        assert_eq!(one("opacity", "0.1"), Longhand::Opacity(0.4));
-        assert_eq!(one("line-height", "5"), Longhand::LineHeight(3.));
-        assert_eq!(one("font-weight", "bold"), Longhand::FontWeight(700.));
-        assert_eq!(one("font-weight", "1000"), Longhand::FontWeight(900.));
+    fn values_are_taken_as_written() {
+        // Nothing is clamped: themes are free to choose.
+        assert_eq!(one("font-size", "64px"), Longhand::FontSize(64.));
+        assert_eq!(one("font-size", "1rem"), Longhand::FontSize(16.));
+        assert_eq!(
+            one("line-height", "5"),
+            Longhand::LineHeight(LineHeight::Multiple(5.))
+        );
+        assert_eq!(
+            one("line-height", "24px"),
+            Longhand::LineHeight(LineHeight::Px(24.))
+        );
+        assert_eq!(one("font-weight", "1000"), Longhand::FontWeight(1000.));
+        assert_eq!(one("opacity", "0"), Longhand::Opacity(0.));
         assert_eq!(
             one("border-radius", "40px"),
-            Longhand::BorderRadius([24.; 4])
+            Longhand::BorderRadius([40.; 4])
+        );
+        // What CSS rejects is left out: negative sizes and paddings, and
+        // units the client does not resolve.
+        for (property, text) in [
+            ("font-size", "-1px"),
+            ("padding", "-4px"),
+            ("width", "-10px"),
+            ("font-weight", "0"),
+            ("font-size", "12pt"),
+            ("padding", "1em"),
+        ] {
+            assert!(parse(property, text).is_err(), "{property}: {text}");
+        }
+        // Opacity outside 0 to 1 is the nearest, as in CSS.
+        assert_eq!(one("opacity", "1.5"), Longhand::Opacity(1.));
+    }
+
+    #[test]
+    fn layout_properties() {
+        assert_eq!(one("display", "none"), Longhand::Display(Display::None));
+        assert_eq!(one("visibility", "hidden"), Longhand::Visible(false));
+        assert_eq!(
+            one("position", "absolute"),
+            Longhand::Position(Position::Absolute)
+        );
+        assert_eq!(one("width", "50%"), Longhand::Width(Length::Fraction(0.5)));
+        assert_eq!(one("max-width", "none"), Longhand::MaxWidth(Length::Auto));
+        assert_eq!(
+            one("left", "-8px"),
+            Longhand::Inset(Side::Left, Length::Px(-8.))
         );
         assert_eq!(
-            one("padding", "4px 48px"),
-            Longhand::Padding([4., 32., 4., 32.])
+            one("margin-top", "auto"),
+            Longhand::Margin(Side::Top, Length::Auto)
         );
-        // Units other than px and rem are not understood.
-        assert!(parse("font-size", "12pt").is_err());
-        assert!(parse("padding", "1em").is_err());
-        assert!(parse("gap", "-4px").unwrap().clamped);
+        assert_eq!(
+            one("aspect-ratio", "16 / 9"),
+            Longhand::AspectRatio(Some(16. / 9.))
+        );
+        assert_eq!(
+            parse("padding", "4px 8px").unwrap().longhands,
+            vec![
+                Longhand::Padding(Side::Top, Length::Px(4.)),
+                Longhand::Padding(Side::Right, Length::Px(8.)),
+                Longhand::Padding(Side::Bottom, Length::Px(4.)),
+                Longhand::Padding(Side::Left, Length::Px(8.)),
+            ]
+        );
+        assert_eq!(
+            parse("overflow", "hidden scroll").unwrap().longhands,
+            vec![
+                Longhand::OverflowX(Overflow::Hidden),
+                Longhand::OverflowY(Overflow::Scroll)
+            ]
+        );
+        assert_eq!(
+            parse("flex", "1").unwrap().longhands,
+            vec![
+                Longhand::FlexGrow(1.),
+                Longhand::FlexShrink(1.),
+                Longhand::FlexBasis(Length::Fraction(0.))
+            ]
+        );
+        assert_eq!(
+            parse("flex", "none").unwrap().longhands,
+            vec![
+                Longhand::FlexGrow(0.),
+                Longhand::FlexShrink(0.),
+                Longhand::FlexBasis(Length::Auto)
+            ]
+        );
+        assert_eq!(
+            one("justify-content", "space-between"),
+            Longhand::JustifyContent(Align::SpaceBetween)
+        );
+        assert_eq!(one("cursor", "pointer"), Longhand::Cursor(Cursor::Pointer));
+        assert_eq!(
+            one("text-align", "center"),
+            Longhand::TextAlign(TextAlign::Center)
+        );
+        assert_eq!(one("white-space", "nowrap"), Longhand::Wrap(false));
+        assert_eq!(one("text-overflow", "ellipsis"), Longhand::Ellipsis(true));
+        assert_eq!(one("-webkit-line-clamp", "2"), Longhand::LineClamp(Some(2)));
+        assert_eq!(
+            parse("gap", "4px 12px").unwrap().longhands,
+            vec![
+                Longhand::RowGap(Length::Px(4.)),
+                Longhand::ColumnGap(Length::Px(12.))
+            ]
+        );
     }
 
     #[test]
     fn shorthands_set_their_longhands() {
         let parsed = parse("border", "2px dashed #000").unwrap();
-        assert_eq!(parsed.longhands.len(), 3);
-        assert!(parsed.longhands.contains(&Longhand::BorderWidth(2.)));
+        assert!(
+            parsed
+                .longhands
+                .contains(&Longhand::BorderWidth(Side::Left, 2.))
+        );
         assert!(
             parsed
                 .longhands
                 .contains(&Longhand::BorderStyle(BorderStyle::Dashed))
         );
-        assert_eq!(
-            parse("border", "none").unwrap().longhands,
-            vec![Longhand::BorderWidth(0.)]
+        assert_eq!(parse("border", "none").unwrap().longhands.len(), 4);
+        let bottom = parse("border-bottom", "1px solid red").unwrap();
+        assert!(
+            bottom
+                .longhands
+                .contains(&Longhand::BorderWidth(Side::Bottom, 1.))
+        );
+        assert!(
+            !bottom
+                .longhands
+                .contains(&Longhand::BorderWidth(Side::Top, 1.))
         );
         assert!(parse("border", "2px dotted red").is_err());
         let Longhand::BoxShadow(shadows) = one(
@@ -1007,14 +1631,9 @@ mod tests {
         ) else {
             panic!()
         };
-        assert_eq!(shadows.len(), 3);
+        assert_eq!(shadows.len(), 4);
         assert!(shadows[1].inset);
         assert_eq!(shadows[2].color, None);
-        assert!(
-            parse("box-shadow", "1px 1px, 1px 1px, 1px 1px, 1px 1px")
-                .unwrap()
-                .clamped
-        );
         assert_eq!(one("box-shadow", "none"), Longhand::BoxShadow(Vec::new()));
     }
 
@@ -1035,6 +1654,7 @@ mod tests {
                 fit: ImageFit::Contain
             })
         );
+        // Only the package's images: never another file or the network.
         for text in [
             r#"url("../x.png")"#,
             r#"url("https://x/y.png")"#,
@@ -1054,7 +1674,7 @@ mod tests {
             one("color", "red !important"),
             Longhand::Color(rgb8(255, 0, 0, 1.))
         );
-        assert!(Property::from_name("display").is_none());
-        assert!(Property::from_name("margin").is_none());
+        assert!(Property::from_name("float").is_none());
+        assert!(Property::from_name("transform").is_none());
     }
 }

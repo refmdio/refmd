@@ -15,7 +15,10 @@ use gpui_kit::*;
 use super::appearance::Appearance;
 use super::contrast::{contrast_ratio, with_contrast};
 use super::theme_style::{Part, PartStyle, States};
-use super::theme_values::{Background, BorderStyle, FontFamily, TextDecoration};
+use super::theme_values::{
+    Align, Background, BorderStyle, Cursor, Display, FlexDirection, FlexWrap, FontFamily, Length,
+    LineHeight, Overflow, Position, TextAlign, TextDecoration,
+};
 
 /// A part of a chain, owning its attributes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +26,9 @@ pub struct PartName {
     name: &'static str,
     states: States,
     attributes: Vec<(&'static str, SharedString)>,
+    /// A part that themes cannot hide, move, or make illegible (themes
+    /// section 8), as are the parts inside it.
+    protected: bool,
 }
 
 impl PartName {
@@ -31,7 +37,17 @@ impl PartName {
             name,
             states: States::NONE,
             attributes: Vec::new(),
+            protected: false,
         }
+    }
+
+    /// Marks the part as protected (themes section 8): a security warning,
+    /// a code to compare, or a confirmation. Rules cannot change its layout,
+    /// visibility, opacity, or type, and its colors always keep their
+    /// contrast.
+    pub fn protected(mut self) -> Self {
+        self.protected = true;
+        self
     }
 
     pub fn state(mut self, state: States, on: bool) -> Self {
@@ -71,11 +87,63 @@ struct StyleCache {
 
 impl Global for StyleCache {}
 
-/// A color of a rule the contrast check changed (themes section 8).
+/// A color of a rule below the minimum contrast (themes section 8), and
+/// whether it was raised to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuleAdjustment {
     pub part: &'static str,
     pub ratio: f32,
+    pub applied: bool,
+}
+
+/// The parts that hold protected parts drawn inside them: rules cannot hide,
+/// move, or fade them either.
+const ENCLOSES_PROTECTED: [&str; 1] = ["window"];
+
+/// Removes what could hide, move, cover, or fade a part.
+fn strip_layout(style: &mut PartStyle) {
+    style.display = None;
+    style.visible = None;
+    style.opacity = None;
+    style.overflow_x = None;
+    style.overflow_y = None;
+    style.position = None;
+    style.inset = [None; 4];
+    style.width = None;
+    style.height = None;
+    style.min_width = None;
+    style.min_height = None;
+    style.max_width = None;
+    style.max_height = None;
+    style.aspect_ratio = None;
+    style.margin = [None; 4];
+    style.padding = [None; 4];
+    style.row_gap = None;
+    style.column_gap = None;
+    style.flex_direction = None;
+    style.flex_wrap = None;
+    style.flex_grow = None;
+    style.flex_shrink = None;
+    style.flex_basis = None;
+    style.align_items = None;
+    style.align_self = None;
+    style.align_content = None;
+    style.justify_content = None;
+    style.line_clamp = None;
+    style.ellipsis = None;
+}
+
+/// Removes, further, what could make a protected part's text unreadable:
+/// its size, line height, family, and an image behind it.
+fn strip_for_protected(style: &mut PartStyle) {
+    strip_layout(style);
+    style.font_size = None;
+    style.line_height = None;
+    style.font_family = None;
+    style.wrap = None;
+    if matches!(style.background, Some(Background::Image { .. })) {
+        style.background = None;
+    }
 }
 
 /// Forgets the computed styles, after the theme, its settings, or the
@@ -131,15 +199,32 @@ pub fn style_of(chain: &[PartName], cx: &App) -> Rc<PartStyle> {
         .map(|(part, attributes)| part.attributes(attributes))
         .collect();
     let mut style = stylesheet.style(&parts, dark, &Appearance::variables(cx));
-    let adjusted = check_contrast(&mut style, chain, cx);
+    let protected = chain.iter().any(|part| part.protected);
+    if protected {
+        strip_for_protected(&mut style);
+    } else if chain
+        .last()
+        .is_some_and(|part| ENCLOSES_PROTECTED.contains(&part.name))
+    {
+        strip_layout(&mut style);
+    }
+    // Colors below the minimum contrast are raised for protected parts, and
+    // for any part when the user asks; otherwise they are only reported.
+    let apply = protected || Appearance::enforce_contrast(cx);
+    let shortfall = check_contrast(&mut style, chain, apply, cx);
     let style = Rc::new(style);
     if let Some(cache) = cx.try_global::<StyleCache>() {
-        if let Some(ratio) = adjusted {
+        if let Some(ratio) = shortfall {
             let part = chain.last().map(|part| part.name).unwrap_or_default();
-            cache
-                .adjustments
-                .borrow_mut()
-                .push(RuleAdjustment { part, ratio });
+            let mut adjustments = cache.adjustments.borrow_mut();
+            let adjustment = RuleAdjustment {
+                part,
+                ratio,
+                applied: apply,
+            };
+            if !adjustments.contains(&adjustment) {
+                adjustments.push(adjustment);
+            }
         }
         cache.styles.borrow_mut().insert(key, style.clone());
     }
@@ -208,10 +293,10 @@ fn surroundings(chain: &[PartName], cx: &App) -> Vec<Hsla> {
     vec![over(token_background(chain, cx))]
 }
 
-/// Makes the text color of `style` reach its ratio against the background it
-/// is drawn on: the part's own background, or what surrounds it. Returns the
-/// ratio when it adjusted the color.
-fn check_contrast(style: &mut PartStyle, chain: &[PartName], cx: &App) -> Option<f32> {
+/// Measures the text color of `style` against the background it is drawn
+/// on: the part's own background, or what surrounds it. Returns the ratio
+/// it falls short of, and with `apply` raises the color to it.
+fn check_contrast(style: &mut PartStyle, chain: &[PartName], apply: bool, cx: &App) -> Option<f32> {
     if style.color.is_none() && style.background.is_none() {
         return None;
     }
@@ -245,7 +330,9 @@ fn check_contrast(style: &mut PartStyle, chain: &[PartName], cx: &App) -> Option
     {
         return None;
     }
-    style.color = Some(with_contrast(text, &backgrounds, ratio));
+    if apply {
+        style.color = Some(with_contrast(text, &backgrounds, ratio));
+    }
     Some(ratio)
 }
 
@@ -280,6 +367,81 @@ fn font_available(name: &str, cx: &App) -> bool {
     fonts
         .get_or_insert_with(|| cx.text_system().all_font_names().into_iter().collect())
         .contains(name)
+}
+
+/// A length as GPUI takes it.
+fn gpui_length(length: Length) -> gpui_kit::Length {
+    match length {
+        Length::Px(value) => px(value).into(),
+        Length::Fraction(value) => relative(value).into(),
+        Length::Auto => auto(),
+    }
+}
+
+/// A length that cannot be automatic, as GPUI takes it; automatic is zero.
+fn gpui_definite(length: Length) -> DefiniteLength {
+    match length {
+        Length::Px(value) => px(value).into(),
+        Length::Fraction(value) => relative(value),
+        Length::Auto => px(0.).into(),
+    }
+}
+
+fn gpui_align(align: Align) -> AlignItems {
+    match align {
+        Align::Start => AlignItems::Start,
+        Align::End => AlignItems::End,
+        Align::FlexStart => AlignItems::FlexStart,
+        Align::FlexEnd => AlignItems::FlexEnd,
+        Align::Center => AlignItems::Center,
+        Align::Baseline => AlignItems::Baseline,
+        // Distributions are for content; for items they stretch.
+        Align::Stretch | Align::SpaceBetween | Align::SpaceAround | Align::SpaceEvenly => {
+            AlignItems::Stretch
+        }
+    }
+}
+
+fn gpui_content(align: Align) -> AlignContent {
+    match align {
+        Align::Start => AlignContent::Start,
+        Align::End => AlignContent::End,
+        Align::FlexStart => AlignContent::FlexStart,
+        Align::FlexEnd => AlignContent::FlexEnd,
+        Align::Center | Align::Baseline => AlignContent::Center,
+        Align::Stretch => AlignContent::Stretch,
+        Align::SpaceBetween => AlignContent::SpaceBetween,
+        Align::SpaceAround => AlignContent::SpaceAround,
+        Align::SpaceEvenly => AlignContent::SpaceEvenly,
+    }
+}
+
+fn gpui_overflow(overflow: Overflow) -> gpui_kit::Overflow {
+    match overflow {
+        Overflow::Visible => gpui_kit::Overflow::Visible,
+        Overflow::Hidden => gpui_kit::Overflow::Hidden,
+        Overflow::Clip => gpui_kit::Overflow::Clip,
+        Overflow::Scroll => gpui_kit::Overflow::Scroll,
+    }
+}
+
+fn gpui_cursor(cursor: Cursor) -> CursorStyle {
+    match cursor {
+        Cursor::Default => CursorStyle::Arrow,
+        Cursor::Pointer => CursorStyle::PointingHand,
+        Cursor::Text => CursorStyle::IBeam,
+        Cursor::Crosshair => CursorStyle::Crosshair,
+        Cursor::Grab => CursorStyle::OpenHand,
+        Cursor::Grabbing => CursorStyle::ClosedHand,
+        Cursor::NotAllowed => CursorStyle::OperationNotAllowed,
+        Cursor::ColumnResize => CursorStyle::ResizeColumn,
+        Cursor::RowResize => CursorStyle::ResizeRow,
+        Cursor::HorizontalResize => CursorStyle::ResizeLeftRight,
+        Cursor::VerticalResize => CursorStyle::ResizeUpDown,
+        Cursor::ContextMenu => CursorStyle::ContextualMenu,
+        Cursor::Copy => CursorStyle::DragCopy,
+        Cursor::Alias => CursorStyle::DragLink,
+    }
 }
 
 /// Writes `style` into an element's style. Font sizes follow the user's
@@ -322,8 +484,10 @@ pub fn refine(target: &mut StyleRefinement, style: &PartStyle, cx: &App) {
             FontStyle::Normal
         });
     }
-    if let Some(height) = style.line_height {
-        target.text.line_height = Some(relative(height));
+    match style.line_height {
+        Some(LineHeight::Multiple(multiple)) => target.text.line_height = Some(relative(multiple)),
+        Some(LineHeight::Px(pixels)) => target.text.line_height = Some(px(pixels * zoom).into()),
+        None => {}
     }
     match style.text_decoration {
         Some(TextDecoration::Underline) => {
@@ -346,12 +510,39 @@ pub fn refine(target: &mut StyleRefinement, style: &PartStyle, cx: &App) {
         }
         None => {}
     }
-    if let Some(width) = style.border_width {
-        let width: AbsoluteLength = px(width).into();
-        target.border_widths.top = Some(width);
-        target.border_widths.right = Some(width);
-        target.border_widths.bottom = Some(width);
-        target.border_widths.left = Some(width);
+    if let Some(align) = style.text_align {
+        target.text.text_align = Some(match align {
+            TextAlign::Left => gpui_kit::TextAlign::Left,
+            TextAlign::Center => gpui_kit::TextAlign::Center,
+            TextAlign::Right => gpui_kit::TextAlign::Right,
+        });
+    }
+    if let Some(wrap) = style.wrap {
+        target.text.white_space = Some(if wrap {
+            WhiteSpace::Normal
+        } else {
+            WhiteSpace::Nowrap
+        });
+    }
+    if let Some(ellipsis) = style.ellipsis {
+        target.text.text_overflow = ellipsis.then(|| TextOverflow::Truncate("…".into()));
+    }
+    if let Some(lines) = style.line_clamp {
+        target.text.line_clamp = lines;
+    }
+    let [top, right, bottom, left] = style.border_width;
+    let width = |value: Option<f32>| value.map(|value| AbsoluteLength::from(px(value)));
+    if top.is_some() {
+        target.border_widths.top = width(top);
+    }
+    if right.is_some() {
+        target.border_widths.right = width(right);
+    }
+    if bottom.is_some() {
+        target.border_widths.bottom = width(bottom);
+    }
+    if left.is_some() {
+        target.border_widths.left = width(left);
     }
     if let Some(color) = style.border_color {
         target.border_color = Some(color);
@@ -383,18 +574,140 @@ pub fn refine(target: &mut StyleRefinement, style: &PartStyle, cx: &App) {
                 .collect(),
         );
     }
-    if let Some([top, right, bottom, left]) = style.padding {
-        target.padding.top = Some(px(top).into());
-        target.padding.right = Some(px(right).into());
-        target.padding.bottom = Some(px(bottom).into());
-        target.padding.left = Some(px(left).into());
+    let [top, right, bottom, left] = style.padding;
+    if let Some(value) = top {
+        target.padding.top = Some(gpui_definite(value));
     }
-    if let Some(gap) = style.gap {
-        target.gap.width = Some(px(gap).into());
-        target.gap.height = Some(px(gap).into());
+    if let Some(value) = right {
+        target.padding.right = Some(gpui_definite(value));
+    }
+    if let Some(value) = bottom {
+        target.padding.bottom = Some(gpui_definite(value));
+    }
+    if let Some(value) = left {
+        target.padding.left = Some(gpui_definite(value));
+    }
+    let [top, right, bottom, left] = style.margin;
+    if let Some(value) = top {
+        target.margin.top = Some(gpui_length(value));
+    }
+    if let Some(value) = right {
+        target.margin.right = Some(gpui_length(value));
+    }
+    if let Some(value) = bottom {
+        target.margin.bottom = Some(gpui_length(value));
+    }
+    if let Some(value) = left {
+        target.margin.left = Some(gpui_length(value));
+    }
+    let [top, right, bottom, left] = style.inset;
+    if let Some(value) = top {
+        target.inset.top = Some(gpui_length(value));
+    }
+    if let Some(value) = right {
+        target.inset.right = Some(gpui_length(value));
+    }
+    if let Some(value) = bottom {
+        target.inset.bottom = Some(gpui_length(value));
+    }
+    if let Some(value) = left {
+        target.inset.left = Some(gpui_length(value));
+    }
+    if let Some(gap) = style.column_gap {
+        target.gap.width = Some(gpui_definite(gap));
+    }
+    if let Some(gap) = style.row_gap {
+        target.gap.height = Some(gpui_definite(gap));
     }
     if let Some(opacity) = style.opacity {
         target.opacity = Some(opacity);
+    }
+    if let Some(display) = style.display {
+        target.display = Some(match display {
+            Display::Block => gpui_kit::Display::Block,
+            Display::Flex => gpui_kit::Display::Flex,
+            Display::Grid => gpui_kit::Display::Grid,
+            Display::None => gpui_kit::Display::None,
+        });
+    }
+    if let Some(visible) = style.visible {
+        target.visibility = Some(if visible {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
+    }
+    if let Some(overflow) = style.overflow_x {
+        target.overflow.x = Some(gpui_overflow(overflow));
+    }
+    if let Some(overflow) = style.overflow_y {
+        target.overflow.y = Some(gpui_overflow(overflow));
+    }
+    if let Some(position) = style.position {
+        target.position = Some(match position {
+            Position::Relative => gpui_kit::Position::Relative,
+            Position::Absolute => gpui_kit::Position::Absolute,
+        });
+    }
+    if let Some(width) = style.width {
+        target.size.width = Some(gpui_length(width));
+    }
+    if let Some(height) = style.height {
+        target.size.height = Some(gpui_length(height));
+    }
+    if let Some(width) = style.min_width {
+        target.min_size.width = Some(gpui_length(width));
+    }
+    if let Some(height) = style.min_height {
+        target.min_size.height = Some(gpui_length(height));
+    }
+    if let Some(width) = style.max_width {
+        target.max_size.width = Some(gpui_length(width));
+    }
+    if let Some(height) = style.max_height {
+        target.max_size.height = Some(gpui_length(height));
+    }
+    if let Some(ratio) = style.aspect_ratio {
+        target.aspect_ratio = ratio;
+    }
+    if let Some(direction) = style.flex_direction {
+        target.flex_direction = Some(match direction {
+            FlexDirection::Row => gpui_kit::FlexDirection::Row,
+            FlexDirection::Column => gpui_kit::FlexDirection::Column,
+            FlexDirection::RowReverse => gpui_kit::FlexDirection::RowReverse,
+            FlexDirection::ColumnReverse => gpui_kit::FlexDirection::ColumnReverse,
+        });
+    }
+    if let Some(wrap) = style.flex_wrap {
+        target.flex_wrap = Some(match wrap {
+            FlexWrap::NoWrap => gpui_kit::FlexWrap::NoWrap,
+            FlexWrap::Wrap => gpui_kit::FlexWrap::Wrap,
+            FlexWrap::WrapReverse => gpui_kit::FlexWrap::WrapReverse,
+        });
+    }
+    if let Some(grow) = style.flex_grow {
+        target.flex_grow = Some(grow);
+    }
+    if let Some(shrink) = style.flex_shrink {
+        target.flex_shrink = Some(shrink);
+    }
+    if let Some(basis) = style.flex_basis {
+        target.flex_basis = Some(gpui_length(basis));
+    }
+    if let Some(align) = style.align_items {
+        target.align_items = Some(gpui_align(align));
+    }
+    if let Some(align) = style.align_self {
+        target.align_self = Some(gpui_align(align));
+    }
+    if let Some(align) = style.align_content {
+        target.align_content = Some(gpui_content(align));
+    }
+    if let Some(justify) = style.justify_content {
+        target.justify_content = Some(gpui_content(justify));
+    }
+    if let Some(cursor) = style.cursor {
+        target.mouse_cursor = Some(gpui_cursor(cursor));
     }
 }
 
@@ -708,7 +1021,11 @@ mod tests {
         .await;
         cx.update(|cx| {
             let style = style_of(&tree_item(true), cx);
-            assert_eq!(style.padding, Some([2., 8., 2., 8.]));
+            let px_ = super::super::theme_values::Length::Px;
+            assert_eq!(
+                style.padding,
+                [Some(px_(2.)), Some(px_(8.)), Some(px_(2.)), Some(px_(8.))]
+            );
             let mut refinement = StyleRefinement::default();
             refine(&mut refinement, &style, cx);
             assert_eq!(refinement.padding.left, Some(px(8.).into()));
@@ -728,7 +1045,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn colors_of_rules_are_checked_for_contrast(cx: &mut TestAppContext) {
+    async fn colors_of_rules_are_measured_and_raised_on_request(cx: &mut TestAppContext) {
         with_style(
             r#"
             tree-item:selected { background: #ffffff; color: #eeeeee }
@@ -738,14 +1055,23 @@ mod tests {
         )
         .await;
         cx.update(|cx| {
+            // A theme is free: its colors are taken as written and the
+            // shortfalls reported.
             let style = style_of(&tree_item(true), cx);
             let color = style.color.unwrap();
+            assert!(contrast_ratio(color, gpui_kit::white()) < TEXT);
+            let shortfalls = adjustments(cx);
+            assert_eq!(shortfalls.len(), 1);
+            assert!(!shortfalls[0].applied);
+            // With the minimum contrast enforced, they are raised.
+            Appearance::set_enforce_contrast(true, None, cx);
+            let color = style_of(&tree_item(true), cx).color.unwrap();
             assert!(contrast_ratio(color, gpui_kit::white()) >= TEXT);
             let status = style_of(&[PartName::new("window"), PartName::new("status-bar")], cx);
             // Measured against the status bar's own background.
             let bar = Theme::global(cx).status_bar;
             assert!(contrast_ratio(status.color.unwrap(), bar) >= TEXT);
-            assert_eq!(adjustments(cx).len(), 2);
+            assert!(adjustments(cx).iter().all(|adjustment| adjustment.applied));
         });
     }
 
@@ -760,9 +1086,49 @@ mod tests {
         )
         .await;
         cx.update(|cx| {
+            Appearance::set_enforce_contrast(true, None, cx);
             let color = style_of(&tree_item(false), cx).color.unwrap();
             // Lightened to read on the sidebar's black, not the window's.
             assert!(contrast_ratio(color, gpui_kit::black()) >= TEXT);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn protected_parts_cannot_be_hidden_moved_or_made_illegible(cx: &mut TestAppContext) {
+        with_style(
+            r#"
+            banner { display: none; opacity: 0; position: absolute; width: 0; font-size: 1px;
+                     background: #ffffff; color: #fefefe; border-radius: 12px }
+            window { display: none; opacity: 0.1; background: #102030 }
+            sidebar { display: none }
+            "#,
+            cx,
+        )
+        .await;
+        cx.update(|cx| {
+            let banner = style_of(
+                &[PartName::new("window"), PartName::new("banner").protected()],
+                cx,
+            );
+            assert_eq!(banner.display, None);
+            assert_eq!(banner.opacity, None);
+            assert_eq!(banner.position, None);
+            assert_eq!(banner.width, None);
+            assert_eq!(banner.font_size, None);
+            // Colors stay, raised to the minimum contrast; other looks stay.
+            assert!(contrast_ratio(banner.color.unwrap(), gpui_kit::white()) >= TEXT);
+            assert_eq!(banner.border_radius, Some([12.; 4]));
+            // The window holds a protected part: it cannot be hidden either.
+            let window = style_of(&[PartName::new("window")], cx);
+            assert_eq!(window.display, None);
+            assert_eq!(window.opacity, None);
+            assert!(window.background.is_some());
+            // Other parts are free.
+            let sidebar = style_of(&[PartName::new("window"), PartName::new("sidebar")], cx);
+            assert_eq!(
+                sidebar.display,
+                Some(super::super::theme_values::Display::None)
+            );
         });
     }
 

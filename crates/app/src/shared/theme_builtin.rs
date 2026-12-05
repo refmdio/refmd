@@ -222,7 +222,7 @@ mod tests {
             assert!(contrast_ratio(colors.ring, colors.background) >= 3.);
             assert!(contrast_ratio(colors.input, colors.background) >= 3.);
             // The guard has nothing to change.
-            assert!(adjusted(&colors).1.is_empty(), "{}", config.name);
+            assert!(adjusted(&colors, true).1.is_empty(), "{}", config.name);
         }
     }
 }

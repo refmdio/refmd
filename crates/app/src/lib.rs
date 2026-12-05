@@ -88,8 +88,10 @@ const BUNDLED_MONO: &str = "IBM Plex Mono";
 fn keep_bundled_fonts(cx: &mut App) {
     fn apply(cx: &mut App) {
         use gpui_kit::component::Theme;
-        // A family a theme brings is one the page has (themes section 7).
-        let theme_fonts = shared::appearance::Appearance::font_families(cx);
+        // A family the page has, such as one a theme brings (themes section
+        // 7), is kept.
+        let theme_fonts: std::collections::BTreeSet<String> =
+            cx.text_system().all_font_names().into_iter().collect();
         let theme = Theme::global(cx);
         let sans = if theme_fonts.contains(theme.font_family.as_ref()) {
             theme.font_family.clone()

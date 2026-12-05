@@ -78,8 +78,8 @@ pub struct PackageFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontLicense {
     pub file: String,
-    pub family: String,
-    pub license: String,
+    pub family: Option<String>,
+    pub license: Option<String>,
 }
 
 /// The manifest's description of the theme.
@@ -171,16 +171,10 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
     let value: Value = serde_json::from_str(&manifest_text)
         .map_err(|_| PackageError::Manifest("theme.json".to_owned()))?;
     let (manifest, themes) = manifest(&value)?;
-    // Every declared font is in the package, and every font in the package
-    // is declared, with its license (themes section 7).
+    // A declared font is in the package (themes section 7).
     for font in &manifest.fonts {
         if !fonts.iter().any(|file| file.name == font.file) {
             return Err(PackageError::Manifest(format!("fonts: {}", font.file)));
-        }
-    }
-    for file in &fonts {
-        if !manifest.fonts.iter().any(|font| font.file == file.name) {
-            return Err(PackageError::Manifest(format!("fonts: {}", file.name)));
         }
     }
     Ok(ThemePackage {
@@ -323,16 +317,15 @@ fn manifest(value: &Value) -> Result<(Manifest, Vec<ThemeConfig>), PackageError>
         Value::Array(fonts) => fonts
             .iter()
             .map(|font| {
-                let part = |name: &str| {
-                    font[name]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty() && text.len() <= 255)
-                        .map(str::to_owned)
-                        .ok_or_else(|| field("fonts"))
+                let part = |name: &str| match &font[name] {
+                    Value::Null => Ok(None),
+                    Value::String(text) if !text.trim().is_empty() && text.len() <= 255 => {
+                        Ok(Some(text.trim().to_owned()))
+                    }
+                    _ => Err(field("fonts")),
                 };
                 Ok(FontLicense {
-                    file: part("file")?,
+                    file: part("file")?.ok_or_else(|| field("fonts"))?,
                     family: part("family")?,
                     license: part("license")?,
                 })
@@ -676,7 +669,7 @@ mod tests {
             ("fonts/A.otf", b"OTTO", false),
         ]);
         assert!(parse(&both).is_ok());
-        // A font that is not declared, with its license.
+        // A font need not be declared, nor its license given.
         let undeclared = archive(&[
             (
                 "theme.json",
@@ -685,10 +678,7 @@ mod tests {
             ),
             ("fonts/B.ttf", &[0, 1, 0, 0, 9], false),
         ]);
-        assert_eq!(
-            parse(&undeclared).unwrap_err(),
-            PackageError::Manifest("fonts: B.ttf".into())
-        );
+        assert!(parse(&undeclared).is_ok());
         assert_eq!(
             with("fonts/A.otf", b"wOF2....").unwrap_err(),
             PackageError::Font("fonts/A.otf".into())

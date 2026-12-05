@@ -184,6 +184,9 @@ pub struct Appearance {
     /// Started with the default theme to recover from a theme (themes section
     /// 8); the choice is kept and applies again at the next start.
     safe: bool,
+    /// Whether every theme's colors are raised to the minimum contrast
+    /// (themes section 8).
+    enforce_contrast: bool,
     installed: Vec<InstalledTheme>,
     /// The package of the installed theme in use, once read.
     loaded: Option<Rc<ThemePackage>>,
@@ -208,6 +211,7 @@ impl Default for Appearance {
             mode: Mode::default(),
             theme: ThemeChoice::default(),
             safe: false,
+            enforce_contrast: false,
             installed: Vec::new(),
             loaded: None,
             stylesheet: None,
@@ -228,6 +232,7 @@ impl Appearance {
             mode: record.mode,
             theme: record.theme,
             safe,
+            enforce_contrast: record.enforce_contrast,
             installed: record.installed,
             loaded: None,
             stylesheet: None,
@@ -254,6 +259,26 @@ impl Appearance {
         cx.try_global::<Self>()
             .map(|appearance| appearance.theme.clone())
             .unwrap_or_default()
+    }
+
+    /// Whether every theme's colors are raised to the minimum contrast.
+    pub fn enforce_contrast(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|appearance| appearance.enforce_contrast)
+    }
+
+    /// Raises every theme's colors to the minimum contrast, or with `false`
+    /// only measures them, and keeps the choice.
+    pub fn set_enforce_contrast(enforce: bool, window: Option<&mut Window>, cx: &mut App) {
+        cx.default_global::<Self>().enforce_contrast = enforce;
+        Self::save(cx);
+        Self::apply(window, cx);
+    }
+
+    /// Whether an installed theme is in use, rather than a built-in one.
+    pub fn installed_theme_in_use(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|appearance| appearance.in_use().is_some())
     }
 
     /// Whether this start uses the default theme to recover from a theme.
@@ -353,7 +378,7 @@ impl Appearance {
                     .manifest
                     .fonts
                     .iter()
-                    .map(|font| font.family.clone())
+                    .filter_map(|font| font.family.clone())
                     .collect()
             })
             .unwrap_or_default()
@@ -467,6 +492,7 @@ impl Appearance {
         let record = json!({
             "mode": appearance.mode.tag(),
             "theme": appearance.theme.tag(),
+            "enforce_contrast": appearance.enforce_contrast,
             "installed": appearance
                 .installed
                 .iter()
@@ -740,6 +766,7 @@ fn theme_image(file: &theme_package::PackageFile) -> Option<(String, Arc<Image>)
 struct Record {
     mode: Mode,
     theme: ThemeChoice,
+    enforce_contrast: bool,
     installed: Vec<InstalledTheme>,
 }
 
@@ -770,6 +797,7 @@ fn read_record(host: &dyn AppearanceHost) -> Record {
             .as_str()
             .map(ThemeChoice::from_tag)
             .unwrap_or_default(),
+        enforce_contrast: record["enforce_contrast"].as_bool().unwrap_or(false),
         installed,
     }
 }

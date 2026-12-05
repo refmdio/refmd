@@ -13,8 +13,8 @@ nothing. A theme can:
 
 1. set the design tokens of the interface: colors, fonts, radii, shadows,
    and syntax highlighting (section 3);
-2. style named parts of the interface and of documents with stylesheet rules
-   (sections 4 and 5);
+2. style and lay out named parts of the interface and of documents with
+   stylesheet rules (sections 4 and 5);
 3. declare settings that users adjust, such as an accent color (section 6);
 4. bring its own fonts and background images (section 7).
 
@@ -120,7 +120,8 @@ where it is declared. The variables of settings (section 6) take precedence
 over the stylesheet's own.
 
 Every design token of the theme in use (section 3) is a variable as well,
-after the theme's tokens and the contrast checks of section 8 are applied:
+after the theme's tokens are applied, and the contrast of section 8 where it
+is kept:
 each color key of the token format as `--` followed by the key with dots
 replaced by hyphens, such as `var(--primary-background)`, `var(--border)`,
 or `var(--muted-foreground)`, and `--font-family`, `--mono-font-family`,
@@ -132,34 +133,28 @@ itself, has no effect.
 
 ### 4.2 Properties
 
-| Property | Values |
+Rules can set every property the clients can apply to a part:
+
+| Group | Properties |
 | --- | --- |
-| `background` | a color, a `linear-gradient()`, or for areas an image (section 7) |
-| `color` | a color |
-| `font-family` | an installed font, a font of the theme, or a generic family |
-| `font-size` | 10px to 40px, scaled with the user's zoom |
-| `font-weight` | 100 to 900 |
-| `font-style` | `normal`, `italic` |
-| `line-height` | 1 to 3 |
-| `text-decoration` | `none`, `underline`, `line-through` |
-| `border`, `border-width`, `border-color`, `border-style` | widths of 0 to 4px; `solid` or `dashed` |
-| `border-radius` | 0 to 24px |
-| `box-shadow` | up to three shadows |
-| `padding`, `gap` | 0 to 32px |
-| `opacity` | 0.4 to 1 |
+| Color and background | `color`, `background` (`background-color`): a color, a `linear-gradient()`, or for areas an image (section 7); `opacity` |
+| Text | `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-decoration`, `text-align`, `white-space` (`normal`, `nowrap`), `text-overflow` (`clip`, `ellipsis`), `line-clamp` |
+| Borders and shadows | `border`, `border-top` … `border-left`, `border-width` and its sides, `border-color`, `border-style` (`solid`, `dashed`), `border-radius`, `box-shadow` |
+| Box | `padding` and its sides, `margin` and its sides, `width`, `height`, `min-width`, `min-height`, `max-width`, `max-height`, `aspect-ratio` |
+| Layout | `display` (`flex`, `block`, `grid`, `none`), `visibility`, `overflow`, `overflow-x`, `overflow-y`, `position` (`relative`, `absolute`), `inset`, `top`, `right`, `bottom`, `left`, `gap`, `row-gap`, `column-gap`, `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `align-items`, `align-self`, `align-content`, `justify-content` |
+| Pointer | `cursor` |
 
-Colors are hexadecimal (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`), `rgb()`,
-`rgba()`, `hsl()`, `hsla()`, the named colors of CSS, or `transparent`.
-Lengths are in `px` or `rem` (16 pixels). `background-color` is accepted for
-`background`; a `linear-gradient()` has an angle or a side (`to right`) and
-exactly two color stops. A shadow is `[inset] x y [blur [spread]] [color]`,
-with offsets and spread from −32 to 32px and blur from 0 to 64px; without a
-color it uses the text color. `!important` is accepted and has no effect.
-
-Values outside these ranges are clamped. Other properties are ignored.
-Properties that would move, hide, or resize parts beyond their padding,
-such as `display`, `position`, `width`, or `margin`, are not supported:
-themes change how the interface looks, not how it is laid out or operated.
+Values are taken as written, as CSS takes them: a value CSS rejects, such as
+a negative width or padding, leaves the declaration out, and opacity outside
+0 to 1 is taken as the nearest. Colors are hexadecimal (`#rgb`, `#rgba`,
+`#rrggbb`, `#rrggbbaa`), `rgb()`, `rgba()`, `hsl()`, `hsla()`, the named
+colors of CSS, or `transparent`. Lengths are in `px`, `rem` (16 pixels), or
+`%`, and sizes, margins, and offsets can be `auto`. Font sizes and line
+heights in pixels follow the user's zoom. A `linear-gradient()` has an angle
+or a side (`to right`) and exactly two color stops. A shadow is `[inset] x y
+[blur [spread]] [color]`; without a color it uses the text color.
+`!important` is accepted and has no effect. Other properties are ignored and
+reported in the theme's details. The limits of section 8 apply.
 
 ### 4.3 Names
 
@@ -168,7 +163,7 @@ version may add names; a name is renamed or removed only in a new version,
 and clients keep accepting the names of the previous version for at least
 one major release. Rules with unknown names are ignored, and the client
 reports them in the theme's details, with the selectors, properties, values,
-and at-rules it ignored and the values it clamped.
+and at-rules it ignored.
 
 Version 1:
 
@@ -259,9 +254,10 @@ reset when the theme is replaced.
 Font files in `fonts/` are added to the client's fonts when the theme is in
 use and can be named in `font-family` and in the tokens' font families. They
 are OpenType or TrueType, the formats every client's text system reads; a
-font file of another kind makes the package invalid. A theme declares every
-font with its license in the manifest (`"fonts": [{ "file", "family",
-"license" }]`), and the client shows them in the theme's details. Fonts stay
+font file of another kind makes the package invalid. A theme may describe its
+fonts in the manifest (`"fonts": [{ "file", "family", "license" }]`, with
+`family` and `license` optional), and the client shows the licenses given in
+the theme's details. Fonts stay
 available until the client restarts, since text systems do not remove fonts.
 
 Images in `images/` can be the background of the areas `window`,
@@ -272,23 +268,44 @@ is a single frame of the kind its extension names, at most 16 megapixels;
 images are checked from their headers before anything decodes them, as
 attachments are, and an image that fails makes the package invalid.
 
-## 8. Safety and Accessibility
+## 8. What Themes Cannot Do
 
-- A theme is data: it cannot run code, contact the network, or read
-  documents. Images and fonts in a package are the only resources it loads,
-  and only from the package.
-- After a theme's tokens and rules are applied, the client checks the
-  contrast of text against its background (4.5:1, or 3:1 for large text) and
-  of control borders and focus indicators (3:1), and adjusts colors that
-  fall short, as it does for its own themes (requirement 2.5). The theme's
-  details list the adjustments.
-- Controls keep a target size of at least 24 by 24 pixels, focus indicators
-  stay visible, and nothing can be hidden or moved.
-- The command palette always offers "Use the Default Theme", and starting
-  the desktop client with `--default-theme`, or opening the web client with
-  `?theme=default`, starts it with the default theme, so that a theme that
-  makes the interface hard to use can always be turned off.
-- The clients include a high-contrast theme.
+Themes are free to change how the interface looks and is laid out. They are
+limited only where a theme could otherwise harm the user:
+
+- **Run code, contact the network, or read documents.** A theme is data. It
+  loads nothing but the images and fonts of its own package, so installing
+  one cannot leak or change anything.
+- **Exceed the package limits** of section 2 (size, entries, unpacked size,
+  compression ratio, plain file names inside the package) or the image
+  limits of section 7, checked before anything is decoded, so that a package
+  cannot exhaust memory or reach files outside itself.
+- **Restyle the client from a plugin.** A plugin's stylesheet styles only its
+  own views (section 10), so that a plugin cannot alter or imitate the
+  client's own interface.
+- **Hide or disguise what protects the user.** Rules cannot hide, cover,
+  move, resize, fade, or change the text size and family of: the warning that
+  history has forked, verification codes and safety numbers, device
+  enrollment codes, the recovery key, plugins' permission and network
+  prompts, the warnings before a document is exported or published as plain
+  text, sign-in and consent, and the confirmations to replace or uninstall a
+  theme. Nor of the window that holds them. Their colors, and the design
+  tokens they are drawn with (text on backgrounds, primary and danger
+  buttons, warnings, input borders, and focus rings), always keep the
+  contrast of requirement 2.5. Otherwise a theme could hide a security
+  warning or fake a confirmation.
+
+The client measures the contrast of every theme's colors and of the colors
+its rules set, against the backgrounds they are drawn on (4.5:1 for text,
+3:1 for large text, borders of controls, and focus indicators), and lists
+the shortfalls in the theme's details. With the appearance setting
+"Enforce minimum contrast", off by default, it raises them for any theme.
+The built-in themes meet these ratios.
+
+A theme that makes the interface hard to use can always be turned off: the
+command palette offers "Use the Default Theme", and starting the desktop
+client with `--default-theme`, or opening the web client with
+`?theme=default`, starts it with the default theme.
 
 ## 9. Installation
 
@@ -325,9 +342,10 @@ A plugin may include a stylesheet in its manifest, as the string `style`, in
 the language of section 4, whose selectors must begin with its own
 `plugin-view[id="…"]`; rules that name other parts are ignored. Rules apply
 in this order, later ones winning: the client's own styles, the plugin's
-stylesheet, the theme's rules, and the theme's settings. The checks of section 8 apply to plugin views as well.
+stylesheet, the theme's rules, and the theme's settings. The limits and
+contrast measurement of section 8 apply to plugin views as well.
 
 Plugins should style their views with the design token variables of
 section 4.1 and with variants rather than with fixed colors, so that their
 views follow every theme, including the high-contrast theme. Fixed colors
-are allowed, and are subject to the same contrast checks.
+are allowed; their contrast is measured like a theme's.

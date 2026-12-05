@@ -392,8 +392,8 @@ which replaces the shown one. Plugins
 do not draw outside images, run scripts in the client, or style the client:
 views follow the client's theme, keyboard operation, and accessibility. A
 plugin styles only its own views, with names, variants, and an optional
-stylesheet in the same language as themes, which themes override
-([Themes](themes.md), section 10).
+stylesheet in the same language as themes, with the same freedom and limits,
+which themes override ([Themes](themes.md), sections 8 and 10).
 
 `view.open`, `view.event`, and `render` carry the theme in use as `theme`:
 

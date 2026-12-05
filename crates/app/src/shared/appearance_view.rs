@@ -69,7 +69,6 @@ fn issue_text(line: u32, issue: &Issue) -> SharedString {
         Issue::Selector(text) => ("theme.issue.selector", text),
         Issue::Property(text) => ("theme.issue.property", text),
         Issue::Value(text) => ("theme.issue.value", text),
-        Issue::Clamped(text) => ("theme.issue.clamped", text),
         Issue::AtRule(text) => ("theme.issue.at_rule", text),
     };
     tr_with(key, &[("line", &line), ("text", text)])
@@ -519,6 +518,7 @@ impl AppearancePanel {
         let muted = cx.theme().muted_foreground;
         let package = Appearance::loaded(cx).filter(|package| package.manifest.id == theme.id);
         let adjustments = ContrastReport::adjustments(cx).to_vec();
+        let rule_shortfalls = super::theme_parts::adjustments(cx);
         let report = Appearance::stylesheet(cx).map(|stylesheet| stylesheet.report().clone());
         let not_applied: Vec<&str> = Appearance::stylesheet(cx)
             .map(|stylesheet| {
@@ -553,13 +553,17 @@ impl AppearancePanel {
             .child(Label::new(byline).text_sm().text_color(muted))
             .child(Label::new(source).text_sm().text_color(muted))
             .when_some(package, |this, package| {
-                this.children(package.manifest.fonts.iter().map(|font| {
-                    Label::new(tr_with(
-                        "theme.font_license",
-                        &[("family", &font.family), ("license", &font.license)],
-                    ))
-                    .text_sm()
-                    .text_color(muted)
+                this.children(package.manifest.fonts.iter().filter_map(|font| {
+                    let license = font.license.as_ref()?;
+                    let family = font.family.as_ref().unwrap_or(&font.file);
+                    Some(
+                        Label::new(tr_with(
+                            "theme.font_license",
+                            &[("family", family), ("license", license)],
+                        ))
+                        .text_sm()
+                        .text_color(muted),
+                    )
                 }))
             })
             .children(settings)
@@ -618,20 +622,39 @@ impl AppearancePanel {
                         })
                 },
             )
-            .when(!adjustments.is_empty(), |this| {
-                this.child(Label::new(tr("theme.adjusted")).text_sm())
-                    .children(adjustments.iter().map(|adjustment| {
-                        Label::new(tr_with(
-                            "theme.adjustment",
-                            &[
-                                ("token", adjustment.token()),
-                                ("ratio", &format!("{:.1}", adjustment.ratio())),
-                            ],
-                        ))
-                        .text_sm()
-                        .text_color(muted)
-                    }))
-            })
+            .when(
+                !adjustments.is_empty() || !rule_shortfalls.is_empty(),
+                |this| {
+                    // Colors below the minimum contrast: raised, or only
+                    // reported (themes section 8).
+                    this.child(Label::new(tr("theme.contrast_shortfalls")).text_sm())
+                        .children(adjustments.iter().map(|adjustment| {
+                            let ratio = format!("{:.1}", adjustment.ratio());
+                            let key = if adjustment.applied() {
+                                "theme.adjustment"
+                            } else {
+                                "theme.shortfall"
+                            };
+                            Label::new(tr_with(
+                                key,
+                                &[("token", adjustment.token()), ("ratio", &ratio)],
+                            ))
+                            .text_sm()
+                            .text_color(muted)
+                        }))
+                        .children(rule_shortfalls.iter().map(|shortfall| {
+                            let ratio = format!("{:.1}", shortfall.ratio);
+                            let key = if shortfall.applied {
+                                "theme.rule_adjustment"
+                            } else {
+                                "theme.rule_shortfall"
+                            };
+                            Label::new(tr_with(key, &[("part", shortfall.part), ("ratio", &ratio)]))
+                                .text_sm()
+                                .text_color(muted)
+                        }))
+                },
+            )
             .child(
                 h_flex()
                     .gap_1()
@@ -728,6 +751,24 @@ impl Render for AppearancePanel {
             .child(section_heading("heading-appearance", tr("appearance.label")).text_sm())
             .child(mode_choice(mode))
             .child(section_heading("heading-theme", tr("theme.label")).text_sm())
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Switch::new("theme-enforce-contrast")
+                            .checked(Appearance::enforce_contrast(cx))
+                            .label(tr("theme.enforce_contrast"))
+                            .accessibility_label(tr("theme.enforce_contrast"))
+                            .on_click(|checked, window, cx| {
+                                Appearance::set_enforce_contrast(*checked, Some(window), cx)
+                            }),
+                    )
+                    .child(
+                        Label::new(tr("theme.enforce_contrast_hint"))
+                            .text_sm()
+                            .text_color(muted),
+                    ),
+            )
             .child(h_flex().id("theme-choice").gap_1().flex_wrap().children(
                 options.into_iter().map(|(option, label, id)| {
                     let selected = theme == option;
@@ -860,7 +901,7 @@ mod tests {
                 // The default theme brings no note about adjusted colors.
                 assert!(
                     window
-                        .try_find_by_label(&crate::i18n::tr("theme.adjusted"))
+                        .try_find_by_label(&crate::i18n::tr("theme.contrast_shortfalls"))
                         .is_none()
                 );
             })

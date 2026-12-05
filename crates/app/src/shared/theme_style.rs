@@ -20,7 +20,8 @@ use gpui_kit::Hsla;
 use gpui_kit::component::{Theme, ThemeColor};
 
 use super::theme_values::{
-    Background, BorderStyle, FontFamily, Longhand, Property, Shadow, TextDecoration, css_hex,
+    Align, Background, BorderStyle, Cursor, Display, FlexDirection, FlexWrap, FontFamily, Length,
+    LineHeight, Longhand, Overflow, Position, Property, Shadow, TextAlign, TextDecoration, css_hex,
     parse_value,
 };
 
@@ -285,8 +286,6 @@ pub enum Issue {
     Property(String),
     /// A value that is not understood.
     Value(String),
-    /// A value outside its range, which is clamped.
-    Clamped(String),
     /// An at-rule, or a media query, the subset does not support.
     AtRule(String),
 }
@@ -317,6 +316,7 @@ pub struct Stylesheet {
 }
 
 /// The computed style of a part: what the theme sets, and nothing else.
+/// Box values of four sides are in top, right, bottom, left order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartStyle {
     pub background: Option<Background>,
@@ -325,16 +325,45 @@ pub struct PartStyle {
     pub font_size: Option<f32>,
     pub font_weight: Option<f32>,
     pub italic: Option<bool>,
-    pub line_height: Option<f32>,
+    pub line_height: Option<LineHeight>,
     pub text_decoration: Option<TextDecoration>,
-    pub border_width: Option<f32>,
+    pub text_align: Option<TextAlign>,
+    pub wrap: Option<bool>,
+    pub ellipsis: Option<bool>,
+    pub line_clamp: Option<Option<usize>>,
+    pub border_width: [Option<f32>; 4],
     pub border_color: Option<Hsla>,
     pub border_style: Option<BorderStyle>,
     pub border_radius: Option<[f32; 4]>,
     pub box_shadow: Option<Vec<Shadow>>,
-    pub padding: Option<[f32; 4]>,
-    pub gap: Option<f32>,
+    pub padding: [Option<Length>; 4],
+    pub margin: [Option<Length>; 4],
+    pub row_gap: Option<Length>,
+    pub column_gap: Option<Length>,
     pub opacity: Option<f32>,
+    pub display: Option<Display>,
+    pub visible: Option<bool>,
+    pub overflow_x: Option<Overflow>,
+    pub overflow_y: Option<Overflow>,
+    pub position: Option<Position>,
+    pub inset: [Option<Length>; 4],
+    pub width: Option<Length>,
+    pub height: Option<Length>,
+    pub min_width: Option<Length>,
+    pub min_height: Option<Length>,
+    pub max_width: Option<Length>,
+    pub max_height: Option<Length>,
+    pub aspect_ratio: Option<Option<f32>>,
+    pub flex_direction: Option<FlexDirection>,
+    pub flex_wrap: Option<FlexWrap>,
+    pub flex_grow: Option<f32>,
+    pub flex_shrink: Option<f32>,
+    pub flex_basis: Option<Length>,
+    pub align_items: Option<Align>,
+    pub align_self: Option<Align>,
+    pub align_content: Option<Align>,
+    pub justify_content: Option<Align>,
+    pub cursor: Option<Cursor>,
 }
 
 impl PartStyle {
@@ -353,6 +382,15 @@ impl PartStyle {
                 })*
             };
         }
+        macro_rules! take_sides {
+            ($($field:ident),*) => {
+                $(for side in 0..4 {
+                    if over.$field[side].is_some() {
+                        self.$field[side] = over.$field[side];
+                    }
+                })*
+            };
+        }
         take!(
             background,
             color,
@@ -362,15 +400,41 @@ impl PartStyle {
             italic,
             line_height,
             text_decoration,
-            border_width,
+            text_align,
+            wrap,
+            ellipsis,
+            line_clamp,
             border_color,
             border_style,
             border_radius,
             box_shadow,
-            padding,
-            gap,
-            opacity
+            row_gap,
+            column_gap,
+            opacity,
+            display,
+            visible,
+            overflow_x,
+            overflow_y,
+            position,
+            width,
+            height,
+            min_width,
+            min_height,
+            max_width,
+            max_height,
+            aspect_ratio,
+            flex_direction,
+            flex_wrap,
+            flex_grow,
+            flex_shrink,
+            flex_basis,
+            align_items,
+            align_self,
+            align_content,
+            justify_content,
+            cursor
         );
+        take_sides!(border_width, padding, margin, inset);
     }
 
     fn set(&mut self, longhand: &Longhand) {
@@ -383,14 +447,43 @@ impl PartStyle {
             Longhand::Italic(value) => self.italic = Some(value),
             Longhand::LineHeight(value) => self.line_height = Some(value),
             Longhand::TextDecoration(value) => self.text_decoration = Some(value),
-            Longhand::BorderWidth(value) => self.border_width = Some(value),
+            Longhand::TextAlign(value) => self.text_align = Some(value),
+            Longhand::Wrap(value) => self.wrap = Some(value),
+            Longhand::Ellipsis(value) => self.ellipsis = Some(value),
+            Longhand::LineClamp(value) => self.line_clamp = Some(value),
+            Longhand::BorderWidth(side, value) => self.border_width[side.index()] = Some(value),
             Longhand::BorderColor(value) => self.border_color = Some(value),
             Longhand::BorderStyle(value) => self.border_style = Some(value),
             Longhand::BorderRadius(value) => self.border_radius = Some(value),
             Longhand::BoxShadow(value) => self.box_shadow = Some(value),
-            Longhand::Padding(value) => self.padding = Some(value),
-            Longhand::Gap(value) => self.gap = Some(value),
+            Longhand::Padding(side, value) => self.padding[side.index()] = Some(value),
+            Longhand::Margin(side, value) => self.margin[side.index()] = Some(value),
+            Longhand::RowGap(value) => self.row_gap = Some(value),
+            Longhand::ColumnGap(value) => self.column_gap = Some(value),
             Longhand::Opacity(value) => self.opacity = Some(value),
+            Longhand::Display(value) => self.display = Some(value),
+            Longhand::Visible(value) => self.visible = Some(value),
+            Longhand::OverflowX(value) => self.overflow_x = Some(value),
+            Longhand::OverflowY(value) => self.overflow_y = Some(value),
+            Longhand::Position(value) => self.position = Some(value),
+            Longhand::Inset(side, value) => self.inset[side.index()] = Some(value),
+            Longhand::Width(value) => self.width = Some(value),
+            Longhand::Height(value) => self.height = Some(value),
+            Longhand::MinWidth(value) => self.min_width = Some(value),
+            Longhand::MinHeight(value) => self.min_height = Some(value),
+            Longhand::MaxWidth(value) => self.max_width = Some(value),
+            Longhand::MaxHeight(value) => self.max_height = Some(value),
+            Longhand::AspectRatio(value) => self.aspect_ratio = Some(value),
+            Longhand::FlexDirection(value) => self.flex_direction = Some(value),
+            Longhand::FlexWrap(value) => self.flex_wrap = Some(value),
+            Longhand::FlexGrow(value) => self.flex_grow = Some(value),
+            Longhand::FlexShrink(value) => self.flex_shrink = Some(value),
+            Longhand::FlexBasis(value) => self.flex_basis = Some(value),
+            Longhand::AlignItems(value) => self.align_items = Some(value),
+            Longhand::AlignSelf(value) => self.align_self = Some(value),
+            Longhand::AlignContent(value) => self.align_content = Some(value),
+            Longhand::JustifyContent(value) => self.justify_content = Some(value),
+            Longhand::Cursor(value) => self.cursor = Some(value),
         }
     }
 }
@@ -1129,13 +1222,9 @@ impl<'i> DeclarationParser<'i> for Declarations<'_> {
             return Ok(());
         }
         match parse_value(property, text) {
-            Ok(parsed) => {
-                if parsed.clamped {
-                    self.report.issues.push((line, Issue::Clamped(lowered)));
-                }
-                self.declarations
-                    .push(Declaration::Parsed(parsed.longhands));
-            }
+            Ok(parsed) => self
+                .declarations
+                .push(Declaration::Parsed(parsed.longhands)),
             Err(_) => self.report.issues.push((
                 line,
                 Issue::Value(format!("{lowered}: {}", first_line(text))),
@@ -1386,7 +1475,7 @@ mod tests {
         // `:hover` (0, 1, 1) beats two names (0, 0, 2).
         let style = stylesheet.style(&tree_item(States::HOVER), false, &none);
         assert_eq!(hex(style.color), "#000001");
-        assert_eq!(style.padding, Some([4.; 4]));
+        assert_eq!(style.padding, [Some(Length::Px(4.)); 4]);
         // Two names beat one; among equals the later wins.
         assert_eq!(
             hex(stylesheet
@@ -1485,7 +1574,7 @@ mod tests {
             tab[kind^="x"] { color: red }
             sidebar, :hover { color: red }
             toolbar { color: red }
-            sidebar { display: none; margin: 0; width: 0; color: #123456; font-size: 99px; color: bogus }
+            sidebar { float: left; transform: none; z-index: 2; color: #123456; font-size: 99px; display: none; color: bogus }
             sidebar { tab { color: red } }
             @import url("x.css");
             @font-face { font-family: X }
@@ -1511,11 +1600,6 @@ mod tests {
             "{report:?}"
         );
         assert_eq!(
-            count(|issue| matches!(issue, Issue::Clamped(_))),
-            1,
-            "{report:?}"
-        );
-        assert_eq!(
             count(|issue| matches!(issue, Issue::AtRule(_))),
             2,
             "{report:?}"
@@ -1528,7 +1612,9 @@ mod tests {
         let none = Variables::new();
         let style = stylesheet.style(&[Part::new("window"), Part::new("sidebar")], false, &none);
         assert_eq!(hex(style.color), "#123456");
-        assert_eq!(style.font_size, Some(40.));
+        // Taken as written, layout included.
+        assert_eq!(style.font_size, Some(99.));
+        assert_eq!(style.display, Some(Display::None));
         assert!(
             stylesheet
                 .style(&[Part::new("tab")], false, &none)
@@ -1621,7 +1707,7 @@ mod tests {
         let mut style = plugin.style(&chain, false, &none);
         style.overlay(&theme.style(&chain, false, &none));
         assert_eq!(hex(style.color), "#000002");
-        assert_eq!(style.padding, Some([2.; 4]));
+        assert_eq!(style.padding, [Some(Length::Px(2.)); 4]);
     }
 
     #[test]
@@ -1647,7 +1733,7 @@ mod tests {
         );
         assert_eq!(
             stylesheet.style(&heading[..2], false, &none).line_height,
-            Some(1.8)
+            Some(LineHeight::Multiple(1.8))
         );
         let task = [
             Part::new("content"),

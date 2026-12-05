@@ -20,6 +20,7 @@ pub struct Adjustment {
     before: Hsla,
     after: Hsla,
     ratio: f32,
+    applied: bool,
 }
 
 impl Adjustment {
@@ -38,9 +39,15 @@ impl Adjustment {
         self.after
     }
 
-    /// The contrast ratio the color was raised to.
+    /// The contrast ratio the color falls short of, or was raised to.
     pub fn ratio(&self) -> f32 {
         self.ratio
+    }
+
+    /// Whether the color was raised; otherwise the shortfall is only
+    /// reported.
+    pub fn applied(&self) -> bool {
+        self.applied
     }
 }
 
@@ -253,20 +260,42 @@ pub fn with_contrast(color: Hsla, backgrounds: &[Hsla], ratio: f32) -> Hsla {
     }
 }
 
-/// The colors of `colors` adjusted to the rules, with the adjustments.
-pub fn adjusted(colors: &ThemeColor) -> (ThemeColor, Vec<Adjustment>) {
+/// The tokens that security warnings, confirmations, and codes are drawn
+/// with: they keep their contrast in every theme (themes section 8).
+pub const PROTECTED_TOKENS: [&str; 11] = [
+    "foreground",
+    "muted.foreground",
+    "popover.foreground",
+    "primary.foreground",
+    "secondary.foreground",
+    "danger.background",
+    "danger.foreground",
+    "warning.background",
+    "caret",
+    "input.border",
+    "ring",
+];
+
+/// The colors of `colors` adjusted to the rules, with the adjustments. With
+/// `all`, every color that falls short is raised; otherwise only those of
+/// [`PROTECTED_TOKENS`], and the others are reported.
+pub fn adjusted(colors: &ThemeColor, all: bool) -> (ThemeColor, Vec<Adjustment>) {
     let mut colors = *colors;
     let mut adjustments = Vec::new();
     for rule in rules() {
         let before = (rule.color)(&colors);
         let after = with_contrast(before, &(rule.backgrounds)(&colors), rule.ratio);
         if after != before {
-            (rule.set)(&mut colors, after);
+            let applied = all || PROTECTED_TOKENS.contains(&rule.token);
+            if applied {
+                (rule.set)(&mut colors, after);
+            }
             adjustments.push(Adjustment {
                 token: rule.token,
                 before,
                 after,
                 ratio: rule.ratio,
+                applied,
             });
         }
     }
@@ -277,12 +306,19 @@ pub fn adjusted(colors: &ThemeColor) -> (ThemeColor, Vec<Adjustment>) {
 /// when nothing changes, so that the guard, which observes the theme, does
 /// not erase the record of the change it made itself.
 pub fn guard(cx: &mut App) {
-    let (colors, adjustments) = adjusted(&Theme::global(cx).colors);
+    // The built-in themes are kept conforming (requirement 2.5); others are
+    // free, apart from the protected tokens, unless the user asks for the
+    // minimum contrast everywhere.
+    let all = !super::appearance::Appearance::installed_theme_in_use(cx)
+        || super::appearance::Appearance::enforce_contrast(cx);
+    let (colors, adjustments) = adjusted(&Theme::global(cx).colors, all);
     if adjustments.is_empty() {
         return;
     }
-    Theme::global_mut(cx).colors = colors;
-    Theme::sync_base(cx);
+    if adjustments.iter().any(|adjustment| adjustment.applied) {
+        Theme::global_mut(cx).colors = colors;
+        Theme::sync_base(cx);
+    }
     let report = cx.default_global::<ContrastReport>();
     for adjustment in adjustments {
         report
@@ -317,7 +353,7 @@ mod tests {
         colors.secondary = hsla(0., 0., 0.96);
         colors.sidebar = hsla(0., 0., 0.98);
         colors.popover = hsla(0., 0., 1.);
-        let (adjusted, adjustments) = adjusted(&colors);
+        let (adjusted, adjustments) = adjusted(&colors, true);
         assert!(contrast_ratio(adjusted.muted_foreground, colors.background) >= TEXT);
         assert!(
             adjustments
@@ -332,7 +368,7 @@ mod tests {
                 .any(|adjustment| adjustment.token() == "foreground")
         );
         // Adjusted again, nothing changes.
-        assert!(super::adjusted(&adjusted).1.is_empty());
+        assert!(super::adjusted(&adjusted, true).1.is_empty());
     }
 
     #[test]
@@ -351,7 +387,7 @@ mod tests {
         let mut colors = ThemeColor::default();
         colors.background = hsla(0., 0., 1.);
         colors.danger = hsla(0., 0.8, 0.8);
-        let (adjusted, _) = adjusted(&colors);
+        let (adjusted, _) = adjusted(&colors, true);
         assert_eq!(adjusted.button_danger, adjusted.danger);
         assert!(contrast_ratio(adjusted.danger, colors.background) >= TEXT);
     }
