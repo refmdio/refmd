@@ -48,6 +48,10 @@ pub enum NotificationKind {
     /// An account's keys were replaced, by removing a full device: this
     /// account's, or another member's.
     KeysReplaced,
+    /// This device lost a workspace: its account left it or was removed,
+    /// and the device deleted its data (storage, section 7). The excerpt is
+    /// the workspace's name as the device last knew it.
+    RemovedFromWorkspace,
 }
 
 /// A notification.
@@ -385,6 +389,30 @@ impl Engine {
                     at: content.created,
                 });
             }
+        }
+        // Workspaces this device lost.
+        for removed in self.removed_workspaces()? {
+            let id = format!(
+                "r.{}.{}",
+                removed
+                    .workspace
+                    .0
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+                removed.at
+            );
+            items.push(NotificationItem {
+                read: read.contains(&id),
+                id,
+                kind: NotificationKind::RemovedFromWorkspace,
+                workspace: Some(removed.workspace),
+                resource: None,
+                comment: None,
+                excerpt: removed.name.unwrap_or_default(),
+                account: None,
+                at: removed.at,
+            });
         }
         items.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
         Ok(items)

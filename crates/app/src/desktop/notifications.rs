@@ -144,6 +144,14 @@ impl NotificationsPanel {
             NotificationKind::KeysReplaced => {
                 tr_with("notifications.keys_replaced", &[("who", &who)]).to_string()
             }
+            NotificationKind::RemovedFromWorkspace if item.excerpt.is_empty() => {
+                tr("notifications.removed_from_unnamed").to_string()
+            }
+            NotificationKind::RemovedFromWorkspace => tr_with(
+                "notifications.removed_from_workspace",
+                &[("name", &item.excerpt)],
+            )
+            .to_string(),
         }
     }
 }
@@ -299,6 +307,8 @@ impl Workbench {
                         .detach();
                     }
                 }
+                // The workspace is gone; the notice is all there is.
+                _ if item.kind == NotificationKind::RemovedFromWorkspace => {}
                 _ => this.open_account(window, cx),
             }
         });

@@ -13,6 +13,7 @@ pub mod counters;
 pub mod document;
 pub mod engine;
 pub mod enrollment;
+pub mod forget;
 pub mod forks;
 pub mod guest;
 pub mod history;

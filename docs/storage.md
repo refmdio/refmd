@@ -141,9 +141,17 @@ evicted. Everything else is kept until it is deleted on purpose.
 
 - Logging out on a device, or revoking it from one of the account's other
   devices, deletes its database and its key when the client next runs.
-- When the account leaves or is removed from a workspace, the client deletes
-  that workspace's data. Content obtained before the removal is not protected
-  by this deletion (threat model, N5).
+- When the account leaves or is removed from a workspace, or a restricted
+  device's scope no longer includes it, the client deletes that workspace's
+  data in one transaction: its documents, their states and search entries,
+  its objects, keys, link secrets, audit keys, attachments, notifications,
+  and queued changes. It decides from the authorization log it verified,
+  once the workspace's scope has caught up, never from what the server
+  lists. It keeps its sender counters and header sequence numbers, which
+  must not repeat if the account is added again, and the workspace's name,
+  to tell the user once. A device added again catches up from the start.
+  Content obtained before the removal is not protected by this deletion
+  (threat model, N5).
 
 ## 8. Rationale
 

@@ -324,25 +324,25 @@ fn creates_folders_from_the_keyboard(cx: &mut TestAppContext) {
 }
 
 /// Engines that share one server held in memory.
-struct Shared {
+pub(super) struct Shared {
     server: Rc<RefCell<LocalServer>>,
 }
 
 impl Shared {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             server: Rc::new(RefCell::new(LocalServer::default())),
         }
     }
 
-    fn engine(&self) -> Arc<Mutex<Engine>> {
+    pub(super) fn engine(&self) -> Arc<Mutex<Engine>> {
         Arc::new(Mutex::new(
             Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
                 .unwrap(),
         ))
     }
 
-    fn sync(&self, engine: &Arc<Mutex<Engine>>) -> Changes {
+    pub(super) fn sync(&self, engine: &Arc<Mutex<Engine>>) -> Changes {
         self.server
             .borrow_mut()
             .sync(&mut engine.lock().unwrap())
@@ -350,7 +350,7 @@ impl Shared {
     }
 
     /// A backend that sends local changes to the shared server.
-    fn backend(&self, engine: &Arc<Mutex<Engine>>) -> Backend {
+    pub(super) fn backend(&self, engine: &Arc<Mutex<Engine>>) -> Backend {
         let server = self.server.clone();
         let shared = engine.clone();
         Backend::local(engine.clone(), "https://refmd.test", move || {

@@ -177,3 +177,110 @@ fn the_official_renderers_are_installed_and_enabled_and_draw_rendered_blocks(
     assert!(Backend::renders_block("```math\nx^2\n```"));
     assert!(!Backend::renders_block("```rust\nfn main() {}\n```"));
 }
+
+/// When the account is removed from a workspace, the device deletes the
+/// workspace's data (storage, section 7) and closes its tabs; other
+/// workspaces' tabs stay.
+#[gpui_kit::test]
+fn tabs_of_a_lost_workspace_close(cx: &mut TestAppContext) {
+    use crate::shared::BackendEvent;
+    use refmd_engine::members::Intent;
+
+    init(cx);
+    let shared = super::tests::Shared::new();
+    let alice = shared.engine();
+    alice.lock().unwrap().create_account(1).unwrap();
+    shared.sync(&alice);
+    let bob = shared.engine();
+    let b = bob.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&bob);
+    let records = bob.lock().unwrap().account_records(b).unwrap();
+    for record in records {
+        alice
+            .lock()
+            .unwrap()
+            .add_account_record(b, &record)
+            .unwrap();
+    }
+    let mut documents = Vec::new();
+    for name in ["Team", "Other"] {
+        let workspace = alice.lock().unwrap().create_workspace(name, 2).unwrap();
+        shared.sync(&alice);
+        let mut engine = alice.lock().unwrap();
+        let editor = engine
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, role, _)| role == "Editor")
+            .unwrap()
+            .0;
+        let log = engine.account_log(&b).unwrap().clone();
+        engine.add_member(workspace, &log, editor, 3).unwrap();
+        let document = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        drop(engine);
+        shared.sync(&alice);
+        documents.push((workspace, document));
+    }
+    shared.sync(&bob);
+    shared.sync(&bob);
+    let backend = Rc::new(shared.backend(&bob));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    for (workspace, document) in &documents {
+        let (workspace, document) = (*workspace, *document);
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.select_workspace(workspace.into(), cx);
+                workbench.open_document(document.into(), window, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    let open = |cx: &TestAppContext| -> Vec<crate::shared::ItemId> {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .layout()
+                .tabs()
+                .iter()
+                .map(|(_, _, tab)| tab.workspace)
+                .collect()
+        })
+    };
+    assert_eq!(open(cx).len(), 2);
+
+    let team = documents[0].0;
+    alice
+        .lock()
+        .unwrap()
+        .change_members(team, Intent::RemoveMember { account: b }, 4)
+        .unwrap();
+    shared.sync(&alice);
+    let changes = shared.sync(&bob);
+    assert!(changes.removed.contains(&team));
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.on_event(
+                BackendEvent::Changed {
+                    workspaces: changes.workspaces.iter().copied().map(Into::into).collect(),
+                    documents: Vec::new(),
+                    account: false,
+                },
+                window,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(open(cx), vec![crate::shared::ItemId::from(documents[1].0)]);
+}

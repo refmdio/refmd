@@ -401,9 +401,14 @@ impl<B: Hooks> Workbench<B> {
                 self.status = status;
                 cx.notify();
             }
-            BackendEvent::Changed { ref documents, .. } => {
+            BackendEvent::Changed {
+                ref documents,
+                ref workspaces,
+                ..
+            } => {
                 self.refresh_lists(cx);
                 self.documents_changed(documents, window, cx);
+                self.close_tabs_of_lost_workspaces(workspaces, window, cx);
                 B::changed(self, &event, window, cx);
                 cx.notify();
             }

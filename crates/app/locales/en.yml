@@ -698,3 +698,8 @@ presence.guest: "Guest"
 
 # An update that is an older version of the installed plugin.
 plugins.older_version: "It is an older version than the installed %{version}."
+
+# This device lost a workspace (the account left it or was removed) and
+# deleted its data; %{name} is the workspace.
+notifications.removed_from_workspace: "You no longer have access to %{name}. Its documents were deleted from this device."
+notifications.removed_from_unnamed: "You no longer have access to a workspace. Its documents were deleted from this device."

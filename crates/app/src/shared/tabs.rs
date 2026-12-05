@@ -1140,6 +1140,53 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    /// Closes the tabs of workspaces that changed and that the account no
+    /// longer has: it left them or was removed, and the device deleted their
+    /// data (storage, section 7).
+    pub(crate) fn close_tabs_of_lost_workspaces(
+        &mut self,
+        changed: &[ItemId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed: Vec<ItemId> = changed
+            .iter()
+            .copied()
+            .filter(|workspace| {
+                self.editing
+                    .layout
+                    .tabs()
+                    .iter()
+                    .any(|(_, _, tab)| tab.workspace == *workspace)
+            })
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let reply = self.backend.workspaces();
+        settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            let Ok(workspaces) = result else {
+                return;
+            };
+            let lost: Vec<(PaneId, usize)> = this
+                .editing
+                .layout
+                .tabs()
+                .into_iter()
+                .filter(|(_, _, tab)| {
+                    changed.contains(&tab.workspace)
+                        && !workspaces
+                            .iter()
+                            .any(|workspace| workspace.workspace == tab.workspace)
+                })
+                .map(|(pane, index, _)| (pane, index))
+                .collect();
+            for (pane, index) in lost.into_iter().rev() {
+                this.close_tab(pane, index, window, cx);
+            }
+        });
+    }
+
     /// Updates tab titles from a workspace's documents and closes the tabs of
     /// documents that are gone or in the trash.
     fn documents_listed(

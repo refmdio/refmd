@@ -103,6 +103,9 @@ pub struct Changes {
     pub account_messages: bool,
     /// Scopes in which a fork was detected (threat model, C4).
     pub forks: BTreeSet<crate::Scope>,
+    /// Workspaces this device lost and whose data it deleted (storage,
+    /// section 7); they are in `workspaces` too.
+    pub removed: BTreeSet<Id>,
 }
 
 impl Changes {
@@ -113,6 +116,7 @@ impl Changes {
             && self.documents.is_empty()
             && !self.account_messages
             && self.forks.is_empty()
+            && self.removed.is_empty()
     }
 
     /// Adds the changes of `other`.
@@ -122,6 +126,7 @@ impl Changes {
         self.documents.extend(other.documents);
         self.account_messages |= other.account_messages;
         self.forks.extend(other.forks);
+        self.removed.extend(other.removed);
     }
 }
 
@@ -531,7 +536,25 @@ impl Engine {
     /// is taken in; only a failure of the local store fails the batch, which
     /// then leaves nothing stored and the cursor where it was.
     pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<Changes, Error> {
-        self.in_batch(|engine| engine.take_in(scope, &batch.objects, true))
+        let mut changes = self.in_batch(|engine| engine.take_in(scope, &batch.objects, true))?;
+        // Once the scope has caught up, its latest state is the server's:
+        // a workspace this device lost is deleted (storage, section 7).
+        if batch.caught_up {
+            let at = self.batch_clock;
+            changes.extend(self.forget_lost(scope, at)?);
+        }
+        Ok(changes)
+    }
+
+    /// Drops what the engine keeps in memory of a workspace whose data was
+    /// deleted.
+    pub(crate) fn drop_workspace_view(&mut self, workspace: Id) {
+        self.workspaces.remove(&workspace);
+        self.retried.remove(&workspace);
+        self.restoring
+            .retain(|(in_workspace, _), _| *in_workspace != workspace);
+        self.snapshot_candidates
+            .retain(|(in_workspace, _)| *in_workspace != workspace);
     }
 
     /// Stores and evaluates objects of one resource of a workspace that the

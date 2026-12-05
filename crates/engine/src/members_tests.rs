@@ -174,14 +174,20 @@ fn removing_a_member_replaces_the_keys_it_held() {
     let versions = view.resource_keys(&document).unwrap();
     assert_eq!(versions.versions.iter().map(|v| v.version).max(), Some(1));
 
-    // Edits continue under the new key, which the removed member lacks.
+    // Edits continue under the new key, which the removed member lacks;
+    // its device deleted what it held of the workspace (storage, section 7).
     alice
         .set_document_text(workspace, document, "after", 5)
         .unwrap();
     server.sync(&mut alice).unwrap();
     let _ = server.catch_up(&mut bob, Scope::Workspace(workspace));
-    assert_eq!(bob.workspace_key(workspace, 1).unwrap(), None);
-    assert_eq!(bob.document_text(workspace, document).unwrap(), "before");
+    assert_eq!(bob.workspace_key(workspace, 1).unwrap_or(None), None);
+    assert_eq!(bob.workspace_key(workspace, 0).unwrap_or(None), None);
+    assert!(
+        bob.document_text(workspace, document)
+            .unwrap_or_default()
+            .is_empty()
+    );
 
     // A member added later recovers the earlier epoch from the chain.
     let eve_log = alice.account_log(&e).unwrap().clone();
@@ -310,7 +316,7 @@ fn a_removed_member_s_search_finds_nothing_of_the_workspace() {
     server.sync(&mut alice).unwrap();
     server.sync(&mut alice).unwrap();
     server.sync(&mut bob).unwrap();
-    assert!(!members(&bob, workspace).contains(&b));
+    assert!(bob.workspace(&workspace).is_none());
     for query in ["zanzibar", "Za", "quay", "#secret"] {
         assert_eq!(found(&bob, query), 0, "{query}");
     }
