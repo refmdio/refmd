@@ -34,3 +34,20 @@ pub use backend::{Backend, Features, Reply, settle, settle_in};
 pub use model::{
     BackendEvent, DocumentItem, ItemId, PresenceUpdate, SearchItem, Status, WorkspaceItem,
 };
+
+/// Opens the dropdown menu of the button `trigger` and chooses its item
+/// labelled `label`, as a person would with the pointer.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn choose_menu_item(
+    window: &mut gpui_kit::Window,
+    trigger: &'static str,
+    label: &str,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    window.click(trigger, cx);
+    window.render_frame(cx);
+    let center = window.find_by_label(label).bounds().center();
+    window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+    window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+}

@@ -17,7 +17,8 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::*;
 
 use super::backend::{Backend, Reply};
@@ -103,40 +104,34 @@ fn export_target<B: Hooks>(workbench: &Workbench<B>, cx: &App) -> (Option<ItemId
     (None, workspace.unwrap_or_default().to_string())
 }
 
-/// The Import button beside the Documents group's: imports into the folder
-/// shown, or the workspace's top level.
-pub fn import_button<B: Hooks + Transfer>(workbench: &WeakEntity<Workbench<B>>) -> AnyElement {
+/// The workspace menu's Import command: imports into the folder shown, or
+/// the workspace's top level.
+pub fn import_menu_item<B: Hooks + Transfer>(
+    workbench: &WeakEntity<Workbench<B>>,
+) -> PopupMenuItem {
     let importing = workbench.clone();
-    Button::new("import-files")
-        .ghost()
-        .xsmall()
+    PopupMenuItem::new(tr("transfer.import_menu"))
         .icon(IconName::ArrowDown)
-        .tooltip(tr("transfer.import"))
-        .accessibility_label(tr("transfer.import"))
         .on_click(move |_, window, cx| {
             importing
                 .update(cx, |this, cx| start_import(this, window, cx))
                 .ok();
         })
-        .into_any_element()
 }
 
-/// The Export button beside the Documents group's: exports the folder shown,
-/// the open document, or the workspace, after naming it.
-pub fn export_button<B: Hooks + Transfer>(workbench: &WeakEntity<Workbench<B>>) -> AnyElement {
+/// The workspace menu's Export command: exports the folder shown, the open
+/// document, or the workspace, after naming it.
+pub fn export_menu_item<B: Hooks + Transfer>(
+    workbench: &WeakEntity<Workbench<B>>,
+) -> PopupMenuItem {
     let exporting = workbench.clone();
-    Button::new("export-files")
-        .ghost()
-        .xsmall()
+    PopupMenuItem::new(tr("transfer.export_menu"))
         .icon(IconName::ArrowUp)
-        .tooltip(tr("transfer.export"))
-        .accessibility_label(tr("transfer.export"))
         .on_click(move |_, window, cx| {
             exporting
                 .update(cx, |this, cx| confirm_export(this, window, cx))
                 .ok();
         })
-        .into_any_element()
 }
 
 /// Imports into the folder shown, or the workspace's top level.

@@ -928,15 +928,22 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::place_view(workbench, cx)
     }
 
-    fn document_actions(this: &gpui_kit::WeakEntity<Workbench<Self>>) -> Vec<gpui_kit::AnyElement> {
-        panels::document_actions(this)
+    fn workspace_menu(
+        this: &gpui_kit::WeakEntity<Workbench<Self>>,
+        menu: gpui_kit::component::menu::PopupMenu,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu {
+        panels::workspace_menu(this, menu)
     }
 
-    fn status_actions(
-        workbench: &Workbench<Self>,
-        cx: &mut gpui_kit::Context<Workbench<Self>>,
-    ) -> Vec<gpui_kit::AnyElement> {
-        panels::status_actions(workbench, cx)
+    fn account_menu(
+        this: &gpui_kit::WeakEntity<Workbench<Self>>,
+        menu: gpui_kit::component::menu::PopupMenu,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu {
+        panels::account_menu(this, menu, cx)
     }
 
     fn changed(

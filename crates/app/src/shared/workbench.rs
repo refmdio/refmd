@@ -11,6 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -89,14 +90,31 @@ pub trait Hooks: Backend + Sized {
         None
     }
 
-    /// More commands beside the Documents group's.
-    fn document_actions(_: &WeakEntity<Workbench<Self>>) -> Vec<AnyElement> {
+    /// More commands for the selected workspace, in the menu beside the
+    /// Documents group's New document button, after New folder.
+    fn workspace_menu(
+        _: &WeakEntity<Workbench<Self>>,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        menu
+    }
+
+    /// More commands in the status bar, before the account menu.
+    fn status_actions(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
         Vec::new()
     }
 
-    /// More commands in the status bar.
-    fn status_actions(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
-        Vec::new()
+    /// More commands in the account menu of the status bar, before
+    /// Keyboard shortcuts and Sign out.
+    fn account_menu(
+        _: &WeakEntity<Workbench<Self>>,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        menu
     }
 
     /// More actions the workbench handles.
@@ -782,26 +800,14 @@ impl<B: Hooks> Workbench<B> {
                     })
             }
         };
+        // The frequent command stays visible; the others for the workspace
+        // are in its menu.
         let document_actions = {
             let this = this.clone();
             move |_: &mut Window, _: &mut App| {
-                let (folder, document) = (this.clone(), this.clone());
+                let (menu, document) = (this.clone(), this.clone());
                 h_flex()
                     .gap_1()
-                    .children(B::document_actions(&this))
-                    .child(
-                        Button::new("new-folder")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Folder)
-                            .tooltip_with_action(tr("workbench.new_folder"), &NewFolder, None)
-                            .accessibility_label(tr("workbench.new_folder"))
-                            .on_click(move |_, window, cx| {
-                                folder
-                                    .update(cx, |this, cx| this.new_folder(window, cx))
-                                    .ok();
-                            }),
-                    )
                     .child(
                         Button::new("new-document")
                             .ghost()
@@ -813,6 +819,27 @@ impl<B: Hooks> Workbench<B> {
                                 document
                                     .update(cx, |this, cx| this.new_document(window, cx))
                                     .ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("workspace-menu")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Ellipsis)
+                            .tooltip(tr("workbench.workspace_menu"))
+                            .accessibility_label(tr("workbench.workspace_menu"))
+                            .dropdown_menu(move |popup, window, cx| {
+                                let folder = menu.clone();
+                                let popup = popup.item(
+                                    PopupMenuItem::new(tr("workbench.new_folder"))
+                                        .icon(IconName::Folder)
+                                        .on_click(move |_, window, cx| {
+                                            folder
+                                                .update(cx, |this, cx| this.new_folder(window, cx))
+                                                .ok();
+                                        }),
+                                );
+                                B::workspace_menu(&menu, popup, window, cx)
                             }),
                     )
             }
@@ -971,9 +998,11 @@ impl<B: Hooks> Workbench<B> {
             .px_3()
             .py_1()
             .gap_2()
+            .items_center()
             .border_t_1()
             .border_color(cx.theme().border)
-            .text_xs()
+            // The same size as the labels of the buttons beside it.
+            .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(Icon::new(icon).small())
             .child(
@@ -994,8 +1023,8 @@ impl<B: Hooks> Workbench<B> {
                     .size_0()
                     .overflow_hidden(),
             )
-            .child(div().truncate().child(self.backend.label()))
             .children(B::status_actions(self, cx))
+            .child(self.render_account_menu(cx))
             .child(
                 Button::new("show-commands")
                     .ghost()
@@ -1005,14 +1034,53 @@ impl<B: Hooks> Workbench<B> {
                     .accessibility_label(tr("workbench.all_commands"))
                     .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))),
             )
-            .child(
-                Button::new("sign-out")
-                    .ghost()
-                    .small()
-                    .label(tr("workbench.sign_out"))
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_sign_out(window, cx))),
-            )
     }
+}
+
+impl<B: Hooks> Workbench<B> {
+    /// The menu of the signed-in account, named by its server: the client's
+    /// account commands, the keyboard shortcuts, and signing out.
+    fn render_account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let server = self.backend.label();
+        Button::new("account-menu")
+            .ghost()
+            .small()
+            .icon(IconName::CircleUser)
+            .label(server_host(&server))
+            .tooltip(server.clone())
+            .accessibility_label(tr_with("workbench.account_menu", &[("server", &server)]))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |popup, window, cx| {
+                let (shortcuts, sign_out) = (this.clone(), this.clone());
+                B::account_menu(&this, popup, window, cx)
+                    .item(
+                        PopupMenuItem::new(tr("workbench.keyboard_shortcuts")).on_click(
+                            move |_, window, cx| {
+                                shortcuts
+                                    .update(cx, |this, cx| this.show_shortcuts(window, cx))
+                                    .ok();
+                            },
+                        ),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(tr("workbench.sign_out_ellipsis")).on_click(
+                            move |_, window, cx| {
+                                sign_out
+                                    .update(cx, |this, cx| this.confirm_sign_out(window, cx))
+                                    .ok();
+                            },
+                        ),
+                    )
+            })
+    }
+}
+
+/// The part of a server's address to show in the status bar: its host and
+/// port, without the scheme.
+pub fn server_host(server: &str) -> SharedString {
+    let rest = server.split_once("://").map_or(server, |(_, rest)| rest);
+    rest.trim_end_matches('/').to_owned().into()
 }
 
 /// The name to show for a workspace.

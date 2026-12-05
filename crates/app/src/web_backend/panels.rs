@@ -2,7 +2,9 @@
 //! and devices sheets, and the trash.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Transport, WebBackend};
@@ -145,36 +147,30 @@ pub fn show_trash<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>)
     cx.notify();
 }
 
-/// The Trash and Members buttons beside the Documents group's.
-pub fn document_actions<T: Transport>(this: &WeakEntity<Bench<T>>) -> Vec<AnyElement> {
+/// The web client's commands in the workspace menu.
+pub fn workspace_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu) -> PopupMenu {
     let (members, trash) = (this.clone(), this.clone());
-    vec![
-        Button::new("open-trash")
-            .ghost()
-            .xsmall()
-            .icon(IconName::Delete)
-            .tooltip(tr("tree.trash"))
-            .accessibility_label(tr("tree.trash"))
-            .on_click(move |_, _, cx| {
-                trash.update(cx, |this, cx| show_trash(this, cx)).ok();
-            })
-            .into_any_element(),
-        Button::new("open-members")
-            .ghost()
-            .xsmall()
+    menu.item(
+        PopupMenuItem::new(tr("members.menu"))
             .icon(IconName::User)
-            .tooltip(tr("members.members"))
-            .accessibility_label(tr("members.members"))
             .on_click(move |_, window, cx| {
                 members
                     .update(cx, |this, cx| open_members(this, window, cx))
                     .ok();
-            })
-            .into_any_element(),
-        crate::shared::audit::audit_button(this),
-        crate::shared::transfer::import_button(this),
-        crate::shared::transfer::export_button(this),
-    ]
+            }),
+    )
+    .item(crate::shared::audit::audit_menu_item(this))
+    .separator()
+    .item(crate::shared::transfer::import_menu_item(this))
+    .item(crate::shared::transfer::export_menu_item(this))
+    .separator()
+    .item(
+        PopupMenuItem::new(tr("tree.trash"))
+            .icon(IconName::Delete)
+            .on_click(move |_, _, cx| {
+                trash.update(cx, |this, cx| show_trash(this, cx)).ok();
+            }),
+    )
 }
 
 /// The Share command above the open document.
@@ -232,35 +228,36 @@ pub fn language_choice(store: super::LanguageStore) -> AnyElement {
         .into_any_element()
 }
 
-/// The Language and Account commands in the status bar.
-pub fn status_actions<T: Transport>(
-    this: &Bench<T>,
-    cx: &mut Context<Bench<T>>,
-) -> Vec<AnyElement> {
-    let language = this.backend.language.get().map(|store| {
-        Button::new("open-language")
-            .ghost()
-            .xsmall()
-            .label(tr("language.label"))
-            .on_click(move |_, window, cx| {
+/// The web client's commands in the account menu: its account and devices,
+/// and the interface's language.
+pub fn account_menu<T: Transport>(
+    this: &WeakEntity<Bench<T>>,
+    menu: PopupMenu,
+    cx: &App,
+) -> PopupMenu {
+    let account = this.clone();
+    let store = this
+        .upgrade()
+        .and_then(|bench| bench.read(cx).backend.language.get());
+    menu.item(
+        PopupMenuItem::new(tr("account.menu")).on_click(move |_, window, cx| {
+            account
+                .update(cx, |this, cx| open_devices(this, window, cx))
+                .ok();
+        }),
+    )
+    .when_some(store, |menu, store| {
+        menu.item(
+            PopupMenuItem::new(tr("language.menu")).on_click(move |_, window, cx| {
                 window.open_sheet(cx, move |sheet, _, _| {
                     sheet
                         .title(tr("language.label"))
                         .size(px(360.))
                         .child(language_choice(store))
                 });
-            })
-            .into_any_element()
-    });
-    language
-        .into_iter()
-        .chain([Button::new("open-account")
-            .ghost()
-            .xsmall()
-            .label(tr("account.title"))
-            .on_click(cx.listener(|this, _, window, cx| open_devices(this, window, cx)))
-            .into_any_element()])
-        .collect()
+            }),
+        )
+    })
 }
 
 /// The trash, while it is shown.

@@ -372,7 +372,12 @@ fn adds_a_device_after_comparing_codes(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-account", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "account-menu",
+            &crate::i18n::tr("account.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -524,7 +529,12 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-members", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("members.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -761,7 +771,12 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-trash", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("tree.trash"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -987,7 +1002,12 @@ fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-account", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "account-menu",
+            &crate::i18n::tr("account.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -1045,7 +1065,12 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-members", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("members.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -1392,7 +1417,12 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-plugins", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "account-menu",
+            &crate::i18n::tr("plugins.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -1525,7 +1555,12 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-account", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "account-menu",
+            &crate::i18n::tr("account.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -1755,7 +1790,12 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-plugins", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "account-menu",
+            &crate::i18n::tr("plugins.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -1827,7 +1867,12 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     // A member holding manage_workspace recommends the module at an address.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-members", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("members.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();

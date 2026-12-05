@@ -1018,6 +1018,33 @@ workbench.sign_out_hint:
 workbench.sign_out:
   en: "Sign Out"
   ja: "サインアウト"
+workbench.sign_out_ellipsis:
+  en: "Sign out…"
+  ja: "サインアウト…"
+workbench.keyboard_shortcuts:
+  en: "Keyboard shortcuts…"
+  ja: "キーボードショートカット…"
+workbench.workspace_menu:
+  en: "More workspace commands"
+  ja: "ワークスペースのその他のコマンド"
+workbench.account_menu:
+  en: "Account on %{server}"
+  ja: "%{server} のアカウント"
+members.menu:
+  en: "Members and settings…"
+  ja: "メンバーと設定…"
+account.menu:
+  en: "Account…"
+  ja: "アカウント…"
+preferences.menu:
+  en: "Preferences…"
+  ja: "環境設定…"
+plugins.menu:
+  en: "Plugins…"
+  ja: "プラグイン…"
+language.menu:
+  en: "Language…"
+  ja: "言語…"
 workbench.not_synced:
   en: "Not synced"
   ja: "未同期"

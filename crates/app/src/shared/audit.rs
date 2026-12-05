@@ -171,18 +171,14 @@ pub fn open_audit<B: Audit>(
     panel
 }
 
-/// A button that opens the selected workspace's audit log.
-pub fn audit_button<H: super::workbench::Hooks + Audit>(
+/// The workspace menu's command that opens the selected workspace's audit
+/// log.
+pub fn audit_menu_item<H: super::workbench::Hooks + Audit>(
     workbench: &WeakEntity<super::workbench::Workbench<H>>,
-) -> AnyElement {
-    use gpui_kit::component::button::{Button, ButtonVariants as _};
+) -> gpui_kit::component::menu::PopupMenuItem {
     let workbench = workbench.clone();
-    Button::new("open-audit")
-        .ghost()
-        .small()
+    gpui_kit::component::menu::PopupMenuItem::new(tr("audit.menu"))
         .icon(gpui_kit::component::IconName::BookOpen)
-        .tooltip(tr("audit.title"))
-        .accessibility_label(tr("audit.title"))
         .on_click(move |_, window, cx| {
             workbench
                 .update(cx, |this, cx| {
@@ -192,7 +188,6 @@ pub fn audit_button<H: super::workbench::Hooks + Audit>(
                 })
                 .ok();
         })
-        .into_any_element()
 }
 
 /// The filter's choices: every item, then each resource the log names, by

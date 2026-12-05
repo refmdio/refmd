@@ -4,6 +4,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use refmd_engine::{Changes, Id};
@@ -280,35 +281,34 @@ impl Hooks for Backend {
         }
     }
 
-    fn document_actions(this: &WeakEntity<Workbench>) -> Vec<AnyElement> {
+    fn workspace_menu(
+        this: &WeakEntity<Workbench>,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
         let (members, trash) = (this.clone(), this.clone());
-        vec![
-            Button::new("open-trash")
-                .ghost()
-                .small()
-                .icon(IconName::Delete)
-                .tooltip(tr("tree.trash"))
-                .accessibility_label(tr("tree.trash"))
-                .on_click(move |_, _, cx| {
-                    trash.update(cx, |this, cx| this.show_trash(cx)).ok();
-                })
-                .into_any_element(),
-            Button::new("open-members")
-                .ghost()
-                .small()
+        menu.item(
+            PopupMenuItem::new(tr("members.menu"))
                 .icon(IconName::User)
-                .tooltip(tr("members.members"))
-                .accessibility_label(tr("members.members"))
                 .on_click(move |_, window, cx| {
                     members
                         .update(cx, |this, cx| this.open_members(window, cx))
                         .ok();
-                })
-                .into_any_element(),
-            crate::shared::audit::audit_button(this),
-            crate::shared::transfer::import_button(this),
-            crate::shared::transfer::export_button(this),
-        ]
+                }),
+        )
+        .item(crate::shared::audit::audit_menu_item(this))
+        .separator()
+        .item(crate::shared::transfer::import_menu_item(this))
+        .item(crate::shared::transfer::export_menu_item(this))
+        .separator()
+        .item(
+            PopupMenuItem::new(tr("tree.trash"))
+                .icon(IconName::Delete)
+                .on_click(move |_, _, cx| {
+                    trash.update(cx, |this, cx| this.show_trash(cx)).ok();
+                }),
+        )
     }
 
     fn status_actions(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
@@ -317,6 +317,7 @@ impl Hooks for Backend {
             Button::new("open-notifications")
                 .ghost()
                 .small()
+                .icon(IconName::Bell)
                 .label(if unread == 0 {
                     tr("notifications.title").to_string()
                 } else {
@@ -330,27 +331,37 @@ impl Hooks for Backend {
                     this.open_notifications(window, cx);
                 }))
                 .into_any_element(),
-            Button::new("open-preferences")
-                .ghost()
-                .small()
-                .label(tr("preferences.title"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_preferences(window, cx);
-                }))
-                .into_any_element(),
-            Button::new("open-plugins")
-                .ghost()
-                .small()
-                .label(tr("plugins.title"))
-                .on_click(cx.listener(|this, _, window, cx| this.open_plugins(window, cx)))
-                .into_any_element(),
-            Button::new("open-account")
-                .ghost()
-                .small()
-                .label(tr("account.title"))
-                .on_click(cx.listener(|this, _, window, cx| this.open_account(window, cx)))
-                .into_any_element(),
         ]
+    }
+
+    fn account_menu(
+        this: &WeakEntity<Workbench>,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let (account, preferences, plugins) = (this.clone(), this.clone(), this.clone());
+        menu.item(
+            PopupMenuItem::new(tr("account.menu")).on_click(move |_, window, cx| {
+                account
+                    .update(cx, |this, cx| this.open_account(window, cx))
+                    .ok();
+            }),
+        )
+        .item(
+            PopupMenuItem::new(tr("preferences.menu")).on_click(move |_, window, cx| {
+                preferences
+                    .update(cx, |this, cx| this.open_preferences(window, cx))
+                    .ok();
+            }),
+        )
+        .item(
+            PopupMenuItem::new(tr("plugins.menu")).on_click(move |_, window, cx| {
+                plugins
+                    .update(cx, |this, cx| this.open_plugins(window, cx))
+                    .ok();
+            }),
+        )
     }
 
     fn actions(element: Stateful<Div>, cx: &mut Context<Workbench>) -> Stateful<Div> {

@@ -130,3 +130,6 @@ audit.removed_device:
 audit.replaced_identity_key:
   en: "Replaced their account's identity key"
   ja: "アカウントの識別鍵を置き換えました"
+audit.menu:
+  en: "Audit log…"
+  ja: "監査ログ…"

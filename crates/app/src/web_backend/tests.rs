@@ -537,7 +537,12 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     // number, and adds it with the default Editor role once confirmed.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("open-members", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("members.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -591,7 +596,12 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.close_sheet(cx);
         window.render_frame(cx);
-        window.click("open-language", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "account-menu",
+            &crate::i18n::tr("language.menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -609,7 +619,12 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.close_sheet(cx);
         window.render_frame(cx);
-        window.click("open-trash", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("tree.trash"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();

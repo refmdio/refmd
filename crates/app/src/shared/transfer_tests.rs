@@ -73,8 +73,14 @@ impl Hooks for Fake {
 
     fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
 
-    fn document_actions(this: &WeakEntity<Workbench<Self>>) -> Vec<gpui_kit::AnyElement> {
-        vec![super::import_button(this), super::export_button(this)]
+    fn workspace_menu(
+        this: &WeakEntity<Workbench<Self>>,
+        menu: gpui_kit::component::menu::PopupMenu,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu {
+        menu.item(super::import_menu_item(this))
+            .item(super::export_menu_item(this))
     }
 }
 
@@ -171,7 +177,12 @@ fn imports_into_the_workspace_and_exports_it_after_confirming(cx: &mut TestAppCo
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("import-files", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("transfer.import_menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -180,7 +191,12 @@ fn imports_into_the_workspace_and_exports_it_after_confirming(cx: &mut TestAppCo
     // Exporting asks first, naming what is exported.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("export-files", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("transfer.export_menu"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();

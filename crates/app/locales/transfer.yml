@@ -69,3 +69,9 @@ transfer.export_title_any:
 transfer.export_markdown:
   en: "Export as Markdown…"
   ja: "Markdown として書き出す…"
+transfer.import_menu:
+  en: "Import Markdown files…"
+  ja: "Markdown ファイルを読み込む…"
+transfer.export_menu:
+  en: "Export as Markdown…"
+  ja: "Markdown として書き出す…"
