@@ -68,6 +68,14 @@ impl Engine {
         Some(workspaces.into_iter().collect())
     }
 
+    /// Whether this device works in `workspace`: a full device in any of the
+    /// account's workspaces, a restricted device only in those of its scope.
+    /// Sessions join no other workspace, whatever the server lists.
+    pub fn works_in(&self, workspace: Id) -> bool {
+        self.scope_workspaces()
+            .is_none_or(|scope| scope.contains(&workspace))
+    }
+
     /// On a new device: becomes a restricted device once a full device has
     /// certified it as one. Returns whether it is one.
     pub(crate) fn complete_restricted_enrollment(&mut self) -> Result<bool, Error> {
@@ -89,8 +97,9 @@ impl Engine {
             return Ok(false);
         }
         let certificate = entry.certificate_hash;
-        let completed = secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
-            .is_some_and(|stored| *stored == certificate.0);
+        let completed =
+            secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+                .is_some_and(|stored| *stored == certificate.0);
         if completed {
             return Ok(true);
         }

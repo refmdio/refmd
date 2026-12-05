@@ -442,6 +442,10 @@ async fn join_workspace(
     if joined.contains_key(&scope) {
         return;
     }
+    // A restricted device works only in the workspaces of its scope.
+    if !context.engine.borrow().works_in(workspace) {
+        return;
+    }
     match client.join(scope, sender.clone()).await {
         Ok(channel) => {
             joined.insert(scope, channel);
