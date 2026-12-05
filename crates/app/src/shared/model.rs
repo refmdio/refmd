@@ -79,6 +79,8 @@ pub enum Person {
     },
     /// A guest, with the display name the guest published, if any.
     Guest { name: Option<String> },
+    /// A member as a guest sees it, with the name the member calls itself.
+    StatedMember { account: ItemId, name: String },
 }
 
 impl Person {
@@ -100,6 +102,9 @@ impl Person {
             }),
             Self::Guest { name } => {
                 known(name).unwrap_or_else(|| crate::i18n::tr("presence.guest").to_string())
+            }
+            Self::StatedMember { name, .. } => {
+                crate::i18n::tr_with("presence.member_named", &[("name", name)]).to_string()
             }
         }
     }

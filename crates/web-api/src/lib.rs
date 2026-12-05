@@ -1261,6 +1261,8 @@ pub enum PresenceSender {
     },
     /// A guest, with the display name the guest published, if any.
     Guest { name: Option<String> },
+    /// A member as a guest sees it, with the name it calls itself.
+    StatedMember { account: String, name: String },
 }
 
 #[cfg(test)]

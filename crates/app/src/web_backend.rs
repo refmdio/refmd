@@ -219,6 +219,12 @@ pub fn presence(message: &WorkerMessage) -> Option<PresenceUpdate> {
         refmd_web_api::PresenceSender::Guest { name } => {
             crate::shared::model::Person::Guest { name: name.clone() }
         }
+        refmd_web_api::PresenceSender::StatedMember { account, name } => {
+            crate::shared::model::Person::StatedMember {
+                account: ItemId::decode(account)?,
+                name: name.clone(),
+            }
+        }
     };
     Some(PresenceUpdate {
         workspace: ItemId::decode(workspace)?,

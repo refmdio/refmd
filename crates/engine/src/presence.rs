@@ -30,6 +30,29 @@ pub struct PresenceState {
     pub anchor: Vec<u8>,
     /// The stable position of the caret.
     pub head: Vec<u8>,
+    /// The name the sender calls itself, which nothing verifies: a member's
+    /// published name or a guest's display name; empty if it has none.
+    pub name: Vec<u8>,
+}
+
+/// The longest name a presence state carries, in bytes.
+pub const PRESENCE_NAME: u64 = 128;
+
+/// A name for a presence state, cut to 128 bytes at a character boundary.
+pub(crate) fn presence_name(name: Option<String>) -> Vec<u8> {
+    let name = name.unwrap_or_default();
+    let mut end = name.len().min(PRESENCE_NAME as usize);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name.as_bytes()[..end].to_vec()
+}
+
+/// The name a presence state carries, if any.
+pub(crate) fn stated_name(state: &PresenceState) -> Option<String> {
+    String::from_utf8(state.name.clone())
+        .ok()
+        .filter(|name| !name.trim().is_empty())
 }
 
 impl Encode for PresenceState {
@@ -37,6 +60,7 @@ impl Encode for PresenceState {
         writer.u64(self.sent);
         writer.opaque(u16::MAX.into(), &self.anchor);
         writer.opaque(u16::MAX.into(), &self.head);
+        writer.opaque(PRESENCE_NAME, &self.name);
     }
 }
 
@@ -46,6 +70,7 @@ impl Decode for PresenceState {
             sent: reader.u64()?,
             anchor: reader.opaque(0, u16::MAX.into())?.to_vec(),
             head: reader.opaque(0, u16::MAX.into())?.to_vec(),
+            name: reader.opaque(0, PRESENCE_NAME)?.to_vec(),
         })
     }
 }
@@ -76,6 +101,9 @@ pub enum Sender {
     /// `email` is how the member is named: the name it published, or its
     /// address.
     Member { account: Id, email: Option<String> },
+    /// A device of a member, as a guest sees it: with the name the member
+    /// calls itself in its presence messages.
+    StatedMember { account: Id, name: String },
     /// A guest's device, with the display name the guest published, if any.
     Guest { name: Option<String> },
 }
@@ -128,6 +156,7 @@ impl Engine {
             sent,
             anchor: text.cursor_at(anchor).unwrap_or_default(),
             head: text.cursor_at(head).unwrap_or_default(),
+            name: presence_name(self.own_display_name()?),
         };
         let mut base = b"presence".to_vec();
         base.extend_from_slice(&workspace.0);
@@ -185,7 +214,7 @@ impl Engine {
             Some(account) if Some(account) == own_account => Sender::OwnDevice,
             Some(account) => Sender::Member {
                 account,
-                email: self.person_name(account),
+                email: self.person_name(account).or_else(|| stated_name(&state)),
             },
             None => Sender::Guest {
                 name: self.guest_name(workspace, &device),
@@ -589,6 +618,7 @@ mod tests {
             sent: 7,
             anchor: vec![1, 2, 3],
             head: Vec::new(),
+            name: Vec::new(),
         };
         assert_eq!(decode::<PresenceState>(&encode(&state)).unwrap(), state);
     }

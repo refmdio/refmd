@@ -849,6 +849,10 @@ fn person(sender: refmd_engine::presence::Sender) -> crate::shared::model::Perso
             email,
         },
         Sender::Guest { name } => Person::Guest { name },
+        Sender::StatedMember { account, name } => Person::StatedMember {
+            account: account.into(),
+            name,
+        },
     }
 }
 

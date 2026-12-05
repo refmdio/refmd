@@ -37,6 +37,16 @@ pub struct AttestedAddress {
     pub added_by: Id,
 }
 
+/// Member names opened from the stored objects: every attested address
+/// and published name, opened once for a state of the database.
+#[derive(Default)]
+pub struct NameCache {
+    /// The connection's count of changes when the names were opened.
+    changes: Option<u64>,
+    attested: std::collections::BTreeMap<Id, AttestedAddress>,
+    names: std::collections::BTreeMap<Id, String>,
+}
+
 /// A name cut to at most 128 bytes at a character boundary.
 fn bounded(name: &str) -> &str {
     let mut end = name.len().min(MEMBER_NAME);
@@ -146,52 +156,83 @@ impl Engine {
             .collect()
     }
 
+    /// Opens every attested address and published name again if the
+    /// database changed since they were opened.
+    fn refresh_names(&self) {
+        let changes = self.store().connection().total_changes();
+        if self.names.borrow().changes == Some(changes) {
+            return;
+        }
+        let mut attested = std::collections::BTreeMap::new();
+        for (workspace, object) in self.workspace_objects(16) {
+            let AnyObject::AuthorizationEntry(entry) = object else {
+                continue;
+            };
+            let entry: AuthorizationEntry = entry;
+            let Operation::AddMember(added) = &entry.tbs.operation else {
+                continue;
+            };
+            let Some(address) = added.address.as_ref().and_then(|address| {
+                self.open_member_metadata(workspace, added.account, aead::MEMBER_ADDRESS, address)
+            }) else {
+                continue;
+            };
+            // The latest entry that adds the member wins.
+            attested.insert(
+                added.account,
+                AttestedAddress {
+                    address,
+                    added_by: entry.tbs.author_account,
+                },
+            );
+        }
+        let mut latest: std::collections::BTreeMap<Id, (u64, Id, MemberProfile)> =
+            std::collections::BTreeMap::new();
+        for (workspace, object) in self.workspace_objects(31) {
+            let AnyObject::MemberProfile(profile) = object else {
+                continue;
+            };
+            let Some(account) = self.profile_account(workspace, &profile) else {
+                continue;
+            };
+            if latest
+                .get(&account)
+                .is_none_or(|(revision, _, _)| profile.tbs.revision > *revision)
+            {
+                latest.insert(account, (profile.tbs.revision, workspace, profile));
+            }
+        }
+        let names = latest
+            .into_iter()
+            .filter_map(|(account, (_, workspace, profile))| {
+                let name = self.open_member_metadata(
+                    workspace,
+                    account,
+                    aead::MEMBER_NAME,
+                    &profile.tbs.name,
+                )?;
+                Some((account, name))
+            })
+            .collect();
+        *self.names.borrow_mut() = NameCache {
+            changes: Some(changes),
+            attested,
+            names,
+        };
+    }
+
     /// The address that the latest entry adding `account` to a workspace
     /// attests, with its author.
     pub fn attested_address(&self, account: Id) -> Option<AttestedAddress> {
-        self.workspace_objects(16)
-            .into_iter()
-            .rev()
-            .find_map(|(workspace, object)| {
-                let AnyObject::AuthorizationEntry(entry) = object else {
-                    return None;
-                };
-                let entry: AuthorizationEntry = entry;
-                let Operation::AddMember(added) = &entry.tbs.operation else {
-                    return None;
-                };
-                if added.account != account {
-                    return None;
-                }
-                let address = self.open_member_metadata(
-                    workspace,
-                    account,
-                    aead::MEMBER_ADDRESS,
-                    added.address.as_ref()?,
-                )?;
-                Some(AttestedAddress {
-                    address,
-                    added_by: entry.tbs.author_account,
-                })
-            })
+        self.refresh_names();
+        self.names.borrow().attested.get(&account).cloned()
     }
 
     /// The display name `account` published, from its profile with the
     /// highest revision in any workspace.
     pub fn member_display_name(&self, account: Id) -> Option<String> {
-        self.workspace_objects(31)
-            .into_iter()
-            .filter_map(|(workspace, object)| match object {
-                AnyObject::MemberProfile(profile) => Some((workspace, profile)),
-                _ => None,
-            })
-            .filter(|(workspace, profile)| {
-                self.profile_account(*workspace, profile) == Some(account)
-            })
-            .max_by_key(|(_, profile)| profile.tbs.revision)
-            .and_then(|(workspace, profile)| {
-                self.open_member_metadata(workspace, account, aead::MEMBER_NAME, &profile.tbs.name)
-            })
+        self.refresh_names();
+        self.names.borrow().names.get(&account).cloned()
     }
 
     /// The account a profile's signer belongs to.
@@ -325,6 +366,9 @@ mod tests {
         }
         let workspace = alice.create_workspace("Team", 2).unwrap();
         server.sync(&mut alice).unwrap();
+        // Alice's name, published before the others join.
+        alice.set_display_name("Alice", 2).unwrap();
+        server.sync(&mut alice).unwrap();
         let editor = alice
             .roles(workspace)
             .unwrap()
@@ -344,6 +388,7 @@ mod tests {
         }
 
         // Carol never typed Bob's address; Alice's entry attests it.
+        assert_eq!(carol.person_name(a).as_deref(), Some("Alice"));
         let attested = carol.attested_address(b).unwrap();
         assert_eq!(attested.address, "bob@example.com");
         assert_eq!(attested.added_by, a);

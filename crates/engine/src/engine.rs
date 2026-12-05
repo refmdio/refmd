@@ -150,6 +150,9 @@ pub struct Engine {
     /// Changes of submissions the server acknowledged, reported with the
     /// next batch taken in (`acknowledge`).
     acknowledged: Changes,
+    /// Member names opened from the stored objects, for as long as the
+    /// database does not change (names.rs).
+    pub(crate) names: std::cell::RefCell<crate::names::NameCache>,
     batch_clock: Timestamp,
     /// Counts what can let a pending object be accepted: account records and
     /// authorization entries, key batches, link keys, and guest certificates
@@ -172,6 +175,7 @@ impl Engine {
             snapshot_candidates: BTreeSet::new(),
             batch_clock: 0,
             acknowledged: Changes::default(),
+            names: Default::default(),
             unblocked: 1,
             retried: BTreeMap::new(),
         };

@@ -862,7 +862,7 @@ attachments.show_less: "Show less"
 attachments.tab_blocked: "The browser didn't open a new tab. Choose Open again."
 members.added_by: "added by %{name}"
 account.your_name: "Your name"
-account.name_hint: "Members of your workspaces see this name. Your address is shown under it."
+account.name_hint: "Members of your workspaces and guests of your shared links see this name. Members also see your address under it."
 account.save_name: "Save name"
 account.name_saved: "Your name is saved and sent to your workspaces."
 
@@ -884,3 +884,5 @@ reset.others: "Members of your workspaces will see that your identity changed an
 reset.word: "reset"
 reset.type_word: "Type “%{word}” to confirm"
 reset.start: "Start over"
+
+presence.member_named: "%{name} (member)"

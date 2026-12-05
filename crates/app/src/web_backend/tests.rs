@@ -167,8 +167,8 @@ impl Worker {
                         owner: false,
                         you: false,
                         email: Some("ada@example.com".into()),
-                        name: None,
-                        added_by: None,
+                        name: Some("Ada Lovelace".into()),
+                        added_by: Some("Alice".into()),
                         safety_number: Some("12345 67890".into()),
                         // As the worker stores it: the last mark sent.
                         verified: self.requests.iter().rev().find_map(|call| match call {
@@ -268,6 +268,13 @@ impl Worker {
             Call::Attachment { .. } => Answer::Attachment {
                 data: Some(refmd_web_api::encode_bytes(b"hello")),
             },
+            Call::MemberDisplayName => Answer::MemberDisplayName {
+                name: self.requests.iter().rev().find_map(|call| match call {
+                    Call::SetMemberDisplayName { name } => Some(name.clone()),
+                    _ => None,
+                }),
+            },
+            Call::SetMemberDisplayName { .. } => Answer::Done,
             Call::SkippedObjects => Answer::SkippedObjects { count: 2 },
             other => return Err(format!("unsupported request: {other:?}")),
         })
@@ -1574,4 +1581,86 @@ fn skipped_objects_are_asked_of_the_worker() {
         worker.0.borrow().requests.last(),
         Some(&Call::SkippedObjects)
     );
+}
+
+/// A member is listed by the name it published, with the address and who
+/// added it as detail; the user's own name is saved from the Account sheet
+/// (key hierarchy, section 6.9).
+#[gpui_kit::test]
+fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let workspace = encode_id(&[1; 16]);
+    worker.0.borrow_mut().workspaces.push(Workspace {
+        id: workspace.clone(),
+        name: Some("Team".into()),
+        pending: false,
+        can_edit: true,
+    });
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, _workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::choose_menu_item(
+            window,
+            "workspace-menu",
+            &crate::i18n::tr("members.menu"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find(("member", 1usize)).label().map(str::to_owned);
+        assert_eq!(
+            row.as_deref(),
+            Some("Ada Lovelace, ada@example.com · added by Alice · Editor")
+        );
+        window.close_sheet(cx);
+        window.render_frame(cx);
+        crate::shared::choose_menu_item(
+            window,
+            "account-menu",
+            &crate::i18n::tr("account.menu"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("display-name", cx);
+        window.input("Grace Hopper", cx);
+        window.click("save-display-name", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(worker.0.borrow().requests.iter().any(|call| matches!(
+        call,
+        Call::SetMemberDisplayName { name } if name == "Grace Hopper"
+    )));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("display-name-status").label(),
+            Some(crate::i18n::tr("account.name_saved").as_ref())
+        );
+    })
+    .unwrap();
 }

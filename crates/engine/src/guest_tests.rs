@@ -152,6 +152,19 @@ fn a_guest_reads_and_edits_what_its_link_shares() {
             email: None
         }
     );
+    // A member that published a name is named by it in its presence, which
+    // the guest shows as a member's name.
+    alice.set_display_name("Alice Liddell", 11).unwrap();
+    let sealed = alice
+        .seal_presence(workspace, plan, 0, 5, 12, &mut generations)
+        .unwrap();
+    assert_eq!(
+        guest.open_presence(plan, &sealed).unwrap().sender,
+        crate::presence::Sender::StatedMember {
+            account: alice.account().unwrap().unwrap(),
+            name: "Alice Liddell".into()
+        }
+    );
     let mut guest_generations = crate::presence::Generations::default();
     let sealed = guest
         .seal_presence(plan, 6, 6, 2, &mut guest_generations)

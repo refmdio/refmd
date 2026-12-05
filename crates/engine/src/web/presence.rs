@@ -197,6 +197,12 @@ pub fn message(event: PresenceEvent) -> super::messages::WorkerMessage {
                     email,
                 }
             }
+            crate::presence::Sender::StatedMember { account, name } => {
+                super::messages::PresenceSender::StatedMember {
+                    account: encode_id(&account),
+                    name,
+                }
+            }
             crate::presence::Sender::Guest { name } => {
                 super::messages::PresenceSender::Guest { name }
             }

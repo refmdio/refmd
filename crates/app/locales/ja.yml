@@ -860,7 +860,7 @@ attachments.show_less: "表示を減らす"
 attachments.tab_blocked: "ブラウザが新しいタブを開きませんでした。もう一度「開く」を選んでください。"
 members.added_by: "%{name} が追加"
 account.your_name: "あなたの名前"
-account.name_hint: "ワークスペースのメンバーにこの名前が表示されます。アドレスはその下に表示されます。"
+account.name_hint: "ワークスペースのメンバーと共有リンクのゲストにこの名前が表示されます。メンバーにはその下にアドレスも表示されます。"
 account.save_name: "名前を保存"
 account.name_saved: "名前を保存し、ワークスペースに送りました。"
 
@@ -881,3 +881,5 @@ reset.others: "ワークスペースのメンバーには本人の確認情報�
 reset.word: "リセット"
 reset.type_word: "確認のため「%{word}」と入力してください"
 reset.start: "やり直す"
+
+presence.member_named: "%{name}（メンバー）"

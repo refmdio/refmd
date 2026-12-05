@@ -990,6 +990,7 @@ impl GuestEngine {
             sent,
             anchor: text.cursor_at(anchor).unwrap_or_default(),
             head: text.cursor_at(head).unwrap_or_default(),
+            name: crate::presence::presence_name(self.display_name()?),
         };
         let mut base = b"presence".to_vec();
         base.extend_from_slice(&self.workspace.0);
@@ -1055,11 +1056,14 @@ impl GuestEngine {
                 .any(|known| known.certificate_hash == device)
                 .then_some(*account)
         });
-        // A guest knows members only by their accounts.
+        // A guest knows members by the names they state in presence.
         let sender = match account {
-            Some(account) => crate::presence::Sender::Member {
-                account,
-                email: None,
+            Some(account) => match crate::presence::stated_name(&state) {
+                Some(name) => crate::presence::Sender::StatedMember { account, name },
+                None => crate::presence::Sender::Member {
+                    account,
+                    email: None,
+                },
             },
             None => crate::presence::Sender::Guest {
                 name: self.guest_names()?.remove(&device),

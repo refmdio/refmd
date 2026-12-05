@@ -916,6 +916,9 @@ struct {
     uint64 sent;                 /* milliseconds since the Unix epoch */
     opaque anchor<0..2^16-1>;    /* stable position where the selection starts */
     opaque head<0..2^16-1>;      /* stable position of the caret */
+    opaque name<0..128>;         /* the name the sender calls itself: a
+                                    member's published name or a guest's
+                                    display name; may be empty */
 } PresenceState;
 ```
 
