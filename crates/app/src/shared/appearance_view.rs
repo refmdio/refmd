@@ -13,9 +13,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::appearance::{Appearance, InstallError, Installed, Mode, ThemeChoice};
+use super::appearance::{Appearance, InstallError, Installed, Mode, ThemeChoice, Update};
 use super::contrast::ContrastReport;
+use super::theme_package::NAMES_VERSION;
 use super::theme_store::{InstalledTheme, Source, theme_address};
+use super::theme_style::Issue;
 use super::workbench::section_heading;
 use crate::i18n::{tr, tr_with};
 
@@ -35,6 +37,22 @@ fn mode_id(mode: Mode) -> &'static str {
     }
 }
 
+/// The most issues of a stylesheet the details list.
+const MAX_ISSUES_SHOWN: usize = 12;
+
+/// An issue of the stylesheet, for people.
+fn issue_text(line: u32, issue: &Issue) -> SharedString {
+    let line = line.to_string();
+    let (key, text) = match issue {
+        Issue::Selector(text) => ("theme.issue.selector", text),
+        Issue::Property(text) => ("theme.issue.property", text),
+        Issue::Value(text) => ("theme.issue.value", text),
+        Issue::Clamped(text) => ("theme.issue.clamped", text),
+        Issue::AtRule(text) => ("theme.issue.at_rule", text),
+    };
+    tr_with(key, &[("line", &line), ("text", text)])
+}
+
 /// What the panel reports about the last action.
 #[derive(Clone)]
 enum Status {
@@ -47,6 +65,8 @@ enum Status {
 /// The appearance section.
 pub struct AppearancePanel {
     status: Status,
+    /// An update found for the installed theme in use.
+    update: Option<(String, Update)>,
     /// The address field, while the user enters an address.
     address: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
@@ -56,6 +76,7 @@ impl AppearancePanel {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             status: Status::None,
+            update: None,
             address: None,
             _subscriptions: Vec::new(),
         }
@@ -217,22 +238,31 @@ impl AppearancePanel {
 
     fn check_for_update(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.status = Status::Working;
+        self.update = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = Appearance::update(id, cx).await;
-            let _ = this.update(cx, |this, cx| {
-                this.status = match result {
-                    Ok(true) => Status::Done(tr("theme.updated")),
-                    Ok(false) => Status::Done(tr("theme.up_to_date")),
-                    Err(error) => {
-                        this.report(Err(error), cx);
-                        return;
-                    }
-                };
-                cx.notify();
+            let result = Appearance::check_update(id.clone(), cx).await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(update)) => {
+                    this.status = Status::None;
+                    this.update = Some((id, update));
+                    cx.notify();
+                }
+                Ok(None) => {
+                    this.status = Status::Done(tr("theme.up_to_date"));
+                    cx.notify();
+                }
+                Err(error) => this.report(Err(error), cx),
             });
         })
         .detach();
+    }
+
+    fn apply_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, update)) = self.update.take() else {
+            return;
+        };
+        self.install(update.bytes, update.source, window, cx);
     }
 
     fn confirm_uninstall(
@@ -267,6 +297,10 @@ impl AppearancePanel {
         let muted = cx.theme().muted_foreground;
         let package = Appearance::loaded(cx).filter(|package| package.manifest.id == theme.id);
         let adjustments = ContrastReport::adjustments(cx).to_vec();
+        let report = Appearance::stylesheet(cx).map(|stylesheet| stylesheet.report().clone());
+        let newer = package
+            .as_ref()
+            .is_some_and(|package| package.manifest.names > NAMES_VERSION);
         let source = match &theme.source {
             Source::File => tr("theme.source_file"),
             Source::Address(address) => SharedString::from(address.clone()),
@@ -296,6 +330,46 @@ impl AppearancePanel {
                     .text_color(muted)
                 }))
             })
+            .when(newer, |this| {
+                this.child(
+                    Label::new(tr("theme.newer_names"))
+                        .text_sm()
+                        .text_color(muted),
+                )
+            })
+            .when_some(
+                report.filter(|report| !report.is_empty()),
+                |this, report| {
+                    let names: Vec<&str> =
+                        report.unknown_names.iter().map(String::as_str).collect();
+                    this.child(Label::new(tr("theme.style_issues")).text_sm())
+                        .when(!names.is_empty(), |this| {
+                            this.child(
+                                Label::new(tr_with(
+                                    "theme.unknown_names",
+                                    &[("names", &names.join(", "))],
+                                ))
+                                .text_sm()
+                                .text_color(muted),
+                            )
+                        })
+                        .children(report.issues.iter().take(MAX_ISSUES_SHOWN).map(
+                            |(line, issue)| {
+                                Label::new(issue_text(*line, issue))
+                                    .text_sm()
+                                    .text_color(muted)
+                            },
+                        ))
+                        .when(report.issues.len() > MAX_ISSUES_SHOWN, |this| {
+                            let more = (report.issues.len() - MAX_ISSUES_SHOWN).to_string();
+                            this.child(
+                                Label::new(tr_with("theme.issue.more", &[("count", &more)]))
+                                    .text_sm()
+                                    .text_color(muted),
+                            )
+                        })
+                },
+            )
             .when(!adjustments.is_empty(), |this| {
                 this.child(Label::new(tr("theme.adjusted")).text_sm())
                     .children(adjustments.iter().map(|adjustment| {
@@ -314,6 +388,23 @@ impl AppearancePanel {
                 h_flex()
                     .gap_1()
                     .flex_wrap()
+                    .when_some(
+                        self.update
+                            .as_ref()
+                            .filter(|(update_id, _)| *update_id == theme.id)
+                            .map(|(_, update)| update.version.clone()),
+                        |this, version| {
+                            this.child(
+                                Button::new("theme-apply-update")
+                                    .small()
+                                    .primary()
+                                    .label(tr_with("theme.update_to", &[("version", &version)]))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.apply_update(window, cx)
+                                    })),
+                            )
+                        },
+                    )
                     .when(matches!(theme.source, Source::Address(_)), |this| {
                         let id = id.clone();
                         this.child(

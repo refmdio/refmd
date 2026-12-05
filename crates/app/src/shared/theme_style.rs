@@ -1,0 +1,1668 @@
+//! The theme stylesheet (themes sections 4 and 5): a subset of CSS whose
+//! selectors name parts of the interface and of documents. The stylesheet
+//! is parsed once; the style of a part is then computed from the chain of
+//! parts from the window down to it, as the interface renders them, with
+//! their states and attributes.
+//!
+//! What a theme can name is a vocabulary: the versioned list of names, to
+//! which others can be added without changing the matcher, which knows
+//! nothing of names. Inside a plugin's view, `plugin-view[id="…"]`, the
+//! names are the plugin's own (themes section 10), so the parts a selector
+//! names after `plugin-view` are not checked against the vocabulary.
+
+use std::collections::{BTreeSet, HashMap};
+
+use cssparser::{
+    AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
+};
+use gpui_kit::component::{Theme, ThemeColor};
+use gpui_kit::{Hsla, Rgba};
+
+use super::theme_values::{
+    Background, BorderStyle, FontFamily, Longhand, Property, Shadow, TextDecoration, parse_value,
+};
+
+/// The most rules, selectors of a rule, and parts of a selector.
+const MAX_RULES: usize = 4096;
+const MAX_SELECTORS: usize = 64;
+const MAX_COMPOUNDS: usize = 16;
+/// How deeply `var()` substitutes.
+const MAX_SUBSTITUTIONS: usize = 16;
+
+/// The states a part can be in (themes section 4.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct States(u8);
+
+impl States {
+    pub const NONE: Self = Self(0);
+    pub const HOVER: Self = Self(1);
+    pub const ACTIVE: Self = Self(1 << 1);
+    pub const FOCUS: Self = Self(1 << 2);
+    pub const FOCUS_VISIBLE: Self = Self(1 << 3);
+    pub const SELECTED: Self = Self(1 << 4);
+    pub const DISABLED: Self = Self(1 << 5);
+    pub const CHECKED: Self = Self(1 << 6);
+
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "hover" => Self::HOVER,
+            "active" => Self::ACTIVE,
+            "focus" => Self::FOCUS,
+            "focus-visible" => Self::FOCUS_VISIBLE,
+            "selected" => Self::SELECTED,
+            "disabled" => Self::DISABLED,
+            "checked" => Self::CHECKED,
+            _ => return None,
+        })
+    }
+
+    pub fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// `other`'s states only when `on`.
+    pub fn with_if(self, other: Self, on: bool) -> Self {
+        if on { self.with(other) } else { self }
+    }
+
+    fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    fn count(self) -> u16 {
+        self.0.count_ones() as u16
+    }
+}
+
+/// A part as the interface renders it: its name, its states, and its
+/// attributes, such as `level` of a heading or `mode` of the editor.
+#[derive(Clone, Copy, Debug)]
+pub struct Part<'a> {
+    pub name: &'a str,
+    pub states: States,
+    pub attributes: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> Part<'a> {
+    pub const fn new(name: &'a str) -> Self {
+        Self {
+            name,
+            states: States::NONE,
+            attributes: &[],
+        }
+    }
+
+    pub fn states(mut self, states: States) -> Self {
+        self.states = states;
+        self
+    }
+
+    pub fn attributes(mut self, attributes: &'a [(&'a str, &'a str)]) -> Self {
+        self.attributes = attributes;
+        self
+    }
+
+    fn attribute(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, value)| *value)
+    }
+}
+
+/// The names rules can use.
+#[derive(Clone, Debug)]
+pub struct Vocabulary {
+    names: BTreeSet<String>,
+}
+
+/// The names of version 1 (themes sections 4.3 and 5).
+const NAMES_1: &[&str] = &[
+    "window",
+    "sidebar",
+    "sidebar-header",
+    "tree",
+    "tree-item",
+    "workspace-switcher",
+    "tab-bar",
+    "tab",
+    "pane",
+    "pane-header",
+    "editor",
+    "status-bar",
+    "command-palette",
+    "dialog",
+    "sheet",
+    "panel",
+    "notification",
+    "banner",
+    "comment",
+    "presence-caret",
+    "presence-selection",
+    "content",
+    "heading",
+    "paragraph",
+    "list",
+    "list-item",
+    "task",
+    "blockquote",
+    "code-block",
+    "code",
+    "table",
+    "table-header",
+    "table-cell",
+    "link",
+    "rule",
+    "image",
+    "diagram",
+    "formula",
+    "plugin-view",
+];
+
+/// The part that holds a plugin's view (themes section 10).
+pub const PLUGIN_VIEW: &str = "plugin-view";
+
+impl Vocabulary {
+    /// The names of a version of the list, and of the versions before it
+    /// that this client still accepts.
+    pub fn version(_version: u64) -> Self {
+        Self {
+            names: NAMES_1.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    /// The vocabulary with more names, such as those a plugin declares.
+    pub fn with_names(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.names.extend(names);
+        self
+    }
+
+    pub fn knows(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+}
+
+/// The appearance a rule applies in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scheme {
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combinator {
+    Descendant,
+    Child,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Compound {
+    name: String,
+    states: States,
+    attributes: Vec<(String, String)>,
+}
+
+impl Compound {
+    fn matches(&self, part: &Part) -> bool {
+        self.name == part.name
+            && part.states.contains(self.states)
+            && self
+                .attributes
+                .iter()
+                .all(|(name, value)| part.attribute(name) == Some(value.as_str()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Selector {
+    /// From the outermost part to the part styled.
+    compounds: Vec<Compound>,
+    /// Between each compound and the next.
+    combinators: Vec<Combinator>,
+    /// Attributes and states, then names.
+    specificity: (u16, u16),
+}
+
+impl Selector {
+    /// Whether the selector matches the last part of `chain`.
+    fn matches(&self, chain: &[Part]) -> bool {
+        let Some((last, ancestors)) = chain.split_last() else {
+            return false;
+        };
+        let index = self.compounds.len() - 1;
+        self.compounds[index].matches(last) && self.ancestors_match(index, ancestors)
+    }
+
+    /// Whether the compounds before `index` match among `ancestors`, the
+    /// parts above the one compound `index` matched.
+    fn ancestors_match(&self, index: usize, ancestors: &[Part]) -> bool {
+        if index == 0 {
+            return true;
+        }
+        let compound = &self.compounds[index - 1];
+        match self.combinators[index - 1] {
+            Combinator::Child => match ancestors.split_last() {
+                Some((parent, rest)) => {
+                    compound.matches(parent) && self.ancestors_match(index - 1, rest)
+                }
+                None => false,
+            },
+            Combinator::Descendant => (0..ancestors.len()).rev().any(|at| {
+                compound.matches(&ancestors[at])
+                    && self.ancestors_match(index - 1, &ancestors[..at])
+            }),
+        }
+    }
+}
+
+/// A declaration of a rule.
+#[derive(Clone, Debug, PartialEq)]
+enum Declaration {
+    /// A value without variables, parsed when the stylesheet is.
+    Parsed(Vec<Longhand>),
+    /// A value with `var()`, parsed once its variables are known.
+    Deferred { property: Property, text: String },
+    /// A custom property, as text.
+    Custom { name: String, text: String },
+}
+
+#[derive(Clone, Debug)]
+struct Rule {
+    selectors: Vec<Selector>,
+    scheme: Option<Scheme>,
+    declarations: Vec<Declaration>,
+}
+
+/// Something the stylesheet uses that the client ignores, for the theme's
+/// details (themes section 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Issue {
+    /// A selector the subset does not support; the rule is ignored.
+    Selector(String),
+    /// A property the subset does not support.
+    Property(String),
+    /// A value that is not understood.
+    Value(String),
+    /// A value outside its range, which is clamped.
+    Clamped(String),
+    /// An at-rule, or a media query, the subset does not support.
+    AtRule(String),
+}
+
+/// What the client ignored or changed in a stylesheet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyleReport {
+    /// Names that are not in the vocabulary; their rules are ignored.
+    pub unknown_names: BTreeSet<String>,
+    /// Other issues, with their line from 1.
+    pub issues: Vec<(u32, Issue)>,
+}
+
+impl StyleReport {
+    pub fn is_empty(&self) -> bool {
+        self.unknown_names.is_empty() && self.issues.is_empty()
+    }
+}
+
+/// A parsed stylesheet.
+#[derive(Clone, Debug, Default)]
+pub struct Stylesheet {
+    rules: Vec<Rule>,
+    /// Rules by the name of the part their selectors style: (rule,
+    /// selector).
+    by_name: HashMap<String, Vec<(usize, usize)>>,
+    report: StyleReport,
+}
+
+/// The computed style of a part: what the theme sets, and nothing else.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartStyle {
+    pub background: Option<Background>,
+    pub color: Option<Hsla>,
+    pub font_family: Option<Vec<FontFamily>>,
+    pub font_size: Option<f32>,
+    pub font_weight: Option<f32>,
+    pub italic: Option<bool>,
+    pub line_height: Option<f32>,
+    pub text_decoration: Option<TextDecoration>,
+    pub border_width: Option<f32>,
+    pub border_color: Option<Hsla>,
+    pub border_style: Option<BorderStyle>,
+    pub border_radius: Option<[f32; 4]>,
+    pub box_shadow: Option<Vec<Shadow>>,
+    pub padding: Option<[f32; 4]>,
+    pub gap: Option<f32>,
+    pub opacity: Option<f32>,
+}
+
+impl PartStyle {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `self` with what `over` sets, as when a later origin of the cascade
+    /// wins: a plugin's stylesheet under the theme's rules, the theme's
+    /// rules under its settings (themes section 10).
+    pub fn overlay(&mut self, over: &PartStyle) {
+        macro_rules! take {
+            ($($field:ident),*) => {
+                $(if over.$field.is_some() {
+                    self.$field = over.$field.clone();
+                })*
+            };
+        }
+        take!(
+            background,
+            color,
+            font_family,
+            font_size,
+            font_weight,
+            italic,
+            line_height,
+            text_decoration,
+            border_width,
+            border_color,
+            border_style,
+            border_radius,
+            box_shadow,
+            padding,
+            gap,
+            opacity
+        );
+    }
+
+    fn set(&mut self, longhand: &Longhand) {
+        match longhand.clone() {
+            Longhand::Background(value) => self.background = Some(value),
+            Longhand::Color(value) => self.color = Some(value),
+            Longhand::FontFamily(value) => self.font_family = Some(value),
+            Longhand::FontSize(value) => self.font_size = Some(value),
+            Longhand::FontWeight(value) => self.font_weight = Some(value),
+            Longhand::Italic(value) => self.italic = Some(value),
+            Longhand::LineHeight(value) => self.line_height = Some(value),
+            Longhand::TextDecoration(value) => self.text_decoration = Some(value),
+            Longhand::BorderWidth(value) => self.border_width = Some(value),
+            Longhand::BorderColor(value) => self.border_color = Some(value),
+            Longhand::BorderStyle(value) => self.border_style = Some(value),
+            Longhand::BorderRadius(value) => self.border_radius = Some(value),
+            Longhand::BoxShadow(value) => self.box_shadow = Some(value),
+            Longhand::Padding(value) => self.padding = Some(value),
+            Longhand::Gap(value) => self.gap = Some(value),
+            Longhand::Opacity(value) => self.opacity = Some(value),
+        }
+    }
+}
+
+/// Variables supplied from outside the stylesheet, by name with `--`: the
+/// design tokens of the theme in use, which the stylesheet's own custom
+/// properties can override, and the values of the theme's settings (themes
+/// section 6), which take precedence over everything.
+#[derive(Clone, Debug, Default)]
+pub struct Variables {
+    tokens: HashMap<String, String>,
+    settings: HashMap<String, String>,
+}
+
+impl Variables {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The design tokens of `theme` (themes section 4.1): each color as
+    /// `--{key with dots replaced by hyphens}`, such as
+    /// `--primary-background`, and the fonts, the font size, and the radii.
+    pub fn from_theme(theme: &Theme) -> Self {
+        Self {
+            tokens: token_variables(theme),
+            settings: HashMap::new(),
+        }
+    }
+
+    pub fn with_settings(mut self, settings: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.settings.extend(settings);
+        self
+    }
+}
+
+/// Where the theme keeps a color token.
+type ColorOf = fn(&ThemeColor) -> Hsla;
+
+/// The color tokens of GPUI Kit's theme format and where the theme keeps
+/// them.
+const COLOR_TOKENS: &[(&str, ColorOf)] = &[
+    ("accent.background", |c| c.accent),
+    ("accent.foreground", |c| c.accent_foreground),
+    ("accordion.background", |c| c.accordion),
+    ("background", |c| c.background),
+    ("border", |c| c.border),
+    ("button.background", |c| c.button),
+    ("button.active.background", |c| c.button_active),
+    ("button.foreground", |c| c.button_foreground),
+    ("button.hover.background", |c| c.button_hover),
+    ("button.danger.background", |c| c.button_danger),
+    ("button.danger.active.background", |c| {
+        c.button_danger_active
+    }),
+    ("button.danger.foreground", |c| c.button_danger_foreground),
+    ("button.danger.hover.background", |c| c.button_danger_hover),
+    ("button.info.background", |c| c.button_info),
+    ("button.info.active.background", |c| c.button_info_active),
+    ("button.info.foreground", |c| c.button_info_foreground),
+    ("button.info.hover.background", |c| c.button_info_hover),
+    ("button.primary.background", |c| c.button_primary),
+    ("button.primary.active.background", |c| {
+        c.button_primary_active
+    }),
+    ("button.primary.foreground", |c| c.button_primary_foreground),
+    ("button.primary.hover.background", |c| {
+        c.button_primary_hover
+    }),
+    ("button.secondary.background", |c| c.button_secondary),
+    ("button.secondary.active.background", |c| {
+        c.button_secondary_active
+    }),
+    ("button.secondary.foreground", |c| {
+        c.button_secondary_foreground
+    }),
+    ("button.secondary.hover.background", |c| {
+        c.button_secondary_hover
+    }),
+    ("button.success.background", |c| c.button_success),
+    ("button.success.active.background", |c| {
+        c.button_success_active
+    }),
+    ("button.success.foreground", |c| c.button_success_foreground),
+    ("button.success.hover.background", |c| {
+        c.button_success_hover
+    }),
+    ("button.warning.background", |c| c.button_warning),
+    ("button.warning.active.background", |c| {
+        c.button_warning_active
+    }),
+    ("button.warning.foreground", |c| c.button_warning_foreground),
+    ("button.warning.hover.background", |c| {
+        c.button_warning_hover
+    }),
+    ("group_box.background", |c| c.group_box),
+    ("group_box.foreground", |c| c.group_box_foreground),
+    ("caret", |c| c.caret),
+    ("chart.1", |c| c.chart_1),
+    ("chart.2", |c| c.chart_2),
+    ("chart.3", |c| c.chart_3),
+    ("chart.4", |c| c.chart_4),
+    ("chart.5", |c| c.chart_5),
+    ("chart.bullish", |c| c.chart_bullish),
+    ("chart.bearish", |c| c.chart_bearish),
+    ("chart.grid", |c| c.chart_grid),
+    ("danger.background", |c| c.danger),
+    ("danger.active.background", |c| c.danger_active),
+    ("danger.foreground", |c| c.danger_foreground),
+    ("danger.hover.background", |c| c.danger_hover),
+    ("description_list.label.background", |c| {
+        c.description_list_label
+    }),
+    ("description_list.label.foreground", |c| {
+        c.description_list_label_foreground
+    }),
+    ("drag.border", |c| c.drag_border),
+    ("drop_target.background", |c| c.drop_target),
+    ("foreground", |c| c.foreground),
+    ("info.background", |c| c.info),
+    ("info.active.background", |c| c.info_active),
+    ("info.foreground", |c| c.info_foreground),
+    ("info.hover.background", |c| c.info_hover),
+    ("input.border", |c| c.input),
+    ("link", |c| c.link),
+    ("link.active", |c| c.link_active),
+    ("link.hover", |c| c.link_hover),
+    ("list.background", |c| c.list),
+    ("list.active.background", |c| c.list_active),
+    ("list.active.border", |c| c.list_active_border),
+    ("list.even.background", |c| c.list_even),
+    ("list.head.background", |c| c.list_head),
+    ("list.hover.background", |c| c.list_hover),
+    ("list.highlight.foreground", |c| c.list_highlight_foreground),
+    ("muted.background", |c| c.muted),
+    ("muted.foreground", |c| c.muted_foreground),
+    ("popover.background", |c| c.popover),
+    ("popover.foreground", |c| c.popover_foreground),
+    ("primary.background", |c| c.primary),
+    ("primary.active.background", |c| c.primary_active),
+    ("primary.foreground", |c| c.primary_foreground),
+    ("primary.hover.background", |c| c.primary_hover),
+    ("progress.bar.background", |c| c.progress_bar),
+    ("ring", |c| c.ring),
+    ("scrollbar.background", |c| c.scrollbar),
+    ("scrollbar.thumb.background", |c| c.scrollbar_thumb),
+    ("scrollbar.thumb.hover.background", |c| {
+        c.scrollbar_thumb_hover
+    }),
+    ("secondary.background", |c| c.secondary),
+    ("secondary.active.background", |c| c.secondary_active),
+    ("secondary.foreground", |c| c.secondary_foreground),
+    ("secondary.hover.background", |c| c.secondary_hover),
+    ("selection.background", |c| c.selection),
+    ("sidebar.background", |c| c.sidebar),
+    ("sidebar.accent.background", |c| c.sidebar_accent),
+    ("sidebar.accent.foreground", |c| c.sidebar_accent_foreground),
+    ("sidebar.border", |c| c.sidebar_border),
+    ("sidebar.foreground", |c| c.sidebar_foreground),
+    ("sidebar.primary.background", |c| c.sidebar_primary),
+    ("sidebar.primary.foreground", |c| {
+        c.sidebar_primary_foreground
+    }),
+    ("skeleton.background", |c| c.skeleton),
+    ("slider.background", |c| c.slider_bar),
+    ("slider.thumb.background", |c| c.slider_thumb),
+    ("success.background", |c| c.success),
+    ("success.foreground", |c| c.success_foreground),
+    ("success.hover.background", |c| c.success_hover),
+    ("success.active.background", |c| c.success_active),
+    ("switch.background", |c| c.switch),
+    ("switch.thumb.background", |c| c.switch_thumb),
+    ("tab.background", |c| c.tab),
+    ("tab.active.background", |c| c.tab_active),
+    ("tab.active.foreground", |c| c.tab_active_foreground),
+    ("tab_bar.background", |c| c.tab_bar),
+    ("tab_bar.segmented.background", |c| c.tab_bar_segmented),
+    ("tab.foreground", |c| c.tab_foreground),
+    ("table.background", |c| c.table),
+    ("table.active.background", |c| c.table_active),
+    ("table.active.border", |c| c.table_active_border),
+    ("table.even.background", |c| c.table_even),
+    ("table.head.background", |c| c.table_head),
+    ("table.head.foreground", |c| c.table_head_foreground),
+    ("table.foot.background", |c| c.table_foot),
+    ("table.foot.foreground", |c| c.table_foot_foreground),
+    ("table.hover.background", |c| c.table_hover),
+    ("table.row.border", |c| c.table_row_border),
+    ("title_bar.background", |c| c.title_bar),
+    ("title_bar.border", |c| c.title_bar_border),
+    ("status_bar.background", |c| c.status_bar),
+    ("status_bar.border", |c| c.status_bar_border),
+    ("warning.background", |c| c.warning),
+    ("warning.active.background", |c| c.warning_active),
+    ("warning.hover.background", |c| c.warning_hover),
+    ("warning.foreground", |c| c.warning_foreground),
+    ("overlay", |c| c.overlay),
+    ("window.border", |c| c.window_border),
+    ("base.blue", |c| c.blue),
+    ("base.blue.light", |c| c.blue_light),
+    ("base.cyan", |c| c.cyan),
+    ("base.cyan.light", |c| c.cyan_light),
+    ("base.green", |c| c.green),
+    ("base.green.light", |c| c.green_light),
+    ("base.magenta", |c| c.magenta),
+    ("base.magenta.light", |c| c.magenta_light),
+    ("base.red", |c| c.red),
+    ("base.red.light", |c| c.red_light),
+    ("base.yellow", |c| c.yellow),
+    ("base.yellow.light", |c| c.yellow_light),
+];
+
+/// A color as CSS hexadecimal.
+fn css_color(color: Hsla) -> String {
+    let rgba = Rgba::from(color);
+    let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}{:02x}",
+        byte(rgba.r),
+        byte(rgba.g),
+        byte(rgba.b),
+        byte(rgba.a)
+    )
+}
+
+/// A family name as a CSS string.
+fn css_string(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
+fn token_variables(theme: &Theme) -> HashMap<String, String> {
+    let mut tokens: HashMap<String, String> = COLOR_TOKENS
+        .iter()
+        .map(|(key, color)| {
+            (
+                format!("--{}", key.replace('.', "-")),
+                css_color(color(&theme.colors)),
+            )
+        })
+        .collect();
+    tokens.insert("--font-family".into(), css_string(&theme.font_family));
+    tokens.insert(
+        "--mono-font-family".into(),
+        css_string(&theme.mono_font_family),
+    );
+    tokens.insert(
+        "--font-size".into(),
+        format!("{}px", f32::from(theme.font_size)),
+    );
+    tokens.insert("--radius".into(), format!("{}px", f32::from(theme.radius)));
+    tokens.insert(
+        "--radius-lg".into(),
+        format!("{}px", f32::from(theme.radius_lg)),
+    );
+    tokens
+}
+
+impl Stylesheet {
+    /// Parses a stylesheet. Rules with unknown names, unsupported selectors,
+    /// or unsupported at-rules are left out, and so are declarations that
+    /// are not understood; each is reported.
+    pub fn parse(text: &str, vocabulary: &Vocabulary) -> Self {
+        let mut parser = Parser::new(text);
+        let mut rules_parser = Rules {
+            vocabulary,
+            scheme: None,
+            report: StyleReport::default(),
+            rules: Vec::new(),
+        };
+        let results: Vec<_> = StyleSheetParser::new(&mut parser, &mut rules_parser).collect();
+        for result in results {
+            if let Err((_, slice, location)) = result {
+                let text = first_line(slice);
+                if !text.is_empty() {
+                    rules_parser
+                        .report
+                        .issues
+                        .push((location.line + 1, Issue::Selector(text)));
+                }
+            }
+        }
+        let Rules { report, rules, .. } = rules_parser;
+        let mut by_name: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        for (rule_index, rule) in rules.iter().enumerate() {
+            for (selector_index, selector) in rule.selectors.iter().enumerate() {
+                let name = &selector.compounds[selector.compounds.len() - 1].name;
+                by_name
+                    .entry(name.clone())
+                    .or_default()
+                    .push((rule_index, selector_index));
+            }
+        }
+        Self {
+            rules,
+            by_name,
+            report,
+        }
+    }
+
+    pub fn report(&self) -> &StyleReport {
+        &self.report
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// The rules that apply to the last part of `chain`, in cascade order:
+    /// by specificity, then by their order in the stylesheet.
+    fn matching(&self, chain: &[Part], dark: bool) -> Vec<usize> {
+        let Some(last) = chain.last() else {
+            return Vec::new();
+        };
+        let Some(candidates) = self.by_name.get(last.name) else {
+            return Vec::new();
+        };
+        let mut matched: Vec<((u16, u16), usize)> = Vec::new();
+        for &(rule_index, selector_index) in candidates {
+            let rule = &self.rules[rule_index];
+            let applies = match rule.scheme {
+                None => true,
+                Some(Scheme::Dark) => dark,
+                Some(Scheme::Light) => !dark,
+            };
+            let selector = &rule.selectors[selector_index];
+            if applies && selector.matches(chain) {
+                // A rule that matches through several selectors counts with
+                // its most specific one.
+                match matched.iter_mut().find(|(_, known)| *known == rule_index) {
+                    Some(entry) => entry.0 = entry.0.max(selector.specificity),
+                    None => matched.push((selector.specificity, rule_index)),
+                }
+            }
+        }
+        matched.sort();
+        matched.into_iter().map(|(_, rule)| rule).collect()
+    }
+
+    /// The custom properties in effect at the last part of `chain`, as CSS
+    /// computes them: each part's declarations, with their `var()`
+    /// resolved at that part, over the values its parent inherits.
+    /// The tokens of `variables` are inherited from the window, under every
+    /// declaration; its settings take precedence everywhere.
+    fn custom_properties(
+        &self,
+        chain: &[Part],
+        dark: bool,
+        variables: &Variables,
+    ) -> HashMap<String, String> {
+        let mut computed: HashMap<String, String> = variables.tokens.clone();
+        for end in 1..=chain.len() {
+            let mut declared: Vec<(&String, &String)> = Vec::new();
+            for rule in self.matching(&chain[..end], dark) {
+                for declaration in &self.rules[rule].declarations {
+                    if let Declaration::Custom { name, text } = declaration {
+                        declared.retain(|(known, _)| *known != name);
+                        declared.push((name, text));
+                    }
+                }
+            }
+            if declared.is_empty() {
+                continue;
+            }
+            let mut scope = computed.clone();
+            for (name, text) in &declared {
+                scope.insert((*name).clone(), (*text).clone());
+            }
+            scope.extend(
+                variables
+                    .settings
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone())),
+            );
+            for (name, text) in declared {
+                // A value that cannot be resolved makes the property
+                // invalid, and its uses fall back.
+                match substitute(text, &scope, 0) {
+                    Some(value) => computed.insert(name.clone(), value),
+                    None => computed.remove(name),
+                };
+            }
+        }
+        computed.extend(
+            variables
+                .settings
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        computed
+    }
+
+    /// The style of the last part of `chain`.
+    pub fn style(&self, chain: &[Part], dark: bool, variables: &Variables) -> PartStyle {
+        let mut style = PartStyle::default();
+        let matching = self.matching(chain, dark);
+        if matching.is_empty() {
+            return style;
+        }
+        let mut custom = None;
+        for rule in matching {
+            for declaration in &self.rules[rule].declarations {
+                match declaration {
+                    Declaration::Parsed(longhands) => {
+                        for longhand in longhands {
+                            style.set(longhand);
+                        }
+                    }
+                    Declaration::Deferred { property, text } => {
+                        let custom = custom
+                            .get_or_insert_with(|| self.custom_properties(chain, dark, variables));
+                        // Invalid once substituted: the declaration does
+                        // nothing.
+                        if let Some(text) = substitute(text, custom, 0)
+                            && let Ok(parsed) = parse_value(*property, &text)
+                        {
+                            for longhand in &parsed.longhands {
+                                style.set(longhand);
+                            }
+                        }
+                    }
+                    Declaration::Custom { .. } => {}
+                }
+            }
+        }
+        style
+    }
+}
+
+/// `text` with each `var(--name)` or `var(--name, fallback)` replaced by the
+/// variable's value, or the fallback; `None` if a variable has neither, or
+/// substitution goes too deep, as with a variable that refers to itself.
+fn substitute(text: &str, variables: &HashMap<String, String>, depth: usize) -> Option<String> {
+    if depth > MAX_SUBSTITUTIONS {
+        return None;
+    }
+    let Some(start) = find_var(text) else {
+        return Some(text.to_owned());
+    };
+    let open = start + "var(".len();
+    // The matching parenthesis, outside strings.
+    let mut level = 1usize;
+    let mut quote = None;
+    let mut end = None;
+    for (offset, c) in text[open..].char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => level += 1,
+            (None, ')') => {
+                level -= 1;
+                if level == 0 {
+                    end = Some(open + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = end?;
+    let inside = &text[open..end];
+    let (name, fallback) = match top_level_comma(inside) {
+        Some(comma) => (inside[..comma].trim(), Some(inside[comma + 1..].trim())),
+        None => (inside.trim(), None),
+    };
+    if !name.starts_with("--") {
+        return None;
+    }
+    let value = match variables.get(name) {
+        Some(value) => substitute(value, variables, depth + 1)?,
+        None => substitute(fallback?, variables, depth + 1)?,
+    };
+    let rest = substitute(&text[end + 1..], variables, depth + 1)?;
+    Some(format!("{}{}{}", &text[..start], value, rest))
+}
+
+/// The position of the first `var(` outside strings, case-insensitively.
+fn find_var(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    for (index, &byte) in bytes.iter().enumerate() {
+        match (quote, byte) {
+            (Some(q), b) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, _) => {
+                if bytes.len() >= index + 4
+                    && bytes[index..index + 4].eq_ignore_ascii_case(b"var(")
+                    && (index == 0 || !is_name_byte(bytes[index - 1]))
+                {
+                    return Some(index);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+}
+
+/// The first comma of `text` outside parentheses and strings.
+fn top_level_comma(text: &str) -> Option<usize> {
+    let mut level = 0usize;
+    let mut quote = None;
+    for (index, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => level += 1,
+            (None, ')') => level = level.saturating_sub(1),
+            (None, ',') if level == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or_default().trim();
+    line.chars().take(80).collect()
+}
+
+/// The parser of the stylesheet's rules.
+struct Rules<'a> {
+    vocabulary: &'a Vocabulary,
+    /// The appearance of the `@media` block being parsed.
+    scheme: Option<Scheme>,
+    report: StyleReport,
+    rules: Vec<Rule>,
+}
+
+/// A selector the subset does not support.
+struct Refused;
+
+impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
+    type Prelude = Option<Vec<Selector>>;
+    type QualifiedRule = ();
+    type Error = ();
+
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Self::Prelude, ParseError<()>> {
+        let line = input.current_source_location().line + 1;
+        let start = input.position();
+        let selectors = selector_list(input);
+        let text = first_line(input.slice_from(start));
+        match selectors {
+            Ok(selectors) => {
+                // Names after `plugin-view` are the plugin's.
+                let unknown: Vec<String> = selectors
+                    .iter()
+                    .flat_map(|selector| {
+                        selector
+                            .compounds
+                            .iter()
+                            .take_while(|compound| compound.name != PLUGIN_VIEW)
+                    })
+                    .map(|compound| compound.name.clone())
+                    .filter(|name| !self.vocabulary.knows(name))
+                    .collect();
+                if unknown.is_empty() {
+                    Ok(Some(selectors))
+                } else {
+                    self.report.unknown_names.extend(unknown);
+                    Ok(None)
+                }
+            }
+            Err(Refused) => {
+                self.report.issues.push((line, Issue::Selector(text)));
+                // Consume the rest of the prelude; the block is skipped.
+                while input.next().is_ok() {}
+                Ok(None)
+            }
+        }
+    }
+
+    fn parse_block(
+        &mut self,
+        prelude: Self::Prelude,
+        _start: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<(), ParseError<()>> {
+        let Some(selectors) = prelude else {
+            // The block of a rule that is left out.
+            while input.next().is_ok() {}
+            return Ok(());
+        };
+        let mut body = Declarations {
+            report: &mut self.report,
+            declarations: Vec::new(),
+        };
+        let results: Vec<_> = RuleBodyParser::new(input, &mut body).collect();
+        for result in results {
+            if let Err((_, slice, location)) = result {
+                let text = first_line(slice);
+                if !text.is_empty() {
+                    body.report
+                        .issues
+                        .push((location.line + 1, Issue::Value(text)));
+                }
+            }
+        }
+        let declarations = body.declarations;
+        if self.rules.len() < MAX_RULES && !declarations.is_empty() {
+            self.rules.push(Rule {
+                selectors,
+                scheme: self.scheme,
+                declarations,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl<'i> AtRuleParser<'i> for Rules<'_> {
+    type Prelude = Option<Scheme>;
+    type AtRule = ();
+    type Error = ();
+
+    fn parse_prelude(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<Self::Prelude, ParseError<()>> {
+        let line = input.current_source_location().line + 1;
+        let start = input.position();
+        let scheme = if name.eq_ignore_ascii_case("media") && self.scheme.is_none() {
+            input
+                .try_parse(|input| {
+                    input.expect_parenthesis_block()?;
+                    input.parse_nested_block(|input| {
+                        input.expect_ident_matching("prefers-color-scheme")?;
+                        input.expect_colon()?;
+                        let value = input.expect_ident_cloned()?;
+                        input.expect_exhausted()?;
+                        match &*value.to_ascii_lowercase() {
+                            "dark" => Ok(Scheme::Dark),
+                            "light" => Ok(Scheme::Light),
+                            _ => Err(ParseError::<()>::custom(())),
+                        }
+                    })
+                })
+                .ok()
+                .filter(|_| input.is_exhausted())
+        } else {
+            None
+        };
+        if scheme.is_none() {
+            while input.next().is_ok() {}
+            let text = format!("@{name} {}", first_line(input.slice_from(start)));
+            self.report
+                .issues
+                .push((line, Issue::AtRule(text.trim().to_owned())));
+        }
+        Ok(scheme)
+    }
+
+    fn rule_without_block(
+        &mut self,
+        _prelude: Self::Prelude,
+        _start: &ParserState,
+    ) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn parse_block(
+        &mut self,
+        prelude: Self::Prelude,
+        _start: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<(), ParseError<()>> {
+        let Some(scheme) = prelude else {
+            while input.next().is_ok() {}
+            return Ok(());
+        };
+        self.scheme = Some(scheme);
+        let results: Vec<_> = StyleSheetParser::new(input, self).collect();
+        self.scheme = None;
+        for result in results {
+            if let Err((_, slice, location)) = result {
+                let text = first_line(slice);
+                if !text.is_empty() {
+                    self.report
+                        .issues
+                        .push((location.line + 1, Issue::Selector(text)));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The parser of a rule's declarations.
+struct Declarations<'a> {
+    report: &'a mut StyleReport,
+    declarations: Vec<Declaration>,
+}
+
+impl<'i> DeclarationParser<'i> for Declarations<'_> {
+    type Declaration = ();
+    type Error = ();
+
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _start: &ParserState,
+    ) -> Result<(), ParseError<()>> {
+        let line = input.current_source_location().line + 1;
+        let start = input.position();
+        while input.next().is_ok() {}
+        let text = input.slice_from(start).trim();
+        if name.starts_with("--") {
+            if text.is_empty() || text.len() > 4096 {
+                self.report
+                    .issues
+                    .push((line, Issue::Value(name.to_string())));
+            } else {
+                self.declarations.push(Declaration::Custom {
+                    name: name.to_string(),
+                    text: text.to_owned(),
+                });
+            }
+            return Ok(());
+        }
+        let lowered = name.to_ascii_lowercase();
+        let Some(property) = Property::from_name(&lowered) else {
+            self.report.issues.push((line, Issue::Property(lowered)));
+            return Ok(());
+        };
+        if find_var(text).is_some() {
+            self.declarations.push(Declaration::Deferred {
+                property,
+                text: text.to_owned(),
+            });
+            return Ok(());
+        }
+        match parse_value(property, text) {
+            Ok(parsed) => {
+                if parsed.clamped {
+                    self.report.issues.push((line, Issue::Clamped(lowered)));
+                }
+                self.declarations
+                    .push(Declaration::Parsed(parsed.longhands));
+            }
+            Err(_) => self.report.issues.push((
+                line,
+                Issue::Value(format!("{lowered}: {}", first_line(text))),
+            )),
+        }
+        Ok(())
+    }
+}
+
+impl<'i> AtRuleParser<'i> for Declarations<'_> {
+    type Prelude = ();
+    type AtRule = ();
+    type Error = ();
+}
+
+impl<'i> QualifiedRuleParser<'i> for Declarations<'_> {
+    type Prelude = ();
+    type QualifiedRule = ();
+    type Error = ();
+}
+
+impl<'i> RuleBodyItemParser<'i, (), ()> for Declarations<'_> {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+
+    // Nested rules are not supported.
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
+
+/// A list of selectors; any unsupported selector leaves the whole list
+/// out, as in CSS.
+fn selector_list(input: &mut Parser) -> Result<Vec<Selector>, Refused> {
+    let mut selectors = Vec::new();
+    loop {
+        let selector = selector(input)?;
+        selectors.push(selector);
+        if selectors.len() > MAX_SELECTORS {
+            return Err(Refused);
+        }
+        if input.is_exhausted() {
+            return Ok(selectors);
+        }
+        input.expect_comma().map_err(|_| Refused)?;
+    }
+}
+
+/// One selector: compounds joined by descendant (whitespace) or child
+/// (`>`) combinators.
+fn selector(input: &mut Parser) -> Result<Selector, Refused> {
+    let mut compounds = Vec::new();
+    let mut combinators = Vec::new();
+    // Leading whitespace.
+    while input
+        .try_parse(|input| match input.next_including_whitespace() {
+            Ok(Token::WhiteSpace(_)) => Ok(()),
+            _ => Err(()),
+        })
+        .is_ok()
+    {}
+    loop {
+        compounds.push(compound(input)?);
+        if compounds.len() > MAX_COMPOUNDS {
+            return Err(Refused);
+        }
+        // What follows: whitespace, `>`, a comma, or the end.
+        let mut combinator = None;
+        loop {
+            let state = input.state();
+            match input.next_including_whitespace() {
+                Ok(Token::WhiteSpace(_)) => {
+                    combinator.get_or_insert(Combinator::Descendant);
+                }
+                Ok(Token::Delim('>')) => {
+                    if combinator == Some(Combinator::Child) {
+                        return Err(Refused);
+                    }
+                    combinator = Some(Combinator::Child);
+                }
+                Ok(Token::Delim('+' | '~')) => return Err(Refused),
+                Ok(_) => {
+                    input.reset(&state);
+                    break;
+                }
+                Err(_) => {
+                    input.reset(&state);
+                    break;
+                }
+            }
+        }
+        let state = input.state();
+        let ends = input.is_exhausted() || matches!(input.next(), Ok(Token::Comma));
+        input.reset(&state);
+        if ends {
+            if combinator == Some(Combinator::Child) {
+                return Err(Refused);
+            }
+            break;
+        }
+        combinators.push(combinator.ok_or(Refused)?);
+    }
+    let specificity = compounds.iter().fold((0, 0), |(classes, names), compound| {
+        (
+            classes + compound.states.count() + compound.attributes.len() as u16,
+            names + 1,
+        )
+    });
+    Ok(Selector {
+        compounds,
+        combinators,
+        specificity,
+    })
+}
+
+/// A name followed by attributes and states, with no whitespace between.
+fn compound(input: &mut Parser) -> Result<Compound, Refused> {
+    let name = match input.next_including_whitespace() {
+        Ok(Token::Ident(name)) => name.to_ascii_lowercase(),
+        _ => return Err(Refused),
+    };
+    let mut compound = Compound {
+        name,
+        states: States::NONE,
+        attributes: Vec::new(),
+    };
+    loop {
+        let state = input.state();
+        match input.next_including_whitespace() {
+            Ok(Token::SquareBracketBlock) => {
+                let attribute = input
+                    .parse_nested_block(|input| {
+                        let name = input.expect_ident_cloned()?.to_ascii_lowercase();
+                        input.expect_delim('=')?;
+                        let value = match input.next()?.clone() {
+                            Token::Ident(value) | Token::QuotedString(value) => value.to_string(),
+                            Token::Number {
+                                int_value: Some(value),
+                                ..
+                            } => value.to_string(),
+                            _ => return Err(ParseError::<()>::custom(())),
+                        };
+                        input.expect_exhausted()?;
+                        Ok((name, value))
+                    })
+                    .map_err(|_| Refused)?;
+                compound.attributes.push(attribute);
+            }
+            Ok(Token::Colon) => match input.next_including_whitespace() {
+                Ok(Token::Ident(state_name)) => {
+                    let state =
+                        States::from_name(&state_name.to_ascii_lowercase()).ok_or(Refused)?;
+                    compound.states = compound.states.with(state);
+                }
+                _ => return Err(Refused),
+            },
+            Ok(Token::Delim('*' | '.' | '|')) | Ok(Token::IDHash(_)) | Ok(Token::Hash(_)) => {
+                return Err(Refused);
+            }
+            _ => {
+                input.reset(&state);
+                return Ok(compound);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::Rgba;
+
+    fn sheet(text: &str) -> Stylesheet {
+        Stylesheet::parse(text, &Vocabulary::version(1))
+    }
+
+    fn hex(color: Option<Hsla>) -> String {
+        let rgba = Rgba::from(color.expect("a color"));
+        let byte = |value: f32| (value * 255.).round() as u8;
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            byte(rgba.r),
+            byte(rgba.g),
+            byte(rgba.b)
+        )
+    }
+
+    const SELECTED: [(&str, &str); 1] = [("kind", "document")];
+
+    fn tree_item(states: States) -> [Part<'static>; 4] {
+        [
+            Part::new("window"),
+            Part::new("sidebar"),
+            Part::new("tree"),
+            Part::new("tree-item").states(states).attributes(&SELECTED),
+        ]
+    }
+
+    #[test]
+    fn selectors_match_by_name_descendant_child_state_and_attribute() {
+        let stylesheet = sheet(
+            r#"
+            tree-item { color: #111111 }
+            sidebar tree-item { color: #222222 }
+            window > tree-item { color: #999999 }
+            tree > tree-item:selected { color: #333333 }
+            tree-item[kind="folder"] { color: #888888 }
+            "#,
+        );
+        assert!(stylesheet.report().is_empty(), "{:?}", stylesheet.report());
+        let none = Variables::new();
+        assert_eq!(
+            hex(stylesheet
+                .style(&tree_item(States::NONE), false, &none)
+                .color),
+            "#222222"
+        );
+        assert_eq!(
+            hex(stylesheet
+                .style(
+                    &tree_item(States::SELECTED.with(States::HOVER)),
+                    false,
+                    &none
+                )
+                .color),
+            "#333333"
+        );
+        // A part that no rule names has no style.
+        assert!(
+            stylesheet
+                .style(&[Part::new("window")], false, &none)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn specificity_then_order_decide() {
+        let stylesheet = sheet(
+            r#"
+            tree-item:hover { color: #000001 }
+            sidebar tree-item { color: #000002 }
+            tree-item { color: #000003; padding: 4px }
+            tree-item { color: #000004 }
+            "#,
+        );
+        let none = Variables::new();
+        // `:hover` (0, 1, 1) beats two names (0, 0, 2).
+        let style = stylesheet.style(&tree_item(States::HOVER), false, &none);
+        assert_eq!(hex(style.color), "#000001");
+        assert_eq!(style.padding, Some([4.; 4]));
+        // Two names beat one; among equals the later wins.
+        assert_eq!(
+            hex(stylesheet
+                .style(&tree_item(States::NONE), false, &none)
+                .color),
+            "#000002"
+        );
+        let alone = sheet("tree-item { color: #000003 } tree-item { color: #000004 }");
+        assert_eq!(
+            hex(alone.style(&tree_item(States::NONE), false, &none).color),
+            "#000004"
+        );
+    }
+
+    #[test]
+    fn media_selects_rules_by_appearance() {
+        let stylesheet = sheet(
+            r#"
+            editor { color: #111111 }
+            @media (prefers-color-scheme: dark) { editor { color: #eeeeee } }
+            @media print { editor { color: #ff0000 } }
+            "#,
+        );
+        let editor = [Part::new("window"), Part::new("editor")];
+        let none = Variables::new();
+        assert_eq!(
+            hex(stylesheet.style(&editor, false, &none).color),
+            "#111111"
+        );
+        assert_eq!(hex(stylesheet.style(&editor, true, &none).color), "#eeeeee");
+        assert!(matches!(
+            stylesheet.report().issues[..],
+            [(_, Issue::AtRule(_))]
+        ));
+    }
+
+    #[test]
+    fn variables_inherit_and_settings_win() {
+        let stylesheet = sheet(
+            r#"
+            window { --accent: #5e81ac; --line: var(--accent) }
+            sidebar { --accent: #a3be8c }
+            tree-item { color: var(--accent); border: 1px solid var(--line); background: var(--missing, #010203) }
+            heading { color: var(--nothing) }
+            tab { color: var(--loop) ; --loop: var(--loop) }
+            "#,
+        );
+        assert!(stylesheet.report().is_empty(), "{:?}", stylesheet.report());
+        let none = Variables::new();
+        let style = stylesheet.style(&tree_item(States::NONE), false, &none);
+        // The nearest ancestor's value.
+        assert_eq!(hex(style.color), "#a3be8c");
+        // `--line` was resolved where it is declared: the window's accent.
+        assert_eq!(hex(style.border_color), "#5e81ac");
+        assert_eq!(style.background, Some(Background::Color(rgb(1, 2, 3))));
+        // A setting's value takes precedence.
+        let settings =
+            Variables::new().with_settings([("--accent".to_owned(), "#ff0000".to_owned())]);
+        assert_eq!(
+            hex(stylesheet
+                .style(&tree_item(States::NONE), false, &settings)
+                .color),
+            "#ff0000"
+        );
+        // An undefined variable without a fallback, and a cycle, do nothing.
+        let heading = [Part::new("content"), Part::new("heading")];
+        assert!(stylesheet.style(&heading, false, &none).color.is_none());
+        assert!(
+            stylesheet
+                .style(&[Part::new("tab")], false, &none)
+                .color
+                .is_none()
+        );
+    }
+
+    fn rgb(r: u8, g: u8, b: u8) -> Hsla {
+        Hsla::from(Rgba {
+            r: r as f32 / 255.,
+            g: g as f32 / 255.,
+            b: b as f32 / 255.,
+            a: 1.,
+        })
+    }
+
+    #[test]
+    fn unsupported_and_unknown_parts_are_ignored_and_reported() {
+        let stylesheet = sheet(
+            r#"
+            * { color: red }
+            tab + tab { color: red }
+            tab ~ tab { color: red }
+            tab::before { color: red }
+            tab:not(:hover) { color: red }
+            .class { color: red }
+            #id { color: red }
+            tab[kind^="x"] { color: red }
+            sidebar, :hover { color: red }
+            toolbar { color: red }
+            sidebar { display: none; margin: 0; width: 0; color: #123456; font-size: 99px; color: bogus }
+            sidebar { tab { color: red } }
+            @import url("x.css");
+            @font-face { font-family: X }
+            "#,
+        );
+        let report = stylesheet.report();
+        assert_eq!(report.unknown_names, BTreeSet::from(["toolbar".to_owned()]));
+        let count = |predicate: fn(&Issue) -> bool| {
+            report
+                .issues
+                .iter()
+                .filter(|(_, issue)| predicate(issue))
+                .count()
+        };
+        assert_eq!(
+            count(|issue| matches!(issue, Issue::Selector(_))),
+            9,
+            "{report:?}"
+        );
+        assert_eq!(
+            count(|issue| matches!(issue, Issue::Property(_))),
+            3,
+            "{report:?}"
+        );
+        assert_eq!(
+            count(|issue| matches!(issue, Issue::Clamped(_))),
+            1,
+            "{report:?}"
+        );
+        assert_eq!(
+            count(|issue| matches!(issue, Issue::AtRule(_))),
+            2,
+            "{report:?}"
+        );
+        assert!(
+            count(|issue| matches!(issue, Issue::Value(_))) >= 1,
+            "{report:?}"
+        );
+        // Only the supported declarations of the last rules remain.
+        let none = Variables::new();
+        let style = stylesheet.style(&[Part::new("window"), Part::new("sidebar")], false, &none);
+        assert_eq!(hex(style.color), "#123456");
+        assert_eq!(style.font_size, Some(40.));
+        assert!(
+            stylesheet
+                .style(&[Part::new("tab")], false, &none)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn plugin_views_have_their_own_names_and_more_names_can_be_added() {
+        let text = r#"
+            plugin-view[id="org.example.kanban"] lane-title:hover { color: #010101 }
+            plugin-view card[variant="badge"] { border-radius: 8px }
+            lane-title { color: #020202 }
+        "#;
+        let stylesheet = sheet(text);
+        // Outside a plugin view, a plugin's name is unknown.
+        assert_eq!(
+            stylesheet.report().unknown_names,
+            BTreeSet::from(["lane-title".to_owned()])
+        );
+        let plugin = [("id", "org.example.kanban")];
+        let badge = [("variant", "badge")];
+        let none = Variables::new();
+        let title = [
+            Part::new("window"),
+            Part::new("pane"),
+            Part::new(PLUGIN_VIEW).attributes(&plugin),
+            Part::new("lane-title").states(States::HOVER),
+        ];
+        assert_eq!(hex(stylesheet.style(&title, false, &none).color), "#010101");
+        let other = [("id", "org.example.other")];
+        let elsewhere = [
+            Part::new(PLUGIN_VIEW).attributes(&other),
+            Part::new("lane-title").states(States::HOVER),
+        ];
+        assert!(stylesheet.style(&elsewhere, false, &none).color.is_none());
+        let card = [
+            Part::new(PLUGIN_VIEW).attributes(&plugin),
+            Part::new("card").attributes(&badge),
+        ];
+        assert_eq!(
+            stylesheet.style(&card, false, &none).border_radius,
+            Some([8.; 4])
+        );
+
+        // Names can be added to the vocabulary, as a plugin's would be.
+        let vocabulary = Vocabulary::version(1).with_names(["lane-title".to_owned()]);
+        assert!(Stylesheet::parse(text, &vocabulary).report().is_empty());
+    }
+
+    #[test]
+    fn design_tokens_are_variables_that_rules_can_override() {
+        let mut theme = Theme::default();
+        theme.colors.primary = rgb(0x12, 0x34, 0x56);
+        theme.colors.border = rgb(0x65, 0x43, 0x21);
+        let variables = Variables::from_theme(&theme);
+        let stylesheet = sheet(
+            r#"
+            tab { color: var(--primary-background); border: 1px solid var(--border); font-family: var(--font-family); border-radius: var(--radius) }
+            sidebar { --border: #0a0b0c }
+            "#,
+        );
+        assert!(stylesheet.report().is_empty(), "{:?}", stylesheet.report());
+        let style = stylesheet.style(&[Part::new("window"), Part::new("tab")], false, &variables);
+        assert_eq!(hex(style.color), "#123456");
+        assert_eq!(hex(style.border_color), "#654321");
+        assert_eq!(
+            style.font_family,
+            Some(vec![FontFamily::Named(theme.font_family.to_string())])
+        );
+        assert_eq!(style.border_radius, Some([f32::from(theme.radius); 4]));
+        // A rule's custom property overrides a token below it.
+        let inside = [Part::new("sidebar"), Part::new("tab")];
+        assert_eq!(
+            hex(stylesheet.style(&inside, false, &variables).border_color),
+            "#0a0b0c"
+        );
+        // Every color token of the theme format has a variable.
+        assert!(COLOR_TOKENS.len() > 100);
+        assert!(variables.tokens.contains_key("--muted-foreground"));
+        assert!(variables.tokens.contains_key("--base-red-light"));
+    }
+
+    #[test]
+    fn later_origins_overlay_earlier_ones() {
+        let plugin = sheet("tab { color: #000001; padding: 2px }");
+        let theme = sheet("tab { color: #000002 }");
+        let none = Variables::new();
+        let chain = [Part::new("tab")];
+        let mut style = plugin.style(&chain, false, &none);
+        style.overlay(&theme.style(&chain, false, &none));
+        assert_eq!(hex(style.color), "#000002");
+        assert_eq!(style.padding, Some([2.; 4]));
+    }
+
+    #[test]
+    fn document_parts_with_attributes() {
+        let stylesheet = sheet(
+            r#"
+            content heading[level="2"] { font-size: 24px; font-weight: 700 }
+            editor[mode=preview] content { line-height: 1.8 }
+            task:checked { text-decoration: line-through }
+            "#,
+        );
+        let level = [("level", "2")];
+        let preview = [("mode", "preview")];
+        let none = Variables::new();
+        let heading = [
+            Part::new("editor").attributes(&preview),
+            Part::new("content"),
+            Part::new("heading").attributes(&level),
+        ];
+        assert_eq!(
+            stylesheet.style(&heading, false, &none).font_size,
+            Some(24.)
+        );
+        assert_eq!(
+            stylesheet.style(&heading[..2], false, &none).line_height,
+            Some(1.8)
+        );
+        let task = [
+            Part::new("content"),
+            Part::new("task").states(States::CHECKED),
+        ];
+        assert_eq!(
+            stylesheet.style(&task, false, &none).text_decoration,
+            Some(TextDecoration::LineThrough)
+        );
+    }
+}

@@ -17,6 +17,7 @@ use super::contrast::{self, ContrastReport};
 use super::theme_builtin;
 use super::theme_package::{self, MAX_PACKAGE, PackageError, ThemePackage};
 use super::theme_store::{self, InstalledTheme, Plan, Source};
+use super::theme_style::{Stylesheet, Vocabulary};
 
 /// Light or dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -164,6 +165,14 @@ pub enum Installed {
     Unchanged(String),
 }
 
+/// An update of an installed theme, offered to the user.
+#[derive(Clone, Debug)]
+pub struct Update {
+    pub version: String,
+    pub source: Source,
+    pub bytes: Vec<u8>,
+}
+
 /// The appearance of this device's interface.
 pub struct Appearance {
     mode: Mode,
@@ -174,6 +183,8 @@ pub struct Appearance {
     installed: Vec<InstalledTheme>,
     /// The package of the installed theme in use, once read.
     loaded: Option<Rc<ThemePackage>>,
+    /// The loaded package's stylesheet, parsed.
+    stylesheet: Option<Rc<Stylesheet>>,
     /// The hash of a package being read.
     loading: Option<String>,
     host: Rc<dyn AppearanceHost>,
@@ -191,6 +202,7 @@ impl Default for Appearance {
             safe: false,
             installed: Vec::new(),
             loaded: None,
+            stylesheet: None,
             loading: None,
             host: Rc::new(NoStorage),
         }
@@ -208,6 +220,7 @@ impl Appearance {
             safe,
             installed: record.installed,
             loaded: None,
+            stylesheet: None,
             loading: None,
             host,
         });
@@ -242,6 +255,32 @@ impl Appearance {
     /// The package of the installed theme in use, once read.
     pub fn loaded(cx: &App) -> Option<Rc<ThemePackage>> {
         cx.try_global::<Self>()?.loaded.clone()
+    }
+
+    /// The stylesheet of the theme in use, unless the default theme is in
+    /// use to recover from a theme.
+    pub fn stylesheet(cx: &App) -> Option<Rc<Stylesheet>> {
+        let appearance = cx.try_global::<Self>()?;
+        let ThemeChoice::Installed(id) = &appearance.theme else {
+            return None;
+        };
+        let loaded = appearance.loaded.as_ref()?;
+        if appearance.safe || &loaded.manifest.id != id {
+            return None;
+        }
+        appearance.stylesheet.clone()
+    }
+
+    /// Uses `package` as the loaded package, parsing its stylesheet.
+    fn set_loaded(&mut self, package: Option<ThemePackage>) {
+        self.stylesheet = package.as_ref().map(|package| {
+            let vocabulary = Vocabulary::version(package.manifest.names);
+            Rc::new(Stylesheet::parse(
+                package.style.as_deref().unwrap_or_default(),
+                &vocabulary,
+            ))
+        });
+        self.loaded = package.map(Rc::new);
     }
 
     /// The client's host, for picking and downloading packages.
@@ -367,7 +406,7 @@ impl Appearance {
                     appearance.loading = None;
                 }
                 if let Some(package) = package {
-                    appearance.loaded = Some(Rc::new(package));
+                    appearance.set_loaded(Some(package));
                     Self::apply(None, cx);
                 }
             });
@@ -429,7 +468,7 @@ impl Appearance {
                     .remove_package(&theme_store::package_name(&unused));
             }
             let in_use = appearance.theme == ThemeChoice::Installed(id.clone());
-            appearance.loaded = in_use.then(|| Rc::new(package));
+            appearance.set_loaded(in_use.then_some(package));
             if plan == Plan::Install {
                 Self::choose_theme(ThemeChoice::Installed(id), None, cx);
             } else {
@@ -443,9 +482,14 @@ impl Appearance {
         })
     }
 
-    /// Downloads the package of an installed theme again from its address;
-    /// `true` if it differs from the installed one and was installed.
-    pub async fn update(id: String, cx: &mut AsyncApp) -> Result<bool, InstallError> {
+    /// Downloads the package of an installed theme again from its address.
+    /// Returns the update to offer, if the package changed and is a valid
+    /// update of the theme; installing it is up to the user ([`Self::install`]
+    /// with the update's bytes and source).
+    pub async fn check_update(
+        id: String,
+        cx: &mut AsyncApp,
+    ) -> Result<Option<Update>, InstallError> {
         let (address, hash, download) = cx.update(|cx| {
             let theme = Self::installed(cx).into_iter().find(|theme| theme.id == id);
             match theme {
@@ -462,12 +506,20 @@ impl Appearance {
         })?;
         let bytes = download.await.map_err(InstallError::Failed)?;
         if theme_package::hash_hex(&bytes) == hash {
-            return Ok(false);
+            return Ok(None);
         }
-        match Self::install(bytes, Source::Address(address), false, cx).await? {
-            Installed::Changed(_) => Ok(true),
-            _ => Ok(false),
+        let package = theme_package::parse(&bytes).map_err(InstallError::Package)?;
+        if package.manifest.id != id {
+            // The address now serves another theme: not an update.
+            return Err(InstallError::Package(PackageError::Manifest(
+                "id".to_owned(),
+            )));
         }
+        Ok(Some(Update {
+            version: package.manifest.version,
+            source: Source::Address(address),
+            bytes,
+        }))
     }
 
     /// Uninstalls a theme: its record, package, and settings. If it was in
@@ -486,7 +538,7 @@ impl Appearance {
             .as_ref()
             .is_some_and(|package| package.manifest.id == id)
         {
-            appearance.loaded = None;
+            appearance.set_loaded(None);
         }
         if appearance.theme == ThemeChoice::Installed(id.to_owned()) {
             appearance.theme = ThemeChoice::Default;
@@ -607,6 +659,55 @@ mod tests {
         fn remove(&self, name: &str) {
             self.0.borrow_mut().remove(name);
         }
+
+        fn download(
+            &self,
+            address: &str,
+            _cx: &mut gpui_kit::App,
+        ) -> futures::future::LocalBoxFuture<'static, Result<Vec<u8>, String>> {
+            let served = self.0.borrow().get(&format!("download:{address}")).cloned();
+            Box::pin(futures::future::ready(
+                served.ok_or_else(|| "404".to_owned()),
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn updates_are_offered_and_applied_on_request(cx: &mut TestAppContext) {
+        let host = Rc::new(MemoryHost::default());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(host.clone(), false, cx);
+        });
+        let address = "https://themes.example/nord.refmd-theme".to_owned();
+        let source = Source::Address(address.clone());
+        let mut async_cx = cx.to_async();
+        let first = package("org.example.nord", "1");
+        host.write(&format!("download:{address}"), &first).unwrap();
+        install(first, source.clone(), false, &mut async_cx)
+            .await
+            .unwrap();
+        let id = "org.example.nord".to_owned();
+        // Nothing changed at the address.
+        let none = Appearance::check_update(id.clone(), &mut async_cx).await;
+        assert!(matches!(none, Ok(None)));
+        // A new package is offered, and installed only when asked.
+        let second = package("org.example.nord", "2");
+        host.write(&format!("download:{address}"), &second).unwrap();
+        let update = Appearance::check_update(id.clone(), &mut async_cx)
+            .await
+            .unwrap()
+            .expect("an update");
+        let hash = super::super::theme_package::hash_hex(&second);
+        cx.update(|cx| assert_ne!(Appearance::installed(cx)[0].hash, hash));
+        let applied = install(update.bytes, update.source, false, &mut async_cx).await;
+        assert_eq!(applied, Ok(Installed::Changed("Nord".into())));
+        cx.update(|cx| assert_eq!(Appearance::installed(cx)[0].hash, hash));
+        // An address that now serves another theme offers no update.
+        let other = package("org.example.other", "3");
+        host.write(&format!("download:{address}"), &other).unwrap();
+        let refused = Appearance::check_update(id, &mut async_cx).await;
+        assert!(matches!(refused, Err(InstallError::Package(_))));
     }
 
     #[gpui_kit::test]
@@ -688,6 +789,7 @@ mod tests {
             );
             assert_eq!(Theme::global(cx).theme_name().as_ref(), "Nord Dark");
             assert_eq!(Appearance::installed(cx).len(), 1);
+            assert!(Appearance::stylesheet(cx).is_some());
         });
         // The package is kept, and a new start reads it back.
         cx.update(|cx| Appearance::init(host.clone(), false, cx));
@@ -720,6 +822,7 @@ mod tests {
             assert_eq!(Appearance::theme(cx), ThemeChoice::Default);
             assert!(Appearance::installed(cx).is_empty());
             assert_eq!(Theme::global(cx).theme_name().as_ref(), "Default Dark");
+            assert!(Appearance::stylesheet(cx).is_none());
         });
         assert_eq!(
             host.0

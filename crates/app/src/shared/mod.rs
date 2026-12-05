@@ -31,6 +31,8 @@ pub mod text;
 pub mod theme_builtin;
 pub mod theme_package;
 pub mod theme_store;
+pub mod theme_style;
+pub mod theme_values;
 pub mod transfer;
 pub mod workbench;
 

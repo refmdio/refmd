@@ -29,6 +29,9 @@ base64ct = { version = "1.8.3", features = ["alloc"] }
 crc32fast = "1.5.6"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 sha2 = { version = "0.11.3", default-features = false }
+# The theme stylesheet, a subset of CSS (src/shared/theme_style.rs), with
+# Servo's tokenizer and rule parser.
+cssparser = { version = "0.38.0", default-features = false }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.

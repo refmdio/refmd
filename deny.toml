@@ -57,6 +57,17 @@ allow = ["MPL-2.0"]
 crate = "imbl-sized-chunks"
 allow = ["MPL-2.0"]
 
+# Reviewed: Servo's CSS tokenizer and parser, and the number formatting it
+# uses, read the stylesheets of themes. Used unmodified; MPL-2.0 is copyleft
+# per file, and their source remains available from crates.io.
+[[licenses.exceptions]]
+crate = "cssparser"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "dtoa-short"
+allow = ["MPL-2.0"]
+
 # Reviewed: these are the sources of SQLite (public-domain dedication, the
 # "blessing"), SQLCipher (BSD-3-Clause), and LibTomCrypt (public domain or
 # WTFPL), compiled into the client's local database. Both licenses are

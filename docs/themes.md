@@ -33,8 +33,15 @@ most 20 MiB, holding:
 | `fonts/` | OpenType or WOFF2 font files (section 7) | No |
 | `images/` | PNG, JPEG, or WebP images (section 7) | No |
 
-Any other entry, an entry outside these paths, a path with `..`, or a
-compressed size ratio above 100 makes the package invalid.
+A package holds at most 256 entries and 64 MiB once unpacked. It is a ZIP
+archive on one disk, without encryption or ZIP64 records, whose entries are
+stored or deflated, each checked against its CRC-32. The files of `fonts/`
+and `images/` sit directly in their directory, with names of at most 128
+characters made of ASCII letters, digits, spaces, `.`, `-`, and `_`, not
+starting with `.`. Any other entry, an entry outside these paths, a path with
+`..`, a repeated entry, or an entry compressed more than 100 times makes the
+package invalid. The manifest and the stylesheet are UTF-8 text of at most
+1 MiB each.
 
 The manifest names the theme:
 
@@ -95,8 +102,25 @@ universal selector, sibling combinators, and other pseudo-classes and
 pseudo-elements are not supported; a rule that uses them is ignored.
 
 `@media (prefers-color-scheme: dark)` and `light` select rules by the
-appearance in use. Custom properties (`--accent: #5e81ac`) and `var()` are
-supported, including the variables of settings (section 6).
+appearance in use; other media queries, nested `@media`, other at-rules such
+as `@import` and `@font-face`, and rules nested inside rules are ignored.
+
+Custom properties (`--accent: #5e81ac`) and `var(--name)` or `var(--name,
+fallback)` are supported. As in CSS, a part inherits the custom properties of
+the parts it is inside, and a custom property that uses `var()` is resolved
+where it is declared. The variables of settings (section 6) take precedence
+over the stylesheet's own.
+
+Every design token of the theme in use (section 3) is a variable as well,
+after the theme's tokens and the contrast checks of section 8 are applied:
+each color key of the token format as `--` followed by the key with dots
+replaced by hyphens, such as `var(--primary-background)`, `var(--border)`,
+or `var(--muted-foreground)`, and `--font-family`, `--mono-font-family`,
+`--font-size`, `--radius`, and `--radius-lg`. Rules that use them follow
+whichever theme is in use. The stylesheet's own custom properties can
+override them for the parts they apply to. A declaration whose variables cannot be resolved,
+as with an undefined variable without a fallback or a variable that refers to
+itself, has no effect.
 
 ### 4.2 Properties
 
@@ -116,6 +140,14 @@ supported, including the variables of settings (section 6).
 | `padding`, `gap` | 0 to 32px |
 | `opacity` | 0.4 to 1 |
 
+Colors are hexadecimal (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`), `rgb()`,
+`rgba()`, `hsl()`, `hsla()`, the named colors of CSS, or `transparent`.
+Lengths are in `px` or `rem` (16 pixels). `background-color` is accepted for
+`background`; a `linear-gradient()` has an angle or a side (`to right`) and
+exactly two color stops. A shadow is `[inset] x y [blur [spread]] [color]`,
+with offsets and spread from −32 to 32px and blur from 0 to 64px; without a
+color it uses the text color. `!important` is accepted and has no effect.
+
 Values outside these ranges are clamped. Other properties are ignored.
 Properties that would move, hide, or resize parts beyond their padding,
 such as `display`, `position`, `width`, or `margin`, are not supported:
@@ -127,7 +159,8 @@ The parts of the interface that rules can name form a versioned list. A
 version may add names; a name is renamed or removed only in a new version,
 and clients keep accepting the names of the previous version for at least
 one major release. Rules with unknown names are ignored, and the client
-reports them in the theme's details.
+reports them in the theme's details, with the selectors, properties, values,
+and at-rules it ignored and the values it clamped.
 
 Version 1:
 
@@ -224,7 +257,8 @@ before they are decoded, as attachments are.
 Themes are installed like plugins ([Plugins](plugins.md), section 7):
 
 - from a file, or from an HTTPS address, whose package is recorded with its
-  SHA-384 hash;
+  SHA-384 hash; the web client downloads without credentials, so the address
+  must allow the client's origin to read it (CORS);
 - an update is offered when the package at the recorded address changes;
 - a package from another source that claims an installed theme's `id` is not
   an update: the client offers to replace the installed theme, which resets
@@ -254,3 +288,8 @@ the language of section 4, whose selectors must begin with its own
 `plugin-view[id="…"]`; rules that name other parts are ignored. Rules apply
 in this order, later ones winning: the client's own styles, the plugin's
 stylesheet, the theme's rules, and the theme's settings. The checks of section 8 apply to plugin views as well.
+
+Plugins should style their views with the design token variables of
+section 4.1 and with variants rather than with fixed colors, so that their
+views follow every theme, including the high-contrast theme. Fixed colors
+are allowed, and are subject to the same contrast checks.
