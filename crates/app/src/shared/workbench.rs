@@ -271,6 +271,12 @@ impl<B: Hooks> Workbench<B> {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("workbench.search")));
         let name = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
+            // Focus that has nowhere to return, as after a dialog opened from
+            // a menu closes, comes back to the workbench, so that its
+            // shortcuts keep working.
+            cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(&this.focus, cx);
+            }),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.update_results(cx),
                 InputEvent::PressEnter { .. } => {

@@ -855,6 +855,65 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
     assert_eq!(events.last().map(String::as_str), Some("purge"));
 }
 
+/// After a dialog opened from a menu closes, the focus it had nowhere to
+/// return to comes back to the workbench, so that shortcuts keep working.
+#[gpui_kit::test]
+fn shortcuts_work_after_a_dialog_from_a_menu_closes(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let document = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(crate::shared::ItemId::from(document), window, cx)
+        });
+        window.render_frame(cx);
+        crate::shared::choose_menu_item(
+            window,
+            "document-menu",
+            &crate::i18n::tr("tree.move_menu"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        window.press("ctrl-shift-p", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx), "the palette did not open");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
     use refmd_engine::document::KIND_MARKDOWN;
