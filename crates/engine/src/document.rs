@@ -604,9 +604,9 @@ pub(crate) fn import(
     Ok(true)
 }
 
-/// Imports an accepted update batch of another sender without storing the
-/// document, for a caller that imports several and stores it once. Returns
-/// whether the batch brought operations.
+/// Imports an update batch of another sender that the workspace view
+/// accepted, without storing the document, for a caller that imports several
+/// and stores it once. Returns whether the batch brought operations.
 pub(crate) fn import_unsaved(
     document: &mut Document,
     batch: &UpdateBatch,
@@ -614,7 +614,9 @@ pub(crate) fn import_unsaved(
     key: &[u8; 32],
 ) -> Result<bool, Error> {
     let header = &batch.tbs.header;
-    let update = open_update_batch(batch, signing_key, key)?;
+    // The workspace view verified the signature when it accepted the batch.
+    let update =
+        refmd_protocol::wire::ops::replay_verified(|| open_update_batch(batch, signing_key, key))?;
     let peer = crdt_peer(header.resource, &header.signer.certificate);
     let before = document.doc.oplog_vv();
     if !document.import_from(&update, peer)? {
@@ -631,7 +633,10 @@ pub(crate) fn import_snapshot_unsaved(
     signing_key: &refmd_protocol::wire::SignaturePublicKey,
     key: &[u8; 32],
 ) -> Result<bool, Error> {
-    let state = open_snapshot(snapshot, signing_key, key)?;
+    // The workspace view verified the signature when it accepted the
+    // snapshot.
+    let state =
+        refmd_protocol::wire::ops::replay_verified(|| open_snapshot(snapshot, signing_key, key))?;
     document.import_state(&state)
 }
 
