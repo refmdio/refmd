@@ -21,7 +21,9 @@ self.addEventListener("activate", (event) => {
 });
 
 // Files of one client build never change: their directory names the build.
-const immutable = (url) => url.pathname.startsWith("/rekindle/web/");
+// Font subsets for large scripts, loaded on demand, are named by their hash.
+const immutable = (url) =>
+  url.pathname.startsWith("/rekindle/web/") || /^\/fonts\/web\/[0-9a-f]{32}\.otf$/.test(url.pathname);
 // The client's page, its selector of the current build, and the page's own
 // files, under their plain or digested names, change with each release; the
 // network answers first, the cache when offline.
