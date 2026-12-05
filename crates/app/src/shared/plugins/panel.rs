@@ -6,7 +6,9 @@
 //! and how it lists workspaces and recommendations, downloads modules, and
 //! lets the user pick a module file.
 
-use crate::shared::theme_parts::{SafeTone, Themed as _, panel_chain, protected_alert, safe_text};
+use crate::shared::theme_parts::{
+    SafeTone, Themed as _, panel_chain, protected_alert, safe_code, safe_text,
+};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -435,8 +437,8 @@ impl PluginsPanel {
             .iter()
             .map(describe_capability)
             .collect();
-        let description = tr_with(
-            "plugins.offer",
+        let about = tr_with(
+            "plugins.offer_about",
             &[
                 ("name", &crate::shared::plugins::localized(&manifest.name)),
                 ("version", &manifest.version),
@@ -445,54 +447,40 @@ impl PluginsPanel {
                     "description",
                     &crate::shared::plugins::localized(&manifest.description),
                 ),
-                (
-                    "capabilities",
-                    &if capabilities.is_empty() {
-                        tr("plugins.nothing").to_string()
-                    } else {
-                        capabilities.join("; ")
-                    },
-                ),
-                ("hash", &candidate.hash),
             ],
         )
         .to_string();
-        let new_capabilities: Vec<String> = match &installed {
-            Some(installed) => manifest
+        let hash = candidate.hash.clone();
+        // What differs from the installed version, for an update.
+        let mut notes: Vec<String> = Vec::new();
+        if let Some(installed) = &installed {
+            let new_capabilities: Vec<String> = manifest
                 .capabilities
                 .iter()
                 .filter(|capability| !installed.manifest.capabilities.contains(capability))
                 .map(describe_capability)
-                .collect(),
-            None => Vec::new(),
-        };
-        let description = match &installed {
-            Some(installed) => {
-                let mut text = format!(
-                    "{description}\n\n{}",
-                    tr_with(
-                        "plugins.replaces",
-                        &[("version", &installed.manifest.version)]
-                    )
-                );
-                if !new_capabilities.is_empty() {
-                    text.push(' ');
-                    text.push_str(&tr_with(
-                        "plugins.asks_more",
-                        &[("capabilities", &new_capabilities.join("; "))],
-                    ));
-                }
-                if self.admin.registry().is_downgrade(&candidate) {
-                    text.push(' ');
-                    text.push_str(&tr_with(
-                        "plugins.older_version",
-                        &[("version", &installed.manifest.version)],
-                    ));
-                }
-                text
+                .collect();
+            let mut text = tr_with(
+                "plugins.replaces",
+                &[("version", &installed.manifest.version)],
+            )
+            .to_string();
+            if !new_capabilities.is_empty() {
+                text.push(' ');
+                text.push_str(&tr_with(
+                    "plugins.asks_more",
+                    &[("capabilities", &new_capabilities.join("; "))],
+                ));
             }
-            None => description,
-        };
+            if self.admin.registry().is_downgrade(&candidate) {
+                text.push(' ');
+                text.push_str(&tr_with(
+                    "plugins.older_version",
+                    &[("version", &installed.manifest.version)],
+                ));
+            }
+            notes.push(text);
+        }
         let (title, action) = match &installed {
             Some(_) => (
                 tr_with(
@@ -519,21 +507,21 @@ impl PluginsPanel {
         // replaces it only if the user says so, and inherits nothing on this
         // device (M7).
         let replacing = self.admin.registry().collides(&candidate);
-        let (title, description, action) = if replacing {
+        let (title, action) = if replacing {
+            notes.insert(
+                0,
+                tr_with("plugins.replace_hint", &[("id", &manifest.id)]).to_string(),
+            );
             (
                 tr_with(
                     "plugins.replace_title",
                     &[("name", &crate::shared::plugins::localized(&manifest.name))],
                 )
                 .to_string(),
-                format!(
-                    "{}\n\n{description}",
-                    tr_with("plugins.replace_hint", &[("id", &manifest.id)])
-                ),
                 tr("plugins.replace"),
             )
         } else {
-            (title, description, action)
+            (title, action)
         };
         let this = cx.entity().downgrade();
         window.open_alert_dialog(
@@ -541,9 +529,45 @@ impl PluginsPanel {
             protected_alert(replacing, move |alert, _, cx| {
                 let this = this.clone();
                 let candidate = candidate.clone();
+                // What the plugin is, what it may ask for, one capability a
+                // line, and its module's hash in the pinned monospace face.
+                let description = v_flex()
+                    .gap_3()
+                    .children(
+                        notes
+                            .iter()
+                            .map(|note| safe_text(note.clone(), SafeTone::Normal, cx)),
+                    )
+                    .child(safe_text(about.clone(), SafeTone::Muted, cx))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(safe_text(tr("plugins.offer_asks"), SafeTone::Normal, cx))
+                            .when(capabilities.is_empty(), |this| {
+                                this.child(safe_text(tr("plugins.nothing"), SafeTone::Muted, cx))
+                            })
+                            .children(capabilities.iter().map(|capability| {
+                                h_flex()
+                                    .gap_2()
+                                    .items_start()
+                                    .child(safe_text("•", SafeTone::Muted, cx))
+                                    .child(div().flex_1().min_w_0().child(safe_text(
+                                        capability.clone(),
+                                        SafeTone::Muted,
+                                        cx,
+                                    )))
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(safe_text(tr("plugins.offer_hash"), SafeTone::Normal, cx))
+                            .child(safe_code(hash.clone(), cx).text_sm()),
+                    )
+                    .child(safe_text(tr("plugins.offer_granted"), SafeTone::Muted, cx));
                 let alert = alert
                     .title(safe_text(title.clone(), SafeTone::Normal, cx))
-                    .description(safe_text(description.clone(), SafeTone::Muted, cx))
+                    .description(description)
                     .confirm()
                     .ok_text(action.clone());
                 let alert = if replacing {
