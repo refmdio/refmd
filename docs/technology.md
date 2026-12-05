@@ -170,6 +170,39 @@ limit in requirements section 2.3). They are loaded on demand:
 The fonts are distributed under the SIL Open Font License, whose text ships
 with the client.
 
+### 3.3 Accessibility
+
+The desktop client meets requirement 2.5 as follows; the web client's
+accessibility mirror is described in section 3.
+
+- **Platform accessibility.** GPUI builds an AccessKit tree of the window,
+  which the platform adapters expose: AT-SPI on Linux, NSAccessibility on
+  macOS, and UI Automation on Windows. GPUI Kit's components carry roles,
+  names, states, and focus into it. A test renders every screen of the
+  desktop client, including each sheet and dialog, and fails if a control
+  that assistive technology reaches has no name.
+- **Keyboard.** Every control is reached with Tab and Shift+Tab, and every
+  command is in the command palette, with a shortcut the user can change.
+  The sidebar's tree takes only the pointer, so Go to Document and Switch
+  Workspace choose documents, folders, and workspaces by typing part of
+  their names; Widen Pane and Narrow Pane resize the panes that dividers
+  resize by dragging; Next Tab, Previous Tab, Focus Next Pane, and Focus
+  Previous Pane move between tabs and panes. In a document's text, where Tab
+  indents, Escape moves focus to the controls before it, so the text is not
+  a keyboard trap. When the command palette or a picker closes, focus
+  returns to where it was, or moves to what the command opened. A test
+  performs these with the keyboard alone.
+- **Contrast.** The client adjusts GPUI Kit's theme colors that fall short of
+  WCAG 2.2 AA, in the light and dark themes and whenever the theme changes:
+  text and its background reach 4.5:1, and the edges of inputs and the focus
+  ring reach 3:1 against the background. A test checks these pairs in both
+  themes, including muted text on the sidebar, the status bar, and selected
+  rows, and the text of primary, danger, and secondary buttons.
+- **Limits.** The checks are automated against GPUI Kit's observed elements
+  and theme colors; they do not replace testing with screen readers on each
+  platform, which is part of the release checklist (section 6). Images that
+  plugins render carry the names their plugins give them.
+
 ## 4. Rust Core
 
 | Area | Technology |

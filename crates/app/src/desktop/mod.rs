@@ -301,4 +301,6 @@ impl Render for RefmdApp {
 }
 
 #[cfg(test)]
+mod accessibility_tests;
+#[cfg(test)]
 mod tests;

@@ -21,14 +21,14 @@ use super::{Platform, RefmdApp};
 
 /// Initializes GPUI Kit with reduced motion, so that sheets and dialogs are
 /// in place in the first frame.
-fn init(cx: &mut TestAppContext) {
+pub(super) fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
 }
 
-fn window_options() -> WindowOptions {
+pub(super) fn window_options() -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             Default::default(),
@@ -87,7 +87,7 @@ fn sign_in_checks_the_server_address(cx: &mut TestAppContext) {
 
 /// An account whose engine synchronizes with a server held in memory after
 /// every local change.
-fn local_backend() -> (Rc<Backend>, Arc<Mutex<Engine>>) {
+pub(super) fn local_backend() -> (Rc<Backend>, Arc<Mutex<Engine>>) {
     let mut engine =
         Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
     engine.create_account(1).unwrap();

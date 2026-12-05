@@ -1,0 +1,421 @@
+//! Accessibility checks of the desktop's screens (requirement 2.5): every
+//! control that assistive technology reaches has a name.
+
+use std::rc::Rc;
+
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{AppContext as _, Role, TestAppContext, Window};
+use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+
+use super::tests::{init, local_backend, window_options};
+use super::workbench::Workbench;
+
+/// The roles of controls a person operates, which need a name.
+fn is_control(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::CheckBox
+            | Role::Switch
+            | Role::RadioButton
+            | Role::TextInput
+            | Role::MultilineTextInput
+            | Role::SearchInput
+            | Role::ComboBox
+            | Role::Tab
+            | Role::Link
+            | Role::MenuItem
+            | Role::ListBoxOption
+            | Role::TreeItem
+            | Role::Slider
+    )
+}
+
+/// The visible controls without an accessible name.
+fn unnamed(window: &Window) -> Vec<String> {
+    window
+        .elements()
+        .into_iter()
+        .filter(|element| element.visible() && element.role().is_some_and(is_control))
+        .filter(|element| element.label().is_none_or(|label| label.trim().is_empty()))
+        .map(|element| format!("{:?} at {:?}", element.role().unwrap(), element.path()))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn every_control_on_the_desktop_screens_has_a_name(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (plan, folder) = {
+        let mut engine = engine.lock().unwrap();
+        let folder = engine
+            .create_document(workspace, "Projects", KIND_FOLDER, None, 3)
+            .unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, Some(folder), 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "# Plan\n\nShip it.", 3)
+            .unwrap();
+        (plan, folder)
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+
+    let mut problems: Vec<String> = Vec::new();
+    let mut check =
+        |cx: &mut TestAppContext,
+         screen: &str,
+         open: &dyn Fn(&mut Workbench, &mut Window, &mut gpui_kit::Context<Workbench>)| {
+            cx.update_window(handle, |_, window, cx| {
+                gpui_kit::component::WindowExt::close_dialog(window, cx);
+                gpui_kit::component::WindowExt::close_sheet(window, cx);
+                workbench.update(cx, |workbench, cx| open(workbench, window, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                for problem in unnamed(window) {
+                    problems.push(format!("{screen}: {problem}"));
+                }
+            })
+            .unwrap();
+        };
+    let (plan, folder) = (plan.into(), folder.into());
+    check(cx, "workbench", &|_, _, _| {});
+    check(cx, "document", &|workbench, window, cx| {
+        workbench.open_document(plan, window, cx)
+    });
+    check(cx, "comments", &|workbench, window, cx| {
+        workbench.toggle_comments(window, cx)
+    });
+    check(cx, "history", &|workbench, window, cx| {
+        workbench.open_history(window, cx)
+    });
+    check(cx, "share", &|workbench, window, cx| {
+        workbench.share_target(window, cx)
+    });
+    check(cx, "palette", &|workbench, window, cx| {
+        workbench.show_palette(window, cx)
+    });
+    check(cx, "shortcuts", &|workbench, window, cx| {
+        workbench.show_shortcuts(window, cx)
+    });
+    check(cx, "folder", &|workbench, window, cx| {
+        workbench.show_folder(folder, window, cx)
+    });
+    check(cx, "trash", &|workbench, _, cx| workbench.show_trash(cx));
+    check(cx, "members", &|workbench, window, cx| {
+        workbench.open_members(window, cx)
+    });
+    check(cx, "account", &|workbench, window, cx| {
+        workbench.open_account(window, cx)
+    });
+    check(cx, "notifications", &|workbench, window, cx| {
+        workbench.open_notifications(window, cx);
+    });
+    check(cx, "plugins", &|workbench, window, cx| {
+        workbench.open_plugins(window, cx)
+    });
+    check(cx, "preferences", &|workbench, window, cx| {
+        workbench.open_preferences(window, cx);
+    });
+    assert!(
+        problems.is_empty(),
+        "controls without a name:\n{}",
+        problems.join("\n")
+    );
+}
+
+/// The focused control, by its role, name, and identifier.
+fn focused(window: &Window) -> Option<String> {
+    window
+        .elements()
+        .into_iter()
+        .find(|element| element.focused() == Some(true))
+        .map(|element| {
+            format!(
+                "{:?} {:?} {:?}",
+                element.role(),
+                element.label(),
+                element.path().last()
+            )
+        })
+}
+
+#[gpui_kit::test]
+fn documents_workspaces_and_dialogs_work_from_the_keyboard(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let notes = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    let team = engine.lock().unwrap().create_workspace("Team", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(notes, "Quarterly plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let keys = |cx: &mut TestAppContext, keys: &[&str]| {
+        for key in keys {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    };
+    let type_text = |cx: &mut TestAppContext, text: &str| {
+        cx.update_window(handle, |_, window, cx| window.input(text, cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let select = |cx: &mut TestAppContext, workspace| {
+        cx.update(|cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.select_workspace(workspace, cx)
+            })
+        });
+        cx.run_until_parked();
+    };
+    select(cx, team.into());
+
+    // Another workspace, chosen by typing its name.
+    keys(cx, &["ctrl-shift-o"]);
+    type_text(cx, "Notes");
+    keys(cx, &["enter"]);
+    assert_eq!(
+        cx.read(|cx| workbench.read(cx).selected_workspace()),
+        Some(notes.into())
+    );
+
+    // A document, opened by typing part of its name.
+    keys(cx, &["ctrl-p"]);
+    type_text(cx, "quart");
+    keys(cx, &["enter"]);
+    let opened = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .map(|editor| editor.read(cx).resource())
+    });
+    assert_eq!(opened, Some(plan.into()));
+
+    // Tab indents in the text; Escape leaves it for the controls before it.
+    cx.update_window(handle, |_, window, cx| {
+        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
+        body.update(cx, |body, cx| body.focus(window, cx));
+    })
+    .unwrap();
+    keys(cx, &["tab", "escape"]);
+    let now = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            focused(window)
+        })
+        .unwrap();
+    assert!(
+        now.as_deref()
+            .is_some_and(|now| !now.contains("Document text")),
+        "{now:?}"
+    );
+
+    // A dialog returns focus to where it was opened from.
+    cx.update_window(handle, |_, window, cx| {
+        let search = workbench.read(cx).search_input().clone();
+        search.update(cx, |search, cx| search.focus(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let before = cx
+        .update_window(handle, |_, window, _| focused(window))
+        .unwrap();
+    keys(cx, &["ctrl-shift-p", "escape"]);
+    let after = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            focused(window)
+        })
+        .unwrap();
+    assert_eq!(after, before);
+
+    // Panes are resized by commands as by dragging their divider.
+    let width = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let focused = workbench.read(cx).editing.layout.focused;
+            window
+                .find(gpui_kit::ElementId::NamedInteger(
+                    "pane".into(),
+                    u64::from(focused.0),
+                ))
+                .bounds()
+                .size
+                .width
+        })
+        .unwrap()
+    };
+    let run = |cx: &mut TestAppContext, command| {
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.run_command(command, window, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    run(cx, crate::shared::commands::Command::SplitRight);
+    let before = width(cx);
+    run(cx, crate::shared::commands::Command::GrowPane);
+    let wider = width(cx);
+    assert!(wider > before, "{wider:?} > {before:?}");
+    run(cx, crate::shared::commands::Command::ShrinkPane);
+    run(cx, crate::shared::commands::Command::ShrinkPane);
+    assert!(width(cx) < wider);
+}
+
+/// The relative luminance of a color (WCAG 2.2), composited over `under`.
+fn luminance(color: gpui_kit::Hsla, under: gpui_kit::Hsla) -> f32 {
+    let (top, bottom) = (gpui_kit::Rgba::from(color), gpui_kit::Rgba::from(under));
+    let blend = |a: f32, b: f32| a * top.a + b * (1. - top.a);
+    let channel = |value: f32| {
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(blend(top.r, bottom.r))
+        + 0.7152 * channel(blend(top.g, bottom.g))
+        + 0.0722 * channel(blend(top.b, bottom.b))
+}
+
+/// The contrast ratio of a color on a background.
+fn contrast(foreground: gpui_kit::Hsla, background: gpui_kit::Hsla) -> f32 {
+    let base = gpui_kit::Rgba::from(background);
+    let opaque = gpui_kit::Hsla::from(gpui_kit::Rgba { a: 1., ..base });
+    let (a, b) = (luminance(foreground, opaque), luminance(opaque, opaque));
+    let (light, dark) = if a > b { (a, b) } else { (b, a) };
+    (light + 0.05) / (dark + 0.05)
+}
+
+/// The pairs of colors the interface draws text and controls with, and the
+/// contrast each needs: 4.5:1 for text, 3:1 for the edges of controls and
+/// focus indicators (WCAG 2.2, 1.4.3 and 1.4.11).
+fn contrast_failures(cx: &gpui_kit::App) -> Vec<String> {
+    use gpui_kit::component::ActiveTheme as _;
+    let theme = cx.theme();
+    let pairs = [
+        (
+            "foreground on background",
+            theme.foreground,
+            theme.background,
+            4.5,
+        ),
+        (
+            "muted text on background",
+            theme.muted_foreground,
+            theme.background,
+            4.5,
+        ),
+        (
+            "muted text on secondary",
+            theme.muted_foreground,
+            theme.secondary,
+            4.5,
+        ),
+        (
+            "muted text on sidebar",
+            theme.muted_foreground,
+            theme.sidebar,
+            4.5,
+        ),
+        (
+            "danger text on background",
+            theme.danger,
+            theme.background,
+            4.5,
+        ),
+        (
+            "warning text on background",
+            theme.warning,
+            theme.background,
+            4.5,
+        ),
+        (
+            "primary button text",
+            theme.primary_foreground,
+            theme.primary,
+            4.5,
+        ),
+        (
+            "danger button text",
+            theme.danger_foreground,
+            theme.danger,
+            4.5,
+        ),
+        ("sidebar text", theme.sidebar_foreground, theme.sidebar, 4.5),
+        (
+            "active sidebar item text",
+            theme.sidebar_accent_foreground,
+            theme.sidebar_accent,
+            4.5,
+        ),
+        ("popover text", theme.popover_foreground, theme.popover, 4.5),
+        ("link on background", theme.link, theme.background, 4.5),
+        (
+            "input border on background",
+            theme.input,
+            theme.background,
+            3.,
+        ),
+        ("focus ring on background", theme.ring, theme.background, 3.),
+    ];
+    pairs
+        .into_iter()
+        .filter_map(|(name, foreground, background, needed)| {
+            let ratio = contrast(foreground, background);
+            (ratio < needed).then(|| format!("{name}: {ratio:.2} < {needed}"))
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn text_and_controls_have_enough_contrast_in_both_themes(cx: &mut TestAppContext) {
+    init(cx);
+    let mut failures = Vec::new();
+    for (name, mode) in [
+        ("light", gpui_kit::component::ThemeMode::Light),
+        ("dark", gpui_kit::component::ThemeMode::Dark),
+    ] {
+        cx.update(|cx| {
+            gpui_kit::component::Theme::change(mode, None, cx);
+            crate::apply_accessible_colors(cx);
+            for failure in contrast_failures(cx) {
+                failures.push(format!("{name}: {failure}"));
+            }
+        });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

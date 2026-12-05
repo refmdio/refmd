@@ -660,13 +660,13 @@ web.open_failed:
   ja: "ノートを開けませんでした: %{error}。"
 web.storage_hint:
   en: "This browser may delete your notes' local copy when it runs low on space. Changes that haven't synced yet would be lost, and you would need to add this browser to your account again."
-  ja: "空き容量が少なくなると、このブラウザーはノートのローカルコピーを削除することがあります。その場合、まだ同期していない変更は失われ、このブラウザーをアカウントに追加し直す必要があります。"
+  ja: "空き容量が少なくなると、このブラウザはノートのローカルコピーを削除することがあります。その場合、まだ同期していない変更は失われ、このブラウザをアカウントに追加し直す必要があります。"
 web.delete_failed:
   en: "Some data in this browser couldn't be deleted: %{error}."
-  ja: "このブラウザーの一部のデータを削除できませんでした: %{error}。"
+  ja: "このブラウザの一部のデータを削除できませんでした: %{error}。"
 web.sign_in_hint:
   en: "Your notes are encrypted in this browser. Sign in to open them."
-  ja: "ノートはこのブラウザーで暗号化されます。開くにはサインインしてください。"
+  ja: "ノートはこのブラウザで暗号化されます。開くにはサインインしてください。"
 web.sign_in:
   en: "Sign In"
   ja: "サインイン"
@@ -675,34 +675,34 @@ web.create_title:
   ja: "アカウントを作成"
 web.create_hint:
   en: "Your account's keys are created in this browser and never leave your devices. The server stores only encrypted data."
-  ja: "アカウントの鍵はこのブラウザーで作成され、あなたのデバイスの外に出ることはありません。サーバーには暗号化されたデータだけが保存されます。"
+  ja: "アカウントの鍵はこのブラウザで作成され、あなたのデバイスの外に出ることはありません。サーバーには暗号化されたデータだけが保存されます。"
 web.creating_account:
   en: "Creating Account"
   ja: "アカウントを作成中"
 web.recovery_hint:
   en: "You need this key to add a device or replace a lost one. It is shown only now and can't be recovered: store it somewhere safe, outside this browser."
-  ja: "デバイスの追加や紛失したデバイスの置き換えにはこのキーが必要です。表示されるのは今だけで、あとから取り戻すことはできません。このブラウザーの外の安全な場所に保管してください。"
+  ja: "デバイスの追加や紛失したデバイスの置き換えにはこのキーが必要です。表示されるのは今だけで、あとから取り戻すことはできません。このブラウザの外の安全な場所に保管してください。"
 web.saved_it:
   en: "I've Saved It"
   ja: "保管しました"
 web.add_title:
   en: "Add this browser to your account"
-  ja: "このブラウザーをアカウントに追加"
+  ja: "このブラウザをアカウントに追加"
 web.add_hint:
   en: "Your account was created on another device. Add this browser with that device or with your recovery key."
-  ja: "アカウントはほかのデバイスで作成されています。そのデバイスかリカバリーキーで、このブラウザーを追加してください。"
+  ja: "アカウントはほかのデバイスで作成されています。そのデバイスかリカバリーキーで、このブラウザを追加してください。"
 web.sign_out:
   en: "Sign Out"
   ja: "サインアウト"
 web.add_browser:
   en: "Add This Browser"
-  ja: "このブラウザーを追加"
+  ja: "このブラウザを追加"
 web.other_tab_title:
   en: "Your notes are open in another tab"
   ja: "ノートはほかのタブで開いています"
 web.other_tab_hint:
   en: "Notes can be open in one tab of this browser at a time. Use them here instead, or return to the other tab."
-  ja: "このブラウザーでノートを開けるのは一度に 1 つのタブだけです。代わりにこのタブで使うか、ほかのタブに戻ってください。"
+  ja: "このブラウザでノートを開けるのは一度に 1 つのタブだけです。代わりにこのタブで使うか、ほかのタブに戻ってください。"
 web.use_here:
   en: "Use Here"
   ja: "このタブで使う"
@@ -717,19 +717,19 @@ web.recovery_failed:
   ja: "このリカバリーキーではアカウントを復元できません: %{error}。"
 web.compare_hint:
   en: "Check that your other device shows this code, then approve this browser there."
-  ja: "ほかのデバイスに同じコードが表示されていることを確認し、そのデバイスでこのブラウザーを承認してください。"
+  ja: "ほかのデバイスに同じコードが表示されていることを確認し、そのデバイスでこのブラウザを承認してください。"
 web.added:
   en: "This browser is added. Opening your notes…"
-  ja: "このブラウザーが追加されました。ノートを開いています…"
+  ja: "このブラウザが追加されました。ノートを開いています…"
 web.enroll_offline:
   en: "This browser is offline. It continues when the connection returns."
-  ja: "このブラウザーはオフラインです。接続が戻ると続行します。"
+  ja: "このブラウザはオフラインです。接続が戻ると続行します。"
 web.enroll_hint:
   en: "Your account's keys are on your other devices. One of them adds this browser, or your recovery key restores the account here."
-  ja: "アカウントの鍵はほかのデバイスにあります。そのいずれかでこのブラウザーを追加するか、リカバリーキーでこのブラウザーにアカウントを復元してください。"
+  ja: "アカウントの鍵はほかのデバイスにあります。そのいずれかでこのブラウザを追加するか、リカバリーキーでこのブラウザにアカウントを復元してください。"
 web.offline:
   en: "Offline. Changes are saved in this browser and sent when the connection returns."
-  ja: "オフラインです。変更はこのブラウザーに保存され、接続が戻ると送信されます。"
+  ja: "オフラインです。変更はこのブラウザに保存され、接続が戻ると送信されます。"
 guest.your_name:
   en: "Your name"
   ja: "あなたの名前"
@@ -1201,3 +1201,27 @@ links.unavailable:
 preview.image_too_large:
   en: "The image is too large to show, or its format isn't supported."
   ja: "画像が大きすぎるか、形式に対応していないため表示できません。"
+command.go_to_document:
+  en: "Go to Document…"
+  ja: "文書へ移動…"
+command.switch_workspace:
+  en: "Switch Workspace…"
+  ja: "ワークスペースを切り替え…"
+tabs.type_document:
+  en: "Type part of a document or folder name"
+  ja: "文書またはフォルダの名前の一部を入力"
+tabs.type_workspace:
+  en: "Type part of a workspace name"
+  ja: "ワークスペース名の一部を入力"
+rendered.block_source:
+  en: "Markdown of the block being edited"
+  ja: "編集中のブロックの Markdown"
+rendered.empty:
+  en: "This document is empty. Press Enter or click here to write."
+  ja: "この文書は空です。Enter キーを押すか、ここをクリックして書き始めてください。"
+command.grow_pane:
+  en: "Widen Pane"
+  ja: "ペインを広げる"
+command.shrink_pane:
+  en: "Narrow Pane"
+  ja: "ペインを狭める"

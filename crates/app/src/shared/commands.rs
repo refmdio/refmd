@@ -18,6 +18,8 @@ pub const SETTING: &str = "keymap";
 pub enum Command {
     ShowCommands,
     KeyboardShortcuts,
+    GoToDocument,
+    SwitchWorkspace,
     NewDocument,
     NewFolder,
     NewWorkspace,
@@ -35,12 +37,16 @@ pub enum Command {
     FocusPreviousPane,
     MoveTabToNextPane,
     ClosePane,
+    GrowPane,
+    ShrinkPane,
 }
 
 impl Command {
-    pub const ALL: [Command; 19] = [
+    pub const ALL: [Command; 23] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
+        Command::GoToDocument,
+        Command::SwitchWorkspace,
         Command::NewDocument,
         Command::NewFolder,
         Command::NewWorkspace,
@@ -58,6 +64,8 @@ impl Command {
         Command::FocusPreviousPane,
         Command::MoveTabToNextPane,
         Command::ClosePane,
+        Command::GrowPane,
+        Command::ShrinkPane,
     ];
 
     /// The stable name in the stored keymap.
@@ -65,6 +73,8 @@ impl Command {
         match self {
             Command::ShowCommands => "show_commands",
             Command::KeyboardShortcuts => "keyboard_shortcuts",
+            Command::GoToDocument => "go_to_document",
+            Command::SwitchWorkspace => "switch_workspace",
             Command::NewDocument => "new_document",
             Command::NewFolder => "new_folder",
             Command::NewWorkspace => "new_workspace",
@@ -82,6 +92,8 @@ impl Command {
             Command::FocusPreviousPane => "focus_previous_pane",
             Command::MoveTabToNextPane => "move_tab_to_next_pane",
             Command::ClosePane => "close_pane",
+            Command::GrowPane => "grow_pane",
+            Command::ShrinkPane => "shrink_pane",
         }
     }
 
@@ -119,6 +131,8 @@ impl Command {
             return match self {
                 Command::ShowCommands => Some("cmd-shift-p"),
                 Command::KeyboardShortcuts => Some("cmd-,"),
+                Command::GoToDocument => Some("cmd-p"),
+                Command::SwitchWorkspace => Some("cmd-shift-o"),
                 Command::NewDocument => Some("cmd-n"),
                 Command::NewFolder => Some("cmd-shift-n"),
                 Command::SearchDocuments => Some("cmd-k"),
@@ -134,6 +148,8 @@ impl Command {
         match self {
             Command::ShowCommands => Some("ctrl-shift-p"),
             Command::KeyboardShortcuts => Some("ctrl-,"),
+            Command::GoToDocument => Some("ctrl-p"),
+            Command::SwitchWorkspace => Some("ctrl-shift-o"),
             Command::NewDocument => Some("ctrl-n"),
             Command::NewFolder => Some("ctrl-shift-n"),
             Command::SearchDocuments => Some("ctrl-k"),

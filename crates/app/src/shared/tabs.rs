@@ -4,6 +4,7 @@
 //! keyboard shortcuts, and the carets of others.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -11,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command as Palette, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
@@ -52,6 +53,9 @@ pub struct OpenTab<B: Hooks> {
 /// The state of tabs, panes, commands, and presence in a workbench.
 pub struct Editing<B: Hooks> {
     pub layout: Layout,
+    /// The sizes of the panes of each split, by the split's key, so that
+    /// commands can resize them as dragging their dividers does.
+    splits: std::cell::RefCell<BTreeMap<u64, Entity<ResizableState>>>,
     open: BTreeMap<TabKey, OpenTab<B>>,
     pub keymap: Keymap,
     pub peers: Peers,
@@ -70,6 +74,7 @@ impl<B: Hooks> Default for Editing<B> {
     fn default() -> Self {
         Self {
             layout: Layout::default(),
+            splits: Default::default(),
             open: BTreeMap::new(),
             keymap: Keymap::default(),
             peers: Peers::default(),
@@ -533,6 +538,8 @@ impl<B: Hooks> Workbench<B> {
         match command {
             Command::ShowCommands => self.show_palette(window, cx),
             Command::KeyboardShortcuts => self.show_shortcuts(window, cx),
+            Command::GoToDocument => self.go_to_document(window, cx),
+            Command::SwitchWorkspace => self.switch_workspace(window, cx),
             Command::NewDocument => self.new_document(window, cx),
             Command::NewFolder => self.new_folder(window, cx),
             Command::NewWorkspace => self.new_workspace(window, cx),
@@ -556,6 +563,8 @@ impl<B: Hooks> Workbench<B> {
             Command::FocusPreviousPane => self.cycle_pane(false, window, cx),
             Command::MoveTabToNextPane => self.move_tab_to_next_pane(window, cx),
             Command::ClosePane => self.close_pane(window, cx),
+            Command::GrowPane => self.resize_focused_pane(PANE_STEP, window, cx),
+            Command::ShrinkPane => self.resize_focused_pane(-PANE_STEP, window, cx),
         }
     }
 
@@ -592,6 +601,19 @@ impl<B: Hooks> Workbench<B> {
             return true;
         }
         let plain = keystroke.modifiers == Modifiers::default();
+        // Escape leaves the document's text, where Tab indents, for the
+        // controls before it (WCAG 2.1.2).
+        if plain
+            && keystroke.key == "escape"
+            && let Some(open) = self.active_tab()
+            && self.mode() == Some(Mode::Source)
+        {
+            let body = open.editor.read(cx).body().clone();
+            if body.focus_handle(cx).is_focused(window) && !body.read(cx).is_composing() {
+                window.focus_prev(cx);
+                return true;
+            }
+        }
         let rendered = self
             .active_tab()
             .and_then(|open| open.rendered.clone())
@@ -649,6 +671,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Opens the command palette.
     pub fn show_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = window.focused(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
         let this = cx.entity().downgrade();
@@ -680,6 +703,8 @@ impl<B: Hooks> Workbench<B> {
                 })
             });
             let confirm_this = this.clone();
+            let cancel_this = this.clone();
+            let (previous, cancel_previous) = (previous.clone(), previous.clone());
             let confirmed = found.clone();
             dialog.title(tr("tabs.commands")).w(px(520.)).child(
                 Palette::new(&state)
@@ -693,12 +718,200 @@ impl<B: Hooks> Workbench<B> {
                         };
                         window.close_dialog(cx);
                         confirm_this
-                            .update(cx, |this, cx| this.run_command(command, window, cx))
+                            .update(cx, |this, cx| {
+                                this.return_focus(previous.clone(), window, cx);
+                                this.run_command(command, window, cx)
+                            })
                             .ok();
                     })
-                    .on_cancel(|window, cx| window.close_dialog(cx)),
+                    .on_cancel(move |window, cx| {
+                        window.close_dialog(cx);
+                        cancel_this
+                            .update(cx, |this, cx| {
+                                this.return_focus(cancel_previous.clone(), window, cx)
+                            })
+                            .ok();
+                    }),
             )
         });
+    }
+
+    /// Opens a list to choose from by typing: the workspaces, or the
+    /// documents and folders of the selected workspace. The sidebar's tree
+    /// takes only the pointer, so this is how the keyboard reaches it.
+    fn show_picker(
+        &mut self,
+        title: SharedString,
+        placeholder: SharedString,
+        entries: Vec<(SharedString, SharedString, ItemId)>,
+        choose: Chooser<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = window.focused(cx);
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| state.focus(window, cx));
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let query = state.read(cx).query(cx).to_string();
+            let mut found: Vec<(i32, usize, &(SharedString, SharedString, ItemId))> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(order, entry)| {
+                    commands::fuzzy_match(&query, &entry.0).map(|(score, _)| (score, order, entry))
+                })
+                .collect();
+            found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let chosen: Vec<ItemId> = found.iter().map(|(_, _, entry)| entry.2).collect();
+            let items = found.iter().map(|(_, _, (name, detail, _))| {
+                let (name, detail) = (name.clone(), detail.clone());
+                CommandItem::new().label(name.clone()).child(move |_, cx| {
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .gap_4()
+                        .child(Label::new(name.clone()))
+                        .child(
+                            Label::new(detail.clone())
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                })
+            });
+            let (choose, this, cancel_this) = (choose.clone(), this.clone(), this.clone());
+            let (previous, cancel_previous) = (previous.clone(), previous.clone());
+            dialog.title(title.clone()).w(px(520.)).child(
+                Palette::new(&state)
+                    .placeholder(placeholder.clone())
+                    .filterable(false)
+                    .items(items)
+                    .on_query(|_, window, _| window.refresh())
+                    .on_confirm(move |path, window, cx| {
+                        let Some(item) = chosen.get(path.row).copied() else {
+                            return;
+                        };
+                        window.close_dialog(cx);
+                        let choose = choose.clone();
+                        this.update(cx, |this, cx| {
+                            this.return_focus(previous.clone(), window, cx);
+                            choose(this, item, window, cx)
+                        })
+                        .ok();
+                    })
+                    .on_cancel(move |window, cx| {
+                        window.close_dialog(cx);
+                        cancel_this
+                            .update(cx, |this, cx| {
+                                this.return_focus(cancel_previous.clone(), window, cx)
+                            })
+                            .ok();
+                    }),
+            )
+        });
+    }
+
+    /// Makes the focused pane larger or smaller by `step`, along the split
+    /// that holds it, as dragging its divider does (WCAG 2.1.1).
+    fn resize_focused_pane(&mut self, step: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.editing.layout.focused;
+        let Some((key, index)) = split_of(&self.editing.layout.root, focused, 0) else {
+            return;
+        };
+        let Some(state) = self.editing.splits.borrow().get(&key).cloned() else {
+            return;
+        };
+        state.update(cx, |state, cx| {
+            if let Some(size) = state.sizes().get(index).copied() {
+                state.resize_panel(index, (size + px(step)).max(px(120.)), window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Gives focus back to what had it before a dialog opened, or to the
+    /// workbench, so that the keyboard goes on from there (WCAG 2.4.3).
+    fn return_focus(
+        &mut self,
+        previous: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match previous {
+            Some(previous) => window.focus(&previous, cx),
+            None => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// Opens a document or folder of the selected workspace by typing part
+    /// of its name.
+    pub fn go_to_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let titles: std::collections::HashMap<ItemId, (String, Option<ItemId>)> = self
+            .documents
+            .iter()
+            .map(|document| (document.resource, (document.title.clone(), document.parent)))
+            .collect();
+        let path = |mut parent: Option<ItemId>| {
+            let mut parts = Vec::new();
+            while let Some((title, next)) = parent.and_then(|id| titles.get(&id)) {
+                parts.push(super::text::display_title(title));
+                parent = *next;
+                if parts.len() > 32 {
+                    break;
+                }
+            }
+            parts.reverse();
+            parts.join(" / ")
+        };
+        let entries = self
+            .documents
+            .iter()
+            .map(|document| {
+                (
+                    SharedString::from(super::text::display_title(&document.title)),
+                    SharedString::from(path(document.parent)),
+                    document.resource,
+                )
+            })
+            .collect();
+        self.show_picker(
+            tr("command.go_to_document"),
+            tr("tabs.type_document"),
+            entries,
+            Rc::new(|this, resource, window, cx| {
+                this.open_document(resource, window, cx);
+                // The text of the document it opened, ready for typing.
+                if let Some(editor) = this.editor().cloned() {
+                    editor.update(cx, |editor, cx| {
+                        editor.body().update(cx, |body, cx| body.focus(window, cx))
+                    });
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Selects a workspace by typing part of its name.
+    pub fn switch_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self
+            .workspaces
+            .iter()
+            .map(|workspace| {
+                (
+                    super::workbench::workspace_name(workspace),
+                    SharedString::default(),
+                    workspace.workspace,
+                )
+            })
+            .collect();
+        self.show_picker(
+            tr("command.switch_workspace"),
+            tr("tabs.type_workspace"),
+            entries,
+            Rc::new(|this, workspace, _, cx| this.select_workspace(workspace, cx)),
+            window,
+            cx,
+        );
     }
 
     /// Opens the keyboard shortcut settings.
@@ -936,13 +1149,21 @@ impl<B: Hooks> Workbench<B> {
                         Node::Split { .. } => depth as u32,
                     })
                     .unwrap_or(0);
-                let id =
-                    ElementId::NamedInteger("split".into(), u64::from(first) << 8 | depth as u64);
+                let key = split_key(first, depth);
+                let id = ElementId::NamedInteger("split".into(), key);
+                let state = self
+                    .editing
+                    .splits
+                    .borrow_mut()
+                    .entry(key)
+                    .or_insert_with(|| cx.new(|_| ResizableState::default()))
+                    .clone();
                 let group = match axis {
                     Axis::Row => h_resizable(id),
                     Axis::Column => v_resizable(id),
                 };
                 group
+                    .with_state(&state)
                     .children(children.iter().map(|child| {
                         resizable_panel().child(self.render_node(child, depth + 1, cx))
                     }))
@@ -1032,6 +1253,7 @@ impl<B: Hooks> Workbench<B> {
             .unwrap_or_default();
         v_flex()
             .id(ElementId::NamedInteger("pane".into(), u64::from(id.0)))
+            .test_support()
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -1161,5 +1383,52 @@ fn is_modifier(key: &str) -> bool {
 impl<B: Hooks> Editing<B> {
     pub fn open_count(&self) -> usize {
         self.open.len()
+    }
+}
+
+/// What a picker does with the item chosen.
+type Chooser<T> = Rc<dyn Fn(&mut T, ItemId, &mut Window, &mut Context<T>)>;
+
+/// How much a pane grows or shrinks by a command.
+const PANE_STEP: f32 = 80.;
+
+/// The key of a split: its first pane, or its depth for a nested split, and
+/// its depth.
+fn split_key(first: u32, depth: usize) -> u64 {
+    u64::from(first) << 8 | depth as u64
+}
+
+/// The innermost split that holds `pane`, as its key and the index of the
+/// child that holds the pane.
+fn split_of(node: &Node, pane: PaneId, depth: usize) -> Option<(u64, usize)> {
+    let Node::Split { children, .. } = node else {
+        return None;
+    };
+    for (index, child) in children.iter().enumerate() {
+        if let Some(inner) = split_of(child, pane, depth + 1) {
+            return Some(inner);
+        }
+        let holds = match child {
+            Node::Pane(child) => child.id == pane,
+            Node::Split { .. } => contains(child, pane),
+        };
+        if holds {
+            let first = children
+                .first()
+                .map(|child| match child {
+                    Node::Pane(pane) => pane.id.0,
+                    Node::Split { .. } => depth as u32,
+                })
+                .unwrap_or(0);
+            return Some((split_key(first, depth), index));
+        }
+    }
+    None
+}
+
+fn contains(node: &Node, pane: PaneId) -> bool {
+    match node {
+        Node::Pane(child) => child.id == pane,
+        Node::Split { children, .. } => children.iter().any(|child| contains(child, pane)),
     }
 }

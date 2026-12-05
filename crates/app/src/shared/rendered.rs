@@ -24,6 +24,7 @@ use super::editor::DocumentEditor;
 use super::presence::{self, Caret};
 use super::text::{line_and_column, map_offset};
 use super::workbench::Hooks;
+use crate::i18n::tr;
 
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
@@ -59,7 +60,7 @@ impl<B: Hooks> RenderedEditor<B> {
             TextareaState::new(window, cx)
                 .soft_wrap(true)
                 .auto_grow(1, 4000)
-                .placeholder("Write in Markdown")
+                .placeholder(tr("editor.placeholder"))
         });
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
@@ -472,7 +473,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .children(children)
                     .when(empty, |this| {
                         this.child(
-                            Label::new("This document is empty. Click here to write.")
+                            Label::new(tr("rendered.empty"))
                                 .text_color(cx.theme().muted_foreground),
                         )
                     }),
@@ -501,7 +502,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 Textarea::new(&self.input)
                     .accessibility_id("rendered-source")
                     .appearance(false)
-                    .aria_label("Markdown of the block being edited"),
+                    .aria_label(tr("rendered.block_source")),
             )
             .into_any_element()
     }
