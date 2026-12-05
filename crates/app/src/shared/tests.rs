@@ -463,3 +463,72 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+thread_local! {
+    /// The documents the fake backend was asked to publish.
+    static PUBLISHED: RefCell<Vec<ItemId>> = const { RefCell::new(Vec::new()) };
+}
+
+impl super::manage::Manage for Fake {
+    fn share_links(&self, _: ItemId) -> Reply<super::manage::Links> {
+        later(Ok(super::manage::Links::default()))
+    }
+
+    fn can_publish(&self, _: ItemId, _: ItemId) -> Reply<bool> {
+        later(Ok(true))
+    }
+
+    fn publish(&self, _: ItemId, resource: ItemId) -> Reply<String> {
+        PUBLISHED.with_borrow_mut(|published| published.push(resource));
+        later(Ok("https://refmd.test/p/plan".to_owned()))
+    }
+}
+
+/// Publishing stores the document as plaintext, so it happens only when
+/// the person confirms it, not when the button is pressed (F-SHARE-4).
+#[gpui_kit::test]
+fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (backend, _events) = Fake::new();
+    let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
+    let (handle, panel) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |_, cx| {
+            cx.new(|cx| super::panels::sharing::SharingPanel::new(backend, workspace, document, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let press = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    // Pressing Publish asks; cancelling publishes nothing.
+    press(cx, "publish-document");
+    assert!(PUBLISHED.with_borrow(Vec::is_empty));
+    press(cx, "cancel");
+    assert!(PUBLISHED.with_borrow(Vec::is_empty));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("ok").is_none());
+    })
+    .unwrap();
+
+    // Confirming publishes the document, once.
+    press(cx, "publish-document");
+    press(cx, "ok");
+    assert_eq!(PUBLISHED.with_borrow(Clone::clone), vec![document]);
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).published().map(str::to_owned)),
+        Some("https://refmd.test/p/plan".to_owned())
+    );
+}
