@@ -44,7 +44,7 @@ fn a_restricted_device_reads_and_edits_only_its_scope() {
     bot.enrollment_progress(100).unwrap();
     server.sync(&mut bot).unwrap();
     server.sync(&mut alice).unwrap();
-    let AddingDevice::Confirm { .. } = alice.adding_device_progress(100).unwrap() else {
+    let AddingDevice::Confirm { code, .. } = alice.adding_device_progress(100).unwrap() else {
         panic!("no request");
     };
     server.sync(&mut alice).unwrap();
@@ -59,10 +59,10 @@ fn a_restricted_device_reads_and_edits_only_its_scope() {
         permissions: Permissions::of(&[Permission::Edit, Permission::Comment]),
     }];
     assert!(matches!(
-        alice.approve_restricted_device(Vec::new(), 101),
+        alice.approve_restricted_device(Vec::new(), &code, 101),
         Err(Error::Refused(_))
     ));
-    alice.approve_restricted_device(scope, 101).unwrap();
+    alice.approve_restricted_device(scope, &code, 101).unwrap();
     server.sync(&mut alice).unwrap();
     server.sync(&mut bot).unwrap();
     assert_eq!(bot.enrollment_progress(102).unwrap(), Enrolling::Enrolled);

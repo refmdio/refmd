@@ -39,7 +39,8 @@ pub(crate) mod secret {
     pub const REQUEST: &str = "enrollment.request";
     /// On the existing device: the session and its encoded reveal.
     pub const SESSION: &str = "enrollment.session";
-    /// On the existing device: the new device the reveal was sent to.
+    /// On the existing device: the hash of the request the reveal answered,
+    /// which is the only request the device may certify.
     pub const TARGET: &str = "enrollment.target";
 }
 
@@ -68,6 +69,24 @@ pub enum AddingDevice {
     Waiting,
     /// Both devices show this code; the user confirms that they match.
     Confirm { device: Id, code: String },
+}
+
+/// The request a device being added sent, and the reveal that answered it.
+pub(crate) struct Pending {
+    pub(crate) request: EnrollmentRequest,
+    reveal: EnrollmentReveal,
+    /// Whether another request also answered the session.
+    others: bool,
+}
+
+impl Pending {
+    fn code(&self) -> String {
+        EnrollmentTranscript {
+            request: self.request.clone(),
+            reveal: self.reveal,
+        }
+        .grouped_code()
+    }
 }
 
 /// A device of the account.
@@ -163,8 +182,11 @@ impl Engine {
         let keys = self.device_keys_only()?;
         let objects = self.account_objects(account)?;
 
-        // The secrets, once the other device approved.
-        if let Some(log) = self.account_log(&account).cloned() {
+        // The secrets, once the other device approved after a verified code
+        // comparison.
+        if let Some(log) = self.account_log(&account).cloned()
+            && self.verified_reveal()?.is_some()
+        {
             for stored in &objects {
                 if let AnyObject::AccountSecrets(transfer) = &stored.object
                     && transfer.context.device == keys.device
@@ -177,33 +199,13 @@ impl Engine {
             }
         }
 
-        let sent = secrets::get(self.store().connection(), secret::REQUEST)?;
-        if let Some(sent) = sent {
-            let session = Id(sent[..16]
-                .try_into()
-                .map_err(|_| Error::Internal("request"))?);
-            let request: EnrollmentRequest = decode(&sent[16..])?;
-            let commitment = objects.iter().find_map(|stored| match &stored.object {
-                AnyObject::EnrollmentCommitment(commitment) if commitment.session == session => {
-                    Some(commitment.commitment)
-                }
-                _ => None,
+        if let Some((request, _)) = self.sent_request()? {
+            return Ok(match self.verified_reveal()? {
+                Some(reveal) => Enrolling::Compare {
+                    code: EnrollmentTranscript { request, reveal }.grouped_code(),
+                },
+                None => Enrolling::WaitingForCode,
             });
-            for stored in &objects {
-                if let AnyObject::EnrollmentReveal(message) = &stored.object
-                    && message.session == session
-                    && message.device == keys.device
-                    && Some(message.reveal.commitment()) == commitment
-                {
-                    let code = EnrollmentTranscript {
-                        request: request.clone(),
-                        reveal: message.reveal,
-                    }
-                    .grouped_code();
-                    return Ok(Enrolling::Compare { code });
-                }
-            }
-            return Ok(Enrolling::WaitingForCode);
         }
 
         // Answer the latest fresh commitment that no device has answered.
@@ -285,8 +287,21 @@ impl Engine {
     /// Advances adding a device: once the new device's request arrives,
     /// reveals the nonce and returns the code to compare.
     pub fn adding_device_progress(&mut self, created: Timestamp) -> Result<AddingDevice, Error> {
+        Ok(match self.pending_request(created)? {
+            Some(pending) => AddingDevice::Confirm {
+                device: pending.request.device,
+                code: pending.code(),
+            },
+            None if self.adding_session()?.is_some() => AddingDevice::Waiting,
+            None => AddingDevice::Idle,
+        })
+    }
+
+    /// The request this device answered with its reveal, revealing to the
+    /// first new device that answers the session if it has not yet.
+    fn pending_request(&mut self, created: Timestamp) -> Result<Option<Pending>, Error> {
         let Some((session, reveal)) = self.adding_session()? else {
-            return Ok(AddingDevice::Idle);
+            return Ok(None);
         };
         let account = self.account()?.ok_or(Error::NoAccount)?;
         let log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
@@ -297,69 +312,94 @@ impl Engine {
             }
             _ => None,
         }) else {
-            return Ok(AddingDevice::Waiting);
+            return Ok(None);
         };
-        let target =
-            secrets::get_fixed::<16>(self.store().connection(), secret::TARGET)?.map(|id| Id(*id));
-        // The first request after the commitment from a device the log does
-        // not know.
-        let Some(request) = objects.iter().find_map(|stored| match &stored.object {
-            AnyObject::EnrollmentRequest(request)
-                if stored.position > committed
-                    && log.device(&request.device).is_none()
-                    && target.is_none_or(|target| target == request.device) =>
+        // Only requests stored after the commitment answer the session, from
+        // devices the log does not know.
+        let mut requests: Vec<EnrollmentRequest> = Vec::new();
+        for stored in &objects {
+            if let AnyObject::EnrollmentRequest(request) = &stored.object
+                && stored.position > committed
+                && request.account == account
+                && log.device(&request.device).is_none()
+                && !requests.contains(request)
             {
-                Some(request.clone())
+                requests.push(request.clone());
             }
-            _ => None,
-        }) else {
-            return Ok(AddingDevice::Waiting);
+        }
+        let target = secrets::get(self.store().connection(), secret::TARGET)?;
+        let request = match target {
+            Some(target) => {
+                match requests
+                    .iter()
+                    .find(|request| request.hash().0.as_slice() == target.as_slice())
+                {
+                    Some(request) => request.clone(),
+                    None => return Ok(None),
+                }
+            }
+            None => {
+                let request = match requests.as_slice() {
+                    [] => return Ok(None),
+                    [request] => request.clone(),
+                    // Another request may come from an attacker; the user
+                    // starts again rather than guess which is theirs.
+                    _ => return Err(Error::Refused("several devices answered")),
+                };
+                let submission = Submission {
+                    objects: vec![
+                        AnyObject::EnrollmentReveal(EnrollmentRevealMessage {
+                            account,
+                            session,
+                            device: request.device,
+                            reveal,
+                        })
+                        .to_object(),
+                    ],
+                };
+                self.store_mut()
+                    .transaction(|transaction| -> Result<(), Error> {
+                        secrets::put(transaction, secret::TARGET, &request.hash().0)?;
+                        outbox::queue(transaction, Scope::Account(account), &submission, created)?;
+                        Ok(())
+                    })?;
+                request
+            }
         };
-        if target.is_none() {
-            let submission = Submission {
-                objects: vec![
-                    AnyObject::EnrollmentReveal(EnrollmentRevealMessage {
-                        account,
-                        session,
-                        device: request.device,
-                        reveal,
-                    })
-                    .to_object(),
-                ],
-            };
-            self.store_mut()
-                .transaction(|transaction| -> Result<(), Error> {
-                    secrets::put(transaction, secret::TARGET, &request.device.0)?;
-                    outbox::queue(transaction, Scope::Account(account), &submission, created)?;
-                    Ok(())
-                })?;
-        }
-        let code = EnrollmentTranscript {
-            request: request.clone(),
+        Ok(Some(Pending {
+            others: requests.len() > 1,
+            request,
             reveal,
+        }))
+    }
+
+    /// The request that the user confirmed by comparing `code`: exactly the
+    /// request the reveal answered, whose transcript gives that code, and the
+    /// only request that answered the session.
+    pub(crate) fn confirmed_request(
+        &mut self,
+        code: &str,
+        created: Timestamp,
+    ) -> Result<EnrollmentRequest, Error> {
+        let pending = self
+            .pending_request(created)?
+            .ok_or(Error::Refused("no device to approve"))?;
+        let digits = |code: &str| -> String { code.chars().filter(char::is_ascii_digit).collect() };
+        if digits(code) != digits(&pending.code()) {
+            return Err(Error::Refused("the codes differ"));
         }
-        .grouped_code();
-        Ok(AddingDevice::Confirm {
-            device: request.device,
-            code,
-        })
+        if pending.others {
+            return Err(Error::Refused("several devices answered"));
+        }
+        Ok(pending.request)
     }
 
     /// Certifies the device being added, after the user confirmed that both
-    /// devices show the same code, and sends it the account secrets.
-    pub fn approve_device(&mut self, created: Timestamp) -> Result<(), Error> {
-        let AddingDevice::Confirm { device, .. } = self.adding_device_progress(created)? else {
-            return Err(Error::Refused("no device to approve"));
-        };
+    /// devices show `code`, and sends it the account secrets.
+    pub fn approve_device(&mut self, code: &str, created: Timestamp) -> Result<(), Error> {
+        let request = self.confirmed_request(code, created)?;
+        let device = request.device;
         let account = self.account()?.ok_or(Error::NoAccount)?;
-        let request = self
-            .account_objects(account)?
-            .into_iter()
-            .find_map(|stored| match stored.object {
-                AnyObject::EnrollmentRequest(request) if request.device == device => Some(request),
-                _ => None,
-            })
-            .ok_or(Error::Internal("request"))?;
         let mut log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
         let secrets = self.account_secrets()?;
         let certification = secrets.certification_key()?;
@@ -471,11 +511,12 @@ impl Engine {
         device: Id,
         secrets: &AccountSecrets,
     ) -> Result<(), Error> {
-        let certificate = log
+        let entry = log
             .device(&device)
             .filter(|entry| entry.revoked_at.is_none())
-            .map(|entry| entry.certificate_hash)
             .ok_or(Error::Internal("device not certified"))?;
+        self.check_own_certificate(&entry.certificate, DeviceKind::Full)?;
+        let certificate = entry.certificate_hash;
         self.store_mut()
             .transaction(|transaction| -> Result<(), Error> {
                 secrets::put(transaction, name::DEVICE_CERTIFICATE, &certificate.0)?;
@@ -532,6 +573,85 @@ impl Engine {
     /// The keys of this device, whether or not it is certified yet.
     pub(crate) fn device_keys_only(&self) -> Result<crate::account::DeviceKeys, Error> {
         crate::account::device_keys(self.store())?.ok_or(Error::NoAccount)
+    }
+
+    /// Refuses a certificate for this device's identifier that does not
+    /// carry this device's own keys, or is not of the kind expected.
+    pub(crate) fn check_own_certificate(
+        &self,
+        certificate: &DeviceCertificate,
+        kind: DeviceKind,
+    ) -> Result<(), Error> {
+        let keys = self.device_keys_only()?;
+        let own = certificate.device == keys.device
+            && certificate.signing_key.0 == keys.signing.verifying_key()
+            && certificate.encryption_key.0 == keys.encryption.encapsulation_key()
+            && std::mem::discriminant(&certificate.kind) == std::mem::discriminant(&kind);
+        if own {
+            Ok(())
+        } else {
+            Err(Error::Refused("certificate of other keys"))
+        }
+    }
+
+    /// On a new device: the session it answered and the request it sent.
+    fn sent_request(&self) -> Result<Option<(EnrollmentRequest, Id)>, Error> {
+        let Some(sent) = secrets::get(self.store().connection(), secret::REQUEST)? else {
+            return Ok(None);
+        };
+        let session = Id(sent
+            .get(..16)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(Error::Internal("request"))?);
+        Ok(Some((decode(&sent[16..])?, session)))
+    }
+
+    /// On a new device: the reveal that answers its request, once it is
+    /// stored, if it opens the session's commitment and names a full device
+    /// of the account that is not revoked. Codes and secrets are accepted
+    /// only after such a reveal.
+    pub(crate) fn verified_reveal(&self) -> Result<Option<EnrollmentReveal>, Error> {
+        let Some((_, session)) = self.sent_request()? else {
+            return Ok(None);
+        };
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let device = self.device_keys_only()?.device;
+        let objects = self.account_objects(account)?;
+        let Some((committed, commitment)) = objects.iter().find_map(|stored| match &stored.object {
+            AnyObject::EnrollmentCommitment(commitment) if commitment.session == session => {
+                Some((stored.position, commitment.commitment))
+            }
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some(reveal) = objects.iter().find_map(|stored| match &stored.object {
+            AnyObject::EnrollmentReveal(message)
+                if stored.position > committed
+                    && message.session == session
+                    && message.device == device
+                    && message.reveal.commitment() == commitment =>
+            {
+                Some(message.reveal)
+            }
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some(log) = self.account_log(&account) else {
+            return Ok(None);
+        };
+        match log.valid_certificate(&reveal.existing_certificate) {
+            Some(certificate) if certificate.kind == DeviceKind::Full => Ok(Some(reveal)),
+            // The log may not yet hold the other device's certificate.
+            None if !log
+                .devices()
+                .any(|entry| entry.certificate_hash == reveal.existing_certificate) =>
+            {
+                Ok(None)
+            }
+            _ => Err(Error::Refused("the other device cannot add devices")),
+        }
     }
 
     fn adding_session(&self) -> Result<Option<(Id, EnrollmentReveal)>, Error> {

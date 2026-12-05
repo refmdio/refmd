@@ -392,15 +392,15 @@ impl Manage for Backend {
         }))
     }
 
-    fn approve_device(&self, _code: String) -> Reply<()> {
-        self.change(|engine| engine.approve_device(now()))
+    fn approve_device(&self, code: String) -> Reply<()> {
+        self.change(move |engine| engine.approve_device(&code, now()))
     }
 
     fn approve_limited_device(
         &self,
         workspaces: Vec<ItemId>,
         edit: bool,
-        _code: String,
+        code: String,
     ) -> Reply<()> {
         let mut permissions = vec![Permission::Comment];
         if edit {
@@ -415,7 +415,7 @@ impl Manage for Backend {
                 permissions,
             })
             .collect();
-        self.change(|engine| engine.approve_restricted_device(scope, now()))
+        self.change(move |engine| engine.approve_restricted_device(scope, &code, now()))
     }
 
     fn cancel_adding_device(&self) -> Reply<()> {

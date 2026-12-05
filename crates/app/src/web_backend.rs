@@ -598,8 +598,8 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    fn approve_device(&self, _code: String) -> Reply<()> {
-        self.done(Call::ApproveDevice)
+    fn approve_device(&self, code: String) -> Reply<()> {
+        self.done(Call::ApproveDevice { code })
     }
 
     fn cancel_adding_device(&self) -> Reply<()> {
@@ -697,6 +697,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
     }
 }
 
+mod audit;
 mod panels;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

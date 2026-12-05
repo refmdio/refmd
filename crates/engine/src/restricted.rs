@@ -19,7 +19,7 @@ use refmd_protocol::wire::{Hash, Id, Timestamp};
 use rusqlite::params;
 use zeroize::Zeroizing;
 
-use crate::enrollment::{AddingDevice, secret};
+use crate::enrollment::secret;
 use crate::secrets::{self, name};
 use crate::{Changes, Engine, Error, Scope, outbox};
 
@@ -81,6 +81,7 @@ impl Engine {
             .account_log(&account)
             .and_then(|log| log.device(&keys.device))
             .filter(|entry| entry.revoked_at.is_none())
+            .cloned()
         else {
             return Ok(false);
         };
@@ -88,6 +89,17 @@ impl Engine {
             return Ok(false);
         }
         let certificate = entry.certificate_hash;
+        let completed = secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+            .is_some_and(|stored| *stored == certificate.0);
+        if completed {
+            return Ok(true);
+        }
+        // The certificate must carry this device's own keys, after a code
+        // comparison with a full device of the account.
+        self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
+        if self.verified_reveal()?.is_none() {
+            return Err(Error::Refused("certified without a code comparison"));
+        }
         self.store_mut()
             .transaction(|transaction| -> Result<(), Error> {
                 secrets::put(transaction, name::DEVICE_CERTIFICATE, &certificate.0)?;
@@ -98,28 +110,20 @@ impl Engine {
     }
 
     /// Certifies the device being added as a restricted device with `scope`,
-    /// after the user confirmed that both devices show the same code, and
-    /// delivers it the keys within its scope.
+    /// after the user confirmed that both devices show `code`, and delivers
+    /// it the keys within its scope.
     pub fn approve_restricted_device(
         &mut self,
         scope: Vec<ScopeEntry>,
+        code: &str,
         created: Timestamp,
     ) -> Result<(), Error> {
         if scope.is_empty() {
             return Err(Error::Refused("empty scope"));
         }
-        let AddingDevice::Confirm { device, .. } = self.adding_device_progress(created)? else {
-            return Err(Error::Refused("no device to approve"));
-        };
+        let request = self.confirmed_request(code, created)?;
+        let device = request.device;
         let account = self.account()?.ok_or(Error::NoAccount)?;
-        let request = self
-            .account_objects(account)?
-            .into_iter()
-            .find_map(|stored| match stored.object {
-                AnyObject::EnrollmentRequest(request) if request.device == device => Some(request),
-                _ => None,
-            })
-            .ok_or(Error::Internal("request"))?;
         let log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
         let certification = self.account_secrets()?.certification_key()?;
         let record = signed(

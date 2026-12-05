@@ -184,8 +184,11 @@ pub enum Call {
     /// The progress of adding another device, answered with
     /// [`Reply::AddingDevice`].
     AddingDeviceProgress,
-    /// Approves the device whose code the user confirmed.
-    ApproveDevice,
+    /// Approves the device being added, if `code` is the code both devices
+    /// show.
+    ApproveDevice {
+        code: String,
+    },
 
     // Share links (sync, section 8).
     ShareLinks {

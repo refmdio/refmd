@@ -72,10 +72,9 @@ pub fn restricted_device(
     device.sync().unwrap();
     full.sync().unwrap();
     let progress = full.lock().unwrap().adding_device_progress(now()).unwrap();
-    assert!(
-        matches!(progress, AddingDevice::Confirm { .. }),
-        "{progress:?}"
-    );
+    let AddingDevice::Confirm { code, .. } = progress else {
+        panic!("{progress:?}");
+    };
     full.sync().unwrap();
     device.sync().unwrap();
     let progress = device.lock().unwrap().enrollment_progress(now()).unwrap();
@@ -85,7 +84,7 @@ pub fn restricted_device(
     );
     full.lock()
         .unwrap()
-        .approve_restricted_device(scope, now())
+        .approve_restricted_device(scope, &code, now())
         .unwrap();
     full.sync().unwrap();
     device.sync().unwrap();

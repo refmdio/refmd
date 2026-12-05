@@ -103,7 +103,19 @@ the account log, because the encapsulation does not authenticate the sender.
 
 In the code comparison, the new device sends its request only after it has
 received the existing device's commitment, so that neither device can choose
-its nonce after seeing the other's.
+its nonce after seeing the other's. The server relays these messages and may
+add its own, so both devices bind every step to the transcript:
+
+- The existing device considers only requests stored after its commitment. It
+  reveals its nonce to one request and records that request's hash; when the
+  user approves, it certifies exactly that request's keys, and only if the
+  code the user confirmed is the transcript's code and no other request
+  answered the session. Otherwise the user starts again.
+- The new device shows a code only for a reveal that opens the commitment it
+  answered and names the certificate of a full device of the account that is
+  not revoked. It accepts the account secrets, or completes enrollment as a
+  restricted device, only after such a reveal, and only if the certificate
+  for its device identifier carries its own public keys.
 
 **With the recovery key.** The new device derives the recovery key pair,
 retrieves and decrypts the recovery backup, checks that its contents match the

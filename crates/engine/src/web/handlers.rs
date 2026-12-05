@@ -241,7 +241,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 progress: adding(progress),
             })
         }
-        Call::ApproveDevice => change(|engine| engine.approve_device(now())),
+        Call::ApproveDevice { code } => change(|engine| engine.approve_device(&code, now())),
         Call::ShareLinks { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| {
