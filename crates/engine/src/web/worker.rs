@@ -574,8 +574,18 @@ async fn sign_out() -> Result<(), String> {
         return Ok(());
     };
     let account = session.account();
+    let engine = session.engine().clone();
     session.stop();
     drop(session);
+    // The synchronization loop holds the engine until it notices the stop,
+    // and its database file can be deleted only once it is closed.
+    for _ in 0..50 {
+        if Rc::strong_count(&engine) == 1 {
+            break;
+        }
+        gloo_timers::future::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    drop(engine);
     opfs::remove(&database(&account))?;
     keys::delete(&key_name(&account))
         .await
