@@ -43,7 +43,7 @@ defmodule Refmd.Sync.ServerRequests do
     with {:ok, operation} <- operation(operation, operations),
          {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
          {:ok, account, hash} <-
-           Protocol.workspace_view_accept_server_request(view, request, now()),
+           Protocol.workspace_view_accept_server_request(view, request, Refmd.Clock.now_ms()),
          accepted = %{
            workspace: workspace,
            resource: resource,
@@ -85,14 +85,6 @@ defmodule Refmd.Sync.ServerRequests do
          ) do
       {1, _} -> :ok
       {0, _} -> {:error, :replayed}
-    end
-  end
-
-  # The time against which requests are checked; tests set a fixed clock.
-  defp now do
-    case Application.get_env(:refmd, :server_request_clock) do
-      nil -> System.system_time(:millisecond)
-      fixed -> fixed
     end
   end
 end

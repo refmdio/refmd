@@ -22,8 +22,8 @@ defmodule RefmdWeb.PublicationControllerTest do
     end
 
     requests = scenario["requests"]
-    Application.put_env(:refmd, :server_request_clock, requests["created"])
-    on_exit(fn -> Application.delete_env(:refmd, :server_request_clock) end)
+    Application.put_env(:refmd, :clock, requests["created"])
+    on_exit(fn -> Application.delete_env(:refmd, :clock) end)
 
     %{
       requests: requests,

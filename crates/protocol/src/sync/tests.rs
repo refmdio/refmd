@@ -1089,7 +1089,9 @@ mod scenario {
                 link,
                 resource,
                 level: ShareLevel::Edit,
-                expires: None,
+                // In August 2028, after the server tests' fixed clock for
+                // signed requests, so that tests can move past it.
+                expires: Some(1_850_000_000_000),
                 guest_limit: Some(1),
                 grant_key: SignaturePublicKey(secrets.grant_key.verifying_key()),
                 access_token: secrets.access_token_hash(),

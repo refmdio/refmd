@@ -135,6 +135,23 @@ defmodule RefmdWeb.GuestTest do
              subscribe_and_join(socket, resource <> params["link"], %{})
   end
 
+  test "links refuse guests after their expiry", %{params: params} do
+    link_params = Map.take(params, ["workspace", "link", "access_token"])
+
+    assert %{"expires" => expires} =
+             build_conn() |> post("/api/guests/link", link_params) |> json_response(200)
+
+    assert is_integer(expires)
+    Application.put_env(:refmd, :clock, expires)
+    on_exit(fn -> Application.delete_env(:refmd, :clock) end)
+
+    assert %{"error" => "expired"} =
+             build_conn() |> post("/api/guests/link", link_params) |> json_response(403)
+
+    assert %{"error" => "expired"} =
+             build_conn() |> post("/api/guests", params) |> json_response(403)
+  end
+
   test "members receive guest certificates but not what is addressed to guests" do
     account = :crypto.strong_rand_bytes(16)
     guest = :crypto.strong_rand_bytes(48)

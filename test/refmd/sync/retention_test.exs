@@ -23,8 +23,8 @@ defmodule Refmd.Sync.RetentionTest do
     end
 
     requests = scenario["requests"]
-    Application.put_env(:refmd, :server_request_clock, requests["created"])
-    on_exit(fn -> Application.delete_env(:refmd, :server_request_clock) end)
+    Application.put_env(:refmd, :clock, requests["created"])
+    on_exit(fn -> Application.delete_env(:refmd, :clock) end)
 
     %{
       requests: Map.new(requests, fn {name, value} -> {name, decode_request(value)} end),
@@ -112,7 +112,7 @@ defmodule Refmd.Sync.RetentionTest do
     _ = owner_channel
 
     # Requests outside the window of their creation time are refused.
-    Application.put_env(:refmd, :server_request_clock, context.requests["created"] + 600_000)
+    Application.put_env(:refmd, :clock, context.requests["created"] + 600_000)
     ref = push(channel, "restore", {:binary, context.requests["owner_restore"]})
     assert_reply ref, :error, %{reason: "expired"}
   end

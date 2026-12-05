@@ -121,7 +121,7 @@ defmodule Refmd.Sync.Guests do
   defp check_open(%{revoked: true}), do: {:error, :revoked}
 
   defp check_open(%{expires: expires}) when is_integer(expires) do
-    if System.system_time(:millisecond) < expires, do: :ok, else: {:error, :expired}
+    if Refmd.Clock.now_ms() < expires, do: :ok, else: {:error, :expired}
   end
 
   defp check_open(_entry), do: :ok
