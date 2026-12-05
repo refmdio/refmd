@@ -170,6 +170,25 @@ limit in requirements section 2.3). They are loaded on demand:
 The fonts are distributed under the SIL Open Font License, whose text ships
 with the client.
 
+The Japanese font is Noto Sans JP Regular from Noto CJK release Sans2.004
+(the region subset `Sans/SubsetOTF/JP`), under the SIL Open Font License 1.1,
+whose text is served beside the subsets as `/fonts/web/OFL.txt`; the bundled
+Latin font is IBM Plex Sans under the same license. `packaging/web-fonts.py`
+builds the subsets with fontTools as part of `mix assets.build` and
+`mix assets.deploy`: it downloads the release's font and license, checks them
+against their SHA-256 hashes, and leaves out the code points IBM Plex Sans
+already covers. The rest is split, the most needed first, into the characters
+of the interface's Japanese messages, which load as soon as the interface is
+in Japanese; kana, punctuation, symbols, and full-width forms; the kanji of
+JIS X 0208 level 1 and then level 2, as the most frequent; and everything
+else, in subsets of 600 code points, about 90 to 300 KB each and 4.3 MB in
+all. Each subset is named by the first half of its SHA-384 hash and stored
+compressed with Brotli and gzip in `priv/static/fonts/web/`, which the server
+serves at `/fonts/web/<hash>.otf` as immutable. The client's build embeds the
+manifest from there, or from `REFMD_WEB_FONTS`; without it the client shows
+Latin text only. Han characters take their Japanese shapes, the only ones
+the client has.
+
 ### 3.3 Accessibility
 
 The desktop client meets requirement 2.5 as follows; the web client's

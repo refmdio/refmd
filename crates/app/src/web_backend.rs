@@ -46,7 +46,7 @@ pub struct LanguageStore {
     /// The language the user chose, if any.
     pub chosen: fn() -> Option<crate::i18n::Language>,
     /// Records and applies a choice, `None` following the browser.
-    pub choose: fn(Option<crate::i18n::Language>),
+    pub choose: fn(Option<crate::i18n::Language>, &mut gpui_kit::App),
 }
 
 #[cfg(target_arch = "wasm32")]

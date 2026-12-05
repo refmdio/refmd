@@ -225,7 +225,7 @@ pub fn language_choice(store: super::LanguageStore) -> AnyElement {
                 .label(label)
                 .selected(current == choice)
                 .on_click(move |_, _, cx| {
-                    (store.choose)(choice);
+                    (store.choose)(choice, cx);
                     cx.refresh_windows();
                 })
         }))

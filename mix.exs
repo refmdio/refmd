@@ -117,8 +117,15 @@ defmodule Refmd.MixProject do
         "esbuild.install --if-missing",
         "rekindle.setup"
       ],
-      "assets.build": ["compile", "tailwind refmd", "esbuild refmd", "rekindle.build web"],
+      "assets.build": [
+        "compile",
+        "tailwind refmd",
+        "esbuild refmd",
+        "cmd python3 packaging/web-fonts.py",
+        "rekindle.build web"
+      ],
       "assets.deploy": [
+        "cmd python3 packaging/web-fonts.py --require",
         "rekindle.build web --release",
         "tailwind refmd --minify",
         "esbuild refmd --minify",

@@ -16,11 +16,12 @@ ARG RUNNER_IMAGE="docker.io/debian:${DEBIAN_VERSION}"
 
 FROM ${BUILDER_IMAGE} AS builder
 
-# install build dependencies: a C toolchain for the NIF and SQLCipher, and
-# Clang for the WebAssembly build of the web client
+# install build dependencies: a C toolchain for the NIF and SQLCipher, Clang
+# for the WebAssembly build of the web client, and fontTools for its font
+# subsets
 RUN apt-get update \
   && apt-get install -y --no-install-recommends build-essential git curl ca-certificates clang \
-     cmake pkg-config perl \
+     cmake pkg-config perl python3 python3-fonttools python3-brotli \
   && rm -rf /var/lib/apt/lists/*
 
 # install Rust; the toolchain itself is pinned by rust-toolchain.toml
@@ -65,6 +66,7 @@ COPY lib lib
 RUN mix compile
 
 COPY assets assets
+COPY packaging/web-fonts.py packaging/
 
 # compile assets
 RUN mix assets.deploy

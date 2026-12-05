@@ -513,7 +513,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     }
     backend.set_language_store(super::LanguageStore {
         chosen: || CHOSEN.with(std::cell::Cell::get),
-        choose: |choice| CHOSEN.with(|chosen| chosen.set(choice)),
+        choose: |choice, _| CHOSEN.with(|chosen| chosen.set(choice)),
     });
     let (handle, workbench) = cx.update(|cx| {
         let backend = backend.clone();

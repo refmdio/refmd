@@ -2,6 +2,11 @@
 //! built (docs/plugins.md, section 7): `cargo build --release --target
 //! wasm32-unknown-unknown` in `plugins/`. Without them the client still
 //! builds, and looks for the modules at run time instead.
+//!
+//! Also embeds the manifest of the web client's font subsets when they have
+//! been built (`packaging/web-fonts.py`, docs/technology.md, section 3.2),
+//! from `REFMD_WEB_FONTS` or `priv/static/fonts/web`. Without it the web
+//! client shows Latin text only.
 
 use std::path::PathBuf;
 
@@ -28,4 +33,18 @@ fn main() {
     }
     code.push_str("];\n");
     std::fs::write(out.join("official_plugins.rs"), code).expect("write the plugin list");
+    web_fonts(&out);
+}
+
+fn web_fonts(out: &std::path::Path) {
+    println!("cargo::rerun-if-env-changed=REFMD_WEB_FONTS");
+    let directory = match std::env::var_os("REFMD_WEB_FONTS") {
+        Some(directory) => PathBuf::from(directory),
+        None => PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest directory"))
+            .join("../../priv/static/fonts/web"),
+    };
+    let manifest = directory.join("manifest.json");
+    println!("cargo::rerun-if-changed={}", manifest.display());
+    let contents = std::fs::read(&manifest).unwrap_or_else(|_| b"{\"subsets\":[]}".to_vec());
+    std::fs::write(out.join("web_fonts.json"), contents).expect("write the font manifest");
 }

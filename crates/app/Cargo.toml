@@ -18,6 +18,8 @@ rust-i18n = "4.2.4"
 # Sanitizing of images in content (src/shared/links.rs), and on the desktop
 # the official renderer plugins in Wasmtime.
 refmd-plugins = { path = "../plugins" }
+# Plugin requests carry files in base64 (src/shared/plugins).
+base64ct = { version = "1.8.3", features = ["alloc"] }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
@@ -25,7 +27,6 @@ refmd-plugins = { path = "../plugins" }
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
 sys-locale = "0.3.2"
 refmd-protocol = { path = "../protocol" }
-base64ct = { version = "1.8.3", features = ["alloc"] }
 serde = { version = "1.0.229", features = ["derive"] }
 url = "2.5.9"
 serde_json = "1.0.154"
@@ -48,6 +49,8 @@ serde_json = "1.0.154"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = [
+    "console",
+    "Crypto",
     "Document",
     "Element",
     "HtmlElement",
@@ -58,6 +61,8 @@ web-sys = { version = "0.3.107", features = [
     "Navigator",
     "Storage",
     "Node",
+    "Response",
+    "SubtleCrypto",
     "Window",
     "Worker",
     "WorkerOptions",

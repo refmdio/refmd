@@ -13,6 +13,9 @@ mod web;
 // The web client's backend; tested on native targets.
 #[cfg(any(target_arch = "wasm32", test))]
 mod web_backend;
+// The manifest of the web client's fonts; tested on native targets.
+#[cfg(any(target_arch = "wasm32", test))]
+mod web_fonts;
 
 use gpui_kit::*;
 

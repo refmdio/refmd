@@ -7,6 +7,7 @@
 
 mod bridge;
 mod enroll;
+mod fonts;
 mod guest;
 mod guest_comments;
 
@@ -82,6 +83,7 @@ pub struct WebShell {
 impl WebShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         apply_language();
+        fonts::install(cx);
         let mut shell = Self {
             bridge: None,
             screen: Screen::Starting,
@@ -421,7 +423,7 @@ pub fn apply_language() {
 
 /// Records the language the user chose, or `None` to follow the browser,
 /// and applies it.
-fn choose_language(choice: Option<Language>) {
+fn choose_language(choice: Option<Language>, cx: &mut App) {
     if let Some(storage) = local_storage() {
         let _ = match choice {
             Some(language) => storage.set_item(LANGUAGE_KEY, language.tag()),
@@ -429,6 +431,7 @@ fn choose_language(choice: Option<Language>) {
         };
     }
     apply_language();
+    fonts::interface_language_changed(crate::i18n::current(), cx);
 }
 
 /// How this browser keeps the user's choice of language.
