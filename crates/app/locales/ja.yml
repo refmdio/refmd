@@ -740,6 +740,7 @@ enrollment.title: "新しいデバイスがアカウントへの参加を求め�
 enrollment.stated: "新しいデバイスは自身を「%{description}」と称していますが、これは確認されていません。サーバーが要求を受け取った時刻: %{time}"
 enrollment.no_description: "説明なし"
 enrollment.check_emoji: "新しいデバイスに同じ絵文字が同じ順で表示されていることを確かめてください。"
+enrollment.access: "新しいデバイスのアクセス"
 enrollment.approve: "承認"
 enrollment.deny: "拒否"
 enrollment.denied_hint: "要求を拒否しました。デバイスの追加に心当たりがない場合、ほかの誰かがあなたのサインイン情報を持っているおそれがあります。すべてのデバイスからサインアウトし、サインイン方法を変更できます。"

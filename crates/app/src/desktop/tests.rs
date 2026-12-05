@@ -472,6 +472,18 @@ fn a_device_that_asks_to_join_is_approved_from_a_prompt(cx: &mut TestAppContext)
             window.find("enrollment-emoji").label(),
             Some(emoji_label(&emoji).as_str())
         );
+        // The seven emoji are one row with aligned tops, as on the new
+        // device, whatever their names' lengths.
+        let tops: Vec<_> = (0..7usize)
+            .map(|position| {
+                window
+                    .find(("enrollment-emoji-cell", position))
+                    .bounds()
+                    .origin
+                    .y
+            })
+            .collect();
+        assert!(tops.iter().all(|top| *top == tops[0]), "{tops:?}");
         window.click("enrollment-approve", cx);
     })
     .unwrap();
