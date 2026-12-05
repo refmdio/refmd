@@ -29,6 +29,7 @@ pub mod tabs;
 pub mod tags;
 pub mod text;
 pub mod theme_builtin;
+pub mod theme_fonts;
 pub mod theme_package;
 pub mod theme_parts;
 pub mod theme_render;

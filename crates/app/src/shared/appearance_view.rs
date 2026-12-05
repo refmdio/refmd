@@ -70,6 +70,7 @@ fn issue_text(line: u32, issue: &Issue) -> SharedString {
         Issue::Property(text) => ("theme.issue.property", text),
         Issue::Value(text) => ("theme.issue.value", text),
         Issue::AtRule(text) => ("theme.issue.at_rule", text),
+        Issue::Outside(text) => ("theme.issue.outside", text),
     };
     tr_with(key, &[("line", &line), ("text", text)])
 }

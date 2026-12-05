@@ -31,6 +31,25 @@ const MAX_SELECTORS: usize = 64;
 const MAX_COMPOUNDS: usize = 16;
 /// How deeply `var()` substitutes.
 const MAX_SUBSTITUTIONS: usize = 16;
+/// The most `var()` one value may resolve, and one part's style in all, and
+/// the longest a value may grow to: a stylesheet cannot make substitution
+/// take unbounded time or memory.
+const MAX_RESOLUTIONS_PER_VALUE: usize = 256;
+const MAX_RESOLUTIONS_PER_PART: usize = 4096;
+const MAX_SUBSTITUTED: usize = 4096;
+
+/// What substitution may still do for one part.
+struct Budget {
+    remaining: usize,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            remaining: MAX_RESOLUTIONS_PER_PART,
+        }
+    }
+}
 
 /// The states a part can be in (themes section 4.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -286,6 +305,8 @@ pub enum Issue {
     Property(String),
     /// A value that is not understood.
     Value(String),
+    /// A selector of a plugin's stylesheet outside the plugin's own views.
+    Outside(String),
     /// An at-rule, or a media query, the subset does not support.
     AtRule(String),
 }
@@ -740,9 +761,22 @@ impl Stylesheet {
     /// or unsupported at-rules are left out, and so are declarations that
     /// are not understood; each is reported.
     pub fn parse(text: &str, vocabulary: &Vocabulary) -> Self {
+        Self::parse_scoped(text, vocabulary, None)
+    }
+
+    /// Parses a plugin's stylesheet (themes section 10): every selector must
+    /// begin with exactly `plugin-view[id="<plugin>"]`, the plugin's own
+    /// views; rules with any other selector are left out and reported, so
+    /// that a plugin cannot restyle or imitate the client's interface.
+    pub fn parse_for_plugin(text: &str, vocabulary: &Vocabulary, plugin: &str) -> Self {
+        Self::parse_scoped(text, vocabulary, Some(plugin))
+    }
+
+    fn parse_scoped(text: &str, vocabulary: &Vocabulary, plugin: Option<&str>) -> Self {
         let mut parser = Parser::new(text);
         let mut rules_parser = Rules {
             vocabulary,
+            plugin,
             scheme: None,
             report: StyleReport::default(),
             rules: Vec::new(),
@@ -831,6 +865,7 @@ impl Stylesheet {
         chain: &[Part],
         dark: bool,
         variables: &Variables,
+        budget: &mut Budget,
     ) -> HashMap<String, String> {
         let mut computed: HashMap<String, String> = variables.tokens.clone();
         for end in 1..=chain.len() {
@@ -859,7 +894,7 @@ impl Stylesheet {
             for (name, text) in declared {
                 // A value that cannot be resolved makes the property
                 // invalid, and its uses fall back.
-                match substitute(text, &scope, 0) {
+                match substitute(text, &scope, budget) {
                     Some(value) => computed.insert(name.clone(), value),
                     None => computed.remove(name),
                 };
@@ -882,6 +917,7 @@ impl Stylesheet {
             return style;
         }
         let mut custom = None;
+        let mut budget = Budget::new();
         for rule in matching {
             for declaration in &self.rules[rule].declarations {
                 match declaration {
@@ -891,11 +927,12 @@ impl Stylesheet {
                         }
                     }
                     Declaration::Deferred { property, text } => {
-                        let custom = custom
-                            .get_or_insert_with(|| self.custom_properties(chain, dark, variables));
+                        let custom = custom.get_or_insert_with(|| {
+                            self.custom_properties(chain, dark, variables, &mut budget)
+                        });
                         // Invalid once substituted: the declaration does
                         // nothing.
-                        if let Some(text) = substitute(text, custom, 0)
+                        if let Some(text) = substitute(text, custom, &mut budget)
                             && let Ok(parsed) = parse_value(*property, &text)
                         {
                             for longhand in &parsed.longhands {
@@ -912,51 +949,76 @@ impl Stylesheet {
 }
 
 /// `text` with each `var(--name)` or `var(--name, fallback)` replaced by the
-/// variable's value, or the fallback; `None` if a variable has neither, or
-/// substitution goes too deep, as with a variable that refers to itself.
-fn substitute(text: &str, variables: &HashMap<String, String>, depth: usize) -> Option<String> {
+/// variable's value, or the fallback; `None` if a variable has neither, if
+/// substitution goes too deep, as with a variable that refers to itself, or
+/// if it exceeds its budget of resolutions or the longest value.
+fn substitute(
+    text: &str,
+    variables: &HashMap<String, String>,
+    budget: &mut Budget,
+) -> Option<String> {
+    let mut local = MAX_RESOLUTIONS_PER_VALUE;
+    expand(text, variables, budget, &mut local, 0)
+}
+
+fn expand(
+    text: &str,
+    variables: &HashMap<String, String>,
+    budget: &mut Budget,
+    local: &mut usize,
+    depth: usize,
+) -> Option<String> {
     if depth > MAX_SUBSTITUTIONS {
         return None;
     }
-    let Some(start) = find_var(text) else {
-        return Some(text.to_owned());
-    };
-    let open = start + "var(".len();
-    // The matching parenthesis, outside strings.
-    let mut level = 1usize;
-    let mut quote = None;
-    let mut end = None;
-    for (offset, c) in text[open..].char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '(') => level += 1,
-            (None, ')') => {
-                level -= 1;
-                if level == 0 {
-                    end = Some(open + offset);
-                    break;
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = find_var(rest) {
+        out.push_str(&rest[..start]);
+        let open = start + "var(".len();
+        // The matching parenthesis, outside strings.
+        let mut level = 1usize;
+        let mut quote = None;
+        let mut end = None;
+        for (offset, c) in rest[open..].char_indices() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '(') => level += 1,
+                (None, ')') => {
+                    level -= 1;
+                    if level == 0 {
+                        end = Some(open + offset);
+                        break;
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        let end = end?;
+        let inside = &rest[open..end];
+        let (name, fallback) = match top_level_comma(inside) {
+            Some(comma) => (inside[..comma].trim(), Some(inside[comma + 1..].trim())),
+            None => (inside.trim(), None),
+        };
+        if !name.starts_with("--") || *local == 0 || budget.remaining == 0 {
+            return None;
+        }
+        *local -= 1;
+        budget.remaining -= 1;
+        let value = match variables.get(name) {
+            Some(value) => expand(value, variables, budget, local, depth + 1)?,
+            None => expand(fallback?, variables, budget, local, depth + 1)?,
+        };
+        out.push_str(&value);
+        if out.len() > MAX_SUBSTITUTED {
+            return None;
+        }
+        rest = &rest[end + 1..];
     }
-    let end = end?;
-    let inside = &text[open..end];
-    let (name, fallback) = match top_level_comma(inside) {
-        Some(comma) => (inside[..comma].trim(), Some(inside[comma + 1..].trim())),
-        None => (inside.trim(), None),
-    };
-    if !name.starts_with("--") {
-        return None;
-    }
-    let value = match variables.get(name) {
-        Some(value) => substitute(value, variables, depth + 1)?,
-        None => substitute(fallback?, variables, depth + 1)?,
-    };
-    let rest = substitute(&text[end + 1..], variables, depth + 1)?;
-    Some(format!("{}{}{}", &text[..start], value, rest))
+    out.push_str(rest);
+    (out.len() <= MAX_SUBSTITUTED).then_some(out)
 }
 
 /// The position of the first `var(` outside strings, case-insensitively.
@@ -1011,6 +1073,9 @@ fn first_line(text: &str) -> String {
 /// The parser of the stylesheet's rules.
 struct Rules<'a> {
     vocabulary: &'a Vocabulary,
+    /// The plugin whose stylesheet this is, which may style only its own
+    /// views.
+    plugin: Option<&'a str>,
     /// The appearance of the `@media` block being parsed.
     scheme: Option<Scheme>,
     report: StyleReport,
@@ -1032,6 +1097,19 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
         let text = first_line(input.slice_from(start));
         match selectors {
             Ok(selectors) => {
+                if let Some(plugin) = self.plugin {
+                    let scoped = selectors.iter().all(|selector| {
+                        let first = &selector.compounds[0];
+                        selector.compounds.len() > 1
+                            && first.name == PLUGIN_VIEW
+                            && first.states == States::NONE
+                            && first.attributes == [("id".to_owned(), plugin.to_owned())]
+                    });
+                    if !scoped {
+                        self.report.issues.push((line, Issue::Outside(text)));
+                        return Ok(None);
+                    }
+                }
                 // Names after `plugin-view` are the plugin's.
                 let unknown: Vec<String> = selectors
                     .iter()
@@ -1551,6 +1629,50 @@ mod tests {
         );
     }
 
+    /// Variables that refer to each other many times over cannot make
+    /// substitution take unbounded time or memory.
+    #[test]
+    fn substitution_has_a_budget() {
+        let mut variables = HashMap::new();
+        for depth in 0..15 {
+            let uses: Vec<String> = (depth + 1..=15)
+                .map(|next| format!("var(--v{next})"))
+                .collect();
+            variables.insert(format!("--v{depth}"), uses.join(" "));
+        }
+        variables.insert("--v15".to_owned(), "x".repeat(4000));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            substitute("var(--v0)", &variables, &mut Budget::new()),
+            None
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // An ordinary chain resolves.
+        let mut ordinary = HashMap::new();
+        ordinary.insert("--a".to_owned(), "var(--b) var(--b)".to_owned());
+        ordinary.insert("--b".to_owned(), "1px".to_owned());
+        assert_eq!(
+            substitute("var(--a)", &ordinary, &mut Budget::new()).as_deref(),
+            Some("1px 1px")
+        );
+        // And in a stylesheet, the variable is invalid, so its fallback is
+        // used, as in CSS.
+        let mut css = String::from("window {");
+        for (name, value) in &variables {
+            css.push_str(&format!(" {name}: {value};"));
+        }
+        css.push_str(" } tab { color: var(--v0, red) }");
+        let stylesheet = sheet(&css);
+        let started = std::time::Instant::now();
+        let style = stylesheet.style(
+            &[Part::new("window"), Part::new("tab")],
+            false,
+            &Variables::new(),
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(hex(style.color), "#ff0000");
+    }
+
     fn rgb(r: u8, g: u8, b: u8) -> Hsla {
         Hsla::from(Rgba {
             r: r as f32 / 255.,
@@ -1696,6 +1818,45 @@ mod tests {
         assert!(COLOR_TOKENS.len() > 100);
         assert!(variables.tokens.contains_key("--muted-foreground"));
         assert!(variables.tokens.contains_key("--base-red-light"));
+    }
+
+    #[test]
+    fn plugin_stylesheets_style_only_their_own_views() {
+        let text = r#"
+            plugin-view[id="org.example.kanban"] card { color: #010101 }
+            plugin-view[id="org.example.kanban"] > lane-title { color: #020202 }
+            plugin-view[id="org.example.other"] card { color: #ff0000 }
+            plugin-view card { color: #ff0000 }
+            plugin-view[id="org.example.kanban"] { color: #ff0000 }
+            plugin-view[id="org.example.kanban"]:hover card { color: #ff0000 }
+            sidebar { display: none }
+            window plugin-view[id="org.example.kanban"] card { color: #ff0000 }
+            plugin-view[id="org.example.kanban"] card, banner { color: #ff0000 }
+        "#;
+        let stylesheet =
+            Stylesheet::parse_for_plugin(text, &Vocabulary::version(1), "org.example.kanban");
+        let outside = stylesheet
+            .report()
+            .issues
+            .iter()
+            .filter(|(_, issue)| matches!(issue, Issue::Outside(_)))
+            .count();
+        assert_eq!(outside, 7, "{:?}", stylesheet.report());
+        let none = Variables::new();
+        let own = [("id", "org.example.kanban")];
+        let card = [Part::new("plugin-view").attributes(&own), Part::new("card")];
+        assert_eq!(hex(stylesheet.style(&card, false, &none).color), "#010101");
+        assert!(
+            stylesheet
+                .style(&[Part::new("sidebar")], false, &none)
+                .is_empty()
+        );
+        let other = [("id", "org.example.other")];
+        let foreign = [
+            Part::new("plugin-view").attributes(&other),
+            Part::new("card"),
+        ];
+        assert!(stylesheet.style(&foreign, false, &none).is_empty());
     }
 
     #[test]

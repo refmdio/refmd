@@ -563,11 +563,18 @@ impl Appearance {
         cx.default_global::<Self>().loading = Some(hash.clone());
         cx.spawn(async move |cx| {
             let bytes = read.await;
+            // Reading a package checks its fonts in full: off the main thread.
+            let checked_hash = hash.clone();
+            let package = cx
+                .background_executor()
+                .spawn(async move {
+                    bytes
+                        .as_deref()
+                        .and_then(|bytes| theme_package::parse(bytes).ok())
+                        .filter(|package| package.hash == checked_hash)
+                })
+                .await;
             cx.update(|cx| {
-                let package = bytes
-                    .as_deref()
-                    .and_then(|bytes| theme_package::parse(bytes).ok())
-                    .filter(|package| package.hash == hash);
                 let appearance = cx.default_global::<Self>();
                 if appearance.loading.as_ref() == Some(&hash) {
                     appearance.loading = None;
@@ -606,7 +613,8 @@ impl Appearance {
         if bytes.len() > MAX_PACKAGE {
             return Err(InstallError::Package(PackageError::TooLarge));
         }
-        let package = theme_package::parse(&bytes).map_err(InstallError::Package)?;
+        let (package, bytes) = parse_in_background(bytes, cx).await;
+        let package = package.map_err(InstallError::Package)?;
         let (plan, host) = cx.update(|cx| {
             (
                 theme_store::plan(&Self::installed(cx), &package, &source),
@@ -677,7 +685,8 @@ impl Appearance {
         if theme_package::hash_hex(&bytes) == hash {
             return Ok(None);
         }
-        let package = theme_package::parse(&bytes).map_err(InstallError::Package)?;
+        let (package, bytes) = parse_in_background(bytes, cx).await;
+        let package = package.map_err(InstallError::Package)?;
         if package.manifest.id != id {
             // The address now serves another theme: not an update.
             return Err(InstallError::Package(PackageError::Manifest(
@@ -716,6 +725,20 @@ impl Appearance {
         Self::save(cx);
         Self::apply(None, cx);
     }
+}
+
+/// Reads a package on a background thread, since checking its fonts in full
+/// takes time; returns the bytes too.
+async fn parse_in_background(
+    bytes: Vec<u8>,
+    cx: &mut AsyncApp,
+) -> (Result<ThemePackage, PackageError>, Vec<u8>) {
+    cx.background_executor()
+        .spawn(async move {
+            let package = theme_package::parse(&bytes);
+            (package, bytes)
+        })
+        .await
 }
 
 /// The fonts of themes added to the text system this run, by their hash.

@@ -44,8 +44,11 @@ pub enum PackageError {
     Ratio(String),
     /// A manifest that is missing or wrong, with the field.
     Manifest(String),
-    /// A font that is not OpenType or TrueType, with its path.
+    /// A font that is not OpenType or TrueType, or that cannot be read in
+    /// full and written out again, with its path.
     Font(String),
+    /// A font named after a face the client relies on, with its path.
+    FontName(String),
     /// An image that is not of its kind, is animated, or is larger than
     /// [`MAX_IMAGE_PIXELS`], with its path.
     Image(String),
@@ -61,6 +64,7 @@ impl PackageError {
             Self::Ratio(path) => ("theme.invalid.ratio", path),
             Self::Manifest(field) => ("theme.invalid.manifest", field),
             Self::Font(path) => ("theme.invalid.font", path),
+            Self::FontName(path) => ("theme.invalid.font_name", path),
             Self::Image(path) => ("theme.invalid.image", path),
         }
     }
@@ -155,7 +159,19 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
                 if !is_font(&data) {
                     return Err(PackageError::Font(entry.name.clone()));
                 }
-                fonts.push(PackageFile { name, bytes: data })
+                // Only the font as written out again reaches a text system.
+                let checked = super::theme_fonts::check(&data).map_err(|error| match error {
+                    super::theme_fonts::FontError::Unreadable => {
+                        PackageError::Font(entry.name.clone())
+                    }
+                    super::theme_fonts::FontError::Reserved(_) => {
+                        PackageError::FontName(entry.name.clone())
+                    }
+                })?;
+                fonts.push(PackageFile {
+                    name,
+                    bytes: checked.bytes,
+                })
             }
             Place::Image(name) => {
                 if !is_image(&name, &data) {
@@ -581,11 +597,12 @@ mod tests {
             1,
         );
         let css = b"sidebar { background: #3b4252 }";
+        let font = crate::shared::theme_fonts::testing::font();
         let bytes = archive(&[
             ("theme.json", manifest.as_bytes(), true),
             ("style.css", css, false),
             ("fonts/", b"", false),
-            ("fonts/Inter.otf", b"OTTO font", false),
+            ("fonts/Inter.otf", &font, false),
             ("images/back.png", &testing::png(4, 4), true),
         ]);
         let package = parse(&bytes).unwrap();
@@ -663,12 +680,24 @@ mod tests {
                 (name, bytes, false),
             ]))
         };
+        let font = crate::shared::theme_fonts::testing::font();
         let both = archive(&[
             ("theme.json", manifest.as_bytes(), false),
-            ("fonts/A.ttf", &[0, 1, 0, 0, 9], false),
-            ("fonts/A.otf", b"OTTO", false),
+            ("fonts/A.ttf", &font, false),
+            ("fonts/A.otf", &font, false),
         ]);
         assert!(parse(&both).is_ok());
+        // A font that only looks like one, and one named after a bundled
+        // face, are refused.
+        assert_eq!(
+            with("fonts/A.ttf", &[0, 1, 0, 0, 9]).unwrap_err(),
+            PackageError::Font("fonts/A.ttf".into())
+        );
+        let bundled = include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf");
+        assert_eq!(
+            with("fonts/A.ttf", bundled).unwrap_err(),
+            PackageError::FontName("fonts/A.ttf".into())
+        );
         // A font need not be declared, nor its license given.
         let undeclared = archive(&[
             (
@@ -676,7 +705,7 @@ mod tests {
                 super::testing::manifest("org.example.nord").as_bytes(),
                 false,
             ),
-            ("fonts/B.ttf", &[0, 1, 0, 0, 9], false),
+            ("fonts/B.ttf", &font, false),
         ]);
         assert!(parse(&undeclared).is_ok());
         assert_eq!(

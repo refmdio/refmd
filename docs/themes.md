@@ -129,7 +129,9 @@ or `var(--muted-foreground)`, and `--font-family`, `--mono-font-family`,
 whichever theme is in use. The stylesheet's own custom properties can
 override them for the parts they apply to. A declaration whose variables cannot be resolved,
 as with an undefined variable without a fallback or a variable that refers to
-itself, has no effect.
+itself, has no effect, as does one whose substitution exceeds its budget:
+at most 256 `var()` per value, 4,096 per part, and 4,096 characters per
+substituted value.
 
 ### 4.2 Properties
 
@@ -253,8 +255,13 @@ reset when the theme is replaced.
 
 Font files in `fonts/` are added to the client's fonts when the theme is in
 use and can be named in `font-family` and in the tokens' font families. They
-are OpenType or TrueType, the formats every client's text system reads; a
-font file of another kind makes the package invalid. A theme may describe its
+are OpenType or TrueType, the formats every client's text system reads.
+Each font is read in full and written out again with all of its glyphs
+before any text system sees it, and only the written-out font is used; its
+OpenType layout tables, such as ligatures and kerning, are not kept. A font
+that cannot be read in full, or that takes the name of a face the client
+bundles (IBM Plex Sans, IBM Plex Mono, Noto Sans JP) or of a system alias,
+makes the package invalid. A theme may describe its
 fonts in the manifest (`"fonts": [{ "file", "family", "license" }]`, with
 `family` and `license` optional), and the client shows the licenses given in
 the theme's details. Fonts stay
@@ -278,11 +285,16 @@ limited only where a theme could otherwise harm the user:
   one cannot leak or change anything.
 - **Exceed the package limits** of section 2 (size, entries, unpacked size,
   compression ratio, plain file names inside the package) or the image
-  limits of section 7, checked before anything is decoded, so that a package
-  cannot exhaust memory or reach files outside itself.
+  limits of section 7, checked before anything is decoded, or **bring a font
+  as it came**: fonts are read in full and written out again (section 7).
+  Otherwise a package could exhaust memory, reach files outside itself, or
+  reach the platform's font code with a hostile font, and a font named after
+  a bundled face could replace it.
 - **Restyle the client from a plugin.** A plugin's stylesheet styles only its
   own views (section 10), so that a plugin cannot alter or imitate the
   client's own interface.
+- **Make styles take unbounded work.** `var()` substitution has a budget per
+  value and per part (section 4.1).
 - **Hide or disguise what protects the user.** Rules cannot hide, cover,
   move, resize, fade, or change the text size and family of: the warning that
   history has forked, verification codes and safety numbers, device
@@ -339,8 +351,9 @@ parts are styled as follows:
   `heading`, and so on), and their `variant` as `[variant="badge"]`.
 
 A plugin may include a stylesheet in its manifest, as the string `style`, in
-the language of section 4, whose selectors must begin with its own
-`plugin-view[id="…"]`; rules that name other parts are ignored. Rules apply
+the language of section 4. Every selector must begin with exactly its own
+`plugin-view[id="…"]`, without states, followed by the parts it styles;
+rules with any other selector are ignored. Rules apply
 in this order, later ones winning: the client's own styles, the plugin's
 stylesheet, the theme's rules, and the theme's settings. The limits and
 contrast measurement of section 8 apply to plugin views as well.
