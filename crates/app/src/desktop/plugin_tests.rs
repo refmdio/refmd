@@ -1,0 +1,301 @@
+//! The sample plugin (plugins/sample) in the desktop workbench: a document
+//! of its type, its pane, decorations, insertion at the caret, and its
+//! conversion, import, and export formats (docs/plugins.md, section 5).
+//! Build it first: `cargo build --release --target wasm32-unknown-unknown`
+//! in `plugins/`; the test is skipped without it.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext};
+use refmd_engine::document::KIND_MARKDOWN;
+use refmd_engine::plugins::DataPlace;
+use refmd_engine::session::auth::encode_id;
+use refmd_plugins::capability::Capability;
+
+use super::tests::{init, local_backend, window_options};
+use super::workbench::Workbench;
+use crate::shared::plugins::ui::PluginAction;
+
+const SAMPLE: &str = "org.example.sample";
+
+fn sample_module() -> Option<Vec<u8>> {
+    std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/target/wasm32-unknown-unknown/release/refmd_plugin_sample.wasm"),
+    )
+    .ok()
+}
+
+/// Runs the interface until `done`; plugins answer on their own threads.
+fn settle(cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    panic!("the plugin did not {what}");
+}
+
+#[gpui_kit::test]
+fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut TestAppContext) {
+    init(cx);
+    let Some(module) = sample_module() else {
+        eprintln!("the sample plugin isn't built; build plugins/ to run this test");
+        return;
+    };
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = {
+        let mut engine = engine.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "# Plan\nTODO ship\n", 3)
+            .unwrap();
+        plan
+    };
+    backend.changed();
+    let manager = backend.plugins();
+    manager.install(manager.inspect(module).unwrap()).unwrap();
+    for capability in [Capability::ReadDocuments, Capability::WriteDocuments] {
+        manager.set_grant(SAMPLE, capability, true).unwrap();
+    }
+    manager.set_workspace(SAMPLE, &encode_id(&workspace), true);
+
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let run = |cx: &mut TestAppContext, action: PluginAction| {
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.run_plugin_action(action, window, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let action = |cx: &mut TestAppContext, title: &str| {
+        cx.read(|cx| {
+            let workbench = workbench.read(cx);
+            workbench
+                .plugin_actions(cx)
+                .into_iter()
+                .find(|action| action.title() == title)
+                .unwrap_or_else(|| panic!("no plugin action {title:?}"))
+        })
+    };
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let body = cx.read(|cx| workbench.read(cx).editor().unwrap().read(cx).body().clone());
+
+    // Every contribution is offered in the command palette.
+    let titles: Vec<String> = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .plugin_actions(cx)
+            .iter()
+            .map(PluginAction::title)
+            .collect()
+    });
+    for title in [
+        "Insert Greeting",
+        "New Counter",
+        "Show Outline",
+        "Shout",
+        "Import CSV Files…",
+        "Export as TXT…",
+    ] {
+        assert!(
+            titles.iter().any(|found| found == title),
+            "{title}: {titles:?}"
+        );
+    }
+
+    // Decorations are drawn over the text: the heading and the TODO.
+    settle(cx, "decorate", &|cx| {
+        cx.read(|cx| body.read(cx).decorations().len() == 2)
+    });
+    let ranges: Vec<_> = cx.read(|cx| {
+        body.read(cx)
+            .decorations()
+            .iter()
+            .map(|decoration| decoration.range.clone())
+            .collect()
+    });
+    assert!(
+        ranges.contains(&(0..6)) && ranges.contains(&(7..11)),
+        "{ranges:?}"
+    );
+
+    // The outline pane shows beside the editor, with the document's headings.
+    let pane = action(cx, "Show Outline");
+    run(cx, pane);
+    let outline = cx.read(|cx| workbench.read(cx).plugins.panes[0].1.clone());
+    settle(cx, "show its pane", &|cx| {
+        cx.read(|cx| outline.read(cx).tree()["items"][0]["text"] == "Plan")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("plugin-panes").visible());
+    })
+    .unwrap();
+
+    // The command inserts text at the caret, and the caret follows it.
+    let end = "# Plan\nTODO ship\n".len();
+    cx.update(|cx| body.update(cx, |body, cx| body.set_selected_range(end..end, cx)));
+    let greet = action(cx, "Insert Greeting");
+    run(cx, greet);
+    settle(cx, "insert text", &|cx| {
+        cx.read(|cx| body.read(cx).value().ends_with("Hello"))
+    });
+    settle(cx, "move the caret", &|cx| {
+        cx.read(|cx| body.read(cx).cursor() == end + "Hello".len())
+    });
+    assert_eq!(
+        engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, plan)
+            .unwrap(),
+        "# Plan\nTODO ship\nHello"
+    );
+
+    // A conversion replaces the document's text.
+    let shout = action(cx, "Shout");
+    run(cx, shout);
+    settle(cx, "convert the document", &|cx| {
+        cx.read(|cx| body.read(cx).value().as_str() == "# PLAN\nTODO SHIP\nHELLO")
+    });
+
+    // An export format makes a file, which the user saves.
+    let directory = tempfile::tempdir().unwrap();
+    let saved = directory.path().join("Plan.txt");
+    let export = action(cx, "Export as TXT…");
+    run(cx, export);
+    settle(cx, "export the document", &|cx| {
+        cx.did_prompt_for_new_path()
+    });
+    let target = saved.clone();
+    cx.simulate_new_path_selection(move |_| Some(target));
+    settle(cx, "save the file", &|_| saved.exists());
+    assert_eq!(
+        std::fs::read_to_string(&saved).unwrap(),
+        "Plan\n\n# PLAN\nTODO SHIP\nHELLO"
+    );
+
+    // An import format reads a file into documents in their folders.
+    let csv = directory.path().join("ideas.csv");
+    std::fs::write(&csv, "First,one\nSecond,two\n").unwrap();
+    let import = action(cx, "Import CSV Files…");
+    run(cx, import);
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(move |_| Some(vec![csv]));
+    let imported = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
+        let engine = engine.lock().unwrap();
+        let documents = engine.documents(workspace).unwrap();
+        let folder = documents
+            .iter()
+            .find(|d| d.title == "Imported")
+            .map(|d| d.resource);
+        documents
+            .iter()
+            .filter(|d| d.parent.is_some() && d.parent == folder)
+            .map(|d| {
+                (
+                    d.title.clone(),
+                    engine.document_text(workspace, d.resource).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    settle(cx, "import the file", &|_| imported(&engine).len() == 2);
+    let mut found = imported(&engine);
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            ("First".to_owned(), "one".to_owned()),
+            ("Second".to_owned(), "two".to_owned())
+        ]
+    );
+
+    // A document of the plugin's type opens in the plugin's view, with its
+    // data in the document's collaborative state.
+    let counter = action(cx, "New Counter");
+    run(cx, counter);
+    let view = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .active_tab()
+                .and_then(|open| open.view.clone())
+        })
+    };
+    settle(cx, "open its document", &|cx| {
+        view(cx).is_some_and(|view| {
+            cx.read(|cx| view.read(cx).tree()["children"][0]["text"] == "Count: 0")
+        })
+    });
+    let shown = view(cx).unwrap();
+    cx.update(|cx| shown.update(cx, |view, cx| view.press("add", cx)));
+    settle(cx, "count", &|cx| {
+        cx.read(|cx| shown.read(cx).tree()["children"][0]["text"] == "Count: 1")
+    });
+    let counter = engine
+        .lock()
+        .unwrap()
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "org.example.sample/counter")
+        .expect("a counter document")
+        .resource;
+    assert_eq!(
+        engine
+            .lock()
+            .unwrap()
+            .plugin_data(workspace, DataPlace::Document(counter), SAMPLE)
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("plugin-document-view").visible());
+    })
+    .unwrap();
+
+    // Without the plugin, the document says which plugin it needs.
+    manager.set_enabled(SAMPLE, false);
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.close_active_tab_for_test(window, cx);
+            workbench.open_document(counter.into(), window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("plugin-missing").visible());
+    })
+    .unwrap();
+}

@@ -34,12 +34,17 @@ pub struct DocumentEditor<B: Backend> {
     resource: ItemId,
     title: Entity<InputState>,
     body: Entity<TextareaState>,
+    /// The language the placeholders were last given in.
+    language: Option<crate::i18n::Language>,
     /// The text and title last read from or written to the backend.
     synced_text: String,
     synced_title: String,
     save: Option<Task<()>>,
     /// A change from others arrived while text was being composed.
     remote_waiting: bool,
+    /// Where the caret goes after the next merge, as after text a plugin
+    /// inserted at it.
+    caret_after_merge: Option<usize>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -115,6 +120,8 @@ impl<B: Backend> DocumentEditor<B> {
             synced_title: title_value,
             save: None,
             remote_waiting: false,
+            caret_after_merge: None,
+            language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -273,6 +280,18 @@ impl<B: Backend> DocumentEditor<B> {
         });
     }
 
+    /// Shows the document as it is now, with the caret at `offset` of its
+    /// text, as after text a plugin inserted at the caret.
+    pub fn place_caret_after_refresh(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.caret_after_merge = Some(offset);
+        self.refresh(window, cx);
+    }
+
     fn merge_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.body.read(cx).is_composing() {
             self.remote_waiting = true;
@@ -288,6 +307,15 @@ impl<B: Backend> DocumentEditor<B> {
                 if focused {
                     body.set_cursor_position(position(&value, cursor), window, cx);
                 }
+            });
+        }
+        if let Some(caret) = self.caret_after_merge.take() {
+            let mut caret = caret.min(text.len());
+            while !text.is_char_boundary(caret) {
+                caret -= 1;
+            }
+            self.body.update(cx, |body, cx| {
+                body.set_cursor_position(position(&text, caret), window, cx)
             });
         }
         self.synced_text = text;
@@ -307,7 +335,17 @@ impl<B: Backend> Focusable for DocumentEditor<B> {
 }
 
 impl<B: Backend> Render for DocumentEditor<B> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::current();
+        if self.language != Some(language) {
+            self.language = Some(language);
+            self.title.update(cx, |title, cx| {
+                title.set_placeholder(tr("common.untitled"), window, cx)
+            });
+            self.body.update(cx, |body, cx| {
+                body.set_placeholder(tr("editor.placeholder"), window, cx)
+            });
+        }
         v_flex()
             .id("document-editor")
             .track_focus(&self.focus)

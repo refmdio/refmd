@@ -275,44 +275,7 @@ fn render(
     }
 }
 
-/// The intrinsic size of an SVG, from its `width` and `height` or its
-/// `viewBox`, limited to the render width.
-pub fn svg_size(svg: &str) -> (f32, f32) {
-    let head = &svg[..svg.find('>').unwrap_or(svg.len())];
-    let attribute = |name: &str| -> Option<&str> {
-        let start = head.find(&format!(" {name}=\""))? + name.len() + 3;
-        let end = head[start..].find('"')? + start;
-        Some(&head[start..end])
-    };
-    let number = |text: &str| -> Option<f32> {
-        text.trim_end_matches("px")
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|value| *value > 0.)
-    };
-    let view_box = attribute("viewBox").and_then(|text| {
-        let parts: Vec<f32> = text
-            .split([' ', ','])
-            .filter(|part| !part.is_empty())
-            .filter_map(|part| part.parse().ok())
-            .collect();
-        (parts.len() == 4).then(|| (parts[2], parts[3]))
-    });
-    let (mut width, mut height) = match (
-        attribute("width").and_then(number),
-        attribute("height").and_then(number),
-    ) {
-        (Some(width), Some(height)) => (width, height),
-        _ => view_box.unwrap_or((RENDER_WIDTH as f32, 200.)),
-    };
-    let limit = RENDER_WIDTH as f32;
-    if width > limit {
-        height *= limit / width;
-        width = limit;
-    }
-    (width.max(1.), height.max(1.))
-}
+pub use crate::shared::plugins::view::svg_size;
 
 /// Plugins that render receive no host services.
 struct NoServices;

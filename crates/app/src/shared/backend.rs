@@ -103,6 +103,15 @@ pub trait Backend: 'static {
     fn take_presence(&self) -> Option<LocalBoxStream<'static, PresenceUpdate>> {
         None
     }
+
+    /// The plugins of this client, if it runs them (docs/plugins.md).
+    fn plugin_host(&self) -> Option<super::plugins::Host> {
+        None
+    }
+
+    /// Something other than these methods changed documents or data, such
+    /// as a plugin through its host functions; sends the changes.
+    fn changed_locally(&self) {}
 }
 
 thread_local! {

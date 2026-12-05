@@ -433,12 +433,12 @@ impl PluginsPanel {
         let description = tr_with(
             "plugins.offer",
             &[
-                ("name", &super::view::localized(&manifest.name)),
+                ("name", &crate::shared::plugins::localized(&manifest.name)),
                 ("version", &manifest.version),
                 ("publisher", &manifest.publisher),
                 (
                     "description",
-                    &super::view::localized(&manifest.description),
+                    &crate::shared::plugins::localized(&manifest.description),
                 ),
                 (
                     "capabilities",
@@ -486,7 +486,7 @@ impl PluginsPanel {
                 tr_with(
                     "plugins.update_title",
                     &[
-                        ("name", &super::view::localized(&manifest.name)),
+                        ("name", &crate::shared::plugins::localized(&manifest.name)),
                         ("version", &manifest.version),
                     ],
                 )
@@ -496,7 +496,7 @@ impl PluginsPanel {
             None => (
                 tr_with(
                     "plugins.install_title",
-                    &[("name", &super::view::localized(&manifest.name))],
+                    &[("name", &crate::shared::plugins::localized(&manifest.name))],
                 )
                 .to_string(),
                 tr("plugins.install"),
@@ -511,7 +511,7 @@ impl PluginsPanel {
             (
                 tr_with(
                     "plugins.replace_title",
-                    &[("name", &super::view::localized(&manifest.name))],
+                    &[("name", &crate::shared::plugins::localized(&manifest.name))],
                 )
                 .to_string(),
                 format!(
@@ -723,9 +723,11 @@ impl PluginsPanel {
                     ),
             )
             .child(
-                Label::new(super::view::localized(&plugin.manifest.description))
-                    .text_sm()
-                    .text_color(muted),
+                Label::new(crate::shared::plugins::localized(
+                    &plugin.manifest.description,
+                ))
+                .text_sm()
+                .text_color(muted),
             )
             .when(has_details || !plugin.official, |this| {
                 this.child(

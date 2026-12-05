@@ -8,7 +8,6 @@
 pub mod host;
 pub mod panel;
 pub mod recommend;
-pub mod view;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -82,7 +81,7 @@ pub struct Installed {
 
 impl Installed {
     pub fn name(&self) -> String {
-        view::localized(&self.manifest.name)
+        crate::shared::plugins::localized(&self.manifest.name)
     }
 
     /// The commands the plugin contributes: identifier and title.
@@ -94,7 +93,7 @@ impl Installed {
             .filter_map(|command| {
                 Some((
                     command["id"].as_str()?.to_owned(),
-                    view::localized(&command["title"]),
+                    crate::shared::plugins::localized(&command["title"]),
                 ))
             })
             .collect()
@@ -178,6 +177,8 @@ pub struct PluginManager {
     notice_receiver: RefCell<Option<UnboundedReceiver<Notice>>>,
     /// Set when a plugin changed documents or data, which must be sent.
     wrote: Arc<AtomicBool>,
+    /// Text plugins inserted in documents given to them.
+    insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
 }
 
 impl PluginManager {
@@ -191,6 +192,7 @@ impl PluginManager {
             notices,
             notice_receiver: RefCell::new(Some(notice_receiver)),
             wrote: Arc::new(AtomicBool::new(false)),
+            insertions: Arc::default(),
         };
         manager.load();
         manager
@@ -349,7 +351,7 @@ impl PluginManager {
         {
             return Err(format!(
                 "{} is bundled with RefMD.",
-                view::localized(&manifest.name)
+                crate::shared::plugins::localized(&manifest.name)
             ));
         }
         Ok(Candidate {
@@ -567,6 +569,18 @@ impl PluginManager {
         let engine = Arc::downgrade(&self.engine);
         let notices = self.notices.clone();
         let wrote = self.wrote.clone();
+        let insertions = self.insertions.clone();
+        let id = plugin.manifest.id.clone();
+        let types: Vec<String> =
+            crate::shared::plugins::document_types(&[crate::shared::plugins::PluginInfo {
+                id: id.clone(),
+                manifest: plugin.manifest.clone(),
+                enabled: true,
+                grants: Grants::default(),
+            }])
+            .into_iter()
+            .map(|kind| kind.id)
+            .collect();
         let module = plugin.module.clone();
         let record = plugin.record.clone();
         let workspaces: BTreeSet<Id> = record
@@ -589,6 +603,11 @@ impl PluginManager {
                                 workspaces.clone(),
                                 notices.clone(),
                                 wrote.clone(),
+                            )
+                            .for_plugin(
+                                &id,
+                                types.clone(),
+                                insertions.clone(),
                             ),
                         );
                         match started {
@@ -617,6 +636,47 @@ impl PluginManager {
                 }
             });
         Worker { jobs }
+    }
+}
+
+/// The shared interface runs plugins through the manager (docs/plugins.md).
+impl crate::shared::plugins::PluginHost for PluginManager {
+    fn installed(&self) -> Vec<crate::shared::plugins::PluginInfo> {
+        self.plugins
+            .borrow()
+            .iter()
+            .map(|plugin| crate::shared::plugins::PluginInfo {
+                id: plugin.manifest.id.clone(),
+                manifest: plugin.manifest.clone(),
+                enabled: plugin.record.enabled,
+                grants: plugin.record.grants.clone(),
+            })
+            .collect()
+    }
+
+    fn request(
+        &self,
+        plugin: &str,
+        method: &str,
+        params: Value,
+        documents: Vec<String>,
+        cx: &gpui_kit::App,
+    ) -> crate::shared::plugins::PluginReply {
+        let reply = PluginManager::request(self, plugin, method, params, documents, TIME_LIMIT);
+        Box::pin(wait(reply, cx.background_executor().clone()))
+    }
+
+    fn take_wrote(&self) -> bool {
+        PluginManager::take_wrote(self)
+    }
+
+    fn take_insertions(&self) -> Vec<crate::shared::plugins::Insertion> {
+        std::mem::take(
+            &mut *self
+                .insertions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 }
 

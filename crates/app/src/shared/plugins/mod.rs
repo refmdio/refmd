@@ -1,0 +1,354 @@
+//! What both clients do with plugins (docs/plugins.md), apart from running
+//! them: the contributions plugins declare, their views, documents of their
+//! types, panes and decorations beside and over the editor, and the
+//! processing of documents. Each client runs plugins its own way, the desktop
+//! in Wasmtime and the web client in the browser, behind [`PluginHost`].
+
+pub mod decorations;
+pub mod processing;
+pub mod ui;
+pub mod view;
+
+use std::rc::Rc;
+
+use futures::future::LocalBoxFuture;
+use gpui_kit::App;
+use refmd_plugins::PluginError;
+use refmd_plugins::manifest::Manifest;
+use serde_json::Value;
+
+use super::model::ItemId;
+
+/// The reply to a request to a plugin.
+pub type PluginReply = LocalBoxFuture<'static, Result<Value, PluginError>>;
+
+/// An installed plugin.
+#[derive(Clone, Debug)]
+pub struct PluginInfo {
+    pub id: String,
+    pub manifest: Manifest,
+    pub enabled: bool,
+    /// The capabilities the user granted it on this device.
+    pub grants: refmd_plugins::capability::Grants,
+}
+
+impl PluginInfo {
+    pub fn name(&self) -> String {
+        localized(&self.manifest.name)
+    }
+}
+
+/// Text a plugin inserted in a document given to it: the plugin, the
+/// document as plugins name it, and where the inserted text ends, in UTF-8
+/// bytes of the new text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Insertion {
+    pub plugin: String,
+    pub document: String,
+    pub end: usize,
+}
+
+/// What a client provides to run plugins.
+pub trait PluginHost {
+    /// The installed plugins, turned on or not.
+    fn installed(&self) -> Vec<PluginInfo>;
+
+    /// Sends a request to a plugin that is turned on, giving it the
+    /// documents it may use for this request.
+    fn request(
+        &self,
+        plugin: &str,
+        method: &str,
+        params: Value,
+        documents: Vec<String>,
+        cx: &App,
+    ) -> PluginReply;
+
+    /// Whether plugins changed documents or data since the last call, which
+    /// must be sent.
+    fn take_wrote(&self) -> bool;
+
+    /// The text plugins inserted in documents given to them since the last
+    /// call (section 5.4).
+    fn take_insertions(&self) -> Vec<Insertion> {
+        Vec::new()
+    }
+}
+
+/// The plugins that are turned on.
+pub fn enabled(host: &dyn PluginHost) -> Vec<PluginInfo> {
+    host.installed()
+        .into_iter()
+        .filter(|plugin| plugin.enabled)
+        .collect()
+}
+
+/// The identifier of a document or folder for plugins.
+pub fn document_id(workspace: ItemId, resource: ItemId) -> String {
+    format!("{}.{}", workspace.encode(), resource.encode())
+}
+
+/// The workspace and document a plugin's document identifier names.
+pub fn parse_document_id(text: &str) -> Option<(ItemId, ItemId)> {
+    let (workspace, resource) = text.split_once('.')?;
+    Some((ItemId::decode(workspace)?, ItemId::decode(resource)?))
+}
+
+/// Text shown to users, given as a string or keyed by language tag.
+pub fn localized(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(texts) => texts
+            .get(crate::i18n::current().tag())
+            .or_else(|| texts.get("en"))
+            .or_else(|| texts.values().next())
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// An identifier a plugin gives one of its contributions: not empty, and
+/// without `/`, which separates the plugin's identifier from it in a
+/// document's type.
+fn contribution_id(value: &Value) -> Option<String> {
+    let id = value.as_str()?;
+    (!id.is_empty() && !id.contains('/') && id.len() <= 128).then(|| id.to_owned())
+}
+
+/// A command a plugin contributes (section 5.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginCommand {
+    pub plugin: String,
+    pub id: String,
+    pub title: String,
+}
+
+/// The commands of the plugins that are turned on.
+pub fn commands(plugins: &[PluginInfo]) -> Vec<PluginCommand> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .commands
+                .iter()
+                .filter_map(|command| {
+                    Some(PluginCommand {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&command["id"])?,
+                        title: localized(&command["title"]),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// A type of document a plugin defines (section 5.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentType {
+    pub plugin: String,
+    pub id: String,
+    pub name: String,
+    pub extension: Option<String>,
+}
+
+impl DocumentType {
+    /// The type recorded in the document's encrypted metadata.
+    pub fn kind(&self) -> String {
+        kind(&self.plugin, &self.id)
+    }
+}
+
+/// The type of a document of a plugin-defined type: the plugin's identifier
+/// and the type's, joined by `/`.
+pub fn kind(plugin: &str, id: &str) -> String {
+    format!("{plugin}/{id}")
+}
+
+/// The plugin and type a document's type names, if a plugin defines it.
+pub fn parse_kind(kind: &str) -> Option<(&str, &str)> {
+    let (plugin, id) = kind.split_once('/')?;
+    (!plugin.is_empty() && !id.is_empty() && !id.contains('/')).then_some((plugin, id))
+}
+
+/// The document types of the plugins that are turned on.
+pub fn document_types(plugins: &[PluginInfo]) -> Vec<DocumentType> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .document_types
+                .iter()
+                .filter_map(|kind| {
+                    Some(DocumentType {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&kind["id"])?,
+                        name: localized(&kind["name"]),
+                        extension: kind["extension"].as_str().map(str::to_owned),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// A pane a plugin shows beside the editor (section 5.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorPane {
+    pub plugin: String,
+    pub id: String,
+    pub title: String,
+}
+
+/// The editor panes of the plugins that are turned on.
+pub fn panes(plugins: &[PluginInfo]) -> Vec<EditorPane> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .editor
+                .as_ref()
+                .and_then(|editor| editor["panes"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|pane| {
+                    Some(EditorPane {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&pane["id"])?,
+                        title: localized(&pane["title"]),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// Whether a plugin's manifest declares an editor extension, such as
+/// `decorations` or `insertions`.
+fn declares(plugin: &PluginInfo, extension: &str) -> bool {
+    plugin
+        .manifest
+        .contributes
+        .editor
+        .as_ref()
+        .is_some_and(|editor| editor[extension] == Value::Bool(true))
+}
+
+/// The plugins that are turned on and decorate the editor's text.
+pub fn decorators(plugins: &[PluginInfo]) -> Vec<String> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled && declares(plugin, "decorations"))
+        .map(|plugin| plugin.id.clone())
+        .collect()
+}
+
+/// Whether a plugin that is turned on inserts text at the caret.
+pub fn inserts(plugins: &[PluginInfo], plugin: &str) -> bool {
+    plugins
+        .iter()
+        .any(|info| info.id == plugin && info.enabled && declares(info, "insertions"))
+}
+
+/// What a document processor does (section 5.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessorKind {
+    /// Turns a document's text into a new text.
+    Convert,
+    /// Turns files with these extensions into Markdown documents.
+    Import { extensions: Vec<String> },
+    /// Turns a document into a file with this extension.
+    Export { extension: String },
+}
+
+/// A conversion, import format, or export format a plugin contributes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Processor {
+    pub plugin: String,
+    pub id: String,
+    pub title: String,
+    pub kind: ProcessorKind,
+}
+
+/// A file extension as a processor gives it: letters and digits, without
+/// the dot.
+fn extension(value: &Value) -> Option<String> {
+    let extension = value.as_str()?.trim_start_matches('.').to_ascii_lowercase();
+    (!extension.is_empty()
+        && extension.len() <= 16
+        && extension.chars().all(|c| c.is_ascii_alphanumeric()))
+    .then_some(extension)
+}
+
+/// The processors of the plugins that are turned on.
+pub fn processors(plugins: &[PluginInfo]) -> Vec<Processor> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .processing
+                .iter()
+                .filter_map(|processor| {
+                    let kind = match processor["kind"].as_str().unwrap_or("convert") {
+                        "convert" => ProcessorKind::Convert,
+                        "import" => ProcessorKind::Import {
+                            extensions: processor["extensions"]
+                                .as_array()?
+                                .iter()
+                                .filter_map(extension)
+                                .collect(),
+                        },
+                        "export" => ProcessorKind::Export {
+                            extension: extension(&processor["extension"])?,
+                        },
+                        _ => return None,
+                    };
+                    if matches!(&kind, ProcessorKind::Import { extensions } if extensions.is_empty())
+                    {
+                        return None;
+                    }
+                    let title = localized(&processor["title"]);
+                    let title = match (&kind, title.is_empty()) {
+                        (_, false) => title,
+                        (ProcessorKind::Import { extensions }, true) => crate::i18n::tr_with(
+                            "plugins.import_format",
+                            &[("format", &extensions.join(", ").to_uppercase())],
+                        )
+                        .to_string(),
+                        (ProcessorKind::Export { extension }, true) => crate::i18n::tr_with(
+                            "plugins.export_format",
+                            &[("format", &extension.to_uppercase())],
+                        )
+                        .to_string(),
+                        (ProcessorKind::Convert, true) => processor["id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    };
+                    Some(Processor {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&processor["id"])?,
+                        title,
+                        kind,
+                    })
+                })
+        })
+        .collect()
+}
+
+/// The host of a client, if it runs plugins.
+pub type Host = Rc<dyn PluginHost>;
+
+#[cfg(test)]
+mod tests;

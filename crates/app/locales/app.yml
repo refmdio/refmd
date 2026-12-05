@@ -1225,3 +1225,42 @@ command.grow_pane:
 command.shrink_pane:
   en: "Narrow Pane"
   ja: "ペインを狭める"
+plugins.new_typed:
+  en: "New %{type}"
+  ja: "新しい%{type}"
+plugins.show_pane:
+  en: "Show %{pane}"
+  ja: "%{pane}を表示"
+plugins.hide_pane:
+  en: "Hide %{pane}"
+  ja: "%{pane}を隠す"
+plugins.import_format:
+  en: "Import %{format} Files…"
+  ja: "%{format} ファイルを読み込む…"
+plugins.export_format:
+  en: "Export as %{format}…"
+  ja: "%{format} として書き出す…"
+plugins.request_failed:
+  en: "%{title} didn't finish: %{error}"
+  ja: "%{title} を完了できませんでした: %{error}"
+plugins.needs_plugin:
+  en: "This document needs the plugin %{plugin} (%{type}), which isn't installed or is turned off. Install it and turn it on in Plugins to open the document."
+  ja: "この文書にはプラグイン %{plugin}(%{type})が必要ですが、インストールされていないか、オフになっています。文書を開くには「プラグイン」でインストールしてオンにしてください。"
+plugins.imported.one:
+  en: "Imported %{count} document."
+  ja: "%{count} 件の文書を読み込みました。"
+plugins.imported.other:
+  en: "Imported %{count} documents."
+  ja: "%{count} 件の文書を読み込みました。"
+plugins.exported:
+  en: "Saved %{name}."
+  ja: "%{name} を保存しました。"
+plugins.save_failed:
+  en: "Couldn't save the file: %{error}."
+  ja: "ファイルを保存できませんでした: %{error}。"
+plugins.import_prompt:
+  en: "Import"
+  ja: "読み込む"
+plugins.tools:
+  en: "Tools"
+  ja: "ツール"

@@ -1460,9 +1460,9 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
         panic!("the plugin did not answer");
     };
     settle(cx, &|cx| {
-        cx.read(|cx| workbench.read(cx).plugin_view().is_some())
+        cx.read(|cx| workbench.read(cx).plugin_dialog().is_some())
     });
-    let view = cx.read(|cx| workbench.read(cx).plugin_view().unwrap().clone());
+    let view = cx.read(|cx| workbench.read(cx).plugin_dialog().unwrap().clone());
     click(cx, "plugin-url".to_owned());
     cx.update_window(handle, |_, window, cx| {
         window.input("https://git.example.com/team/notes.git", cx);

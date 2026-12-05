@@ -14,6 +14,7 @@ pub mod links;
 pub mod manage;
 pub mod model;
 pub mod panels;
+pub mod plugins;
 pub mod presence;
 pub mod rendered;
 pub mod shortcuts;

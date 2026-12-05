@@ -1,0 +1,19 @@
+[package]
+name = "refmd-plugin-sample"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A small plugin that exercises every kind of contribution, for the clients' tests; not bundled."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

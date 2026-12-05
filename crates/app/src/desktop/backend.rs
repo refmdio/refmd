@@ -471,6 +471,14 @@ mod shared_backend {
             }
         }
 
+        fn plugin_host(&self) -> Option<crate::shared::plugins::Host> {
+            Some(self.plugins())
+        }
+
+        fn changed_locally(&self) {
+            self.changed();
+        }
+
         fn take_presence(
             &self,
         ) -> Option<futures::stream::LocalBoxStream<'static, crate::shared::PresenceUpdate>>

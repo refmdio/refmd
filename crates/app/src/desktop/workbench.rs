@@ -40,8 +40,6 @@ pub struct Panels {
     pub plugins: Option<Entity<super::plugins::panel::PluginsPanel>>,
     /// When the unread notifications were last counted, and how many.
     pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
-    /// The view a plugin command showed last.
-    pub plugin_view: Option<Entity<super::plugins::view::PluginView>>,
     pub folder_name: Entity<InputState>,
     /// Plugins' background tasks and notifications.
     _plugin_tasks: Task<()>,
@@ -152,7 +150,6 @@ impl Hooks for Backend {
             recommendations: None,
             plugins: None,
             unread: Default::default(),
-            plugin_view: None,
             folder_name,
             _plugin_tasks: plugin_tasks,
         }
@@ -199,6 +196,54 @@ impl Hooks for Backend {
 
     fn document_bar(workbench: &Workbench, cx: &mut Context<Workbench>) -> Option<AnyElement> {
         Some(workbench.render_document_bar(cx).into_any_element())
+    }
+
+    /// Saves a file a plugin exported where the user chooses.
+    fn save_file(
+        _: &mut Workbench,
+        name: String,
+        content: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let directory = dirs_home();
+        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let result = std::fs::write(&path, &content);
+            cx.update(|window, cx| {
+                let message = match result {
+                    Ok(()) => tr_with("plugins.exported", &[("name", &path.display().to_string())]),
+                    Err(error) => tr_with("plugins.save_failed", &[("error", &error.to_string())]),
+                };
+                window.push_notification(message, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads a file the user picks to import with a plugin's format.
+    fn open_file(
+        _: &mut Workbench,
+        _extensions: Vec<String>,
+        _: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> crate::shared::plugins::ui::FileReply {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("plugins.import_prompt")),
+        });
+        Box::pin(async move {
+            let path = paths.await.ok()?.ok()??.into_iter().next()?;
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let content = std::fs::read(&path).ok()?;
+            Some((name, content))
+        })
     }
 
     /// The comments of a document show beside the pane that has it open
@@ -453,100 +498,6 @@ impl Workbench {
                 .size(px(480.))
                 .child(panel.clone())
         });
-    }
-
-    /// The commands of the enabled plugins: plugin, command, and title.
-    pub fn plugin_commands(&self) -> Vec<(String, String, String)> {
-        self.backend.plugins().commands()
-    }
-
-    /// Runs a plugin's command for the selected workspace and the open
-    /// document and selection, and shows the view it returns in a dialog.
-    pub fn run_plugin_command(
-        &mut self,
-        plugin: &str,
-        command: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.save_editor(cx);
-        let manager = self.backend.plugins();
-        let mut params = serde_json::json!({ "command": command });
-        if let Some(workspace) = self.workspace {
-            params["workspace"] =
-                refmd_engine::session::auth::encode_id(&Id::from(workspace)).into();
-        }
-        let mut documents = Vec::new();
-        if let Some(editor) = &self.editor {
-            let editor = editor.read(cx);
-            let document = super::plugins::host::document_id(
-                editor.workspace().into(),
-                editor.resource().into(),
-            );
-            let body = editor.body().read(cx);
-            let cursor = body.cursor().min(body.value().len());
-            params["document"] = document.clone().into();
-            params["selection"] = serde_json::json!({ "start": cursor, "end": cursor });
-            documents.push(document);
-        }
-        let title = manager
-            .plugin(plugin)
-            .and_then(|installed| {
-                installed
-                    .commands()
-                    .into_iter()
-                    .find(|(id, _)| id == command)
-                    .map(|(_, title)| title)
-            })
-            .unwrap_or_else(|| command.to_owned());
-        let reply = manager.request(
-            plugin,
-            "command.run",
-            params,
-            documents,
-            super::plugins::TIME_LIMIT,
-        );
-        let (plugin, command) = (plugin.to_owned(), command.to_owned());
-        cx.spawn_in(window, async move |this, cx| {
-            let result = super::plugins::wait(reply, cx.background_executor().clone()).await;
-            this.update_in(cx, |this, window, cx| {
-                if manager.take_wrote() {
-                    this.backend.changed();
-                    this.refresh_lists(cx);
-                }
-                match result {
-                    Ok(view) if view.is_object() => {
-                        let manager = manager.clone();
-                        let shown = cx.new(|cx| {
-                            super::plugins::view::PluginView::new(
-                                manager, plugin, command, view, window, cx,
-                            )
-                        });
-                        let subscription = cx.subscribe(&shown, |this, _, event, cx| match event {
-                            super::plugins::view::PluginViewEvent::Wrote => {
-                                this.backend.changed();
-                                this.refresh_lists(cx);
-                            }
-                        });
-                        this.subscriptions.push(subscription);
-                        this.extra.plugin_view = Some(shown.clone());
-                        window.open_dialog(cx, move |dialog, _, _| {
-                            dialog.title(title.clone()).w(px(520.)).child(shown.clone())
-                        });
-                    }
-                    Ok(_) => {}
-                    Err(error) => window
-                        .push_notification(format!("{title} didn't finish: {}", error.message), cx),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// The view a plugin command showed last.
-    pub fn plugin_view(&self) -> Option<&Entity<super::plugins::view::PluginView>> {
-        self.extra.plugin_view.as_ref()
     }
 
     /// The selected workspace, as the engine names it.
@@ -838,4 +789,12 @@ impl Workbench {
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_preview_mode(window, cx);
     }
+}
+
+/// Where the user's files are, for saving a file.
+fn dirs_home() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
 }

@@ -44,6 +44,10 @@ type TabKey = (PaneId, ItemId, ItemId);
 /// The editors of an open tab.
 pub struct OpenTab<B: Hooks> {
     pub editor: Entity<DocumentEditor<B>>,
+    /// For a document of a plugin-defined type, its type, and the plugin's
+    /// view of it when the plugin is turned on (docs/plugins.md, 5.3).
+    pub kind: Option<String>,
+    pub view: Option<Entity<super::plugins::view::PluginView>>,
     pub rendered: Option<Entity<RenderedEditor<B>>>,
     /// The client's preview, when it has one.
     pub preview: Option<AnyView>,
@@ -220,6 +224,12 @@ impl<B: Hooks> Workbench<B> {
             let editor =
                 cx.new(|cx| DocumentEditor::new(backend, workspace, resource, &title, window, cx));
             let body = editor.read(cx).body().clone();
+            let kind = self
+                .kind_of_tab(tab.document())
+                .filter(|kind| super::plugins::parse_kind(kind).is_some());
+            let view = kind
+                .clone()
+                .and_then(|kind| self.type_view(tab.document(), &kind, cx));
             let subscriptions =
                 vec![
                     cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
@@ -227,6 +237,9 @@ impl<B: Hooks> Workbench<B> {
                             EditorEvent::Saved => {
                                 this.refresh_lists(cx);
                                 this.refresh_others(editor, window, cx);
+                                if this.editor.as_ref() == Some(editor) {
+                                    this.plugins_follow_document(true, window, cx);
+                                }
                             }
                             EditorEvent::Failed(message) => {
                                 window.push_notification(message.clone(), cx)
@@ -241,6 +254,8 @@ impl<B: Hooks> Workbench<B> {
                 key,
                 OpenTab {
                     editor,
+                    kind,
+                    view,
                     rendered: None,
                     preview: None,
                     _subscriptions: subscriptions,
@@ -314,6 +329,7 @@ impl<B: Hooks> Workbench<B> {
             }
             if changed {
                 B::document_opened(self, window, cx);
+                self.plugins_follow_document(false, window, cx);
             }
             self.send_presence(cx);
         }
@@ -525,6 +541,11 @@ impl<B: Hooks> Workbench<B> {
         self.layout_changed(cx);
     }
 
+    #[cfg(test)]
+    pub fn close_active_tab_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_active_tab(window, cx);
+    }
+
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.editing.layout.focused_pane();
         if pane.active_tab().is_some() {
@@ -679,22 +700,44 @@ impl<B: Hooks> Workbench<B> {
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
         let this = cx.entity().downgrade();
-        let commands = self.available_commands();
+        // The workbench's commands, then those of plugins (docs/plugins.md,
+        // section 5), matched by their titles in the interface's language.
+        let entries: Vec<(SharedString, Entry)> = self
+            .available_commands()
+            .into_iter()
+            .map(|command| (SharedString::from(command.title()), Entry::Command(command)))
+            .chain(
+                self.plugin_actions(cx)
+                    .into_iter()
+                    .map(|action| (SharedString::from(action.title()), Entry::Plugin(action))),
+            )
+            .collect();
         window.open_dialog(cx, move |dialog, _, cx| {
             let query = state.read(cx).query(cx).to_string();
-            let found: Vec<Command> = commands::search(&query, &commands)
+            let mut scored: Vec<(i32, usize, &(SharedString, Entry))> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(order, entry)| {
+                    commands::fuzzy_match(&query, &entry.0).map(|(score, _)| (score, order, entry))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let found: Vec<(SharedString, Entry)> = scored
                 .into_iter()
-                .map(|(command, _)| command)
+                .map(|(_, _, entry)| entry.clone())
                 .collect();
             let keymap = this
                 .upgrade()
                 .map(|this| this.read(cx).editing.keymap.clone())
                 .unwrap_or_default();
-            let items = found.iter().map(|command| {
-                let title = SharedString::from(command.title());
-                let keystroke = keymap
-                    .shortcut(*command)
-                    .and_then(|shortcut| commands::keystroke(&shortcut));
+            let items = found.iter().map(|(title, entry)| {
+                let title = title.clone();
+                let keystroke = match entry {
+                    Entry::Command(command) => keymap
+                        .shortcut(*command)
+                        .and_then(|shortcut| commands::keystroke(&shortcut)),
+                    Entry::Plugin(_) => None,
+                };
                 CommandItem::new().label(title.clone()).child(move |_, _| {
                     h_flex()
                         .w_full()
@@ -717,14 +760,21 @@ impl<B: Hooks> Workbench<B> {
                     .items(items)
                     .on_query(|_, window, _| window.refresh())
                     .on_confirm(move |path, window, cx| {
-                        let Some(command) = confirmed.get(path.row).copied() else {
+                        let Some((_, entry)) = confirmed.get(path.row).cloned() else {
                             return;
                         };
                         window.close_dialog(cx);
                         confirm_this
                             .update(cx, |this, cx| {
                                 this.return_focus(previous.clone(), window, cx);
-                                this.run_command(command, window, cx)
+                                match entry {
+                                    Entry::Command(command) => {
+                                        this.run_command(command, window, cx)
+                                    }
+                                    Entry::Plugin(action) => {
+                                        this.run_plugin_action(action, window, cx)
+                                    }
+                                }
                             })
                             .ok();
                     })
@@ -965,6 +1015,18 @@ impl<B: Hooks> Workbench<B> {
             .map(|(key, open)| (*key, open.editor.clone()))
             .collect();
         self.check_open_documents(window, cx);
+        // The views of documents of plugin-defined types show their data
+        // as it is now.
+        let views: Vec<Entity<super::plugins::view::PluginView>> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(key, _)| documents.contains(&(key.1, key.2)))
+            .filter_map(|(_, open)| open.view.clone())
+            .collect();
+        for view in views {
+            view.update(cx, |view, cx| view.reopen(cx));
+        }
         for (key, editor) in editors {
             editor.update(cx, |editor, cx| editor.refresh(window, cx));
             if self
@@ -1031,6 +1093,45 @@ impl<B: Hooks> Workbench<B> {
         for (pane, index) in gone.into_iter().rev() {
             self.close_tab(pane, index, window, cx);
         }
+        // Tabs opened before the documents were listed learn their types.
+        let untyped: Vec<TabKey> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(key, open)| key.1 == workspace && open.kind.is_none())
+            .filter(|(key, _)| {
+                documents
+                    .iter()
+                    .any(|d| d.resource == key.2 && super::plugins::parse_kind(&d.kind).is_some())
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in untyped {
+            let kind = documents
+                .iter()
+                .find(|d| d.resource == key.2)
+                .map(|d| d.kind.clone());
+            let view = kind
+                .as_deref()
+                .and_then(|kind| self.type_view((key.1, key.2), kind, cx));
+            if let Some(open) = self.editing.open.get_mut(&key) {
+                open.kind = kind;
+                open.view = view;
+            }
+        }
+    }
+
+    /// The type of a document in a tab, if the selected workspace's
+    /// documents are listed.
+    fn kind_of_tab(&self, document: Document) -> Option<String> {
+        (Some(document.0) == self.workspace)
+            .then(|| {
+                self.documents
+                    .iter()
+                    .find(|item| item.resource == document.1)
+                    .map(|item| item.kind.clone())
+            })
+            .flatten()
     }
 
     /// Saves a tab and merges its document into the other tabs that show it.
@@ -1183,6 +1284,11 @@ impl<B: Hooks> Workbench<B> {
         let focused = self.editing.layout.focused == id;
         let several = self.editing.layout.panes().len() > 1;
         let mode = pane.active_tab().map(|tab| tab.mode);
+        // A document of a plugin-defined type shows only the plugin's view.
+        let typed = pane
+            .active_tab()
+            .and_then(|tab| self.editing.open.get(&(id, tab.workspace, tab.resource)))
+            .is_some_and(|open| open.kind.is_some());
         let tabs = pane.tabs.iter().enumerate().map(|(index, tab)| {
             let title = self.tab_title(tab);
             let label: SharedString = title.clone().into();
@@ -1230,9 +1336,11 @@ impl<B: Hooks> Workbench<B> {
                 h_flex()
                     .gap_1()
                     .px_1()
-                    .child(mode_button("Source", Mode::Source, cx))
-                    .child(mode_button("Rendered", Mode::Rendered, cx))
-                    .child(mode_button("Preview", Mode::Preview, cx))
+                    .when(!typed, |this| {
+                        this.child(mode_button("Source", Mode::Source, cx))
+                            .child(mode_button("Rendered", Mode::Rendered, cx))
+                            .child(mode_button("Preview", Mode::Preview, cx))
+                    })
                     .child(
                         Button::new(ElementId::NamedInteger(
                             "split-right".into(),
@@ -1298,6 +1406,11 @@ impl<B: Hooks> Workbench<B> {
                 let side = pane
                     .active_tab()
                     .and_then(|tab| B::pane_side(self, (tab.workspace, tab.resource), focused, cx));
+                let plugin_panes = if focused && pane.active_tab().is_some() {
+                    self.render_plugin_panes(cx)
+                } else {
+                    None
+                };
                 h_flex()
                     .flex_1()
                     .min_h_0()
@@ -1310,6 +1423,7 @@ impl<B: Hooks> Workbench<B> {
                             .child(self.render_tab_content(id, cx)),
                     )
                     .children(side)
+                    .children(plugin_panes)
             })
             .into_any_element()
     }
@@ -1330,6 +1444,19 @@ impl<B: Hooks> Workbench<B> {
         let Some(open) = self.editing.open.get(&(id, tab.workspace, tab.resource)) else {
             return div().into_any_element();
         };
+        if let Some(kind) = &open.kind {
+            return match &open.view {
+                Some(view) => div()
+                    .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py_4()
+                    .child(view.clone())
+                    .into_any_element(),
+                None => Self::render_missing_plugin(kind, cx),
+            };
+        }
         match tab.mode {
             Mode::Source => open.editor.clone().into_any_element(),
             Mode::Rendered => match &open.rendered {
@@ -1388,6 +1515,13 @@ impl<B: Hooks> Editing<B> {
     pub fn open_count(&self) -> usize {
         self.open.len()
     }
+}
+
+/// An entry of the command palette.
+#[derive(Clone)]
+enum Entry {
+    Command(Command),
+    Plugin(super::plugins::ui::PluginAction),
 }
 
 /// What a picker does with the item chosen.

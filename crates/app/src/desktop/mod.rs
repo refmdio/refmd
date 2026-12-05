@@ -305,4 +305,6 @@ mod accessibility_tests;
 #[cfg(test)]
 mod fork_tests;
 #[cfg(test)]
+mod plugin_tests;
+#[cfg(test)]
 mod tests;

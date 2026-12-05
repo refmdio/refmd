@@ -146,6 +146,28 @@ pub trait Hooks: Backend + Sized {
     /// Shows new text in a view from [`Hooks::markdown_view`].
     fn update_markdown_view(_view: &AnyView, _text: SharedString, _cx: &mut App) {}
 
+    /// Saves a file the user exported, such as with a plugin's format,
+    /// where the user chooses.
+    fn save_file(
+        _: &mut Workbench<Self>,
+        _name: String,
+        _content: Vec<u8>,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+
+    /// Asks the user for a file with one of `extensions` to import, such as
+    /// with a plugin's format: its name and contents, or `None`.
+    fn open_file(
+        _: &mut Workbench<Self>,
+        _extensions: Vec<String>,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) -> super::plugins::ui::FileReply {
+        Box::pin(futures::future::ready(None))
+    }
+
     /// An invited address created an account.
     fn invitation_accepted(
         _: &mut Workbench<Self>,
@@ -180,6 +202,12 @@ pub struct Workbench<B: Hooks> {
     pub editing: super::tabs::Editing<B>,
     /// The banner shown while forks are not dismissed.
     pub forks: Entity<super::forks::ForkBanner<B>>,
+    /// What plugins show: panes, dialogs, and decorations.
+    pub plugins: super::plugins::ui::PluginUi,
+    /// The language placeholders were last given in, so that choosing
+    /// another language, or the web client learning the browser's after the
+    /// workbench opened, shows them in it.
+    language: Option<crate::i18n::Language>,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
 }
@@ -238,6 +266,8 @@ impl<B: Hooks> Workbench<B> {
             extra,
             editing: Default::default(),
             forks,
+            plugins: Default::default(),
+            language: None,
             _events: events,
             subscriptions,
         };
@@ -987,7 +1017,14 @@ impl<B: Hooks> Focusable for Workbench<B> {
 }
 
 impl<B: Hooks> Render for Workbench<B> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::current();
+        if self.language != Some(language) {
+            self.language = Some(language);
+            self.search.update(cx, |search, cx| {
+                search.set_placeholder(tr("workbench.search"), window, cx)
+            });
+        }
         let element = h_flex()
             .id("workbench")
             .track_focus(&self.focus)

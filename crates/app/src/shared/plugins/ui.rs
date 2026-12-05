@@ -1,0 +1,705 @@
+//! What plugins add to the workbench (docs/plugins.md, section 5): their
+//! commands and processors in the command palette and the document menu,
+//! documents of their types in tabs, panes beside the editor, decorations
+//! over its text, and the caret after text they insert.
+
+use futures::future::LocalBoxFuture;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::*;
+use serde_json::json;
+
+use super::decorations::{self, Decoration};
+use super::processing;
+use super::view::{PluginView, PluginViewEvent};
+use super::{
+    DocumentType, EditorPane, Host, PluginCommand, Processor, ProcessorKind, commands, document_id,
+    document_types, enabled, inserts, panes, parse_document_id, parse_kind, processors,
+};
+use crate::i18n::{count, tr, tr_with};
+use crate::shared::model::ItemId;
+use crate::shared::workbench::{Hooks, Workbench};
+
+/// Something a plugin contributes that the user can do.
+#[derive(Clone, Debug)]
+pub enum PluginAction {
+    Command(PluginCommand),
+    NewDocument(DocumentType),
+    /// Shows or, when shown, hides a pane beside the editor.
+    TogglePane(EditorPane, bool),
+    Convert(Processor),
+    Export(Processor),
+    Import(Processor),
+}
+
+impl PluginAction {
+    pub fn title(&self) -> String {
+        match self {
+            Self::Command(command) if command.title.is_empty() => command.id.clone(),
+            Self::Command(command) => command.title.clone(),
+            Self::NewDocument(kind) => {
+                tr_with("plugins.new_typed", &[("type", &kind.name)]).to_string()
+            }
+            Self::TogglePane(pane, shown) => tr_with(
+                if *shown {
+                    "plugins.hide_pane"
+                } else {
+                    "plugins.show_pane"
+                },
+                &[("pane", &pane.title)],
+            )
+            .to_string(),
+            Self::Convert(processor) | Self::Export(processor) | Self::Import(processor) => {
+                processor.title.clone()
+            }
+        }
+    }
+}
+
+/// The state of what plugins show in a workbench.
+#[derive(Default)]
+pub struct PluginUi {
+    /// The panes shown beside the editor.
+    pub panes: Vec<(EditorPane, Entity<PluginView>)>,
+    /// The view a plugin's command showed last, in a dialog.
+    pub dialog: Option<Entity<PluginView>>,
+    /// The decorations of the active document, with the text they are for.
+    pub decorations: Option<((ItemId, ItemId), String, Vec<Decoration>)>,
+    decorating: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// What a client does with files that plugins read and write.
+pub type FileReply = LocalBoxFuture<'static, Option<(String, Vec<u8>)>>;
+
+impl<B: Hooks> Workbench<B> {
+    /// The plugins of this client, if it runs them.
+    pub fn plugin_host(&self) -> Option<Host> {
+        self.backend.plugin_host()
+    }
+
+    /// The open document, as plugins name it.
+    fn active_document(&self, cx: &App) -> Option<((ItemId, ItemId), String)> {
+        let editor = self.editor.as_ref()?.read(cx);
+        let document = (editor.workspace(), editor.resource());
+        Some((document, document_id(document.0, document.1)))
+    }
+
+    /// The type of a document of the selected workspace.
+    fn kind_of(&self, document: (ItemId, ItemId)) -> Option<&str> {
+        (Some(document.0) == self.workspace)
+            .then(|| {
+                self.documents
+                    .iter()
+                    .find(|item| item.resource == document.1)
+                    .map(|item| item.kind.as_str())
+            })
+            .flatten()
+    }
+
+    /// What plugins offer now, for the command palette.
+    pub fn plugin_actions(&self, cx: &App) -> Vec<PluginAction> {
+        let Some(host) = self.plugin_host() else {
+            return Vec::new();
+        };
+        let plugins = enabled(host.as_ref());
+        let mut actions: Vec<PluginAction> = commands(&plugins)
+            .into_iter()
+            .map(PluginAction::Command)
+            .collect();
+        if self.workspace.is_some() {
+            actions.extend(
+                document_types(&plugins)
+                    .into_iter()
+                    .map(PluginAction::NewDocument),
+            );
+        }
+        actions.extend(panes(&plugins).into_iter().map(|pane| {
+            let shown = self
+                .plugins
+                .panes
+                .iter()
+                .any(|(open, _)| open.plugin == pane.plugin && open.id == pane.id);
+            PluginAction::TogglePane(pane, shown)
+        }));
+        let markdown = self.active_document(cx).is_some_and(|(document, _)| {
+            self.kind_of(document)
+                .is_none_or(|kind| parse_kind(kind).is_none())
+        });
+        for processor in processors(&plugins) {
+            match &processor.kind {
+                ProcessorKind::Convert if markdown => {
+                    actions.push(PluginAction::Convert(processor))
+                }
+                ProcessorKind::Export { .. } if markdown => {
+                    actions.push(PluginAction::Export(processor))
+                }
+                ProcessorKind::Import { .. } if self.workspace.is_some() => {
+                    actions.push(PluginAction::Import(processor))
+                }
+                _ => {}
+            }
+        }
+        actions
+    }
+
+    pub fn run_plugin_action(
+        &mut self,
+        action: PluginAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            PluginAction::Command(command) => {
+                self.run_plugin_command(&command.plugin, &command.id, window, cx)
+            }
+            PluginAction::NewDocument(kind) => self.new_typed_document(kind, window, cx),
+            PluginAction::TogglePane(pane, _) => self.toggle_plugin_pane(pane, cx),
+            PluginAction::Convert(processor) => self.convert_document(processor, window, cx),
+            PluginAction::Export(processor) => self.export_document(processor, window, cx),
+            PluginAction::Import(processor) => self.import_with(processor, window, cx),
+        }
+    }
+
+    /// The view a plugin's command showed last.
+    pub fn plugin_dialog(&self) -> Option<&Entity<PluginView>> {
+        self.plugins.dialog.as_ref()
+    }
+
+    /// Runs a plugin's command with the selected workspace, and the open
+    /// document and selection, which the plugin may use for this request;
+    /// shows the view it returns in a dialog.
+    pub fn run_plugin_command(
+        &mut self,
+        plugin: &str,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        self.save_editor(cx);
+        let mut params = json!({ "command": command });
+        if let Some(workspace) = self.workspace {
+            params["workspace"] = workspace.encode().into();
+        }
+        let mut documents = Vec::new();
+        if let Some((_, document)) = self.active_document(cx)
+            && let Some(editor) = &self.editor
+        {
+            let range = editor.read(cx).body().read(cx).selected_range();
+            params["document"] = document.clone().into();
+            params["selection"] = json!({ "start": range.start, "end": range.end });
+            documents.push(document);
+        }
+        let title = commands(&enabled(host.as_ref()))
+            .into_iter()
+            .find(|found| found.plugin == plugin && found.id == command)
+            .map(|found| PluginAction::Command(found).title())
+            .unwrap_or_else(|| command.to_owned());
+        let reply = host.request(plugin, "command.run", params, documents, cx);
+        let (plugin, command) = (plugin.to_owned(), command.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = reply.await;
+            this.update_in(cx, |this, window, cx| {
+                this.after_plugin_request(window, cx);
+                match result {
+                    Ok(view) if view.is_object() => {
+                        let shown = cx.new(|cx| {
+                            PluginView::new(host.clone(), plugin, command, view, window, cx)
+                        });
+                        this.watch_view(&shown, cx);
+                        this.plugins.dialog = Some(shown.clone());
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            dialog.title(title.clone()).w(px(520.)).child(shown.clone())
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(error) => window.push_notification(
+                        tr_with(
+                            "plugins.request_failed",
+                            &[("title", &title), ("error", &error.message)],
+                        ),
+                        cx,
+                    ),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Follows a plugin view's changes to documents and data.
+    fn watch_view(&mut self, view: &Entity<PluginView>, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe(view, |this, _, event, cx| match event {
+            PluginViewEvent::Wrote => this.plugins_wrote(cx),
+        });
+        self.plugins._subscriptions.push(subscription);
+    }
+
+    /// After a plugin's request: sends what plugins changed, shows it in the
+    /// open documents, and puts the caret after text a plugin inserted.
+    pub fn after_plugin_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let insertions = host.take_insertions();
+        if host.take_wrote() {
+            self.plugins_wrote(cx);
+            let open: Vec<(ItemId, ItemId)> = self.open_documents();
+            self.documents_changed(&open, window, cx);
+        }
+        let plugins = enabled(host.as_ref());
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let active = {
+            let editor = editor.read(cx);
+            document_id(editor.workspace(), editor.resource())
+        };
+        let inserted = insertions
+            .iter()
+            .rev()
+            .find(|insertion| insertion.document == active && inserts(&plugins, &insertion.plugin));
+        if let Some(insertion) = inserted {
+            let end = insertion.end;
+            editor.update(cx, |editor, cx| {
+                editor.place_caret_after_refresh(end, window, cx)
+            });
+        }
+    }
+
+    /// Plugins changed documents or data, which must be sent.
+    fn plugins_wrote(&mut self, cx: &mut Context<Self>) {
+        self.backend.changed_locally();
+        self.refresh_lists(cx);
+    }
+
+    /// Creates a document of a plugin's type and opens it.
+    pub fn new_typed_document(
+        &mut self,
+        kind: DocumentType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace else {
+            window.push_notification(tr("workbench.create_workspace_first"), cx);
+            return;
+        };
+        let reply =
+            self.backend
+                .create_document(workspace, kind.name.clone(), kind.kind(), self.folder);
+        crate::shared::settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            match result {
+                Ok(resource) => {
+                    let reply = this.backend.documents(workspace);
+                    crate::shared::settle_in(
+                        this,
+                        window,
+                        cx,
+                        reply,
+                        move |this, result, window, cx| {
+                            if let Ok(documents) = result {
+                                this.documents = documents;
+                            }
+                            this.open_document(resource, window, cx);
+                        },
+                    );
+                }
+                Err(error) => window.push_notification(error, cx),
+            }
+        });
+    }
+
+    /// The view of a document of a plugin-defined type, if the plugin is
+    /// installed and turned on.
+    pub(crate) fn type_view(
+        &mut self,
+        document: (ItemId, ItemId),
+        kind: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PluginView>> {
+        let (plugin, id) = parse_kind(kind)?;
+        let host = self.plugin_host()?;
+        let defined = document_types(&enabled(host.as_ref()))
+            .iter()
+            .any(|kind| kind.plugin == plugin && kind.id == id);
+        if !defined {
+            return None;
+        }
+        let (plugin, id) = (plugin.to_owned(), id.to_owned());
+        let view = cx.new(|cx| {
+            PluginView::open(
+                host,
+                plugin,
+                id,
+                Some(document_id(document.0, document.1)),
+                "plugin-document-view",
+                cx,
+            )
+        });
+        self.watch_view(&view, cx);
+        Some(view)
+    }
+
+    /// What shows in place of a document of a plugin-defined type whose
+    /// plugin is not installed or is turned off (F-EXT-6).
+    pub(crate) fn render_missing_plugin(kind: &str, cx: &App) -> AnyElement {
+        let (plugin, id) = parse_kind(kind).unwrap_or((kind, ""));
+        v_flex()
+            .id("plugin-missing")
+            .test_support()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                Label::new(tr_with(
+                    "plugins.needs_plugin",
+                    &[("plugin", plugin), ("type", id)],
+                ))
+                .text_color(cx.theme().muted_foreground),
+            )
+            .into_any_element()
+    }
+
+    /// Shows a plugin's pane beside the editor, or hides it.
+    pub fn toggle_plugin_pane(&mut self, pane: EditorPane, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .plugins
+            .panes
+            .iter()
+            .position(|(open, _)| open.plugin == pane.plugin && open.id == pane.id)
+        {
+            self.plugins.panes.remove(index);
+            cx.notify();
+            return;
+        }
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let document = self.active_document(cx).map(|(_, document)| document);
+        let id = format!("plugin-pane-{}-{}", pane.plugin, pane.id);
+        let (plugin, view_id) = (pane.plugin.clone(), pane.id.clone());
+        let view = cx.new(|cx| PluginView::open(host, plugin, view_id, document, id, cx));
+        self.watch_view(&view, cx);
+        self.plugins.panes.push((pane, view));
+        cx.notify();
+    }
+
+    /// The active document changed or was saved: the panes show it, and
+    /// its decorations are asked for again.
+    pub(crate) fn plugins_follow_document(
+        &mut self,
+        saved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let document = self.active_document(cx).map(|(_, document)| document);
+        for (_, view) in self.plugins.panes.clone() {
+            view.update(cx, |view, cx| {
+                if saved && view.document() == document.as_deref() {
+                    view.reopen(cx);
+                } else {
+                    view.set_document(document.clone(), cx);
+                }
+            });
+        }
+        self.redecorate(window, cx);
+    }
+
+    /// Asks the plugins that decorate the editor for the decorations of the
+    /// open document, and draws them over its text.
+    pub fn redecorate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        if super::decorators(&enabled(host.as_ref())).is_empty() {
+            if self.plugins.decorations.take().is_some() {
+                self.apply_decorations(cx);
+            }
+            return;
+        }
+        let Some(((workspace, resource), document)) = self.active_document(cx) else {
+            return;
+        };
+        let text = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).body().read(cx).value().to_string())
+            .unwrap_or_default();
+        self.plugins.decorating = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = decorations::decorate(host, document, text.clone(), cx).await;
+            this.update(cx, |this, cx| {
+                this.plugins.decorations = Some(((workspace, resource), text, found));
+                this.apply_decorations(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Draws the decorations over the open document's text, in the source
+    /// and in the block that rendered editing edits, if the text is still
+    /// the one they were made for.
+    fn apply_decorations(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let (document, body) = {
+            let editor = editor.read(cx);
+            (
+                (editor.workspace(), editor.resource()),
+                editor.body().clone(),
+            )
+        };
+        let found = match &self.plugins.decorations {
+            Some((decorated, text, found))
+                if *decorated == document && body.read(cx).value().as_str() == text =>
+            {
+                found.clone()
+            }
+            _ => Vec::new(),
+        };
+        let styled = decorations::text_decorations(&found, cx);
+        body.update(cx, |body, cx| body.set_decorations(styled, cx));
+        if let Some(rendered) = self.active_tab().and_then(|open| open.rendered.clone()) {
+            let (input, range) = {
+                let rendered = rendered.read(cx);
+                (rendered.input().clone(), rendered.active_range())
+            };
+            let styled = match range {
+                Some(range) => {
+                    decorations::text_decorations(&decorations::within(&found, range), cx)
+                }
+                None => Vec::new(),
+            };
+            input.update(cx, |input, cx| input.set_decorations(styled, cx));
+        }
+    }
+
+    /// The panes plugins show beside the focused pane's document.
+    pub(crate) fn render_plugin_panes(&self, cx: &App) -> Option<AnyElement> {
+        if self.plugins.panes.is_empty() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .id("plugin-panes")
+                .test_support()
+                .w(px(280.))
+                .h_full()
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(cx.theme().border)
+                .overflow_y_scroll()
+                .children(self.plugins.panes.iter().map(|(pane, view)| {
+                    v_flex()
+                        .p_3()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Label::new(pane.title.clone())
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(view.clone())
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Replaces the open document's text with what a conversion returns.
+    pub fn convert_document(
+        &mut self,
+        processor: Processor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(host), Some(editor)) = (self.plugin_host(), self.editor.clone()) else {
+            return;
+        };
+        self.save_editor(cx);
+        let (document, text) = {
+            let editor = editor.read(cx);
+            (
+                document_id(editor.workspace(), editor.resource()),
+                editor.body().read(cx).value().to_string(),
+            )
+        };
+        let title = processor.title.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = processing::convert(host, processor, document, text, cx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.after_plugin_request(window, cx);
+                match result {
+                    Ok(text) => editor.update(cx, |editor, cx| {
+                        editor.replace_text(text, window, cx);
+                        editor.save_now(cx);
+                    }),
+                    Err(error) => window.push_notification(
+                        tr_with(
+                            "plugins.request_failed",
+                            &[("title", &title), ("error", &error.message)],
+                        ),
+                        cx,
+                    ),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Exports the open document with a plugin's format, and saves the file
+    /// where the user chooses.
+    pub fn export_document(
+        &mut self,
+        processor: Processor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(host), Some(editor)) = (self.plugin_host(), self.editor.clone()) else {
+            return;
+        };
+        self.save_editor(cx);
+        let (document, title, text) = {
+            let editor = editor.read(cx);
+            (
+                document_id(editor.workspace(), editor.resource()),
+                editor.title_input().read(cx).value().to_string(),
+                editor.body().read(cx).value().to_string(),
+            )
+        };
+        let name = processor.title.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = processing::export(host, processor, document, title, text, cx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.after_plugin_request(window, cx);
+                match result {
+                    Ok(file) => B::save_file(this, file.name, file.content, window, cx),
+                    Err(error) => window.push_notification(
+                        tr_with(
+                            "plugins.request_failed",
+                            &[("title", &name), ("error", &error.message)],
+                        ),
+                        cx,
+                    ),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Imports a file the user picks with a plugin's format, into the folder
+    /// shown or the top of the selected workspace.
+    pub fn import_with(
+        &mut self,
+        processor: Processor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(host), Some(workspace)) = (self.plugin_host(), self.workspace) else {
+            return;
+        };
+        let ProcessorKind::Import { extensions } = processor.kind.clone() else {
+            return;
+        };
+        let parent = self.folder;
+        let picked = B::open_file(self, extensions, window, cx);
+        let backend = self.backend.clone();
+        let title = processor.title.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((name, content)) = picked.await else {
+                return;
+            };
+            let result = match processing::import(host, processor, name, content, cx).await {
+                Ok(documents) => {
+                    processing::create_imported(backend, workspace, parent, documents).await
+                }
+                Err(error) => Err(error.message),
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.after_plugin_request(window, cx);
+                this.refresh_lists(cx);
+                let message = match result {
+                    Ok(created) => count("plugins.imported", created).into(),
+                    Err(error) => tr_with(
+                        "plugins.request_failed",
+                        &[("title", &title), ("error", &error)],
+                    ),
+                };
+                window.push_notification(message, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A menu of what plugins do with the open document, for the commands
+    /// above it: conversions and export formats.
+    pub fn plugin_document_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let actions: Vec<PluginAction> = self
+            .plugin_actions(cx)
+            .into_iter()
+            .filter(|action| matches!(action, PluginAction::Convert(_) | PluginAction::Export(_)))
+            .collect();
+        if actions.is_empty() {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        Some(
+            Button::new("plugin-document-menu")
+                .ghost()
+                .small()
+                .label(tr("plugins.tools"))
+                .icon(IconName::ChevronDown)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for action in &actions {
+                        let (this, action) = (this.clone(), action.clone());
+                        menu = menu.item(PopupMenuItem::new(action.title()).on_click(
+                            move |_, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.run_plugin_action(action.clone(), window, cx)
+                                })
+                                .ok();
+                            },
+                        ));
+                    }
+                    menu
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The documents open in tabs.
+    pub(crate) fn open_documents(&self) -> Vec<(ItemId, ItemId)> {
+        let mut documents: Vec<(ItemId, ItemId)> = self
+            .editing
+            .layout
+            .tabs()
+            .into_iter()
+            .map(|(_, _, tab)| tab.document())
+            .collect();
+        documents.sort();
+        documents.dedup();
+        documents
+    }
+
+    /// Opens a document a plugin names, if it is in the selected workspace.
+    pub fn open_plugin_document(
+        &mut self,
+        document: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((workspace, resource)) = parse_document_id(document) {
+            self.open_item(workspace, resource, window, cx);
+        }
+    }
+}

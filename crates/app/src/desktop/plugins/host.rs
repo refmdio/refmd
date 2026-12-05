@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use base64ct::{Base64, Encoding as _};
 use futures::channel::mpsc::UnboundedSender;
-use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN, KIND_PLUGIN_DATA};
+use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
 use refmd_engine::plugins::DataPlace;
 use refmd_engine::session::auth::{decode_id, encode_id};
 use refmd_engine::session::fetch::{FetchRequest, MAX_BODY, fetch};
@@ -53,6 +53,11 @@ pub struct HostServices {
     /// Set when the plugin changed something that must be sent.
     pub wrote: Arc<AtomicBool>,
     notices: UnboundedSender<Notice>,
+    /// The plugin, and the identifiers of its document types.
+    plugin: String,
+    types: Vec<String>,
+    /// Text the plugin inserted in documents given to it (section 5.4).
+    insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
 }
 
 /// The identifier of a document or folder for plugins.
@@ -109,6 +114,43 @@ impl HostServices {
             context: BTreeSet::new(),
             wrote,
             notices,
+            plugin: String::new(),
+            types: Vec::new(),
+            insertions: Arc::default(),
+        }
+    }
+
+    /// The services of one plugin, with its document types and where its
+    /// insertions are recorded.
+    pub fn for_plugin(
+        mut self,
+        plugin: &str,
+        types: Vec<String>,
+        insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
+    ) -> Self {
+        self.plugin = plugin.to_owned();
+        self.types = types;
+        self.insertions = insertions;
+        self
+    }
+
+    /// The type of a document the plugin creates: Markdown, or one of its
+    /// own types, by its identifier or with the plugin's prefix.
+    fn own_kind(&self, requested: &str) -> Result<String, PluginError> {
+        if requested == KIND_MARKDOWN {
+            return Ok(KIND_MARKDOWN.to_owned());
+        }
+        let id = match crate::shared::plugins::parse_kind(requested) {
+            Some((plugin, id)) if plugin == self.plugin => id,
+            Some(_) => "",
+            None => requested,
+        };
+        if self.types.iter().any(|own| own == id) {
+            Ok(crate::shared::plugins::kind(&self.plugin, id))
+        } else {
+            Err(PluginError::invalid(
+                "a plugin creates Markdown documents and documents of its own types",
+            ))
         }
     }
 
@@ -168,9 +210,23 @@ impl HostServices {
             let workspace = self.allowed(parse_workspace(workspace)?)?;
             return Ok((workspace, DataPlace::Workspace));
         }
+        if let Some(document) = place.get("type_document").and_then(Value::as_str) {
+            // The collaborative state of a document of one of the plugin's
+            // own types.
+            let (workspace, resource) = self.document(document)?;
+            let kind = self.summary(workspace, resource)?.kind;
+            let own = crate::shared::plugins::parse_kind(&kind).is_some_and(|(plugin, id)| {
+                plugin == self.plugin && self.types.iter().any(|own| own == id)
+            });
+            if !own {
+                return Err(PluginError::invalid(
+                    "the document is not of one of the plugin's types",
+                ));
+            }
+            return Ok((workspace, DataPlace::Document(resource)));
+        }
         let document = place
             .get("document")
-            .or_else(|| place.get("type_document"))
             .and_then(Value::as_str)
             .ok_or_else(|| PluginError::invalid("a place names a workspace or a document"))?;
         let (workspace, resource) = self.document(document)?;
@@ -256,12 +312,8 @@ impl Services for HostServices {
         let workspace = self.allowed(parse_workspace(
             request["workspace"].as_str().unwrap_or_default(),
         )?)?;
-        let kind = request["type"].as_str().unwrap_or(KIND_MARKDOWN);
-        if kind == KIND_FOLDER || kind == KIND_PLUGIN_DATA {
-            return Err(PluginError::invalid(format!(
-                "documents can't be of type {kind}"
-            )));
-        }
+        let kind = self.own_kind(request["type"].as_str().unwrap_or(KIND_MARKDOWN))?;
+        let kind = kind.as_str();
         let parent = parent(request, workspace)?;
         let title = request["title"].as_str().unwrap_or_default();
         let shared = self.engine()?;
@@ -303,6 +355,7 @@ impl Services for HostServices {
         }
         let shared = self.engine()?;
         let mut engine = shared.lock();
+        let mut inserted = None;
         let text = match edit.get("text").and_then(Value::as_str) {
             Some(text) => text.to_owned(),
             None => {
@@ -321,9 +374,24 @@ impl Services for HostServices {
                         "the range is not within the text at character boundaries",
                     ));
                 }
+                inserted = Some(start + insert.len());
                 format!("{}{insert}{}", &current[..start], &current[end..])
             }
         };
+        // Text inserted in the document given in the request, as at its
+        // caret: the client puts the caret after it.
+        if let Some(end) = inserted
+            && self.context.contains(document)
+        {
+            self.insertions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(crate::shared::plugins::Insertion {
+                    plugin: self.plugin.clone(),
+                    document: document.to_owned(),
+                    end,
+                });
+        }
         if engine
             .set_document_text(workspace, resource, &text, now())
             .map_err(engine_error)?
@@ -440,7 +508,7 @@ impl Services for HostServices {
     }
 
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError> {
-        let text = |name: &str| super::view::localized(&message[name]);
+        let text = |name: &str| crate::shared::plugins::localized(&message[name]);
         let _ = self.notices.unbounded_send(Notice {
             plugin: plugin.to_owned(),
             title: text("title"),
@@ -542,5 +610,102 @@ mod tests {
         services.context = BTreeSet::from([document]);
         services.data_set(plugin, &place, &json!("noted")).unwrap();
         assert_eq!(services.data_get(plugin, &place).unwrap(), json!("noted"));
+    }
+
+    #[test]
+    fn plugins_make_and_keep_data_only_in_their_own_types_and_record_insertions() {
+        let mut server = LocalServer::default();
+        let mut engine =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        engine.create_account(1).unwrap();
+        server.sync(&mut engine).unwrap();
+        let workspace = engine.create_workspace("Notes", 2).unwrap();
+        server.sync(&mut engine).unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine.set_document_text(workspace, plan, "ab", 3).unwrap();
+        let engine = Arc::new(Mutex::new(engine));
+        let (notices, _) = futures::channel::mpsc::unbounded();
+        let insertions = Arc::new(Mutex::new(Vec::new()));
+        let plugin = "org.example.kanban";
+        let mut services = HostServices::new(
+            Arc::downgrade(&engine),
+            BTreeSet::from([workspace]),
+            notices,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .for_plugin(plugin, vec!["board".to_owned()], insertions.clone());
+        let ws = encode_id(&workspace);
+
+        // Its own type, by its identifier or with its prefix; nothing else.
+        let created = services
+            .document_create(&json!({ "workspace": ws, "title": "Q3", "type": "board" }))
+            .unwrap();
+        let board = created["document"].as_str().unwrap().to_owned();
+        let kinds: Vec<String> = engine
+            .lock()
+            .unwrap()
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .map(|document| document.kind)
+            .collect();
+        assert!(
+            kinds.contains(&"org.example.kanban/board".to_owned()),
+            "{kinds:?}"
+        );
+        assert!(
+            services
+                .document_create(&json!({ "workspace": ws, "type": "org.example.kanban/board" }))
+                .is_ok()
+        );
+        for kind in [
+            "folder",
+            "plugin-data",
+            "org.other/board",
+            "list",
+            "org.example.kanban/list",
+        ] {
+            assert_eq!(
+                services
+                    .document_create(&json!({ "workspace": ws, "type": kind }))
+                    .unwrap_err()
+                    .code,
+                "invalid",
+                "{kind}"
+            );
+        }
+
+        // Data in the state of documents of its own types only.
+        let place = json!({ "type_document": board });
+        services.data_set(plugin, &place, &json!(3)).unwrap();
+        assert_eq!(services.data_get(plugin, &place).unwrap(), json!(3));
+        let not_own = json!({ "type_document": document_id(workspace, plan) });
+        assert_eq!(
+            services.data_get(plugin, &not_own).unwrap_err().code,
+            "invalid"
+        );
+
+        // An edit at a range of the document given in the request is an
+        // insertion, whose end is recorded for the caret; others are not.
+        let document = document_id(workspace, plan);
+        services
+            .document_edit(&document, &json!({ "start": 1, "end": 1, "insert": "XYZ" }))
+            .unwrap();
+        assert!(insertions.lock().unwrap().is_empty());
+        services.context = BTreeSet::from([document.clone()]);
+        services
+            .document_edit(&document, &json!({ "start": 0, "end": 1, "insert": "é" }))
+            .unwrap();
+        assert_eq!(
+            *insertions.lock().unwrap(),
+            vec![crate::shared::plugins::Insertion {
+                plugin: plugin.to_owned(),
+                document,
+                end: "é".len(),
+            }]
+        );
     }
 }

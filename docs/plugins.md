@@ -70,7 +70,7 @@ its manifest declares and `plugin.activate`, and replies `not_found` to others.
 | `render` | `language`, `source`, `theme` (`light` or `dark`), and `width` in pixels | `{"svg"}` |
 | `editor.decorate` | `document`, `text` | `{"decorations": [{"start", "end", "style"}]}`, where `style` is `emphasis`, `muted`, `highlight`, `info`, `warning`, or `error` |
 | `view.open` | `view`, the identifier of a pane or document type; `document`, for a document of a plugin-defined type | A view |
-| `view.event` | `view`, `control`, and `value` | The updated view |
+| `view.event` | `view`, `control`, and `value`; `document`, for a view of a document or a pane beside one | The updated view |
 | `process.convert` | `processor`, `document`, `text` | `{"text"}` |
 | `process.import` | `processor`, `name`, `content` (base64) | `{"documents": [{"path", "text"}]}` |
 | `process.export` | `processor`, `document`, `title`, `text` | `{"name", "content"}` (base64) |
@@ -218,6 +218,25 @@ A document of a plugin-defined type opens in the plugin's view (section 5.8).
 Its collaborative state holds the plugin's data. Clients without the plugin show
 which plugin the document needs (F-EXT-6).
 
+- A document's type, in its encrypted metadata, is the plugin's identifier
+  and the type's identifier joined by `/`, such as `org.example.kanban/board`.
+  Identifiers of contributions are not empty and contain no `/`.
+- The command palette offers New followed by the type's name for each type of
+  a plugin that is turned on, which creates a document of the type, titled
+  with its name, in the folder shown. A plugin creates one with
+  `document.create`, giving `type` as its type's identifier, with or without
+  its own prefix; a plugin creates only Markdown documents and documents of
+  its own types.
+- The document opens in a tab that shows the view the plugin returns for
+  `view.open` with `view`, the type's identifier, and `document`. The view's
+  requests give the plugin the document, which it may read and whose state
+  it keeps with `data.get` and `data.set` and the place `type_document`. The
+  client asks for the view again when the document changes, as when another
+  device or member changed its data.
+- Without the plugin, or with it turned off, the tab says which plugin and
+  type the document needs, and that the plugin is installed and turned on in
+  Plugins.
+
 ### 5.4 Editor extensions
 
 ```
@@ -228,6 +247,29 @@ A pane is a view shown beside the editor. Decorations are ranges of the active
 document with a style from a fixed set, which the plugin returns for
 `editor.decorate`. Insertions are text inserted at the cursor through
 `documents:write`.
+
+- **Panes.** The command palette offers Show and Hide followed by the pane's
+  title. A shown pane is beside the focused tab's document, with the view the
+  plugin returns for `view.open` with `view`, the pane's identifier, and
+  `document`, the active document, which its requests give the plugin. The
+  client asks for the view again when another document becomes active and
+  after the active document is saved.
+- **Decorations.** The client asks each plugin that declares `decorations`
+  when a document becomes active and after it is saved. It keeps at most
+  10,000 decorations from each plugin, and leaves out ranges that are empty,
+  outside the text, or not at character boundaries, and unknown styles. It
+  draws them over the Markdown source and over the block being edited in
+  rendered editing, in its own colors: `emphasis` in a heavier weight,
+  `muted` in the muted text color, `highlight` with a highlighted background,
+  and `info`, `warning`, and `error` underlined, the last two with a wavy
+  line. Decorations follow the user's edits until the next answer replaces
+  them, and change nothing else: not the text, its layout, or selection.
+- **Insertions.** A command receives the active document and the selection.
+  The plugin inserts text with `document.edit` and `start`, `end`, and
+  `insert`, which needs `documents:write` for the document's workspace. When
+  the plugin declares `insertions` and the document was given in the
+  request, the client shows the new text and puts the caret after the
+  inserted text.
 
 ### 5.5 Document processing
 
@@ -242,6 +284,24 @@ file contents and return Markdown documents; export formats receive a document
 and return file contents, which the user saves. Export produces plaintext
 outside the client, as for built-in export.
 
+- `kind` is `convert` (the default), `import` with `extensions`, or `export`
+  with `extension`; extensions are letters and digits without the dot. A
+  processor without `title` is named after its format, such as Export as
+  PDF…. The command palette offers every processor; the document menu offers
+  conversions and export formats for a Markdown document, and the client's
+  import and export offer the formats beside its own.
+- A conversion's request gives the plugin the document. The client saves the
+  document first and replaces its text with the returned `text` as one edit,
+  which others receive as a change.
+- An import's `path` is folder titles and the document's title joined by `/`,
+  without empty, `.`, or `..` parts. The client creates the documents and
+  their folders in the folder shown, or at the top of the workspace, and
+  refuses an answer of more than 10,000 documents or 64 MiB of text.
+- An export's `name` is a file name without `/`, `\`, or `:`; the client
+  names the file `export` otherwise, adds the format's extension if the name
+  lacks it, and refuses a file of more than 64 MiB. It saves the file where
+  the user chooses.
+
 ### 5.6 Plugin data
 
 A plugin stores data in the three places of the key hierarchy, section 6.8:
@@ -254,6 +314,9 @@ A plugin stores data in the three places of the key hierarchy, section 6.8:
 The host functions `data.get` and `data.set` (section 2.4) read and change a
 JSON value in these places. Changes are encrypted, signed, and synchronized like documents,
 and require the permissions for editing the resource that holds them.
+
+The place `type_document` names a document of one of the plugin's own types
+(section 5.3); `document` names any document.
 
 A plugin reaches plugin data only in the workspaces the user chose for it
 (section 3), or in a document given in the request. Otherwise a plugin
@@ -373,6 +436,15 @@ The desktop client hosts plugins as follows:
 - Each enabled plugin runs on its own thread, started on its first request and
   restarted when its grants or settings change. Background tasks run while a
   workbench window is open.
+
+What both clients do with contributions, apart from running plugins, is in
+`crates/app/src/shared/plugins`: reading contributions from manifests, views,
+documents of plugin-defined types, panes, decorations, insertions, and
+processing. A client provides a `PluginHost`, which lists the installed
+plugins and sends requests, through its backend; the web client's runtime
+provides one in the browser. `plugins/sample` is a plugin with one
+contribution of each kind, which the clients' tests run and which is not
+bundled.
 
 ## 8. Rationale
 

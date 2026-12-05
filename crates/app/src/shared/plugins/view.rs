@@ -1,10 +1,11 @@
 //! Plugin views (docs/plugins.md, section 5.8): trees of components that a
 //! plugin returns as JSON, drawn with the client's own components, whose
 //! controls send `view.event` and are replaced by the view the plugin
-//! returns.
+//! returns. A view shows in a dialog, in a pane beside the editor, or as a
+//! document of a plugin-defined type; the last two belong to a document,
+//! which their requests give the plugin.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -21,21 +22,49 @@ use gpui_kit::*;
 use refmd_plugins::sanitize::sanitize_svg;
 use serde_json::{Value, json};
 
-use super::{PluginManager, TIME_LIMIT};
+use super::Host;
+pub use super::localized;
 
-/// Text shown to users, given as a string or keyed by language tag.
-pub fn localized(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Object(texts) => texts
-            .get(crate::i18n::current().tag())
-            .or_else(|| texts.get("en"))
-            .or_else(|| texts.values().next())
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        _ => String::new(),
+/// The width diagrams and images are drawn for.
+pub const RENDER_WIDTH: u32 = 720;
+
+/// The intrinsic size of an SVG, from its `width` and `height` or its
+/// `viewBox`, limited to the render width.
+pub fn svg_size(svg: &str) -> (f32, f32) {
+    let head = &svg[..svg.find('>').unwrap_or(svg.len())];
+    let attribute = |name: &str| -> Option<&str> {
+        let start = head.find(&format!(" {name}=\""))? + name.len() + 3;
+        let end = head[start..].find('"')? + start;
+        Some(&head[start..end])
+    };
+    let number = |text: &str| -> Option<f32> {
+        text.trim_end_matches("px")
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| *value > 0.)
+    };
+    let view_box = attribute("viewBox").and_then(|text| {
+        let parts: Vec<f32> = text
+            .split([' ', ','])
+            .filter(|part| !part.is_empty())
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        (parts.len() == 4).then(|| (parts[2], parts[3]))
+    });
+    let (mut width, mut height) = match (
+        attribute("width").and_then(number),
+        attribute("height").and_then(number),
+    ) {
+        (Some(width), Some(height)) => (width, height),
+        _ => view_box.unwrap_or((RENDER_WIDTH as f32, 200.)),
+    };
+    let limit = RENDER_WIDTH as f32;
+    if width > limit {
+        height *= limit / width;
+        width = limit;
     }
+    (width.max(1.), height.max(1.))
 }
 
 /// The element identifier of a control.
@@ -86,9 +115,13 @@ struct Field {
 }
 
 pub struct PluginView {
-    manager: Rc<PluginManager>,
+    host: Host,
     plugin: String,
     view: String,
+    /// The document the view belongs to, given to the plugin with each
+    /// request.
+    document: Option<String>,
+    id: SharedString,
     tree: Value,
     fields: HashMap<String, Field>,
     busy: bool,
@@ -98,8 +131,9 @@ pub struct PluginView {
 impl EventEmitter<PluginViewEvent> for PluginView {}
 
 impl PluginView {
+    /// A view a plugin returned, such as for a command, shown in a dialog.
     pub fn new(
-        manager: Rc<PluginManager>,
+        host: Host,
         plugin: impl Into<String>,
         view: impl Into<String>,
         tree: Value,
@@ -107,9 +141,11 @@ impl PluginView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
-            manager,
+            host,
             plugin: plugin.into(),
             view: view.into(),
+            document: None,
+            id: "plugin-view".into(),
             tree,
             fields: HashMap::new(),
             busy: false,
@@ -117,6 +153,86 @@ impl PluginView {
         };
         this.sync_fields(window, cx);
         this
+    }
+
+    /// A view of a document, or of a pane beside it, which the plugin
+    /// returns for `view.open`; `id` names its element.
+    pub fn open(
+        host: Host,
+        plugin: impl Into<String>,
+        view: impl Into<String>,
+        document: Option<String>,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            host,
+            plugin: plugin.into(),
+            view: view.into(),
+            document,
+            id: id.into(),
+            tree: Value::Null,
+            fields: HashMap::new(),
+            busy: false,
+            error: None,
+        };
+        this.reopen(cx);
+        this
+    }
+
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    pub fn document(&self) -> Option<&str> {
+        self.document.as_deref()
+    }
+
+    /// Shows the view for another document, as a pane does when another
+    /// document becomes active.
+    pub fn set_document(&mut self, document: Option<String>, cx: &mut Context<Self>) {
+        if self.document != document {
+            self.document = document;
+            self.reopen(cx);
+        }
+    }
+
+    /// Asks the plugin for the view again, as when its document changed.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        let mut params = json!({ "view": self.view });
+        if let Some(document) = &self.document {
+            params["document"] = document.clone().into();
+        }
+        let reply = self.host.request(
+            &self.plugin,
+            "view.open",
+            params,
+            self.document.iter().cloned().collect(),
+            cx,
+        );
+        self.busy = true;
+        cx.notify();
+        let host = self.host.clone();
+        cx.spawn(async move |this, cx| {
+            let result = reply.await;
+            let wrote = host.take_wrote();
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if wrote {
+                    cx.emit(PluginViewEvent::Wrote);
+                }
+                match result {
+                    Ok(tree) => {
+                        this.tree = tree;
+                        this.error = None;
+                    }
+                    Err(error) => this.error = Some(error.message.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn tree(&self) -> &Value {
@@ -216,19 +332,29 @@ impl PluginView {
         self.busy = true;
         self.error = None;
         cx.notify();
-        let manager = self.manager.clone();
-        let (plugin, view) = (self.plugin.clone(), self.view.clone());
+        let host = self.host.clone();
+        let (plugin, view, document) = (
+            self.plugin.clone(),
+            self.view.clone(),
+            self.document.clone(),
+        );
         cx.spawn(async move |this, cx| {
             for (control, value) in events {
-                let reply = manager.request(
-                    &plugin,
-                    "view.event",
-                    json!({ "view": view, "control": control, "value": value }),
-                    Vec::new(),
-                    TIME_LIMIT,
-                );
-                let result = super::wait(reply, cx.background_executor().clone()).await;
-                let wrote = manager.take_wrote();
+                let mut params = json!({ "view": view, "control": control, "value": value });
+                if let Some(document) = &document {
+                    params["document"] = document.clone().into();
+                }
+                let reply = cx.update(|cx| {
+                    host.request(
+                        &plugin,
+                        "view.event",
+                        params,
+                        document.iter().cloned().collect(),
+                        cx,
+                    )
+                });
+                let result = reply.await;
+                let wrote = host.take_wrote();
                 let stop = this
                     .update(cx, |this, cx| {
                         if wrote {
@@ -317,9 +443,11 @@ impl PluginView {
                 // A plugin's view opens only addresses of origins the plugin
                 // was granted.
                 let grants = self
-                    .manager
-                    .plugin(&self.plugin)
-                    .map(|plugin| plugin.record.grants)
+                    .host
+                    .installed()
+                    .into_iter()
+                    .find(|plugin| plugin.id == self.plugin)
+                    .map(|plugin| plugin.grants)
                     .unwrap_or_default();
                 crate::shared::links::guard_with(
                     TextView::markdown(
@@ -335,7 +463,7 @@ impl PluginView {
             }
             "image" => match sanitize_svg(component["svg"].as_str().unwrap_or_default()) {
                 Ok(svg) => {
-                    let (width, height) = super::super::preview::svg_size(&svg);
+                    let (width, height) = svg_size(&svg);
                     div()
                         .id(SharedString::from(format!(
                             "plugin-image-{}",
@@ -526,7 +654,7 @@ impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_fields(window, cx);
         v_flex()
-            .id("plugin-view")
+            .id(self.id.clone())
             .test_support()
             .w_full()
             .gap_3()

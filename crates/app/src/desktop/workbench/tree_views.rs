@@ -333,6 +333,7 @@ impl Workbench {
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
             )
+            .children(self.plugin_document_menu(cx))
             .child(
                 Button::new("move-document")
                     .ghost()
