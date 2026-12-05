@@ -19,7 +19,9 @@ RefMD is under active development and is not ready for use.
 - [Synchronization](docs/sync.md)
 - [Local storage](docs/storage.md)
 - [Plugins](docs/plugins.md)
+- [Git synchronization plugin](docs/plugins/git.md)
 - [Command-line client](docs/cli.md)
+- [Model Context Protocol server](docs/mcp.md)
 - [Operating a server](docs/operations.md)
 - [Releases](docs/release.md)
 
