@@ -5,6 +5,7 @@
 //! in Wasmtime and the web client in the browser, behind [`PluginHost`].
 
 pub mod decorations;
+pub mod manager;
 pub mod processing;
 pub mod ui;
 pub mod view;
