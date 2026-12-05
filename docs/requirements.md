@@ -118,16 +118,18 @@ product does and the qualities it must have.
   users can choose light or dark instead. The clients include a high-contrast
   theme.
 - **F-APP-2** Users can install themes that change the interface's colors,
-  fonts, radii, shadows, and syntax highlighting, and the look of named parts
-  of the interface and of rendered documents. Themes are data: they cannot run
-  code, and they cannot hide or move parts of the interface.
+  fonts, radii, shadows, and syntax highlighting, and the look and layout of
+  named parts of the interface and of rendered documents. Themes are data:
+  they cannot run code, contact the network, or read documents.
 - **F-APP-3** A theme can declare settings, such as an accent color, that
   users adjust, and can bring its own fonts and background images.
 - **F-APP-4** Themes are installed from a file or an address and updated like
   plugins, and are chosen per device.
-- **F-APP-5** Every theme keeps the interface accessible (section 2.5), and a
-  theme can always be turned off, even when it makes the interface hard to
-  use.
+- **F-APP-5** Themes cannot hide or disguise security warnings,
+  verification codes, permission prompts, or warnings before content leaves
+  its encryption. A theme can always be turned off, even when it makes the
+  interface hard to use, and users can make any theme meet the contrast of
+  section 2.5.
 
 The theme format is specified in [Themes](themes.md).
 
