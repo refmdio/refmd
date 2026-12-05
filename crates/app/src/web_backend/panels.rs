@@ -56,7 +56,15 @@ pub fn open_members<T: Transport>(
         return;
     };
     let backend = this.backend.clone();
-    let panel = cx.new(|cx| MembersPanel::new(backend, workspace, window, cx));
+    let panel = cx.new(|cx| MembersPanel::new(backend.clone(), workspace, window, cx));
+    // The plugins the workspace recommends follow its settings.
+    let admin = backend.plugin_admin();
+    let recommendations = cx.new(|cx| {
+        crate::shared::plugins::recommend::RecommendationsPanel::new(
+            backend, admin, workspace, window, cx,
+        )
+    });
+    panel.update(cx, |panel, cx| panel.set_extra(recommendations.into(), cx));
     let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
         let MembersEvent::Left = event;
         window.close_sheet(cx);

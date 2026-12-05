@@ -950,3 +950,44 @@ fn the_plugins_sheet_and_renderers_follow_the_client() {
     super::set_rendered_languages(Vec::new());
     assert!(!WebBackend::<Memory>::renders_block("```math\nx"));
 }
+
+#[test]
+fn workspaces_recommend_plugins_through_the_worker() {
+    use crate::shared::manage::Manage as _;
+    use crate::shared::plugins::recommend::Recommendation;
+
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
+    let workspace = ItemId([1; 16]);
+    let plugin = Recommendation {
+        id: "org.example.board".into(),
+        url: "https://example.com/board.wasm".into(),
+        hash: "ab".repeat(48),
+    };
+    futures::executor::block_on(backend.set_recommended_plugins(workspace, vec![plugin])).ok();
+    futures::executor::block_on(backend.recommended_plugins(workspace)).ok();
+    {
+        let worker = worker.0.borrow();
+        assert!(worker.requests.iter().any(|call| matches!(
+            call,
+            Call::SetRecommendedPlugins { plugins, .. }
+                if plugins.len() == 1 && plugins[0].hash == "ab".repeat(48)
+        )));
+        assert!(
+            worker
+                .requests
+                .iter()
+                .any(|call| matches!(call, Call::WorkspaceRecommendedPlugins { .. }))
+        );
+    }
+    // Changing them needs the server.
+    backend.report(WorkerMessage::Status {
+        status: refmd_web_api::Status::Offline {
+            reason: String::new(),
+        },
+    });
+    assert!(
+        futures::executor::block_on(backend.set_recommended_plugins(workspace, Vec::new()))
+            .is_err()
+    );
+}

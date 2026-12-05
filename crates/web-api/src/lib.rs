@@ -441,6 +441,17 @@ pub enum Call {
     /// The plugins the account's workspaces recommend, answered with
     /// [`Reply::Recommended`].
     RecommendedPlugins,
+    /// The plugins one workspace recommends, answered with
+    /// [`Reply::Recommended`].
+    WorkspaceRecommendedPlugins {
+        workspace: String,
+    },
+    /// Changes the plugins a workspace recommends, which needs
+    /// manage_workspace.
+    SetRecommendedPlugins {
+        workspace: String,
+        plugins: Vec<Recommendation>,
+    },
     /// A plugin's host function that uses the engine (docs/plugins.md,
     /// section 2.4), after the plugin's grants were checked; answered with
     /// [`Reply::PluginHost`].
