@@ -88,7 +88,7 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd trash list [WORKSPACE]` | Lists what is in the trash, with the time it was moved there. |
 | `refmd trash restore PATH` | Restores a document or folder from the trash. |
 | `refmd trash purge PATH [--yes]` | Deletes a document or folder in the trash permanently, for every member. Asks for confirmation, which `--yes` gives; without a terminal, `--yes` is required. Needs the `purge` permission. |
-| `refmd search QUERY [-w WORKSPACE]` | Searches titles and text on this device and prints the paths of matching documents. |
+| `refmd search QUERY [-w WORKSPACE]` | Searches titles, text, and tags on this device and prints the paths of matching documents. `#TAG` finds the documents with that tag. |
 | `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
 | `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file or a directory into a workspace or folder (section 6). |
 | `refmd publish PATH [--withdraw]` | Publishes a document as a public web page, or withdraws it. |
