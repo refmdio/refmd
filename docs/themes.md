@@ -325,7 +325,7 @@ as the theme gives them.
 The built-in themes meet these ratios.
 
 A theme that makes the interface hard to use can always be turned off: the
-command palette offers "Use the Default Theme", and starting the desktop
+command palette offers "Use the default theme", and starting the desktop
 client with `--default-theme`, or opening the web client with
 `?theme=default`, starts it with the default theme.
 
