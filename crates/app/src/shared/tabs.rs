@@ -76,7 +76,17 @@ pub struct Editing<B: Hooks> {
     sent: Option<(Document, (usize, usize))>,
     send: Option<Task<()>>,
     tasks: Vec<Task<()>>,
+    /// The width of each pane's body in the last frame, by pane, which
+    /// decides whether its side panels fit beside the document.
+    pane_widths: Rc<std::cell::RefCell<BTreeMap<u32, Pixels>>>,
 }
+
+/// The width of the comments beside a document, of a plugin's panes, and the
+/// narrowest a document is shown beside them: at 320 pixels, as in a window
+/// that narrow, the panels take the document's place (WCAG 1.4.10).
+const SIDE_WIDTH: f32 = 320.;
+const PLUGIN_PANES_WIDTH: f32 = 280.;
+const NARROWEST_DOCUMENT: f32 = 320.;
 
 impl<B: Hooks> Default for Editing<B> {
     fn default() -> Self {
@@ -92,6 +102,7 @@ impl<B: Hooks> Default for Editing<B> {
             sent: None,
             send: None,
             tasks: Vec::new(),
+            pane_widths: Default::default(),
         }
     }
 }
@@ -1636,19 +1647,67 @@ impl<B: Hooks> Workbench<B> {
                 } else {
                     None
                 };
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .child(
-                        div()
-                            .flex_1()
+                let needed = side.as_ref().map_or(0., |_| SIDE_WIDTH)
+                    + plugin_panes.as_ref().map_or(0., |_| PLUGIN_PANES_WIDTH);
+                let width = self.editing.pane_widths.borrow().get(&id.0).copied();
+                let beside = needed == 0.
+                    || width.is_none_or(|width| width >= px(needed + NARROWEST_DOCUMENT));
+                // The body's width, measured in each frame; a change draws
+                // the window again in the next one.
+                let widths = self.editing.pane_widths.clone();
+                let measure = canvas(
+                    move |bounds, window, _| {
+                        let changed = widths.borrow_mut().insert(id.0, bounds.size.width)
+                            != Some(bounds.size.width);
+                        if changed {
+                            // Not now: the window is being drawn.
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
+                if beside {
+                    h_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .items_start()
+                        .child(measure)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(self.render_tab_content(id, cx)),
+                        )
+                        .children(
+                            side.map(|side| {
+                                div().w(px(SIDE_WIDTH)).flex_none().h_full().child(side)
+                            }),
+                        )
+                        .children(plugin_panes.map(|panes| {
+                            div()
+                                .w(px(PLUGIN_PANES_WIDTH))
+                                .flex_none()
+                                .h_full()
+                                .child(panes)
+                        }))
+                } else {
+                    // Too narrow for both: the panels, one above the other,
+                    // in place of the document, which their toggles bring
+                    // back.
+                    h_flex().relative().flex_1().min_h_0().child(measure).child(
+                        v_flex()
+                            .size_full()
                             .min_w_0()
-                            .h_full()
-                            .child(self.render_tab_content(id, cx)),
+                            .children(side.map(|side| div().flex_1().min_h_0().child(side)))
+                            .children(
+                                plugin_panes.map(|panes| div().flex_1().min_h_0().child(panes)),
+                            ),
                     )
-                    .children(side)
-                    .children(plugin_panes)
+                }
             })
             .into_any_element()
     }

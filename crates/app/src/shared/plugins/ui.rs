@@ -494,9 +494,8 @@ impl<B: Hooks> Workbench<B> {
             v_flex()
                 .id("plugin-panes")
                 .test_support()
-                .w(px(280.))
-                .h_full()
-                .flex_shrink_0()
+                // The pane gives the panes their width.
+                .size_full()
                 .border_l_1()
                 .border_color(cx.theme().border)
                 .overflow_y_scroll()

@@ -525,6 +525,72 @@ fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
     }
 }
 
+/// The comments beside a document need room for both: in a narrow window
+/// they take the document's place, and the document comes back beside them
+/// when the window is wide again (WCAG 1.4.10).
+#[gpui_kit::test]
+fn the_comments_take_the_document_s_place_in_a_narrow_window(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        });
+        window.render_frame(cx);
+        window.click("toggle-comments", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Both drawn: the frame that measures the pane, and the one after.
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let visible = |id: &'static str| {
+                window.try_find(id).is_some_and(|element| {
+                    element.visible() && element.bounds().size.width > gpui_kit::px(0.)
+                })
+            };
+            (visible("comments"), visible("document-title"))
+        })
+        .unwrap()
+    };
+    assert_eq!(shown(cx), (true, true), "beside each other");
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(700.)),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        shown(cx),
+        (true, false),
+        "the comments in the document's place"
+    );
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1180.), gpui_kit::px(700.)),
+    );
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, true), "beside each other again");
+}
+
 /// What a screen reader found missing on the sign-in screens (Orca on
 /// Linux): the title is a heading, the address field is named by its label
 /// rather than its placeholder, each step is announced as it appears, and

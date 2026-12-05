@@ -285,9 +285,9 @@ impl<B: Comments> Render for CommentsPanel<B> {
             .id("comments")
             .themed(&panel_chain(false), cx)
             .test_support()
-            .w(px(320.))
-            .h_full()
-            .flex_none()
+            // The pane gives the panel its width: beside the document, or in
+            // its place in a narrow pane.
+            .size_full()
             .border_l_1()
             .border_color(cx.theme().border)
             .p_3()
