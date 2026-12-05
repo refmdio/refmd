@@ -22,7 +22,7 @@ zeroize = { version = "1.9.2", features = ["derive"] }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4.3", features = ["wasm_js"] }
 
-# Attributes for the protocol models in verification/proverif. The `hax`
+# Attributes for the protocol models in proverif/. The `hax`
 # configuration is set only when those models are extracted, so product builds
 # never depend on these crates.
 [target.'cfg(hax)'.dependencies]

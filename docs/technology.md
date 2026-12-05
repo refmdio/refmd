@@ -291,8 +291,17 @@ The protocols of the [key hierarchy](crypto/key-hierarchy.md) are implemented
 in the Rust core as functions for the steps of each party. hax translates these
 functions into ProVerif models, and ProVerif checks the claims of the
 [threat model](security/threat-model.md) against an attacker that controls the
-network and the server. The analyses and the tooling are in
-`verification/proverif`.
+network and the server. The analyses are in `crates/protocol/proverif`, next to
+the code they are extracted from, and `crates/protocol/tests/proverif.rs`
+extracts the models with hax and runs every analysis:
+
+```
+cargo test -p refmd-protocol --test proverif -- --ignored
+```
+
+The test finds `cargo-hax` and `proverif` on the path, or through the
+`REFMD_HAX` and `REFMD_PROVERIF` environment variables, and is ignored by
+default because it needs both tools.
 
 The cryptographic layer is not translated. The suites, the wire operations
 (*Hash*, *Derive*, *Sign*, *Verify*, *Seal*, *Encrypt*), and the labels carry

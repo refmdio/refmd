@@ -1,4 +1,5 @@
-# Protocol models for ProVerif, checked by verification/proverif/run.sh.
+# Protocol models for ProVerif, checked by tests/proverif.rs against the
+# analyses in proverif/.
 #
 # The cryptographic layer (suites, wire operations, labels) has abstract
 # models in the source, as `hax_lib` attributes under `cfg(hax)`, so only the
