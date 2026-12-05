@@ -41,7 +41,7 @@ const RETRY_DELAYS: [Duration; 6] = [
 ];
 
 /// Rejection reasons after which the same submission may be accepted later.
-const RETRYABLE: [&str; 2] = ["pending", "quota"];
+const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
 
 /// The open session of a guest.
 pub struct GuestSession {

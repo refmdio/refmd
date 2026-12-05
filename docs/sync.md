@@ -310,6 +310,10 @@ The reply to a rejected submission is a JSON object with a `reason` and the
 | `invalid` | The object fails to decode or verify. |
 | `too_large` | The object or submission exceeds a limit (section 12). |
 | `quota` | The workspace or account exceeds its storage quota. |
+| `rate_limited` | The sender submitted too many notifications to the workspace recently (section 13). |
+
+Clients keep objects rejected with `pending`, `quota`, or `rate_limited` and
+submit them again later.
 
 A client resubmits an object with exactly the same bytes after a lost reply.
 The server recognizes it and replies with its original position. After a
@@ -644,6 +648,7 @@ to after 24 hours. Downloads may redirect to object storage.
 | One attachment chunk | 1 MiB of plaintext |
 | One attachment | 100 MiB, in at most 100 chunks |
 | Presence messages | 20 per second per connection |
+| Notifications | 200 per minute and 1,000 per hour from one member or guest to one workspace |
 
 Operators configure storage quotas per workspace and per account. A
 workspace's usage is the size of its retained objects and attachment chunks;

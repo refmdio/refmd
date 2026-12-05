@@ -200,9 +200,15 @@ defmodule RefmdWeb.ScopeStream do
   def submit_allowed(socket, kind, id, submission, principal, allowed) do
     case Codec.decode_submission(submission) do
       {:ok, objects} ->
-        case Enum.find_index(objects, fn {type, _bytes} -> type not in allowed end) do
-          nil ->
-            reply_submission(socket, Scopes.submit(kind, id, submission, principal))
+        with nil <- Enum.find_index(objects, fn {type, _bytes} -> type not in allowed end),
+             :ok <- notification_budget(sender(socket, principal), id, objects) do
+          reply_submission(socket, Scopes.submit(kind, id, submission, principal))
+        else
+          {:rate_limited, index} ->
+            reply_submission(
+              socket,
+              {:error, %{reason: :rate_limited, index: index, sequence: nil}}
+            )
 
           index ->
             reply_submission(socket, {:error, %{reason: :forbidden, index: index, sequence: nil}})
@@ -213,6 +219,45 @@ defmodule RefmdWeb.ScopeStream do
         reply_submission(socket, Scopes.submit(kind, id, submission, principal))
     end
   end
+
+  @notification 30
+  # Notifications one sender may submit to one workspace (docs/sync.md,
+  # section 13): enough for mentioning every member of a large workspace
+  # several times, few enough that a member or guest cannot flood the others.
+  @notification_limits [{:timer.minutes(1), 200}, {:timer.hours(1), 1_000}]
+
+  @doc """
+  Counts the notifications among `objects` against the budget of `sender`
+  in `workspace`. Returns `{:rate_limited, index}` with the index of the
+  first notification when the budget is spent; the client submits again
+  later.
+  """
+  def notification_budget(sender, workspace, objects) do
+    count = Enum.count(objects, fn {type, _bytes} -> type == @notification end)
+
+    if count == 0 do
+      :ok
+    else
+      index = Enum.find_index(objects, fn {type, _bytes} -> type == @notification end)
+
+      allowed? =
+        Enum.all?(@notification_limits, fn {scale, limit} ->
+          key = "notifications:#{scale}:" <> Base.encode16(workspace) <> ":" <> sender
+
+          match?({:allow, _}, Refmd.RateLimit.hit(key, scale, limit, count))
+        end)
+
+      if allowed?, do: :ok, else: {:rate_limited, index}
+    end
+  end
+
+  # A member is counted by account, a guest by its certificate.
+  defp sender(_socket, principal) when is_binary(principal), do: Base.encode16(principal)
+
+  defp sender(%{assigns: %{guest: %{certificate: certificate}}}, _principal),
+    do: "guest:" <> Base.encode16(:crypto.hash(:sha256, certificate))
+
+  defp sender(_socket, _principal), do: "unknown"
 
   @doc "Replies to a `submit` event."
   def reply_submission(socket, result) do

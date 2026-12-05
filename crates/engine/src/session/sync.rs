@@ -27,7 +27,7 @@ const RETRY_DELAYS: [Duration; 6] = [
 /// Rejection reasons after which the same submission may be accepted later
 /// (sync, section 6): the state it refers to is not stored yet, or storage
 /// is freed.
-const RETRYABLE: [&str; 2] = ["pending", "quota"];
+const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
 
 /// The rejection of an authorization entry that no longer follows the last
 /// entry: the change is built again once the engine has caught up.
