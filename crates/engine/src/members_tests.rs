@@ -224,25 +224,185 @@ fn a_change_the_state_does_not_permit_is_refused() {
     assert_eq!(listed[1].role_name, "Editor");
 }
 
+/// Alice owns a workspace in which Carol is an admin; Bob has an account
+/// that both know.
+fn team(server: &mut LocalServer) -> (Engine, Engine, Engine, Id, Id) {
+    let (mut alice, _) = person(server);
+    let (mut carol, c) = person(server);
+    let (bob, b) = person(server);
+    learn(&mut alice, &carol);
+    learn(&mut alice, &bob);
+    learn(&mut carol, &bob);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let admin = role(&alice, workspace, "Admin");
+    let carol_log = alice.account_log(&c).unwrap().clone();
+    alice.add_member(workspace, &carol_log, admin, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut carol).unwrap();
+    let _ = b;
+    (alice, carol, bob, workspace, b)
+}
+
 #[test]
-fn invited_addresses_receive_the_remembered_role() {
+fn any_device_that_may_add_members_adds_an_invited_account_with_the_signed_role() {
+    use crate::invitations::{AcceptedInvitation, InvitationAction};
+    let mut server = LocalServer::default();
+    let (alice, mut carol, bob, workspace, b) = team(&mut server);
+    let viewer = role(&alice, workspace, "Viewer");
+    // Alice invites an address; its account is created later, while Alice is
+    // offline, and Carol's device adds it with the role Alice chose.
+    let invitation = alice
+        .sign_invitation(workspace, "Bob@Example.com", viewer, 10)
+        .unwrap();
+    assert_eq!(
+        carol.invitation_action(workspace, "bob@example.com", b, &invitation, 20),
+        InvitationAction::Add { role: viewer }
+    );
+    let accepted = AcceptedInvitation {
+        email: "bob@example.com".into(),
+        account: b,
+        workspace,
+    };
+    carol.add_invited(&accepted, viewer, 20).unwrap();
+    server.sync(&mut carol).unwrap();
+    let added = carol
+        .members(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|member| member.account == b)
+        .unwrap();
+    assert_eq!(added.role, viewer);
+    assert_eq!(carol.member_email(b).as_deref(), Some("bob@example.com"));
+    // Once added, the invitation is done everywhere.
+    assert_eq!(
+        carol.invitation_action(workspace, "bob@example.com", b, &invitation, 30),
+        InvitationAction::Done
+    );
+    // The audit log names Carol as having added Bob.
+    let log = carol.audit_log(workspace).unwrap();
+    let c = carol.account().unwrap().unwrap();
+    assert!(log.items.iter().any(|item| item.actor == crate::audit::AuditActor::Account(c)
+        && matches!(item.action, crate::audit::AuditAction::AddedMember { account, .. } if account == b)));
+    let _ = bob;
+
+    // The server cannot reuse the invitation for another address, nor act on
+    // it after thirty days.
+    assert_eq!(
+        carol.invitation_action(workspace, "eve@example.com", Id([9; 16]), &invitation, 30),
+        InvitationAction::Drop
+    );
+    let late = 10 + refmd_protocol::acceptance::INVITATION_LIFETIME + 1;
+    assert_eq!(
+        carol.invitation_action(workspace, "eve@example.com", Id([9; 16]), &invitation, late),
+        InvitationAction::Drop
+    );
+}
+
+#[test]
+fn members_who_may_not_add_members_neither_invite_nor_add() {
+    use crate::invitations::InvitationAction;
     let mut server = LocalServer::default();
     let (mut alice, _) = person(&mut server);
+    let (mut dave, d) = person(&mut server);
+    learn(&mut alice, &dave);
     let workspace = alice.create_workspace("Team", 2).unwrap();
     server.sync(&mut alice).unwrap();
     let editor = role(&alice, workspace, "Editor");
     let viewer = role(&alice, workspace, "Viewer");
-    assert_eq!(
-        alice.invitation_role(workspace, "a@example.com").unwrap(),
-        Some(editor)
+    let dave_log = alice.account_log(&d).unwrap().clone();
+    alice.add_member(workspace, &dave_log, editor, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut dave).unwrap();
+    assert!(
+        dave.sign_invitation(workspace, "x@example.com", viewer, 4)
+            .is_err()
     );
-    alice
-        .remember_invitation(workspace, "A@example.com ", viewer)
+    let invitation = alice
+        .sign_invitation(workspace, "x@example.com", viewer, 4)
         .unwrap();
+    // Dave's device leaves it to a device that may add members.
     assert_eq!(
-        alice.invitation_role(workspace, "a@example.com").unwrap(),
-        Some(viewer)
+        dave.invitation_action(workspace, "x@example.com", Id([5; 16]), &invitation, 5),
+        InvitationAction::Leave
     );
+}
+
+#[test]
+fn two_devices_adding_one_invited_account_add_it_once() {
+    use crate::invitations::{AcceptedInvitation, InvitationAction};
+    let mut server = LocalServer::default();
+    let (mut alice, mut carol, _bob, workspace, b) = team(&mut server);
+    let viewer = role(&alice, workspace, "Viewer");
+    let invitation = alice
+        .sign_invitation(workspace, "bob@example.com", viewer, 10)
+        .unwrap();
+    let accepted = AcceptedInvitation {
+        email: "bob@example.com".into(),
+        account: b,
+        workspace,
+    };
+    // Both devices hear of the account at once and add it.
+    for engine in [&mut alice, &mut carol] {
+        assert_eq!(
+            engine.invitation_action(workspace, "bob@example.com", b, &invitation, 20),
+            InvitationAction::Add { role: viewer }
+        );
+        engine.add_invited(&accepted, viewer, 20).unwrap();
+    }
+    let scope = Scope::Workspace(workspace);
+    server.flush(&mut alice, scope).unwrap();
+    server.flush(&mut carol, scope).unwrap();
+    assert!(carol.has_outbox(scope).unwrap(), "conflict");
+    // Carol's device catches up: its addition is not needed any more, and it
+    // sends nothing.
+    server.catch_up(&mut carol, scope).unwrap();
+    let rebuilt = carol.rebuild_stale(workspace, 21).unwrap();
+    assert!(
+        matches!(rebuilt.as_slice(), [Rebuilt::Dropped(_)]),
+        "{rebuilt:?}"
+    );
+    assert!(!carol.has_outbox(scope).unwrap());
+    server.sync(&mut carol).unwrap();
+    server.sync(&mut alice).unwrap();
+    for engine in [&alice, &carol] {
+        assert_eq!(
+            members(engine, workspace)
+                .iter()
+                .filter(|account| **account == b)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn verification_marks_name_the_identity_key_they_were_made_for() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+    assert!(!alice.identity_verified(b));
+    alice.set_identity_verified(b, true).unwrap();
+    assert!(alice.identity_verified(b));
+    alice.set_identity_verified(b, false).unwrap();
+    assert!(!alice.identity_verified(b));
+
+    // A mark made for another identity key does not hold: if the account
+    // presents a key other than the one the user compared, it is unverified
+    // again.
+    alice.set_identity_verified(b, true).unwrap();
+    alice
+        .store()
+        .connection()
+        .execute(
+            "UPDATE settings SET value = ?1 WHERE name LIKE 'verified.%'",
+            [vec![0u8; 48]],
+        )
+        .unwrap();
+    assert!(!alice.identity_verified(b));
+    // Accounts whose log this device does not hold cannot be marked.
+    assert!(alice.set_identity_verified(Id([3; 16]), true).is_err());
 }
 
 #[test]

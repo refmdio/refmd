@@ -1183,6 +1183,26 @@ mod scenario {
             "member_publish": request(&member.0, &member.1, ServerOperation::Publish, publication_hash(published)),
         });
 
+        // Invitations signed at the same time: the owner may add members, the
+        // member (an editor) may not.
+        let invitation = |account: &TestAccount, device: &TestDevice, email: &str| {
+            let invitation = crate::sync::InvitationContent {
+                workspace: workspace.workspace,
+                email: crate::sync::invitation_email(email),
+                role: workspace.viewer,
+                created: requested,
+                signer: signer(account, device, &log),
+            }
+            .sign(&device.key)
+            .unwrap();
+            b64(&encode(&invitation))
+        };
+        let invitations = serde_json::json!({
+            "created": requested,
+            "owner": invitation(&owner.0, &owner.1, "invitee@example.com"),
+            "member": invitation(&member.0, &member.1, "invitee@example.com"),
+        });
+
         // A later record of the owner's account log: a second device.
         owner.0.device(DeviceKind::Full);
         steps.push(step(
@@ -1204,6 +1224,7 @@ mod scenario {
             "guest_certificate": b64(&encode(&guest_certificate)),
             "guest_renewal": b64(&encode(&guest_renewal)),
             "requests": requests,
+            "invitations": invitations,
             "steps": steps,
         });
         std::fs::write(path, serde_json::to_string_pretty(&scenario).unwrap()).unwrap();

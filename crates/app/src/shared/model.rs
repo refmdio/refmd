@@ -129,8 +129,8 @@ pub enum BackendEvent {
     },
     /// Something the user should know.
     Warning(String),
-    /// An invited address created an account; a member confirms its identity
-    /// before it is added.
+    /// An invited address created an account, which this device added to the
+    /// workspace.
     InvitationAccepted {
         email: String,
         account: ItemId,

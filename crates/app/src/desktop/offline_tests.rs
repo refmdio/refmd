@@ -164,17 +164,12 @@ fn documents_work_offline_and_merge_while_membership_waits_for_a_connection(
     // Changes to membership, roles, share links, and devices are refused
     // with a message saying they need a connection, and the panels say so.
     let needs = crate::i18n::tr("offline.needs_connection").to_string();
-    let carol = Id([7; 16]);
     let refused = [
         backend
-            .add_member(
-                workspace.into(),
-                carol.into(),
-                editor.into(),
-                "carol@example.com".into(),
-            )
+            .invite(workspace.into(), "carol@example.com".into(), editor.into())
             .now_or_never()
-            .unwrap(),
+            .unwrap()
+            .map(|_| ()),
         backend
             .change_member_role(workspace.into(), b.into(), editor.into())
             .now_or_never()

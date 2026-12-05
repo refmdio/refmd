@@ -6,11 +6,13 @@
 //! re-evaluates the structures of a resource whenever its verified logs grow.
 
 mod content;
+mod invitation;
 mod keys;
 mod request;
 mod signer;
 
 pub use content::*;
+pub use invitation::*;
 pub use keys::*;
 pub use request::*;
 pub use signer::*;

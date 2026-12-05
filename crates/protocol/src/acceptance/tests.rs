@@ -1490,6 +1490,107 @@ mod principals {
     }
 
     #[test]
+    fn invitations_need_a_member_who_may_add_members_and_give_the_role() {
+        use crate::sync::{InvitationContent, invitation_email};
+
+        let p = Principals::new();
+        let now = 1_000_000_000_000;
+        let workspace = p.fixture.workspace.workspace;
+        let (viewer, admin) = (p.fixture.workspace.viewer, p.fixture.workspace.admin);
+        let invite = |signer: Signer, device: &TestDevice, email: &str, role: Id, created: u64| {
+            InvitationContent {
+                workspace,
+                email: invitation_email(email),
+                role,
+                created,
+                signer,
+            }
+            .sign(&device.key)
+            .unwrap()
+        };
+        let accept = |invitation: &crate::sync::Invitation, email: &str| {
+            p.context().accept_invitation(invitation, email, now)
+        };
+        let owner = p.fixture.owner.0.account;
+        let owner_device = &p.fixture.owner.1;
+
+        // The owner invites with any role; the address is compared as
+        // invitations carry it, trimmed and in lowercase.
+        let invitation = invite(
+            p.owner_signer(owner_device),
+            owner_device,
+            " Carol@Example.com ",
+            admin,
+            now,
+        );
+        assert_eq!(
+            accept(&invitation, "carol@example.com"),
+            Ok(AcceptedInvitationGrant {
+                inviter: owner,
+                role: admin
+            })
+        );
+        // It names one address and one workspace's roles.
+        assert_eq!(
+            accept(&invitation, "dave@example.com"),
+            Err(AcceptError::Invalid)
+        );
+        let unknown_role = invite(
+            p.owner_signer(owner_device),
+            owner_device,
+            "carol@example.com",
+            Id([7; 16]),
+            now,
+        );
+        assert_eq!(accept(&unknown_role, "carol@example.com"), Err(FORBIDDEN));
+        // An editor may not add members, and guests invite nobody.
+        let editor = &p.fixture.editor.1;
+        let by_editor = invite(
+            p.editor_signer(editor),
+            editor,
+            "carol@example.com",
+            viewer,
+            now,
+        );
+        assert_eq!(accept(&by_editor, "carol@example.com"), Err(FORBIDDEN));
+        let by_guest = invite(p.guest_signer(), &p.guest, "carol@example.com", viewer, now);
+        assert_eq!(accept(&by_guest, "carol@example.com"), Err(FORBIDDEN));
+        // Invitations last thirty days and cannot be dated ahead.
+        let old = invite(
+            p.owner_signer(owner_device),
+            owner_device,
+            "carol@example.com",
+            viewer,
+            now - INVITATION_LIFETIME - 1,
+        );
+        assert_eq!(accept(&old, "carol@example.com"), Err(AcceptError::Expired));
+        let ahead = invite(
+            p.owner_signer(owner_device),
+            owner_device,
+            "carol@example.com",
+            viewer,
+            now + INVITATION_CLOCK_SKEW + 1,
+        );
+        assert_eq!(
+            accept(&ahead, "carol@example.com"),
+            Err(AcceptError::Expired)
+        );
+        // The role cannot be changed after signing.
+        let mut tampered = invite(
+            p.owner_signer(owner_device),
+            owner_device,
+            "carol@example.com",
+            viewer,
+            now,
+        );
+        tampered.tbs.role = admin;
+        assert_eq!(
+            accept(&tampered, "carol@example.com"),
+            Err(AcceptError::InvalidSignature)
+        );
+    }
+
+    #[test]
     fn server_requests_need_a_current_device_with_the_permission() {
         use crate::sync::{ServerOperation, ServerRequestContent, publication_hash};
 

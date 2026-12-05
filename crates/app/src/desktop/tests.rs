@@ -551,31 +551,26 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+    // Several addresses are invited at once: Bob's account is added at once,
+    // trusted on first use; Carol has no account and is invited by email; a
+    // malformed entry is reported and stays in the field.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("invite-email", cx);
-        window.input("Bob@example.com", cx);
+        window.input("Bob@example.com, carol@example.com nobody", cx);
         window.click("invite-member", cx);
     })
     .unwrap();
     cx.run_until_parked();
     let panel = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
-    // Bob is added only after his safety number is shown and confirmed.
-    assert_eq!(cx.read(|cx| panel.read(cx).confirming()), Some(b.into()));
-    let expected = alice.lock().unwrap().safety_number(b).unwrap();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(
-            window.find("safety-number").label(),
-            Some(expected.as_str())
-        );
-        window.click("confirm-invite", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
     assert_eq!(
-        cx.read(|cx| panel.read(cx).message().map(str::to_owned)),
-        Some("Added bob@example.com.".to_owned())
+        cx.read(|cx| panel.read(cx).results()),
+        vec![
+            "nobody isn't an email address.".to_owned(),
+            "Added bob@example.com.".to_owned(),
+            "Invitation sent to carol@example.com. They're added when they create their account."
+                .to_owned(),
+        ]
     );
     let member = |cx: &mut TestAppContext| {
         cx.read(|cx| {
@@ -588,24 +583,43 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(member(cx).unwrap().role_name, "Editor");
+    assert!(!member(cx).unwrap().verified);
 
-    // An address without an account is invited through the server.
+    // Bob's identity can be verified at any time: the sheet shows the safety
+    // number of the two accounts and marks him as verified on this device.
+    let index = cx.read(|cx| {
+        panel
+            .read(cx)
+            .members()
+            .iter()
+            .position(|member| member.account == b.into())
+            .unwrap()
+    });
+    let expected = alice.lock().unwrap().safety_number(b).unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("invite-email", cx);
-        window.press("ctrl-a", cx);
-        window.input("carol@example.com", cx);
-        window.press("enter", cx);
+        window.click(("member", index), cx);
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(cx.read(|cx| {
-        panel
-            .read(cx)
-            .message()
-            .unwrap()
-            .starts_with("Invitation sent to carol")
-    }));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("verify-identity", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("safety-number").label(),
+            Some(expected.as_str())
+        );
+        window.click("toggle-verified", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(member(cx).unwrap().verified);
+    assert!(alice.lock().unwrap().identity_verified(b));
 
     // Bob's role changes to Viewer, then he is removed after confirmation.
     let index = cx.read(|cx| {
@@ -654,29 +668,31 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
         1
     );
 
-    // An invited address that created an account waits for confirmation.
+    // After an account reset, the address belongs to another account: it is
+    // added, and the result says that its identity changed.
     let dave = shared.engine();
     let d = dave.lock().unwrap().create_account(1).unwrap().account;
     shared.sync(&dave);
     learn(&alice, &dave);
-    alice
-        .lock()
-        .unwrap()
-        .record_accepted_invitation(&refmd_engine::AcceptedInvitation {
-            email: "dave@example.com".into(),
-            account: d,
-            workspace,
-        })
-        .unwrap();
+    backend.set_directory_entry("bob@example.com", d);
     cx.update_window(handle, |_, window, cx| {
-        panel.update(cx, |panel, cx| panel.refresh(cx));
         window.render_frame(cx);
-        window.click(("add-invited", 0usize), cx);
+        window.click("invite-email", cx);
+        window.press("ctrl-a", cx);
+        window.input("bob@example.com", cx);
+        window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(cx.read(|cx| panel.read(cx).accepted().is_empty()));
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).results()),
+        vec![
+            "Added bob@example.com. This address belonged to another account before, so verify their identity."
+                .to_owned()
+        ]
+    );
     assert!(member_of(&alice, workspace, d));
+    assert!(!alice.lock().unwrap().identity_verified(d));
 }
 
 pub(super) fn member_of(

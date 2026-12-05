@@ -165,15 +165,6 @@ fn member_email_setting(account: Id) -> String {
     format!("member-email.{hex}")
 }
 
-fn invitation_setting(workspace: Id, email: &str) -> String {
-    let hex: String = workspace
-        .0
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("invitation.{hex}.{}", email.trim().to_lowercase())
-}
-
 /// A resource key version held on this device: resource, version, key.
 pub(crate) type KeyedVersion = (Id, u64, Zeroizing<[u8; 32]>);
 
@@ -297,37 +288,32 @@ impl Engine {
             .and_then(|value| String::from_utf8(value).ok())
     }
 
-    /// Remembers the role an invited email address receives when its account
-    /// is created.
-    pub fn remember_invitation(&self, workspace: Id, email: &str, role: Id) -> Result<(), Error> {
-        self.store().connection().execute(
-            "INSERT INTO settings (name, value) VALUES (?1, ?2)
-             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
-            params![invitation_setting(workspace, email), role.0.to_vec()],
-        )?;
-        Ok(())
-    }
-
-    /// The role to give an invited email address: the one remembered when it
-    /// was invited from this device, or else the role named Editor.
-    pub fn invitation_role(&self, workspace: Id, email: &str) -> Result<Option<Id>, Error> {
-        let remembered: Option<Vec<u8>> = self
+    /// The account this device remembers for an email address, other than
+    /// `except`: after an account reset, the address's previous account
+    /// (threat model, C3).
+    pub fn other_account_for_email(&self, email: &str, except: Id) -> Option<Id> {
+        let email = email.trim().to_lowercase();
+        let mut statement = self
             .store()
             .connection()
-            .query_row(
-                "SELECT value FROM settings WHERE name = ?1",
-                [invitation_setting(workspace, email)],
-                |row| row.get(0),
-            )
-            .ok();
-        if let Some(role) = remembered.and_then(|role| role.try_into().ok()) {
-            return Ok(Some(Id(role)));
-        }
-        Ok(self
-            .roles(workspace)?
-            .into_iter()
-            .find(|(_, name, _)| name == "Editor")
-            .map(|(role, _, _)| role))
+            .prepare("SELECT name, value FROM settings WHERE name LIKE 'member-email.%'")
+            .ok()?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .ok()?;
+        rows.flatten()
+            .filter(|(_, value)| String::from_utf8_lossy(value).trim().to_lowercase() == email)
+            .filter_map(|(name, _)| {
+                let hex = name.strip_prefix("member-email.")?;
+                let bytes: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|index| u8::from_str_radix(hex.get(index..index + 2)?, 16).ok())
+                    .collect::<Option<_>>()?;
+                Some(Id(bytes.try_into().ok()?))
+            })
+            .find(|account| *account != except)
     }
 
     /// Adds the account of `member_log`, a verified account log, to a

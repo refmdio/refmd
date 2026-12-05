@@ -146,14 +146,28 @@ impl Worker {
             | Call::SendPresence { .. }
             | Call::ClosePresence { .. } => Answer::Done,
             Call::Members { .. } => Answer::Members {
-                members: vec![refmd_web_api::Member {
-                    account: encode_id(&[9; 16]),
-                    role: encode_id(&[0; 16]),
-                    role_name: "Owner".into(),
-                    owner: true,
-                    you: true,
-                    email: None,
-                }],
+                members: vec![
+                    refmd_web_api::Member {
+                        account: encode_id(&[9; 16]),
+                        role: encode_id(&[0; 16]),
+                        role_name: "Owner".into(),
+                        owner: true,
+                        you: true,
+                        email: None,
+                        safety_number: None,
+                        verified: false,
+                    },
+                    refmd_web_api::Member {
+                        account: encode_id(&[5; 16]),
+                        role: encode_id(&[8; 16]),
+                        role_name: "Editor".into(),
+                        owner: false,
+                        you: false,
+                        email: Some("ada@example.com".into()),
+                        safety_number: Some("12345 67890".into()),
+                        verified: false,
+                    },
+                ],
                 roles: vec![
                     refmd_web_api::Role {
                         id: encode_id(&[7; 16]),
@@ -175,16 +189,17 @@ impl Worker {
                 }),
             },
             Call::SaveWorkspaceSettings { .. } => Answer::Done,
-            Call::Invite { .. } => Answer::Invited {
-                invited: refmd_web_api::Invited::Account {
-                    account: encode_id(&[5; 16]),
-                    safety_number: Some("12345 67890".into()),
+            Call::Invite { email, .. } => Answer::Invited {
+                invited: if email == "ada@example.com" {
+                    refmd_web_api::Invited::Added {
+                        account: encode_id(&[5; 16]),
+                        identity_changed: false,
+                    }
+                } else {
+                    refmd_web_api::Invited::Pending
                 },
             },
-            Call::AddMember { .. } | Call::RestoreDocument { .. } => Answer::Done,
-            Call::AcceptedInvitations => Answer::Invitations {
-                invitations: Vec::new(),
-            },
+            Call::SetIdentityVerified { .. } | Call::RestoreDocument { .. } => Answer::Done,
             Call::TrashedDocuments { workspace } => Answer::Documents {
                 documents: self
                     .documents
@@ -700,8 +715,8 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // The members sheet invites an address, shows the account's safety
-    // number, and adds it with the default Editor role once confirmed.
+    // The members sheet invites several addresses at once with the default
+    // Editor role: an account is added, an address without one is invited.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         crate::shared::choose_menu_item(
@@ -716,31 +731,27 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("invite-email", cx);
-        window.input("ada@example.com", cx);
+        window.input("ada@example.com\nnew@example.com", cx);
         window.click("invite-member", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(window.find("safety-number").label(), Some("12345 67890"));
-        window.click("confirm-invite", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let added = worker
+    let invited: Vec<(String, String)> = worker
         .0
         .borrow()
         .requests
         .iter()
-        .rev()
-        .find_map(|call| match call {
-            Call::AddMember { email, role, .. } => Some((email.clone(), role.clone())),
+        .filter_map(|call| match call {
+            Call::Invite { email, role, .. } => Some((email.clone(), role.clone())),
             _ => None,
-        });
+        })
+        .collect();
     assert_eq!(
-        added,
-        Some(("ada@example.com".to_owned(), encode_id(&[8; 16])))
+        invited,
+        vec![
+            ("ada@example.com".to_owned(), encode_id(&[8; 16])),
+            ("new@example.com".to_owned(), encode_id(&[8; 16])),
+        ]
     );
 
     // Members who may configure the workspace change its settings there.
@@ -758,6 +769,32 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             .iter()
             .any(|call| matches!(call, Call::SaveWorkspaceSettings { settings, .. } if settings.trash_days == 30))
     );
+
+    // Ada's identity is verified from her row: the sheet shows the safety
+    // number and marks her as verified.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("member", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("verify-identity", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("safety-number").label(), Some("12345 67890"));
+        window.click("toggle-verified", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(worker.0.borrow().requests.iter().any(|call| matches!(
+        call,
+        Call::SetIdentityVerified { account, verified: true } if *account == encode_id(&[5; 16])
+    )));
 
     // The status bar offers the choice of language.
     cx.update_window(handle, |_, window, cx| {
@@ -835,16 +872,12 @@ fn membership_sharing_and_devices_wait_for_a_connection() {
         Status::Offline(String::new()),
     );
     assert!(!backend.connected());
-    let (workspace, account, role) = (ItemId([1; 16]), ItemId([5; 16]), ItemId([8; 16]));
+    let (workspace, role) = (ItemId([1; 16]), ItemId([8; 16]));
     let refused =
         futures::executor::block_on(backend.invite(workspace, "ada@example.com".into(), role));
     assert_eq!(
         refused.unwrap_err(),
         crate::i18n::tr("offline.needs_connection").to_string()
-    );
-    assert!(
-        futures::executor::block_on(backend.add_member(workspace, account, role, "a".into()))
-            .is_err()
     );
     assert!(futures::executor::block_on(backend.start_adding_device()).is_err());
     assert!(worker.0.borrow().requests.is_empty(), "nothing was sent");

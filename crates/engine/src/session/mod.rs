@@ -617,6 +617,13 @@ impl Session {
         self.wake.notify_one();
     }
 
+    /// What tells the synchronization loop of local changes, for callers that
+    /// change the engine later, on another task.
+    pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let wake = self.wake.clone();
+        Arc::new(move || wake.notify_one())
+    }
+
     /// Stops synchronizing, deletes this device's data and database key, and
     /// forgets the profile (docs/storage.md, section 7).
     pub fn sign_out(mut self) -> Result<(), SessionError> {

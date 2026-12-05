@@ -43,7 +43,7 @@ defmodule Refmd.Accounts.Email do
     |> subject(gettext("You are invited to a RefMD workspace"))
     |> text_body(
       gettext(
-        "A member of a RefMD workspace invited you to join it.\n\nCreate your account at %{url}. Once you have an account, the member adds you to the workspace.\n",
+        "A member of a RefMD workspace invited you to join it.\n\nCreate your account at %{url}. Once you have created it, you are added to the workspace.\n",
         url: url
       )
     )

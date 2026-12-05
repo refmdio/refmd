@@ -174,18 +174,26 @@ full device or creating a new recovery key requires an account reset.
 
 An **account reset** creates a new account, with a new identifier, identity key,
 and account log. Its memberships are re-established by removing the old account
-from each workspace and adding the new one, which replaces keys. Clients show
-the warning of an identity change (threat model, C3) before delivering keys to
-the new account. A recovery key that may be compromised also requires an
+from each workspace and adding the new one, which replaces keys. A client that
+adds the new account under an address it knew as the old account's says that
+the identity changed (threat model, C3), and the new account is not verified
+on any device. A recovery key that may be compromised also requires an
 account reset, because old backups encrypted to it remain decryptable.
 
 ## 3. Identity Verification Between Accounts
 
-A client records the account identity key of every account it encounters the
-first time it sees it, and warns the user whenever that key changes. Two users
-confirm each other's identity by comparing a sixty-digit code, derived from
-both account identity key fingerprints in an order-independent way, or by
-scanning a QR code that contains both fingerprints.
+A client trusts the account identity key of every account the first time it
+sees it, and an account's log never changes its identity key afterwards: a log
+that the server shows with another key is a fork (threat model, C4). Users can
+confirm each other's identity at any time, before or after one adds the
+other: each opens the other's member entry, which shows a sixty-digit code
+derived from both accounts' identity keys in an order-independent way (wire
+format, section 5.4), and they compare the codes in person or on a call. The
+user can then mark the other account as verified. The mark is a device
+setting that names the identity key it was made for, so it no longer holds if
+the account ever presents another key; an account created by a reset is a new
+account, which nobody has verified yet. Verification is never required to add
+a member or to share keys.
 
 ## 4. Workspace Authorization Log
 

@@ -44,12 +44,39 @@ defmodule RefmdWeb.ApiController do
 
   def lookup_account(conn, _params), do: bad_request(conn)
 
-  def invite(conn, %{"email" => email, "workspace" => workspace}) do
+  @doc """
+  Records an invitation that a device of a member who may add members signed
+  (docs/sync.md, section 11.3), and emails the address. If the address already
+  belongs to an account, the managers' devices are told at once instead.
+  """
+  def invite(conn, %{"workspace" => workspace, "invitation" => encoded})
+      when is_binary(encoded) do
+    account = conn.assigns.current_user.account_id
+
     with {:ok, workspace} <- manager(conn, workspace),
-         inviter = conn.assigns.current_user.account_id,
-         {:ok, _invitation} <- Invitations.invite(email, inviter, workspace) do
-      url = url(~p"/login")
-      Accounts.Email.invitation(email, url) |> Refmd.Mailer.deliver()
+         {:ok, grant} <- Base.url_decode64(encoded, padding: false),
+         {:ok, view} when view != nil <- Refmd.Sync.Scopes.view(:workspace, workspace),
+         {:ok, ^account, _role, email} <-
+           Refmd.Protocol.workspace_view_accept_invitation(view, grant, Refmd.Clock.now_ms()),
+         {:ok, invitation} <- Invitations.invite(email, account, workspace, grant) do
+      case Accounts.get_user_by_email(email) do
+        {:ok, %{account_id: <<_::128>> = invitee, confirmed_at: %DateTime{}}} ->
+          if invitation.accepted_account,
+            do: Invitations.announce(invitation),
+            else: Invitations.accept(email, invitee)
+
+        _ ->
+          # At most five emails an hour to one address, however many
+          # workspaces invite it.
+          case Refmd.RateLimit.hit("invitation:email:" <> email, 60 * 60 * 1000, 5) do
+            {:allow, _} ->
+              Accounts.Email.invitation(email, url(~p"/login")) |> Refmd.Mailer.deliver()
+
+            {:deny, _} ->
+              :ok
+          end
+      end
+
       conn |> put_status(202) |> json(%{})
     else
       {:error, :forbidden} -> forbidden(conn)
@@ -61,13 +88,12 @@ defmodule RefmdWeb.ApiController do
 
   # Lookups and invitations are for members who may add members to the
   # workspace (docs/sync.md, section 11.3).
-  @manage_members 9
 
-  defp manager(conn, encoded) do
+  defp manager(conn, encoded) when is_binary(encoded) do
     account = conn.assigns.current_user.account_id
 
     with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
-         true <- is_binary(account) and permitted?(workspace, account) do
+         true <- is_binary(account) and Refmd.Sync.Memberships.manager?(workspace, account) do
       {:ok, workspace}
     else
       false -> {:error, :forbidden}
@@ -75,17 +101,7 @@ defmodule RefmdWeb.ApiController do
     end
   end
 
-  defp permitted?(workspace, account) do
-    with {:ok, view} when view != nil <- Refmd.Sync.Scopes.view(:workspace, workspace),
-         {_, _, permissions} <-
-           Enum.find(Refmd.Protocol.workspace_view_state(view).members, fn {member, _, _} ->
-             member == account
-           end) do
-      Bitwise.band(permissions, Bitwise.bsl(1, @manage_members)) != 0
-    else
-      _ -> false
-    end
-  end
+  defp manager(_conn, _encoded), do: {:error, :invalid}
 
   defp forbidden(conn), do: conn |> put_status(403) |> json(%{error: "forbidden"})
 

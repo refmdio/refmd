@@ -271,6 +271,12 @@ content only under key versions that the link's key items wrap (section 5).
 | Audit entry | Yes | Within scope | Yes |
 | Notification | Yes | Within scope | Yes |
 | Guest profile | Never | Never | The guest of the certificate |
+| Invitation | With `manage_members`, for a role it may give | With `manage_members` within scope, for a role it may give | Never |
+
+An invitation is evaluated against the latest authorization state rather than
+the referenced one, and only for thirty days after it was signed: an inviter
+who has lost `manage_members`, or the right to give the role, invites no one
+any more (wire format, section 8.9).
 
 Resource keys are wrapped under the workspace key, which guests never hold,
 and creating a later version replaces a key, which restricted devices cannot

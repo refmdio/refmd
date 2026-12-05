@@ -223,12 +223,13 @@ pub async fn lookup_account(
     Ok(Some((account, batch)))
 }
 
-/// Asks the server to email an invitation to an address without an
-/// account.
-pub async fn invite(email: &str, workspace: Id) -> Result<(), TokenError> {
+/// Hands the server a signed invitation of an address without an account,
+/// which it holds and emails (sync, section 11.3).
+pub async fn invite(invitation: &refmd_protocol::sync::Invitation) -> Result<(), TokenError> {
     let body = serde_json::json!({
-        "email": email.trim(),
-        "workspace": encode_id(&workspace),
+        "invitation": base64ct::Base64UrlUnpadded::encode_string(
+            &refmd_protocol::wire::encode(invitation)
+        ),
     })
     .to_string();
     let reply = request(

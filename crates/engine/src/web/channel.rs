@@ -79,11 +79,13 @@ pub enum ScopeEvent {
     Closed,
     /// The resources the server holds as trashed, and who marked each.
     TrashState(Vec<(Id, Id)>),
-    /// An invited address created an account (sync, section 11.3).
+    /// An invited address belongs to an account now (sync, section 11.3),
+    /// with the signed invitation, which the client checks.
     InvitationAccepted {
         email: String,
         account: Id,
         workspace: Id,
+        invitation: Option<refmd_protocol::sync::Invitation>,
     },
 }
 
@@ -259,12 +261,17 @@ impl Client {
                         value["workspace"].as_str().and_then(decode_id),
                     )
                 {
+                    let invitation = value["invitation"].as_str().and_then(|text| {
+                        use base64ct::{Base64UrlUnpadded, Encoding};
+                        decode(&Base64UrlUnpadded::decode_vec(text).ok()?).ok()
+                    });
                     let _ = sender.unbounded_send((
                         scope,
                         ScopeEvent::InvitationAccepted {
                             email: email.to_owned(),
                             account,
                             workspace,
+                            invitation,
                         },
                     ));
                 }

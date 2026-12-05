@@ -489,6 +489,36 @@ fn guest_renewal_check<'a>(
     }
 }
 
+#[rustler::nif(schedule = "DirtyCpu")]
+fn workspace_view_accept_invitation<'a>(
+    env: Env<'a>,
+    view: ResourceArc<WorkspaceViewResource>,
+    bytes: Binary,
+    now: u64,
+) -> NifResult<Term<'a>> {
+    let Ok(invitation) = wire::decode::<refmd_protocol::sync::Invitation>(bytes.as_slice()) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let Ok(email) = std::str::from_utf8(&invitation.tbs.email) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let view = view.lock();
+    let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+    match context.accept_invitation(&invitation, email, now) {
+        Ok(grant) => Ok((
+            atoms::ok(),
+            binary(env, &grant.inviter.0),
+            binary(env, &grant.role.0),
+            binary(env, email.as_bytes()),
+        )
+            .encode(env)),
+        Err(error) => {
+            let reason = rustler::Atom::from_str(env, accept_error_reason(error))?;
+            Ok((atoms::error(), reason).encode(env))
+        }
+    }
+}
+
 fn accept_error_reason(error: refmd_protocol::acceptance::AcceptError) -> &'static str {
     use refmd_protocol::acceptance::AcceptError;
     match error {

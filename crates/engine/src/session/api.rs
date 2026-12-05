@@ -79,13 +79,27 @@ pub struct Api {
     engine: Arc<Mutex<Engine>>,
 }
 
+/// Bytes as base64url without padding, as the API carries them.
+fn encode_id_bytes(bytes: &[u8]) -> String {
+    base64ct::Base64UrlUnpadded::encode_string(bytes)
+}
+
+/// The current time in milliseconds since the Unix epoch.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// The result of inviting an email address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Invited {
     /// The address belongs to this account, whose log is now verified here.
     Account(Id),
-    /// No account has the address; the server emails an invitation, and the
-    /// account is added when its first device creates it.
+    /// No account has the address; the server holds the signed invitation
+    /// and emails the address, and a device of a member who may add members
+    /// adds the account once it exists.
     Pending,
 }
 
@@ -354,15 +368,25 @@ impl Api {
         Ok(Some(account))
     }
 
-    /// Invites `email` to a workspace: looks up its account, or asks the
-    /// server to email an invitation.
-    pub async fn invite(&self, email: &str, workspace: Id) -> Result<Invited, SessionError> {
+    /// Invites `email` to a workspace with `role`: looks up its account, or
+    /// signs an invitation that the server holds until the address has one
+    /// (sync, section 11.3).
+    pub async fn invite(
+        &self,
+        email: &str,
+        workspace: Id,
+        role: Id,
+    ) -> Result<Invited, SessionError> {
         if let Some(account) = self.lookup_account(email, workspace).await? {
             return Ok(Invited::Account(account));
         }
+        let invitation = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?
+            .sign_invitation(workspace, email, role, now())?;
         let body = serde_json::json!({
-            "email": email.trim(),
-            "workspace": encode_id(&workspace),
+            "invitation": encode_id_bytes(&refmd_protocol::wire::encode(&invitation)),
         });
         let response = self
             .request("POST", "/api/invitations", Some(&body))
@@ -444,7 +468,15 @@ mod tests {
                         .to_owned(),
                 )
             } else if request.starts_with("POST /api/invitations") {
-                assert!(request.contains(r#""email":"new@example.com""#));
+                // The signed invitation names the address.
+                let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
+                let value: serde_json::Value = serde_json::from_str(body).unwrap();
+                let bytes =
+                    base64ct::Base64UrlUnpadded::decode_vec(value["invitation"].as_str().unwrap())
+                        .unwrap();
+                let invitation: refmd_protocol::sync::Invitation =
+                    refmd_protocol::wire::decode(&bytes).unwrap();
+                assert_eq!(invitation.tbs.email, b"new@example.com");
                 ("202 Accepted", "{}".to_owned())
             } else {
                 ("400 Bad Request", "{}".to_owned())
@@ -492,7 +524,9 @@ mod tests {
         let api = Api::new(server, credentials, alice.clone());
         let workspace = Id([9; 16]);
         assert_eq!(
-            api.invite("known@example.com", workspace).await.unwrap(),
+            api.invite("known@example.com", workspace, Id([1; 16]))
+                .await
+                .unwrap(),
             Invited::Account(created.account)
         );
         assert!(
@@ -501,10 +535,6 @@ mod tests {
                 .unwrap()
                 .account_log(&created.account)
                 .is_some()
-        );
-        assert_eq!(
-            api.invite("new@example.com", workspace).await.unwrap(),
-            Invited::Pending
         );
         api.upload_chunk(workspace, Id([1; 16]), 0, b"chunk-bytes")
             .await
@@ -532,6 +562,22 @@ mod tests {
         assert_eq!(
             api.publish(workspace, plan).await.unwrap(),
             "https://refmd.example/p/plan"
+        );
+        // An address without an account is invited with a signed invitation.
+        let viewer = alice
+            .lock()
+            .unwrap()
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Viewer")
+            .unwrap()
+            .0;
+        assert_eq!(
+            api.invite(" New@Example.com", workspace, viewer)
+                .await
+                .unwrap(),
+            Invited::Pending
         );
         api.withdraw(workspace, plan).await.unwrap();
         api.sign_out_everywhere().await.unwrap();

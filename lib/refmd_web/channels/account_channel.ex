@@ -118,7 +118,7 @@ defmodule RefmdWeb.AccountChannel do
   # Follows the account's memberships and accepted invitations.
   defp watch_account(account) do
     Phoenix.PubSub.subscribe(Refmd.PubSub, Memberships.topic(account))
-    Phoenix.PubSub.subscribe(Refmd.PubSub, "invitations:" <> account)
+    Phoenix.PubSub.subscribe(Refmd.PubSub, Invitations.topic(account))
     send(self(), :invitations)
   end
 
@@ -132,13 +132,15 @@ defmodule RefmdWeb.AccountChannel do
 
   def handle_info(:invitations, socket) do
     {:account, account} = socket.assigns.scope
-    Enum.each(Invitations.accepted_by_inviter(account), &push_invitation(socket, &1))
+    Enum.each(Invitations.accepted_for(account), &push_invitation(socket, &1))
     {:noreply, socket}
   end
 
   def handle_info(:memberships_changed, socket) do
     {:account, account} = socket.assigns.scope
     push(socket, "workspaces", workspaces_body(Memberships.list(account)))
+    # The account may now add members to a workspace with invitations.
+    send(self(), :invitations)
     {:noreply, socket}
   end
 
@@ -149,11 +151,16 @@ defmodule RefmdWeb.AccountChannel do
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
+  # Invitations recorded before invitations were signed carry no grant, and
+  # clients cannot act on them.
+  defp push_invitation(_socket, %{grant: nil}), do: :ok
+
   defp push_invitation(socket, invitation) do
     push(socket, "invitation_accepted", %{
       email: to_string(invitation.email),
       account: Base.url_encode64(invitation.accepted_account, padding: false),
-      workspace: Base.url_encode64(invitation.workspace, padding: false)
+      workspace: Base.url_encode64(invitation.workspace, padding: false),
+      invitation: Base.url_encode64(invitation.grant, padding: false)
     })
   end
 end

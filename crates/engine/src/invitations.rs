@@ -1,25 +1,47 @@
-//! Invitations whose invitees created accounts, and identity verification
-//! before adding them (key hierarchy, section 3; sync, section 11.3).
+//! Invitations of email addresses, their automatic addition, and identity
+//! verification between accounts (key hierarchy, section 3; sync, section
+//! 11.3).
 //!
-//! The server maps an email address to an account, which a malicious server
-//! or the holder of an unverified address could abuse. The client never adds
-//! such an account by itself: it shows the inviting member the identity
-//! verification code of both accounts and adds the account only after the
-//! member confirms.
+//! A member who may add members signs an invitation naming the address and
+//! the role, which the server holds until the address belongs to an account.
+//! Any device of a member who may add members then adds that account with the
+//! signed role, without waiting for anyone: the server chooses which account
+//! an address belongs to (threat model, N8), but it cannot invite anyone or
+//! choose the role. Users can compare the safety number of two accounts at
+//! any time, and mark an account as verified on this device.
 
+use refmd_protocol::acceptance::AcceptError;
 use refmd_protocol::account::{grouped_safety_number, safety_number};
+use refmd_protocol::authorization::Permission;
+use refmd_protocol::sync::{Invitation, InvitationContent, invitation_email};
 use refmd_protocol::wire::{Id, Timestamp};
 use rusqlite::params;
 
 use crate::{Engine, Error, Intent};
 
-/// An invited address that created an account, waiting for a member of
-/// this device's account to confirm adding it.
+/// An invited address whose account a device of this account added.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedInvitation {
     pub email: String,
     pub account: Id,
     pub workspace: Id,
+}
+
+/// What this device does with an invitation whose address now belongs to an
+/// account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvitationAction {
+    /// Add the account with this role.
+    Add { role: Id },
+    /// The account is a member already; the invitation is done.
+    Done,
+    /// The invitation cannot be acted on any more: it expired, its inviter
+    /// may no longer give the role, or it is not valid.
+    Drop,
+    /// Not on this device: it may not add members, or it does not yet hold
+    /// what the invitation refers to. Another device, or a later attempt,
+    /// acts on it.
+    Leave,
 }
 
 fn hex(id: &Id) -> String {
@@ -32,6 +54,10 @@ fn unhex(text: &str) -> Option<Id> {
         .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
         .collect::<Option<_>>()?;
     Some(Id(bytes.try_into().ok()?))
+}
+
+fn verified_setting(account: Id) -> String {
+    format!("verified.{}", hex(&account))
 }
 
 impl Engine {
@@ -47,90 +73,131 @@ impl Engine {
         )))
     }
 
-    /// Records that an invited address created `account`, whose log the
-    /// engine holds, until a member confirms or declines adding it.
-    pub fn record_accepted_invitation(&self, invitation: &AcceptedInvitation) -> Result<(), Error> {
-        self.store().connection().execute(
-            "INSERT INTO settings (name, value) VALUES (?1, ?2)
-             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
-            params![
-                format!(
-                    "accepted.{}.{}",
-                    hex(&invitation.workspace),
-                    invitation.email.trim().to_lowercase()
-                ),
-                invitation.account.0.to_vec()
-            ],
-        )?;
+    /// Marks `account` as verified on this device, or removes the mark. The
+    /// mark names the account's identity key, so it no longer holds once the
+    /// account presents another one.
+    pub fn set_identity_verified(&self, account: Id, verified: bool) -> Result<(), Error> {
+        let connection = self.store().connection();
+        if verified {
+            let fingerprint = self
+                .account_log(&account)
+                .ok_or(Error::NoAccount)?
+                .fingerprint();
+            connection.execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                params![verified_setting(account), fingerprint.0.to_vec()],
+            )?;
+        } else {
+            connection.execute(
+                "DELETE FROM settings WHERE name = ?1",
+                [verified_setting(account)],
+            )?;
+        }
         Ok(())
     }
 
-    /// The accepted invitations waiting for confirmation, of accounts that
-    /// are not members yet.
-    pub fn accepted_invitations(&self) -> Result<Vec<AcceptedInvitation>, Error> {
-        let mut statement = self.store().connection().prepare(
-            "SELECT name, value FROM settings WHERE name LIKE 'accepted.%' ORDER BY name",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
-        let mut invitations = Vec::new();
-        for row in rows {
-            let (name, value) = row?;
-            let mut parts = name.splitn(3, '.');
-            let (Some(_), Some(workspace), Some(email)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            let (Some(workspace), Ok(account)) = (unhex(workspace), value.try_into()) else {
-                continue;
-            };
-            let account = Id(account);
-            let member = self
-                .workspace(&workspace)
-                .is_some_and(|view| view.log().current().members().contains_key(&account));
-            if !member {
-                invitations.push(AcceptedInvitation {
-                    email: email.to_owned(),
-                    account,
-                    workspace,
-                });
-            }
-        }
-        Ok(invitations)
+    /// Whether the user marked `account` as verified on this device, for the
+    /// identity key it presents now.
+    pub fn identity_verified(&self, account: Id) -> bool {
+        let Some(log) = self.account_log(&account) else {
+            return false;
+        };
+        self.store()
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [verified_setting(account)],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .is_ok_and(|marked| marked == log.fingerprint().0)
     }
 
-    /// Settles an accepted invitation: adds the account with the role the
-    /// invitation remembered, after the member confirmed its identity, or
-    /// declines it. Either way the server stops repeating the invitation.
-    pub fn settle_invitation(
+    /// Signs an invitation of `email` to a workspace with `role`, after
+    /// checking that this device may add members with that role.
+    pub fn sign_invitation(
+        &self,
+        workspace: Id,
+        email: &str,
+        role: Id,
+        created: Timestamp,
+    ) -> Result<Invitation, Error> {
+        let email = invitation_email(email);
+        if email.is_empty() || email.len() > refmd_protocol::sync::MAX_EMAIL as usize {
+            return Err(Error::Refused("email address"));
+        }
+        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let invitation = InvitationContent {
+            workspace,
+            email,
+            role,
+            created,
+            signer,
+        }
+        .sign(&keys.signing)?;
+        // The rules others apply to it, applied first here.
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let email = String::from_utf8_lossy(&invitation.tbs.email).into_owned();
+        context
+            .accept_invitation(&invitation, &email, created)
+            .map_err(|_| Error::Refused("this account may not invite with that role"))?;
+        Ok(invitation)
+    }
+
+    /// Decides what this device does with an invitation whose address the
+    /// server says now belongs to `account`.
+    pub fn invitation_action(
+        &self,
+        workspace: Id,
+        email: &str,
+        account: Id,
+        invitation: &Invitation,
+        now: Timestamp,
+    ) -> InvitationAction {
+        let Some(view) = self.workspace(&workspace) else {
+            return InvitationAction::Leave;
+        };
+        if view.log().current().members().contains_key(&account) {
+            return InvitationAction::Done;
+        }
+        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let role = match context.accept_invitation(invitation, email, now) {
+            Ok(grant) => grant.role,
+            Err(AcceptError::Pending) => return InvitationAction::Leave,
+            Err(_) => return InvitationAction::Drop,
+        };
+        let permitted = self
+            .permissions(workspace)
+            .is_some_and(|permissions| permissions.contains(Permission::ManageMembers));
+        if permitted {
+            InvitationAction::Add { role }
+        } else {
+            InvitationAction::Leave
+        }
+    }
+
+    /// Adds the account of an accepted invitation with `role`. The account's
+    /// log must be held and verified. The server forgets the invitation once
+    /// the account is a member.
+    pub fn add_invited(
         &mut self,
         invitation: &AcceptedInvitation,
-        add: bool,
+        role: Id,
         created: Timestamp,
     ) -> Result<(), Error> {
-        if add {
-            let role = self
-                .invitation_role(invitation.workspace, &invitation.email)?
-                .ok_or(Error::Refused("no role to give"))?;
-            self.change_members(
-                invitation.workspace,
-                Intent::AddMember {
-                    account: invitation.account,
-                    role,
-                },
-                created,
-            )?;
-            self.remember_member_email(invitation.account, &invitation.email)?;
+        if self.account_log(&invitation.account).is_none() {
+            return Err(Error::NoAccount);
         }
-        let email = invitation.email.trim().to_lowercase();
-        let connection = self.store().connection();
-        connection.execute(
-            "DELETE FROM settings WHERE name = ?1",
-            [format!("accepted.{}.{email}", hex(&invitation.workspace))],
+        self.change_members(
+            invitation.workspace,
+            Intent::AddMember {
+                account: invitation.account,
+                role,
+            },
+            created,
         )?;
-        self.queue_dismissal(invitation.workspace, &email)
+        self.remember_member_email(invitation.account, &invitation.email)
     }
 
     /// Queues `dismiss_invitation` for the account channel.
@@ -190,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn accounts_of_invited_addresses_are_added_only_once_confirmed() {
+    fn both_accounts_compute_the_same_safety_number() {
         let mut server = LocalServer::default();
         let mut alice = engine();
         let a = alice.create_account(1).unwrap().account;
@@ -198,21 +265,7 @@ mod tests {
         let mut carol = engine();
         let c = carol.create_account(1).unwrap().account;
         server.sync(&mut carol).unwrap();
-        let workspace = alice.create_workspace("Team", 2).unwrap();
-        server.sync(&mut alice).unwrap();
-        let viewer = alice
-            .roles(workspace)
-            .unwrap()
-            .into_iter()
-            .find(|(_, name, _)| name == "Viewer")
-            .unwrap()
-            .0;
-        alice
-            .remember_invitation(workspace, "carol@example.com", viewer)
-            .unwrap();
-
-        // The server reports that the address created an account; the log
-        // arrives through the account lookup.
+        assert_eq!(alice.safety_number(c), None);
         for record in carol.account_records(c).unwrap() {
             alice.add_account_record(c, &record).unwrap();
         }
@@ -222,56 +275,6 @@ mod tests {
         let code = alice.safety_number(c).unwrap();
         assert_eq!(carol.safety_number(a).as_deref(), Some(code.as_str()));
         assert_eq!(code.split(' ').count(), 12);
-
-        let invitation = AcceptedInvitation {
-            email: "carol@example.com".into(),
-            account: c,
-            workspace,
-        };
-        alice.record_accepted_invitation(&invitation).unwrap();
-        assert_eq!(
-            alice.accepted_invitations().unwrap(),
-            vec![invitation.clone()]
-        );
-        assert!(
-            alice
-                .workspace(&workspace)
-                .unwrap()
-                .log()
-                .current()
-                .members()
-                .get(&c)
-                .is_none()
-        );
-
-        alice.settle_invitation(&invitation, true, 3).unwrap();
-        server.sync(&mut alice).unwrap();
-        let member = alice
-            .workspace(&workspace)
-            .unwrap()
-            .log()
-            .current()
-            .members()[&c];
-        assert_eq!(member.role, viewer);
-        assert!(alice.accepted_invitations().unwrap().is_empty());
-        assert_eq!(
-            alice.pending_dismissals().unwrap(),
-            vec![(workspace, "carol@example.com".to_owned())]
-        );
-        alice.dismissed(workspace, "carol@example.com").unwrap();
-        assert!(alice.pending_dismissals().unwrap().is_empty());
-        assert_eq!(alice.member_email(c).as_deref(), Some("carol@example.com"));
-
-        // A declined invitation adds nobody.
-        let declined = AcceptedInvitation {
-            email: "dave@example.com".into(),
-            account: Id([8; 16]),
-            workspace,
-        };
-        alice.record_accepted_invitation(&declined).unwrap();
-        alice.settle_invitation(&declined, false, 4).unwrap();
-        assert!(alice.accepted_invitations().unwrap().is_empty());
-        assert_eq!(alice.pending_dismissals().unwrap().len(), 1);
     }
 
     #[test]

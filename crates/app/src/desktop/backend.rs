@@ -20,12 +20,15 @@ pub enum Inviter {
 }
 
 impl Inviter {
-    /// Looks up or invites `email`; runs on a background thread.
-    pub fn invite(&self, email: &str, workspace: Id) -> Result<Invited, String> {
+    /// Looks up `email`, or invites it with `role`; runs on a background
+    /// thread.
+    pub fn invite(&self, email: &str, workspace: Id, role: Id) -> Result<Invited, String> {
         match self {
-            Self::Api(api) => refmd_engine::session::run_blocking(api.invite(email, workspace))
-                .and_then(|result| result)
-                .map_err(|error| error.to_string()),
+            Self::Api(api) => {
+                refmd_engine::session::run_blocking(api.invite(email, workspace, role))
+                    .and_then(|result| result)
+                    .map_err(|error| error.to_string())
+            }
             Self::Directory(directory) => Ok(directory
                 .get(&email.trim().to_lowercase())
                 .copied()
@@ -88,6 +91,14 @@ impl Backend {
 
     /// Makes email addresses known to a local backend's inviter. Used by
     /// tests.
+    /// Points an address of the test directory at another account.
+    #[cfg(test)]
+    pub fn set_directory_entry(&self, email: &str, account: Id) {
+        self.directory
+            .borrow_mut()
+            .insert(email.trim().to_lowercase(), account);
+    }
+
     pub fn with_directory(self, entries: impl IntoIterator<Item = (String, Id)>) -> Self {
         self.directory.borrow_mut().extend(entries);
         self
@@ -130,6 +141,12 @@ impl Backend {
     /// Where the account lives, such as `https://refmd.example`.
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// What tells the synchronization loop of local changes made later, on
+    /// another task; none without a session.
+    pub fn waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.session.borrow().as_ref().map(Session::waker)
     }
 
     /// Tells the synchronization loop that local changes wait to be sent.

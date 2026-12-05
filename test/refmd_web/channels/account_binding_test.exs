@@ -87,29 +87,94 @@ defmodule RefmdWeb.AccountBindingTest do
     assert {:ok, %{account_id: nil}} = Accounts.get_user(user.id)
   end
 
-  test "inviting accounts learn when an invited address creates its account", context do
-    %{owner: owner, member: member, member_creation: member_creation} = context
-    inviter = connect!(bound_user_fixture(owner))
-    {:ok, _, _} = subscribe_and_join(inviter, "account:" <> id64(owner), %{})
+  test "every member who may add members learns when an invited address creates its account",
+       context do
+    %{owner: owner, member: member, workspace: workspace, steps: steps} = context
+    [owner_step, member_step, creation, add | _] = steps
 
-    workspace = :crypto.strong_rand_bytes(16)
-    {:ok, _} = Accounts.Invitations.invite("invitee@example.com", owner, workspace)
+    stored = fn step ->
+      kind = String.to_existing_atom(step["scope"])
+      id = Base.decode64!(step["id"])
+      principal = if kind == :account, do: id, else: owner
+      {:ok, _} = Refmd.Sync.Scopes.submit(kind, id, Base.decode64!(step["submission"]), principal)
+    end
+
+    stored.(owner_step)
+    stored.(creation)
+    manager = connect!(bound_user_fixture(owner))
+    {:ok, _, _} = subscribe_and_join(manager, "account:" <> id64(owner), %{})
+
+    # Another member invited the address; the owner may add members too.
+    grant = :crypto.strong_rand_bytes(64)
+    inviter = :crypto.strong_rand_bytes(16)
+    {:ok, _} = Accounts.Invitations.invite("invitee@example.com", inviter, workspace, grant)
     assert Accounts.Invitations.pending?("invitee@example.com")
 
     invitee = user_fixture("invitee@example.com")
     {:ok, _, channel} = subscribe_and_join(connect!(invitee), "account:" <> id64(member), %{})
-    assert {:ok, _} = submit(channel, member_creation)
+    assert {:ok, _} = submit(channel, Base.decode64!(member_step["submission"]))
 
     member64 = id64(member)
     workspace64 = id64(workspace)
+    grant64 = Base.url_encode64(grant, padding: false)
 
     assert_push "invitation_accepted", %{
       email: "invitee@example.com",
       account: ^member64,
-      workspace: ^workspace64
+      workspace: ^workspace64,
+      invitation: ^grant64
     }
 
     refute Accounts.Invitations.pending?("invitee@example.com")
+
+    # Until the account is a member, the managers' devices are told again
+    # whenever they join.
+    {:ok, _, _} = subscribe_and_join(manager, "account:" <> id64(owner), %{})
+    assert_push "invitation_accepted", %{account: ^member64}
+
+    # Once it is a member, the server forgets the invitation.
+    stored.(add)
+    {:ok, _, _} = subscribe_and_join(manager, "account:" <> id64(owner), %{})
+    refute_push "invitation_accepted", _
+    assert Ash.read!(Accounts.Invitation) == []
+  end
+
+  test "members who may add members dismiss invitations; others cannot", context do
+    %{owner: owner, member: member, workspace: workspace, steps: steps} = context
+
+    for step <- Enum.take(steps, 4) do
+      kind = String.to_existing_atom(step["scope"])
+      id = Base.decode64!(step["id"])
+      principal = if kind == :account, do: id, else: owner
+      {:ok, _} = Refmd.Sync.Scopes.submit(kind, id, Base.decode64!(step["submission"]), principal)
+    end
+
+    {:ok, _} =
+      Accounts.Invitations.invite(
+        "later@example.com",
+        :crypto.strong_rand_bytes(16),
+        workspace,
+        <<1>>
+      )
+
+    dismiss = fn account ->
+      socket = connect!(bound_user_fixture(account))
+      {:ok, _, channel} = subscribe_and_join(socket, "account:" <> id64(account), %{})
+
+      ref =
+        push(channel, "dismiss_invitation", %{
+          "email" => "later@example.com",
+          "workspace" => id64(workspace)
+        })
+
+      assert_reply ref, :ok
+    end
+
+    # The member is an editor.
+    dismiss.(member)
+    assert Accounts.Invitations.pending?("later@example.com")
+    dismiss.(owner)
+    refute Accounts.Invitations.pending?("later@example.com")
   end
 
   test "lists the account's workspaces on join and when they change", context do

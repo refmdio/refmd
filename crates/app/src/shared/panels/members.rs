@@ -1,17 +1,18 @@
-//! The members of a workspace: inviting by email address, confirming an
-//! account's identity by its safety number before adding it, changing roles,
-//! removing members, leaving, and the workspace's settings (sync, section
-//! 11.3).
+//! The members of a workspace: inviting one or many email addresses at once,
+//! verifying a member's identity by its safety number at any time, changing
+//! roles, removing members, leaving, and the workspace's settings (sync,
+//! section 11.3; key hierarchy, section 3).
 
-use crate::shared::theme_parts::alert_part;
 use crate::shared::theme_parts::{
-    PINNED_MONO, SafeTone, Themed as _, panel_chain, protected_surface, safe_text,
+    PINNED_MONO, SafeButton, SafeTone, Themed as _, alert_part, panel_chain, protected_dialog,
+    protected_surface, safe_button, safe_text,
 };
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{
@@ -22,9 +23,7 @@ use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{
-    InvitationItem, Invited, Manage, MemberItem, Retention, RoleItem, WorkspaceSettings,
-};
+use crate::shared::manage::{Invited, Manage, MemberItem, Retention, RoleItem, WorkspaceSettings};
 use crate::shared::model::ItemId;
 
 pub enum MembersEvent {
@@ -32,14 +31,32 @@ pub enum MembersEvent {
     Left,
 }
 
-/// An account found for an invited address, waiting for the user to
-/// compare its safety number.
-#[derive(Clone)]
-struct Confirming {
-    email: String,
-    account: ItemId,
-    role: ItemId,
-    safety_number: Option<String>,
+/// The addresses in pasted text: separated by commas, semicolons, spaces, or
+/// new lines, in lowercase, each once, in their order.
+pub fn parse_addresses(text: &str) -> Vec<String> {
+    let mut addresses: Vec<String> = Vec::new();
+    for address in text
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(|address| {
+            address
+                .trim_matches(|c| c == '<' || c == '>')
+                .to_lowercase()
+        })
+        .filter(|address| !address.is_empty())
+    {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    addresses
+}
+
+/// Whether `address` looks like an email address.
+fn is_address(address: &str) -> bool {
+    match address.split_once('@') {
+        Some((local, domain)) => !local.is_empty() && !domain.is_empty() && !domain.contains('@'),
+        None => false,
+    }
 }
 
 pub struct MembersPanel<B: Manage> {
@@ -51,7 +68,8 @@ pub struct MembersPanel<B: Manage> {
     can_manage: bool,
     can_configure: bool,
     selected: Option<ItemId>,
-    email: Entity<InputState>,
+    /// The addresses to invite, one or many.
+    email: Entity<TextareaState>,
     settings_name: Entity<InputState>,
     trash_days: Entity<InputState>,
     history_days: Entity<InputState>,
@@ -61,9 +79,12 @@ pub struct MembersPanel<B: Manage> {
     extra: Option<AnyView>,
     invite_role: usize,
     message: Option<(SharedString, bool)>,
-    confirming: Option<Confirming>,
-    /// Invited addresses that created accounts, waiting for confirmation.
-    accepted: Vec<InvitationItem>,
+    /// What happened to each address of the last invitation, and whether it
+    /// failed.
+    results: Vec<(SharedString, bool)>,
+    /// The addresses of the last invitation that could not be invited, which
+    /// stay in the field.
+    retry: Vec<String>,
     busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -77,13 +98,18 @@ impl<B: Manage> MembersPanel<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let email = cx.new(|cx| InputState::new(window, cx).placeholder("name@example.com"));
+        let email = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("name@example.com, other@example.com")
+        });
         let settings_name = cx.new(|cx| InputState::new(window, cx));
         let trash_days = cx.new(|cx| InputState::new(window, cx));
         let history_days = cx.new(|cx| InputState::new(window, cx));
-        let subscription = cx.subscribe_in(&email, window, |this, _, event, _, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.invite(cx);
+        let subscription = cx.subscribe_in(&email, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                this.invite(window, cx);
             }
         });
         let mut panel = Self {
@@ -102,8 +128,8 @@ impl<B: Manage> MembersPanel<B> {
             extra: None,
             invite_role: 0,
             message: None,
-            confirming: None,
-            accepted: Vec::new(),
+            results: Vec::new(),
+            retry: Vec::new(),
             busy: false,
             _subscriptions: vec![subscription],
         };
@@ -126,22 +152,19 @@ impl<B: Manage> MembersPanel<B> {
         &self.members
     }
 
-    /// The account waiting for identity confirmation, if any.
-    pub fn confirming(&self) -> Option<ItemId> {
-        self.confirming
-            .as_ref()
-            .map(|confirming| confirming.account)
-    }
-
-    pub fn accepted(&self) -> &[InvitationItem] {
-        &self.accepted
-    }
-
     pub fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(message, _)| message.as_ref())
     }
 
-    /// Reads the members, roles, and accepted invitations again.
+    /// What happened to each address of the last invitation.
+    pub fn results(&self) -> Vec<String> {
+        self.results
+            .iter()
+            .map(|(message, _)| message.to_string())
+            .collect()
+    }
+
+    /// Reads the members and roles again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let reply = self.backend.members(self.workspace);
         settle(self, cx, reply, |this, result, cx| {
@@ -173,16 +196,6 @@ impl<B: Manage> MembersPanel<B> {
             {
                 this.selected = None;
             }
-            cx.notify();
-        });
-        let workspace = self.workspace;
-        let reply = self.backend.accepted_invitations();
-        settle(self, cx, reply, move |this, result, cx| {
-            this.accepted = result
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|invitation| invitation.workspace == workspace)
-                .collect();
             cx.notify();
         });
     }
@@ -225,9 +238,15 @@ impl<B: Manage> MembersPanel<B> {
         })
     }
 
-    fn invite(&mut self, cx: &mut Context<Self>) {
-        let email = self.email.read(cx).value().trim().to_lowercase();
-        if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+    /// Invites every address in the field with the chosen role: accounts are
+    /// added at once, and addresses without one are invited (sync, section
+    /// 11.3).
+    fn invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let addresses = parse_addresses(&self.email.read(cx).value());
+        if addresses.is_empty() {
             self.message = Some((tr("members.enter_email"), true));
             cx.notify();
             return;
@@ -235,118 +254,172 @@ impl<B: Manage> MembersPanel<B> {
         let Some(role) = self.roles.get(self.invite_role).map(|role| role.role) else {
             return;
         };
-        self.busy = true;
+        let (valid, invalid): (Vec<String>, Vec<String>) = addresses
+            .into_iter()
+            .partition(|address| is_address(address));
         self.message = None;
-        cx.notify();
-        let reply = self.backend.invite(self.workspace, email.clone(), role);
-        settle(self, cx, reply, move |this, result, cx| {
-            this.busy = false;
-            this.message = Some(match result {
-                Ok(Invited::Account {
-                    account,
-                    safety_number,
-                }) => {
-                    if this.members.iter().any(|member| member.account == account) {
-                        (
-                            tr_with("members.already_member", &[("email", &email)]),
-                            false,
-                        )
-                    } else {
-                        // The server says which account the address belongs
-                        // to; the user confirms its identity before it is
-                        // added.
-                        this.confirming = Some(Confirming {
-                            email,
-                            account,
-                            role,
-                            safety_number,
-                        });
-                        this.refresh(cx);
-                        return;
-                    }
-                }
-                Ok(Invited::AlreadyMember) => (
-                    tr_with("members.already_member", &[("email", &email)]),
-                    false,
-                ),
-                Ok(Invited::Pending) => (tr_with("members.invited", &[("email", &email)]), false),
-                Err(error) => (
-                    tr_with(
-                        "members.invite_failed",
-                        &[("email", &email), ("error", &error)],
-                    ),
+        self.results = invalid
+            .iter()
+            .map(|address| {
+                (
+                    tr_with("members.not_an_address", &[("email", address)]),
                     true,
-                ),
-            });
-            this.refresh(cx);
-        });
+                )
+            })
+            .collect();
+        self.retry = invalid;
+        self.busy = !valid.is_empty();
+        cx.notify();
+        self.invite_next(valid.into(), role, window, cx);
     }
 
-    /// Adds the account waiting for confirmation, after the user compared
-    /// the safety number.
-    fn confirm(&mut self, cx: &mut Context<Self>) {
-        let Some(confirming) = self.confirming.take() else {
+    /// Invites the next address of `queue`, one at a time.
+    fn invite_next(
+        &mut self,
+        mut queue: VecDeque<String>,
+        role: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(email) = queue.pop_front() else {
+            self.busy = false;
+            // The field keeps only what could not be invited.
+            let remaining = self.retry.join(", ");
+            self.email
+                .update(cx, |input, cx| input.set_value(remaining, window, cx));
+            self.refresh(cx);
             return;
         };
-        let email = confirming.email.clone();
-        let reply = self.backend.add_member(
-            self.workspace,
-            confirming.account,
-            confirming.role,
-            confirming.email,
+        let reply = self.backend.invite(self.workspace, email.clone(), role);
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            move |this, result, window, cx| {
+                this.results.push(match result {
+                    Ok(Invited::Added {
+                        identity_changed: false,
+                        ..
+                    }) => (tr_with("members.added", &[("email", &email)]), false),
+                    Ok(Invited::Added {
+                        identity_changed: true,
+                        ..
+                    }) => (
+                        tr_with("members.added_identity_changed", &[("email", &email)]),
+                        false,
+                    ),
+                    Ok(Invited::AlreadyMember) => (
+                        tr_with("members.already_member", &[("email", &email)]),
+                        false,
+                    ),
+                    Ok(Invited::Pending) => {
+                        (tr_with("members.invited", &[("email", &email)]), false)
+                    }
+                    Err(error) => {
+                        this.retry.push(email.clone());
+                        (
+                            tr_with(
+                                "members.invite_failed",
+                                &[("email", &email), ("error", &error)],
+                            ),
+                            true,
+                        )
+                    }
+                });
+                cx.notify();
+                this.invite_next(queue, role, window, cx);
+            },
         );
-        settle(self, cx, reply, move |this, result, cx| {
-            this.message = Some(match result {
-                Ok(()) => (tr_with("members.added", &[("email", &email)]), false),
-                Err(error) => (error.into(), true),
-            });
+    }
+
+    /// Marks a member as verified on this device, or removes the mark.
+    fn set_verified(&mut self, account: ItemId, verified: bool, cx: &mut Context<Self>) {
+        let reply = self.backend.set_identity_verified(account, verified);
+        settle(self, cx, reply, |this, result, cx| {
+            this.message = result.err().map(|error| (error.into(), true));
             this.refresh(cx);
         });
     }
 
-    fn settle_invitation(&mut self, invitation: InvitationItem, add: bool, cx: &mut Context<Self>) {
-        let email = invitation.email.clone();
-        let reply = self.backend.settle_invitation(invitation, add);
-        settle(self, cx, reply, move |this, result, cx| {
-            this.message = Some(match result {
-                Ok(()) if add => (tr_with("members.added", &[("email", &email)]), false),
-                Ok(()) => (tr_with("members.declined", &[("email", &email)]), false),
-                Err(error) => (error.into(), true),
-            });
-            this.refresh(cx);
-        });
-    }
-
-    /// The identity check of an account: its safety number and what to do
-    /// with it.
-    fn render_identity(&self, email: &str, safety_number: Option<&str>, cx: &App) -> AnyElement {
-        let code = safety_number
-            .map(str::to_owned)
-            .unwrap_or_else(|| tr("members.unavailable").to_string());
-        v_flex()
-            .gap_2()
-            .child(
-                safe_text(
-                    tr_with("members.compare_safety", &[("email", email)]),
-                    SafeTone::Normal,
-                    cx,
-                )
-                .text_sm(),
-            )
-            .child(
-                // A safety number: a protected part (themes section 8).
-                protected_surface(true, cx)
-                    .id("safety-number")
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(code.clone()))
-                    .test_support()
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .font_family(PINNED_MONO)
-                    .child(code),
-            )
-            .into_any_element()
+    /// Shows the safety number of this account and a member, which the two
+    /// users compare in person or on a call (key hierarchy, section 3).
+    fn verify_identity(&mut self, member: MemberItem, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.display_name(&member);
+        let this = cx.entity().downgrade();
+        window.open_dialog(
+            cx,
+            protected_dialog(move |dialog, _, cx| {
+                let code = member
+                    .safety_number
+                    .clone()
+                    .unwrap_or_else(|| tr("members.unavailable").to_string());
+                let account = member.account;
+                let verified = member.verified;
+                let this = this.clone();
+                dialog
+                    .title(safe_text(
+                        tr_with("members.verify_title", &[("name", &name)]),
+                        SafeTone::Normal,
+                        cx,
+                    ))
+                    .child(
+                        protected_surface(true, cx).child(
+                            v_flex()
+                                .gap_3()
+                                .child(
+                                    safe_text(
+                                        tr_with("members.compare_safety", &[("email", &name)]),
+                                        SafeTone::Normal,
+                                        cx,
+                                    )
+                                    .text_sm(),
+                                )
+                                .child(
+                                    // A safety number: a protected part (themes
+                                    // section 8).
+                                    div()
+                                        .id("safety-number")
+                                        .role(Role::Status)
+                                        .aria_label(SharedString::from(code.clone()))
+                                        .test_support()
+                                        .p_2()
+                                        .rounded(cx.theme().radius)
+                                        .border_1()
+                                        .font_family(PINNED_MONO)
+                                        .child(code),
+                                )
+                                .child(
+                                    h_flex().justify_end().child(
+                                        safe_button(
+                                            Button::new("toggle-verified"),
+                                            if verified {
+                                                SafeButton::Secondary
+                                            } else {
+                                                SafeButton::Primary
+                                            },
+                                            cx,
+                                        )
+                                        .label(if verified {
+                                            tr("members.remove_verification")
+                                        } else {
+                                            tr("members.mark_verified")
+                                        })
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                this.update(cx, |this, cx| {
+                                                    this.set_verified(account, !verified, cx)
+                                                })
+                                                .ok();
+                                                window.close_dialog(cx);
+                                            },
+                                        ),
+                                    ),
+                                ),
+                        ),
+                    )
+            }),
+        );
     }
 
     /// Saves the workspace's name and retention periods.
@@ -542,6 +615,31 @@ impl<B: Manage> MembersPanel<B> {
             .border_1()
             .border_color(cx.theme().border)
             .child(Label::new(self.display_name(member)).font_weight(FontWeight::SEMIBOLD))
+            .when(!member.you, |this| {
+                let target = member.clone();
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Label::new(if member.verified {
+                                tr("members.verified")
+                            } else {
+                                tr("members.not_verified")
+                            })
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            Button::new("verify-identity")
+                                .small()
+                                .label(tr("members.verify_identity"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.verify_identity(target.clone(), window, cx)
+                                })),
+                        ),
+                )
+            })
             .when(editable, |this| {
                 this.child(h_flex().id("member-role").gap_1().children(
                     self.roles.iter().enumerate().map(|(index, role)| {
@@ -596,19 +694,18 @@ impl<B: Manage> Render for MembersPanel<B> {
             .map(|(index, member)| {
                 let account = member.account;
                 let name = self.display_name(member);
-                crate::shared::workbench::list_row(
-                    ("member", index),
-                    None,
-                    name,
-                    Some(member.role_name.clone().into()),
-                    cx,
-                )
-                .selected(self.selected == Some(account))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected = Some(account);
-                    cx.notify();
-                }))
-                .into_any_element()
+                let detail = if member.verified {
+                    tr_with("members.role_verified", &[("role", &member.role_name)])
+                } else {
+                    member.role_name.clone().into()
+                };
+                crate::shared::workbench::list_row(("member", index), None, name, Some(detail), cx)
+                    .selected(self.selected == Some(account))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(account);
+                        cx.notify();
+                    }))
+                    .into_any_element()
             })
             .collect();
         let roles = self.roles.clone();
@@ -630,10 +727,13 @@ impl<B: Manage> Render for MembersPanel<B> {
                             "heading-members-invite-by-email",
                             tr("members.invite_by_email"),
                         ))
+                        .child(div().id("invite-email").test_support().child(
+                            Textarea::new(&self.email).aria_label(tr("members.email_addresses")),
+                        ))
                         .child(
-                            Input::new(&self.email)
-                                .id("invite-email")
-                                .aria_label(tr("members.email_address")),
+                            Label::new(tr("members.invite_hint"))
+                                .text_xs()
+                                .text_color(muted),
                         )
                         .child(
                             h_flex()
@@ -659,105 +759,29 @@ impl<B: Manage> Render for MembersPanel<B> {
                                     .primary()
                                     .label(tr("members.invite"))
                                     .loading(self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.invite(window, cx)),
+                                    ),
                             ),
                         ),
                 )
             })
-            .when_some(self.confirming.clone(), |this, confirming| {
+            .when(!self.results.is_empty(), |this| {
                 this.child(
                     v_flex()
-                        .gap_2()
-                        .p_3()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            Label::new(tr_with(
-                                "members.confirm_email",
-                                &[("email", &confirming.email)],
-                            ))
-                            .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(self.render_identity(
-                            &confirming.email,
-                            confirming.safety_number.as_deref(),
-                            cx,
-                        ))
-                        .child(
-                            h_flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    Button::new("cancel-invite")
-                                        .ghost()
-                                        .label(tr("common.cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirming = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("confirm-invite")
-                                        .primary()
-                                        .label(tr("members.add_to_workspace"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-                                ),
-                        ),
-                )
-            })
-            .when(self.can_manage && !self.accepted.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(crate::shared::workbench::section_heading(
-                            "heading-members-waiting",
-                            tr("members.waiting"),
-                        ))
-                        .children(self.accepted.iter().enumerate().map(|(index, invitation)| {
-                            let (add, decline) = (invitation.clone(), invitation.clone());
-                            v_flex()
-                                .id(("accepted", index))
-                                .gap_2()
-                                .p_3()
-                                .rounded(cx.theme().radius)
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .child(Label::new(tr_with(
-                                    "members.created_account",
-                                    &[("email", &invitation.email)],
-                                )))
-                                .child(self.render_identity(
-                                    &invitation.email,
-                                    invitation.safety_number.as_deref(),
-                                    cx,
-                                ))
-                                .child(
-                                    h_flex()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(
-                                            Button::new(("decline-invited", index))
-                                                .ghost()
-                                                .label(tr("members.decline"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.settle_invitation(
-                                                        decline.clone(),
-                                                        false,
-                                                        cx,
-                                                    )
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new(("add-invited", index))
-                                                .primary()
-                                                .label(tr("members.add_to_workspace"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.settle_invitation(add.clone(), true, cx)
-                                                })),
-                                        ),
-                                )
-                        })),
+                        .id("invite-results")
+                        .role(Role::Status)
+                        .test_support()
+                        .gap_1()
+                        .children(self.results.iter().enumerate().map(
+                            |(index, (message, failed))| {
+                                div()
+                                    .id(("invite-result", index))
+                                    .text_sm()
+                                    .text_color(if *failed { cx.theme().danger } else { muted })
+                                    .child(message.clone())
+                            },
+                        )),
                 )
             })
             .when_some(self.message.clone(), |this, (message, error)| {

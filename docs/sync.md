@@ -605,27 +605,56 @@ of the account log.
 
 ### 11.3 Inviting a member
 
-A member holding `manage_members` in a workspace looks up an account by email
-address with `GET /api/accounts?email=...&workspace=...`, which returns
+A member holding `manage_members` in a workspace can invite one address or many
+at once, each with the role chosen for the batch. Adding a member never waits
+for the inviter and the invitee to be online together, or for them to compare
+anything: the identity of an added account is trusted on first use (threat
+model, N8), and users can verify it at any time afterwards (key hierarchy,
+section 3).
+
+For each address, the client looks up its account with
+`GET /api/accounts?email=...&workspace=...`, which returns
 `{"account": ..., "log": ...}`, where `log` is an `ObjectBatch` of the
 account's log records encoded as base64, or 404 if no confirmed user with that
 address is bound to an account, and 403 if the caller may not add members to
-the workspace. The client
-verifies the log and shows the identity verification code for the user to
-confirm when needed. It then submits the
-entry that adds the member, together with the delivery of the current workspace
-key to the member's account encryption key.
+the workspace.
 
-An invitation to an email address without an account is sent with
-`POST /api/invitations` and the JSON body `{"email": ..., "workspace": ...}`.
-The server holds it and emails the invitee. When the invitee's first client
-creates its account, the server pushes an `invitation_accepted` event with the
-email address, the new account identifier, and the workspace to the inviting
-account's channel, and repeats it whenever that account joins its channel until
-a device sends `dismiss_invitation` with the email address and the workspace.
-The first device to come online adds the member. When registration is
-restricted to invited users, a pending invitation also admits its email address
-to register.
+- **An address with an account.** The client verifies the log and submits the
+  entry that adds the member, together with the delivery of the current
+  workspace key to the member's account encryption key. If the device knew the
+  address as another account's, as after an account reset, it says so.
+- **An address without an account.** The client signs an `Invitation` (wire
+  format, section 8.9) naming the address and the role, and sends it with
+  `POST /api/invitations` and the JSON body
+  `{"workspace": ..., "invitation": ...}`, the invitation encoded as base64url
+  without padding. The server accepts it if it is valid and signed for the
+  caller's own account (authorization, section 7), holds it, and emails the
+  address, at most five times an hour per address. A later invitation of the
+  same address to the same workspace replaces the earlier one. The reply is
+  202, 403 if the caller may not add members, or 400 if the invitation is not
+  valid.
+
+When the invitee's first client creates its account, the server pushes an
+`invitation_accepted` event with the email address, the new account identifier,
+the workspace, and the signed invitation to the account channels of every
+member who holds `manage_members` in the workspace's latest state, and repeats
+it whenever such an account joins its channel, until the account is a member.
+Every device that receives it and may add members checks the invitation
+against the workspace's authorization log, looks up the address to obtain the
+account's log, and adds the account with the invitation's role, without a
+prompt. When two devices add the same account at once, the authorization log
+accepts one entry; the other device finds the account added when it builds its
+entry again, and drops it. The server forgets the invitation once the account
+is a member, or when a member holding `manage_members` sends
+`dismiss_invitation` with the email address and the workspace, as a device
+does for an invitation that has expired or whose inviter may no longer give
+its role. Additions appear in the audit log as the adding member's. When
+registration is restricted to invited users, a pending invitation also admits
+its email address to register.
+
+The server decides which account an address belongs to, as the address's
+login proves to it; it cannot invite anyone, choose a role, or add a member,
+because invitations and entries are signed by members' devices.
 
 ## 12. Attachments
 

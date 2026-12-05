@@ -1,7 +1,9 @@
 defmodule Refmd.Accounts.Invitation do
   @moduledoc """
   An invitation of an email address to a workspace, held by the server until
-  the invitee has an account (`docs/sync.md`, section 11.3).
+  the invitee's account is a member (`docs/sync.md`, section 11.3). `grant` is
+  the invitation as the inviting device signed it, naming the address and the
+  role; clients check it before they add the account.
   """
 
   use Ash.Resource,
@@ -19,7 +21,7 @@ defmodule Refmd.Accounts.Invitation do
 
     create :create do
       primary? true
-      accept [:email, :inviter_account, :workspace]
+      accept [:email, :inviter_account, :workspace, :grant]
     end
 
     update :accept do
@@ -38,6 +40,7 @@ defmodule Refmd.Accounts.Invitation do
     attribute :email, :ci_string, allow_nil?: false, public?: true
     attribute :inviter_account, :binary, allow_nil?: false, public?: true
     attribute :workspace, :binary, allow_nil?: false, public?: true
+    attribute :grant, :binary, public?: true
     attribute :accepted_account, :binary, public?: true
     attribute :accepted_at, :utc_datetime_usec, public?: true
     create_timestamp :inserted_at

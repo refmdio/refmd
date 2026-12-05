@@ -1,13 +1,20 @@
 defmodule Refmd.Accounts.Invitations do
   @moduledoc """
-  Pending email invitations (`docs/sync.md`, section 11.3). When an invited
-  email address becomes bound to an account, the inviting account's devices
-  are told on their account channel, so that one of them adds the new member.
+  Invitations of email addresses without an account (`docs/sync.md`, section
+  11.3). The server holds each signed invitation until the address belongs to
+  an account, then tells the devices of every member who may add members to
+  the workspace, so that whichever is online adds the account. It forgets an
+  invitation once its account is a member, or when such a member dismisses
+  it.
   """
 
   require Ash.Query
 
   alias Refmd.Accounts.Invitation
+  alias Refmd.Sync.Memberships
+
+  @doc "The PubSub topic on which an account's devices hear of accepted invitations."
+  def topic(account), do: "invitations:" <> account
 
   @doc "Whether `email` has an invitation that no account has accepted yet."
   @spec pending?(String.t() | Ash.CiString.t()) :: boolean()
@@ -17,36 +24,70 @@ defmodule Refmd.Accounts.Invitations do
     |> Ash.exists?()
   end
 
-  @doc "Records an invitation, or returns the existing one for the same workspace."
-  def invite(email, inviter_account, workspace) do
+  @doc """
+  Records a signed invitation. A later invitation of the same address to the
+  same workspace replaces the earlier one.
+  """
+  def invite(email, inviter_account, workspace, grant) do
     Invitation
     |> Ash.Changeset.for_create(:create, %{
       email: email,
       inviter_account: inviter_account,
-      workspace: workspace
+      workspace: workspace,
+      grant: grant
     })
-    |> Ash.create(upsert?: true, upsert_identity: :unique_invitation, upsert_fields: [])
-  end
-
-  @doc "The invitations an account has issued that have been accepted."
-  def accepted_by_inviter(inviter_account) do
-    Invitation
-    |> Ash.Query.filter(inviter_account == ^inviter_account and not is_nil(accepted_account))
-    |> Ash.read!()
-  end
-
-  @doc "Deletes an accepted invitation that the inviting account has acted on."
-  def dismiss(inviter_account, email, workspace) do
-    Invitation
-    |> Ash.Query.filter(
-      inviter_account == ^inviter_account and email == ^email and workspace == ^workspace
+    |> Ash.create(
+      upsert?: true,
+      upsert_identity: :unique_invitation,
+      upsert_fields: [:inviter_account, :grant]
     )
+  end
+
+  @doc """
+  The accepted invitations that devices of `account` act on: those of the
+  workspaces in which it may add members whose accounts are not members yet.
+  Invitations whose accounts became members are forgotten.
+  """
+  def accepted_for(account) do
+    workspaces = Enum.filter(Memberships.list(account), &Memberships.manager?(&1, account))
+
+    Invitation
+    |> Ash.Query.filter(workspace in ^workspaces and not is_nil(accepted_account))
+    |> Ash.read!()
+    |> Enum.reject(fn invitation ->
+      if Memberships.member?(invitation.workspace, invitation.accepted_account) do
+        forget(invitation)
+        true
+      else
+        false
+      end
+    end)
+  end
+
+  @doc """
+  Forgets an invitation that a member who may add members to its workspace,
+  or its inviter, has acted on.
+  """
+  def dismiss(account, email, workspace) do
+    Invitation
+    |> Ash.Query.filter(email == ^email and workspace == ^workspace)
+    |> Ash.read!()
+    |> Enum.filter(&(&1.inviter_account == account or Memberships.manager?(workspace, account)))
+    |> Enum.each(&forget/1)
+  end
+
+  # Deletes an invitation, which another channel may have deleted already.
+  defp forget(invitation) do
+    id = invitation.id
+
+    Invitation
+    |> Ash.Query.filter(id == ^id)
     |> Ash.bulk_destroy!(:destroy, %{}, return_errors?: true)
   end
 
   @doc """
-  Marks the pending invitations of `email` as accepted by `account`, and
-  announces each to the inviting account's channel.
+  Marks the pending invitations of `email` as accepted by `account`, and tells
+  the devices of every member who may add members to each workspace.
   """
   def accept(email, account) do
     Invitation
@@ -56,9 +97,18 @@ defmodule Refmd.Accounts.Invitations do
       invitation =
         invitation |> Ash.Changeset.for_update(:accept, %{account: account}) |> Ash.update!()
 
+      announce(invitation)
+    end)
+  end
+
+  @doc "Tells the devices of the workspace's managers about an accepted invitation."
+  def announce(invitation) do
+    invitation.workspace
+    |> Memberships.managers()
+    |> Enum.each(fn manager ->
       Phoenix.PubSub.broadcast(
         Refmd.PubSub,
-        "invitations:" <> invitation.inviter_account,
+        topic(manager),
         {:invitation_accepted, invitation}
       )
     end)

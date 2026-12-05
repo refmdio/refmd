@@ -113,6 +113,7 @@ labels!(signature: SignatureLabel {
     AUDIT_ENTRY = "refmd.v1.audit-entry",
     NOTIFICATION = "refmd.v1.notification",
     SERVER_REQUEST = "refmd.v1.server-request",
+    INVITATION = "refmd.v1.invitation",
 });
 
 labels!(aead: AeadLabel {

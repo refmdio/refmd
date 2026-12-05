@@ -15,8 +15,8 @@ use gpui_kit::SharedString;
 use refmd_web_api::{Call, Reply as Answer, WorkerMessage};
 
 use crate::shared::manage::{
-    AddingDevice, DayRange, DeviceItem, InvitationItem, Invited, LinkItem, Links, Manage,
-    MemberItem, Members, Retention, RoleItem, ShareLevel, WorkspaceSettings,
+    AddingDevice, DayRange, DeviceItem, Invited, LinkItem, Links, Manage, MemberItem, Members,
+    Retention, RoleItem, ShareLevel, WorkspaceSettings,
 };
 use crate::shared::workbench::{Hooks, Workbench};
 use crate::shared::{
@@ -564,6 +564,8 @@ impl<T: Transport> Manage for WebBackend<T> {
                             owner: member.owner,
                             you: member.you,
                             email: member.email,
+                            safety_number: member.safety_number,
+                            verified: member.verified,
                         })
                     })
                     .collect(),
@@ -594,12 +596,12 @@ impl<T: Transport> Manage for WebBackend<T> {
         };
         self.ask(call, |answer| match answer {
             Answer::Invited { invited } => Some(match invited {
-                refmd_web_api::Invited::Account {
+                refmd_web_api::Invited::Added {
                     account,
-                    safety_number,
-                } => Invited::Account {
+                    identity_changed,
+                } => Invited::Added {
                     account: item(&account)?,
-                    safety_number,
+                    identity_changed,
                 },
                 refmd_web_api::Invited::AlreadyMember => Invited::AlreadyMember,
                 refmd_web_api::Invited::Pending => Invited::Pending,
@@ -608,21 +610,10 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    fn add_member(
-        &self,
-        workspace: ItemId,
-        account: ItemId,
-        role: ItemId,
-        email: String,
-    ) -> Reply<()> {
-        if let Some(refused) = self.offline() {
-            return refused;
-        }
-        self.done(Call::AddMember {
-            workspace: workspace.encode(),
+    fn set_identity_verified(&self, account: ItemId, verified: bool) -> Reply<()> {
+        self.done(Call::SetIdentityVerified {
             account: account.encode(),
-            role: role.encode(),
-            email,
+            verified,
         })
     }
 
@@ -644,40 +635,6 @@ impl<T: Transport> Manage for WebBackend<T> {
         self.done(Call::RemoveMember {
             workspace: workspace.encode(),
             account: account.encode(),
-        })
-    }
-
-    fn accepted_invitations(&self) -> Reply<Vec<InvitationItem>> {
-        self.ask(Call::AcceptedInvitations, |answer| match answer {
-            Answer::Invitations { invitations } => Some(
-                invitations
-                    .into_iter()
-                    .filter_map(|invitation| {
-                        Some(InvitationItem {
-                            email: invitation.email,
-                            account: item(&invitation.account)?,
-                            workspace: item(&invitation.workspace)?,
-                            safety_number: invitation.safety_number,
-                        })
-                    })
-                    .collect(),
-            ),
-            _ => None,
-        })
-    }
-
-    fn settle_invitation(&self, invitation: InvitationItem, add: bool) -> Reply<()> {
-        if add && let Some(refused) = self.offline() {
-            return refused;
-        }
-        self.done(Call::SettleInvitation {
-            invitation: refmd_web_api::Invitation {
-                email: invitation.email,
-                account: invitation.account.encode(),
-                workspace: invitation.workspace.encode(),
-                safety_number: invitation.safety_number,
-            },
-            add,
         })
     }
 
@@ -1128,22 +1085,6 @@ impl<T: Transport> Hooks for WebBackend<T> {
         _: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) {
-        panels::changed(workbench, cx);
-    }
-
-    fn invitation_accepted(
-        workbench: &mut Workbench<Self>,
-        email: String,
-        _: ItemId,
-        _: ItemId,
-        window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::Context<Workbench<Self>>,
-    ) {
-        use gpui_kit::component::WindowExt as _;
-        window.push_notification(
-            crate::i18n::tr_with("web.invitation_accepted", &[("email", &email)]),
-            cx,
-        );
         panels::changed(workbench, cx);
     }
 }

@@ -24,7 +24,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/login/code"} => :sign_in,
     {"POST", "/login/passkey"} => :sign_in,
     {"POST", "/login/code/request"} => :mail,
-    {"POST", "/api/invitations"} => :mail,
+    {"POST", "/api/invitations"} => :invitation,
     {"POST", "/oauth/token"} => :token,
     {"POST", "/api/guests"} => :guest,
     {"POST", "/api/guests/link"} => :guest,
@@ -37,7 +37,10 @@ defmodule RefmdWeb.Plugs.RateLimit do
     mail: {{@minute, 10}, {60 * @minute, 5}},
     token: {{@minute, 60}, nil},
     guest: {{@minute, 20}, nil},
-    lookup: {{@minute, 30}, nil}
+    # Members who may add members invite and look up many addresses at once;
+    # each invited address receives at most five emails an hour.
+    invitation: {{@minute, 100}, nil},
+    lookup: {{@minute, 100}, nil}
   }
 
   @impl true

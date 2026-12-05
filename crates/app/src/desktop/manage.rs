@@ -11,9 +11,8 @@ use super::backend::{Backend, describe, now};
 use crate::shared::comments::{Comment, CommentThread, Comments};
 use crate::shared::history::{DocumentVersion, History, Versions};
 use crate::shared::manage::{
-    AddingDevice, DayRange, DeviceItem, InvitationItem, Invited, LinkItem, LinkSettings, Links,
-    Manage, MemberItem, Members, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY,
-    WorkspaceSettings,
+    AddingDevice, DayRange, DeviceItem, Invited, LinkItem, LinkSettings, Links, Manage, MemberItem,
+    Members, Retention, RoleItem, ShareLevel, WRONG_RECOVERY_KEY, WorkspaceSettings,
 };
 use crate::shared::{DocumentItem, ItemId, Reply};
 
@@ -72,7 +71,9 @@ impl Backend {
     }
 }
 
-/// What an invitation found, now that the engine holds the account's log.
+/// What an invitation found, now that the engine holds the account's log: an
+/// account that is not a member yet is added at once, trusted on first use
+/// (threat model, N8).
 fn invited(
     engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>,
     workspace: Id,
@@ -80,7 +81,7 @@ fn invited(
     role: Id,
     found: EngineInvited,
 ) -> Result<Invited, String> {
-    let engine = engine
+    let mut engine = engine
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     Ok(match found {
@@ -93,16 +94,18 @@ fn invited(
             if member {
                 Invited::AlreadyMember
             } else {
-                Invited::Account {
+                let identity_changed = engine.other_account_for_email(email, account).is_some();
+                engine
+                    .change_members(workspace, Intent::AddMember { account, role }, now())
+                    .map_err(|error| describe(&error))?;
+                let _ = engine.remember_member_email(account, email.trim());
+                Invited::Added {
                     account: account.into(),
-                    safety_number: engine.safety_number(account),
+                    identity_changed,
                 }
             }
         }
-        EngineInvited::Pending => {
-            let _ = engine.remember_invitation(workspace, email, role);
-            Invited::Pending
-        }
+        EngineInvited::Pending => Invited::Pending,
     })
 }
 
@@ -163,6 +166,10 @@ impl Manage for Backend {
                 owner: member.owner,
                 you: member.you,
                 email: engine.member_email(member.account),
+                safety_number: (!member.you)
+                    .then(|| engine.safety_number(member.account))
+                    .flatten(),
+                verified: engine.identity_verified(member.account),
             })
             .collect();
         let roles = engine
@@ -194,37 +201,36 @@ impl Manage for Backend {
         match inviter {
             // A directory of known accounts answers at once.
             super::backend::Inviter::Directory(_) => {
-                let found = inviter.invite(&email, workspace);
-                answer(found.and_then(|found| invited(&engine, workspace, &email, role, found)))
+                let found = inviter.invite(&email, workspace, role);
+                let result =
+                    found.and_then(|found| invited(&engine, workspace, &email, role, found));
+                self.changed();
+                answer(result)
             }
             super::backend::Inviter::Api(_) => {
+                let waker = self.waker();
                 let lookup = {
                     let email = email.clone();
-                    in_background(move || inviter.invite(&email, workspace))
+                    in_background(move || inviter.invite(&email, workspace, role))
                 };
                 Box::pin(async move {
                     let found = lookup.await?;
-                    invited(&engine, workspace, &email, role, found)
+                    let result = invited(&engine, workspace, &email, role, found);
+                    if let Some(wake) = waker {
+                        wake();
+                    }
+                    result
                 })
             }
         }
     }
 
-    fn add_member(
-        &self,
-        workspace: ItemId,
-        account: ItemId,
-        role: ItemId,
-        email: String,
-    ) -> Reply<()> {
-        if let Err(error) = self.require_connection() {
-            return answer(Err(error));
-        }
-        let (account, role) = (Id::from(account), Id::from(role));
-        self.change(|engine| {
-            let _ = engine.remember_member_email(account, &email);
-            engine.change_members(workspace.into(), Intent::AddMember { account, role }, now())
-        })
+    fn set_identity_verified(&self, account: ItemId, verified: bool) -> Reply<()> {
+        answer(
+            self.engine()
+                .set_identity_verified(account.into(), verified)
+                .map_err(|error| describe(&error)),
+        )
     }
 
     fn change_member_role(&self, workspace: ItemId, account: ItemId, role: ItemId) -> Reply<()> {
@@ -246,34 +252,6 @@ impl Manage for Backend {
             account: account.into(),
         };
         self.change(|engine| engine.change_members(workspace.into(), intent, now()))
-    }
-
-    fn accepted_invitations(&self) -> Reply<Vec<InvitationItem>> {
-        let engine = self.engine();
-        let invitations = engine
-            .accepted_invitations()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|invitation| InvitationItem {
-                safety_number: engine.safety_number(invitation.account),
-                email: invitation.email,
-                account: invitation.account.into(),
-                workspace: invitation.workspace.into(),
-            })
-            .collect();
-        answer(Ok(invitations))
-    }
-
-    fn settle_invitation(&self, invitation: InvitationItem, add: bool) -> Reply<()> {
-        if add && let Err(error) = self.require_connection() {
-            return answer(Err(error));
-        }
-        let accepted = refmd_engine::AcceptedInvitation {
-            email: invitation.email,
-            account: invitation.account.into(),
-            workspace: invitation.workspace.into(),
-        };
-        self.change(|engine| engine.settle_invitation(&accepted, add, now()))
     }
 
     fn workspace_settings(&self, workspace: ItemId) -> Reply<Option<WorkspaceSettings>> {

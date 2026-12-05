@@ -11,35 +11,30 @@ msgstr ""
 "Language: ja\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: lib/refmd/accounts/email.ex:45
-#, elixir-autogen, elixir-format
-msgid "A member of a RefMD workspace invited you to join it.\n\nCreate your account at %{url}. Once you have an account, the member adds you to the workspace.\n"
-msgstr "RefMD のワークスペースのメンバーから招待が届きました。\n\n%{url} でアカウントを作成してください。アカウントを作成すると、メンバーがあなたをワークスペースに追加します。\n"
-
 #: lib/refmd_web/controllers/login_html/code.html.heex:21
 #, elixir-autogen, elixir-format
 msgid "Code"
 msgstr "コード"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:94
+#: lib/refmd_web/controllers/login_html/new.html.heex:95
 #, elixir-autogen, elixir-format
 msgid "Confirm password"
 msgstr "パスワード（確認）"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:100
+#: lib/refmd_web/controllers/login_html/new.html.heex:101
 #, elixir-autogen, elixir-format
 msgid "Create account"
 msgstr "アカウントを作成"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:67
+#: lib/refmd_web/controllers/login_html/new.html.heex:68
 #, elixir-autogen, elixir-format
 msgid "Create an account"
 msgstr "アカウントの作成"
 
 #: lib/refmd_web/controllers/login_html/code.html.heex:13
 #: lib/refmd_web/controllers/login_html/new.html.heex:10
-#: lib/refmd_web/controllers/login_html/new.html.heex:39
-#: lib/refmd_web/controllers/login_html/new.html.heex:73
+#: lib/refmd_web/controllers/login_html/new.html.heex:40
+#: lib/refmd_web/controllers/login_html/new.html.heex:74
 #, elixir-autogen, elixir-format
 msgid "Email"
 msgstr "メールアドレス"
@@ -60,8 +55,8 @@ msgstr "このアドレスでサインインできる場合は、コードを送
 msgid "Language"
 msgstr "言語"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:19
-#: lib/refmd_web/controllers/login_html/new.html.heex:82
+#: lib/refmd_web/controllers/login_html/new.html.heex:20
+#: lib/refmd_web/controllers/login_html/new.html.heex:83
 #, elixir-autogen, elixir-format
 msgid "Password"
 msgstr "パスワード"
@@ -78,8 +73,8 @@ msgid "Registration with a password is not available."
 msgstr "パスワードによる登録は利用できません。"
 
 #: lib/refmd_web/controllers/login_controller.ex:19
-#: lib/refmd_web/controllers/login_html/code.html.heex:27
-#: lib/refmd_web/controllers/login_html/new.html.heex:24
+#: lib/refmd_web/controllers/login_html/code.html.heex:28
+#: lib/refmd_web/controllers/login_html/new.html.heex:25
 #, elixir-autogen, elixir-format
 msgid "Sign in"
 msgstr "サインイン"
@@ -89,12 +84,12 @@ msgstr "サインイン"
 msgid "Sign in to RefMD"
 msgstr "RefMD にサインイン"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:54
+#: lib/refmd_web/controllers/login_html/new.html.heex:55
 #, elixir-autogen, elixir-format
 msgid "Sign in with a passkey"
 msgstr "パスキーでサインイン"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:58
+#: lib/refmd_web/controllers/login_html/new.html.heex:59
 #, elixir-autogen, elixir-format
 msgid "Sign in with your organization"
 msgstr "組織のアカウントでサインイン"
@@ -259,17 +254,17 @@ msgstr "問題が発生しました。"
 msgid "This page does not exist."
 msgstr "このページは存在しません。"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:89
+#: lib/refmd_web/controllers/login_html/new.html.heex:90
 #, elixir-autogen, elixir-format
 msgid "At least 12 characters."
 msgstr "12 文字以上。"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:48
+#: lib/refmd_web/controllers/login_html/new.html.heex:49
 #, elixir-autogen, elixir-format
 msgid "Email me a code"
 msgstr "コードをメールで受け取る"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:30
+#: lib/refmd_web/controllers/login_html/new.html.heex:31
 #, elixir-autogen, elixir-format
 msgid "Other ways to sign in"
 msgstr "ほかのサインイン方法"
@@ -279,12 +274,12 @@ msgstr "ほかのサインイン方法"
 msgid "The code from the email works for 15 minutes."
 msgstr "メールに記載のコードは 15 分間有効です。"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:46
+#: lib/refmd_web/controllers/login_html/new.html.heex:47
 #, elixir-autogen, elixir-format
 msgid "We email you a one-time code to sign in with."
 msgstr "サインイン用のワンタイムコードをメールで送ります。"
 
-#: lib/refmd_web/controllers/login_html/new.html.heex:32
+#: lib/refmd_web/controllers/login_html/new.html.heex:33
 #, elixir-autogen, elixir-format
 msgid "or"
 msgstr "または"
@@ -293,3 +288,8 @@ msgstr "または"
 #, elixir-autogen, elixir-format
 msgid "This page is not published."
 msgstr "このページは公開されていません。"
+
+#: lib/refmd/accounts/email.ex:45
+#, elixir-autogen, elixir-format
+msgid "A member of a RefMD workspace invited you to join it.\n\nCreate your account at %{url}. Once you have created it, you are added to the workspace.\n"
+msgstr "RefMD のワークスペースのメンバーから招待が届きました。\n\n%{url} でアカウントを作成してください。作成すると、ワークスペースに追加されます。\n"

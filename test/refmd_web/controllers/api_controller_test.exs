@@ -29,11 +29,12 @@ defmodule RefmdWeb.ApiControllerTest do
   end
 
   # A workspace owned by the scenario's owner, with the member as an editor.
-  defp workspace_with_members do
+  # `steps` brings the state that signed structures of the fixture refer to.
+  defp workspace_with_members(steps \\ [0, 1, 2, 3]) do
     scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
     owner = Base.decode64!(scenario["owner"])
 
-    for step <- Enum.take(scenario["steps"], 4) do
+    for index <- steps, step = Enum.at(scenario["steps"], index) do
       kind = String.to_existing_atom(step["scope"])
       id = Base.decode64!(step["id"])
       principal = if kind == :account, do: id, else: owner
@@ -70,25 +71,69 @@ defmodule RefmdWeb.ApiControllerTest do
            |> json_response(400)
   end
 
-  test "holds invitations for addresses without an account and emails them" do
-    %{owner: owner, member: member, workspace: workspace} = workspace_with_members()
+  # The share link step brings the authorization state that the fixture's
+  # signed invitations refer to.
+  @signed_state [0, 1, 2, 3, 4, 5, 9]
+
+  defp invitations do
+    "test/fixtures/sync_scenario.json"
+    |> File.read!()
+    |> Jason.decode!()
+    |> Map.fetch!("invitations")
+  end
+
+  # Invitations are checked at the time they were signed.
+  defp at_invitation_time(invitations) do
+    Application.put_env(:refmd, :clock, invitations["created"])
+    on_exit(fn -> Application.delete_env(:refmd, :clock) end)
+  end
+
+  defp invite(user, workspace, grant) do
+    signed_in(user)
+    |> post(~p"/api/invitations", %{
+      "workspace" => workspace,
+      "invitation" => grant |> Base.decode64!() |> Base.url_encode64(padding: false)
+    })
+  end
+
+  test "holds signed invitations for addresses without an account and emails them" do
+    %{owner: owner, member: member, workspace: workspace} = workspace_with_members(@signed_state)
+    invitations = invitations()
+    at_invitation_time(invitations)
+
+    assert invite(owner, workspace, invitations["owner"]) |> json_response(202)
+    assert_email_sent(to: "invitee@example.com")
+    assert Refmd.Accounts.Invitations.pending?("invitee@example.com")
+
+    [held] = Ash.read!(Refmd.Accounts.Invitation)
+    assert held.inviter_account == owner.account_id
+    assert held.grant == Base.decode64!(invitations["owner"])
+
+    # Only members who may add members invite, and only with invitations
+    # their own devices signed.
+    assert invite(member, workspace, invitations["member"]) |> json_response(403)
+    assert invite(owner, workspace, invitations["member"]) |> json_response(403)
+    assert invite(owner, "x", invitations["owner"]) |> json_response(400)
 
     assert signed_in(owner)
-           |> post(~p"/api/invitations", %{"email" => "new@example.com", "workspace" => workspace})
-           |> json_response(202)
-
-    assert_email_sent(to: "new@example.com")
-    assert Refmd.Accounts.Invitations.pending?("new@example.com")
-
-    assert signed_in(member)
-           |> post(~p"/api/invitations", %{
-             "email" => "other@example.com",
-             "workspace" => workspace
-           })
-           |> json_response(403)
-
-    assert signed_in(owner)
-           |> post(~p"/api/invitations", %{"email" => "new@example.com", "workspace" => "x"})
+           |> post(~p"/api/invitations", %{"workspace" => workspace, "invitation" => "AAAA"})
            |> json_response(400)
+
+    # Invitations last thirty days.
+    Application.put_env(:refmd, :clock, invitations["created"] + 31 * 24 * 60 * 60 * 1000)
+    assert invite(owner, workspace, invitations["owner"]) |> json_response(400)
+  end
+
+  test "an invited address that already has an account is announced to the managers" do
+    %{owner: owner, workspace: workspace} = workspace_with_members(@signed_state)
+    invitations = invitations()
+    at_invitation_time(invitations)
+    account = :crypto.strong_rand_bytes(16)
+    {:ok, _} = Refmd.Accounts.bind_account(user_fixture("invitee@example.com"), account)
+    Phoenix.PubSub.subscribe(Refmd.PubSub, Refmd.Accounts.Invitations.topic(owner.account_id))
+
+    assert invite(owner, workspace, invitations["owner"]) |> json_response(202)
+    assert_receive {:invitation_accepted, %{accepted_account: ^account}}
+    assert_no_email_sent()
   end
 end

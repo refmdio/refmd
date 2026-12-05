@@ -966,6 +966,33 @@ within five minutes of the server's clock; and no request with the same
 server recognizes a request by the SHA-384 hash of its `ServerRequestContent`,
 not of its signature.
 
+### 8.9 Invitations
+
+A member who may add members invites an address without an account with a
+structure signed by a device (sync, section 11.3).
+
+```
+struct {
+    Id workspace;
+    opaque email<1..320>;     /* trimmed, in lowercase */
+    Id role;
+    Timestamp created;
+    Signer signer;
+} InvitationContent;
+
+Signed InvitationContent Invitation;  /* label refmd.v1.invitation */
+```
+
+An invitation is accepted, by the server when it is handed over and by
+clients when they act on it, if the signer is a device whose certificate is
+valid in the referenced state and still valid in the latest verified state of
+its account log; its account holds `manage_members` in the latest
+authorization state, intersected with the scope of a restricted device, and
+may give `role` there (authorization, section 4, rule 1); the workspace is not
+deleted; `email` is the address the invitation is used for; and `created` is
+no more than thirty days before the evaluator's clock and no more than five
+minutes after it.
+
 ## 9. Signers
 
 Unless stated otherwise, a structure is signed by the signing key of the device
@@ -1005,6 +1032,7 @@ only where this table says so.
 | `refmd.v1.audit-entry` | Signature and HPKE |
 | `refmd.v1.notification` | Signature and HPKE |
 | `refmd.v1.server-request` | Signature |
+| `refmd.v1.invitation` | Signature |
 | `refmd.v1.account-secrets` | HPKE |
 | `refmd.v1.recovery-backup` | HPKE |
 | `refmd.v1.key-chain` | AEAD |

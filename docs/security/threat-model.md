@@ -114,11 +114,15 @@ encrypted but not signed (N14).
 
 The server cannot add a member, guest, or device, or extend a permission,
 without a signature chain that clients verify back to the workspace's creation
-record and to the account identity keys involved. Clients verify each other
-account's identity key on first use and allow users to confirm it by comparing
-a verification code over a separate channel. Clients warn when an account's
-identity key changes. Until a user confirms an identity, a malicious server
-can substitute that account's identity key at first contact (N8).
+record and to the account identity keys involved. Clients trust each other
+account's identity key on first use, so members are added without the inviter
+and the invitee comparing anything, and users can confirm an identity at any
+time by comparing a verification code over a separate channel and marking the
+account as verified. An account never changes its identity key; an address
+that comes to belong to another account, as after an account reset, is shown
+as an identity change, and the new account is unverified. Until a user
+confirms an identity, a malicious server can substitute that account's
+identity key at first contact (N8).
 
 ### C4. Fork and rollback detection — detected
 
@@ -246,7 +250,11 @@ plugins, so the clients treat what they contain as untrusted:
   content that the device can decrypt, including history. Recovery from a
   compromise consists of revoking the device under C5.
 - **N8. Unconfirmed identities.** Substitution of an account's identity key at
-  first contact, for accounts whose identity a user has not confirmed.
+  first contact, for accounts whose identity a user has not confirmed. The
+  server decides which account an invited address belongs to, so it can have a
+  member's device add an account of its choosing under an invited address; it
+  cannot invite addresses, choose roles, or add accounts without a member's
+  signed invitation or entry.
 - **N9. Leaked share links.** Anyone who obtains a share link before it is
   revoked.
 - **N10. Published and exported content.** Publication makes a document

@@ -192,19 +192,13 @@ pub enum Call {
     Members {
         workspace: String,
     },
-    /// Looks up the account of an email address, or asks the server to email
-    /// an invitation to an address without one.
+    /// Adds the account of an email address with `role`, or invites an
+    /// address without one; a device of a member who may add members adds its
+    /// account once it exists.
     Invite {
         workspace: String,
         email: String,
         role: String,
-    },
-    /// Adds an account after the user compared its safety number.
-    AddMember {
-        workspace: String,
-        account: String,
-        role: String,
-        email: String,
     },
     ChangeMemberRole {
         workspace: String,
@@ -215,12 +209,11 @@ pub enum Call {
         workspace: String,
         account: String,
     },
-    /// Invited addresses that created accounts, waiting for confirmation.
-    AcceptedInvitations,
-    /// Adds the account of an accepted invitation, or declines it.
-    SettleInvitation {
-        invitation: Invitation,
-        add: bool,
+    /// Marks an account as verified on this device, after the user compared
+    /// its safety number, or removes the mark.
+    SetIdentityVerified {
+        account: String,
+        verified: bool,
     },
 
     // Devices (key hierarchy, sections 2.5 and 2.7).
@@ -587,6 +580,14 @@ pub struct Member {
     pub you: bool,
     /// The address the member was added with, if this device knows it.
     pub email: Option<String>,
+    /// The code the user can compare with the member, once both account logs
+    /// are verified.
+    #[serde(default)]
+    pub safety_number: Option<String>,
+    /// Whether the user marked the member as verified on this device, for its
+    /// current identity key.
+    #[serde(default)]
+    pub verified: bool,
 }
 
 /// A role of a workspace.
@@ -602,8 +603,8 @@ pub struct Invitation {
     pub email: String,
     pub account: String,
     pub workspace: String,
-    /// The code the user compares with the invited person before adding
-    /// them, once both account logs are verified.
+    /// The code the user can compare with the added person, once both
+    /// account logs are verified.
     pub safety_number: Option<String>,
 }
 
@@ -611,16 +612,17 @@ pub struct Invitation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "invited", rename_all = "snake_case")]
 pub enum Invited {
-    /// The address belongs to this account, which is added with
-    /// [`Call::AddMember`] after the user compares the safety number.
-    Account {
+    /// The address belongs to this account, which was added.
+    Added {
         account: String,
-        safety_number: Option<String>,
+        /// Whether this device knew the address as another account's, as after
+        /// an account reset (threat model, C3).
+        identity_changed: bool,
     },
     /// The address already belongs to a member.
     AlreadyMember,
-    /// The server emails an invitation; the account is offered for
-    /// confirmation when it is created.
+    /// The server holds the invitation and emails the address; the account
+    /// is added once it exists.
     Pending,
 }
 
@@ -916,9 +918,6 @@ pub enum Reply {
     Invited {
         invited: Invited,
     },
-    Invitations {
-        invitations: Vec<Invitation>,
-    },
     Devices {
         devices: Vec<Device>,
     },
@@ -1154,14 +1153,9 @@ mod tests {
                 guest_limit: Some(3),
                 invitee_name: Some("Ada".into()),
             },
-            Call::SettleInvitation {
-                invitation: Invitation {
-                    email: "ada@example.com".into(),
-                    account: encode_id(&[3; 16]),
-                    workspace: encode_id(&[1; 16]),
-                    safety_number: Some("12345 67890".into()),
-                },
-                add: true,
+            Call::SetIdentityVerified {
+                account: encode_id(&[3; 16]),
+                verified: true,
             },
             Call::RestoreWithRecoveryKey {
                 key: "ABCD-EFGH".into(),
@@ -1186,9 +1180,9 @@ mod tests {
             WorkerMessage::Response {
                 id: 2,
                 result: Ok(Reply::Invited {
-                    invited: Invited::Account {
+                    invited: Invited::Added {
                         account: encode_id(&[3; 16]),
-                        safety_number: None,
+                        identity_changed: false,
                     },
                 }),
             },

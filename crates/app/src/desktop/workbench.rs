@@ -2,7 +2,7 @@
 //! comments, history, attachments, the preview, the account, and the views of
 //! folders and the trash.
 
-use crate::shared::theme_parts::{alert_part, protected_sheet, sheet_part};
+use crate::shared::theme_parts::{protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -435,22 +435,6 @@ impl Hooks for Backend {
             }
         }
     }
-
-    fn invitation_accepted(
-        workbench: &mut Workbench,
-        email: String,
-        account: ItemId,
-        workspace: ItemId,
-        window: &mut Window,
-        cx: &mut Context<Workbench>,
-    ) {
-        let invitation = refmd_engine::AcceptedInvitation {
-            email,
-            account: account.into(),
-            workspace: workspace.into(),
-        };
-        workbench.prompt_invitation(invitation, window, cx);
-    }
 }
 
 impl Workbench {
@@ -538,72 +522,6 @@ impl Workbench {
     /// The selected workspace, as the engine names it.
     pub fn engine_workspace(&self) -> Option<Id> {
         self.workspace.map(Id::from)
-    }
-
-    /// Asks whether to add an invited address's new account, after the
-    /// member compared its safety number; tr("common.not_now") leaves it waiting in the
-    /// members sheet.
-    pub fn prompt_invitation(
-        &mut self,
-        invitation: refmd_engine::AcceptedInvitation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let code = self
-            .backend
-            .engine()
-            .safety_number(invitation.account)
-            .unwrap_or_else(|| tr("members.unavailable").to_string());
-        let workspace = self
-            .workspaces
-            .iter()
-            .find(|summary| summary.workspace == ItemId::from(invitation.workspace))
-            .map(workspace_name)
-            .unwrap_or_default();
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(
-            cx,
-            alert_part(move |alert, _, _| {
-                let this = this.clone();
-                let invitation = invitation.clone();
-                alert
-                    .title(tr_with(
-                        "invitations.joined",
-                        &[("email", &invitation.email)],
-                    ))
-                    .description(tr_with(
-                        "invitations.add_prompt",
-                        &[("workspace", &workspace), ("code", &code)],
-                    ))
-                    .confirm()
-                    .ok_text(tr("members.add_to_workspace"))
-                    .cancel_text(tr("common.not_now"))
-                    .on_ok(move |_, window, cx| {
-                        let invitation = invitation.clone();
-                        this.update(cx, |this, cx| {
-                            if let Err(error) = this.backend.require_connection() {
-                                crate::shared::workbench::notify(window, error, cx);
-                                return;
-                            }
-                            let result =
-                                this.backend
-                                    .engine()
-                                    .settle_invitation(&invitation, true, now());
-                            match result {
-                                Ok(()) => {
-                                    this.backend.changed();
-                                    this.refresh_lists(cx);
-                                }
-                                Err(error) => {
-                                    crate::shared::workbench::notify(window, describe(&error), cx)
-                                }
-                            }
-                        })
-                        .ok();
-                        true
-                    })
-            }),
-        );
     }
 
     /// The members panel, once opened.

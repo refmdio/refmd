@@ -69,7 +69,7 @@ changes. If the request is denied, the client tells the user what may be lost.
 | Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
 | Outbox | Submissions that await the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
-| Device settings | Installed plugins and their grants, keyboard shortcuts, the window layout, and the text size |
+| Device settings | Installed plugins and their grants, keyboard shortcuts, the window layout, the text size, the addresses of members, and the members the user verified, with the identity keys they were verified for |
 
 Decrypted document text exists only inside the encrypted database and in
 memory.

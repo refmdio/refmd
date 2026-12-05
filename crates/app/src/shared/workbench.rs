@@ -206,17 +206,6 @@ pub trait Hooks: Backend + Sized {
     ) -> super::plugins::ui::FileReply {
         Box::pin(futures::future::ready(None))
     }
-
-    /// An invited address created an account.
-    fn invitation_accepted(
-        _: &mut Workbench<Self>,
-        _: String,
-        _: ItemId,
-        _: ItemId,
-        _: &mut Window,
-        _: &mut Context<Workbench<Self>>,
-    ) {
-    }
 }
 
 /// A command of a client, for the command palette: its title, and what it
@@ -418,11 +407,14 @@ impl<B: Hooks> Workbench<B> {
                 tr_with("workbench.rejected", &[("reason", &reason)]),
                 cx,
             ),
-            BackendEvent::InvitationAccepted {
-                email,
-                account,
-                workspace,
-            } => B::invitation_accepted(self, email, account, workspace, window, cx),
+            BackendEvent::InvitationAccepted { email, .. } => {
+                crate::shared::workbench::notify(
+                    window,
+                    tr_with("members.invited_added", &[("email", &email)]),
+                    cx,
+                );
+                self.refresh_lists(cx);
+            }
         }
     }
 

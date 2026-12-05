@@ -772,11 +772,13 @@ async fn handle(
             email,
             account,
             workspace,
+            invitation,
         } => {
             if let Some(invitation) =
-                accepted_invitation(context, &email, account, workspace).await?
+                accepted_invitation(context, &email, account, workspace, invitation).await?
             {
                 context.emit(SessionEvent::InvitationAccepted(invitation));
+                flush_all(context, client, joined, sender).await?;
             }
             flush_dismissals(context, client, joined).await?;
         }
@@ -847,32 +849,33 @@ pub async fn verified_account(
     Ok(Some(account))
 }
 
-/// Records an invited address's new account for a member to confirm, after
-/// verifying its log; an account that is already a member settles the
-/// invitation. Nothing is added without the member's confirmation, because
-/// the server's mapping from email address to account is not trusted.
+/// Acts on an invitation whose address belongs to an account now: adds the
+/// account with the signed role if this device may add members, or tells the
+/// server the invitation is done (sync, section 11.3). Returns the added
+/// invitation. The account the server names is trusted on first use (threat
+/// model, N8); the invitation and its role are checked.
 async fn accepted_invitation(
     context: &Context,
     email: &str,
     account: Id,
     workspace: Id,
+    invitation: Option<refmd_protocol::sync::Invitation>,
 ) -> Result<Option<AcceptedInvitation>, SyncError> {
-    use refmd_protocol::authorization::Permission;
-    let proceed = context.with(|engine| {
-        let Some(view) = engine.workspace(&workspace) else {
-            return Ok(false);
-        };
-        if view.log().current().members().contains_key(&account) {
-            engine.queue_dismissal(workspace, email)?;
-            return Ok(false);
-        }
-        Ok(engine
-            .permissions(workspace)
-            .is_some_and(|permissions| permissions.contains(Permission::ManageMembers)))
-    })?;
-    if !proceed {
+    use crate::invitations::InvitationAction;
+    let Some(invitation) = invitation else {
         return Ok(None);
-    }
+    };
+    let action = context.with(|engine| {
+        Ok(engine.invitation_action(workspace, email, account, &invitation, now()))
+    })?;
+    let role = match action {
+        InvitationAction::Add { role } => role,
+        InvitationAction::Done | InvitationAction::Drop => {
+            context.with(|engine| engine.queue_dismissal(workspace, email))?;
+            return Ok(None);
+        }
+        InvitationAction::Leave => return Ok(None),
+    };
     let found = verified_account(&context.engine, email, workspace)
         .await
         .map_err(SyncError::Connection)?;
@@ -884,8 +887,10 @@ async fn accepted_invitation(
         account,
         workspace,
     };
-    context.with(|engine| engine.record_accepted_invitation(&invitation))?;
-    Ok(Some(invitation))
+    // If another device added it first, or the state changed, the next report
+    // of the invitation settles it.
+    let added = context.with(|engine| engine.add_invited(&invitation, role, now()));
+    Ok(added.ok().map(|()| invitation))
 }
 
 /// Uploads the chunks of new attachments, then sends their manifests.

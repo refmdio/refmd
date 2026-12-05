@@ -517,6 +517,12 @@ impl WorkspaceState {
 
     /// Rule 1: a role can be assigned only if it exists and its permissions
     /// are within the author's; only owners assign the owner role.
+    /// Whether a member with `permissions`, who is an owner acting from a
+    /// full device if `owner`, may give a member `role` (rule 1).
+    pub fn assignable(&self, role: Id, permissions: Permissions, owner: bool) -> bool {
+        self.check_assignable(role, permissions, owner).is_ok()
+    }
+
     fn check_assignable(
         &self,
         role: Id,

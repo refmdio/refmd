@@ -131,6 +131,17 @@ defmodule Refmd.Protocol do
           {:ok, hash()} | {:error, atom()}
   def guest_renewal_check(_renewal, _certificate, _now), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  Evaluates an encoded invitation against a workspace view at `now`, in
+  milliseconds since the Unix epoch: `{:ok, inviter, role, email}`, with the
+  inviting account, the role, and the invited address as the invitation
+  carries it, or `{:error, reason}` as for server requests.
+  """
+  @spec workspace_view_accept_invitation(workspace_view(), binary(), non_neg_integer()) ::
+          {:ok, id(), id(), binary()} | {:error, atom()}
+  def workspace_view_accept_invitation(_view, _invitation, _now),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "The guest certificate hash of an encoded guest certificate, or `nil`."
   @spec guest_certificate_hash(binary()) :: hash() | nil
   def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)

@@ -19,6 +19,12 @@ pub struct MemberItem {
     pub you: bool,
     /// The address the member was added with, if this device knows it.
     pub email: Option<String>,
+    /// The code the user can compare with the member, once both account logs
+    /// are verified; none for this account.
+    pub safety_number: Option<String>,
+    /// Whether the user marked the member as verified on this device, for its
+    /// current identity key.
+    pub verified: bool,
 }
 
 /// A role of a workspace.
@@ -82,25 +88,18 @@ pub const WRONG_RECOVERY_KEY: &str = "wrong recovery key";
 /// The result of inviting an email address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Invited {
-    /// The address belongs to this account, which is added after the user
-    /// compares its safety number.
-    Account {
+    /// The address belongs to this account, which was added, trusted on first
+    /// use; users can verify it later.
+    Added {
         account: ItemId,
-        safety_number: Option<String>,
+        /// Whether this device knew the address as another account's, as after
+        /// an account reset.
+        identity_changed: bool,
     },
     AlreadyMember,
-    /// The server emails an invitation; the account is offered for
-    /// confirmation when it is created.
+    /// The server holds the invitation and emails the address; a device of a
+    /// member who may add members adds the account once it exists.
     Pending,
-}
-
-/// An invited address that created an account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvitationItem {
-    pub email: String,
-    pub account: ItemId,
-    pub workspace: ItemId,
-    pub safety_number: Option<String>,
 }
 
 /// An active share link.
@@ -171,19 +170,14 @@ pub trait Manage: Backend {
     fn members(&self, _workspace: ItemId) -> Reply<Members> {
         unsupported()
     }
-    /// Looks up the account of `email`, or asks the server to email an
-    /// invitation; an invited account joins with `role`.
+    /// Adds the account of `email` with `role`, or invites an address without
+    /// one; its account is added with `role` once it exists.
     fn invite(&self, _workspace: ItemId, _email: String, _role: ItemId) -> Reply<Invited> {
         unsupported()
     }
-    /// Adds an account after the user compared its safety number.
-    fn add_member(
-        &self,
-        _workspace: ItemId,
-        _account: ItemId,
-        _role: ItemId,
-        _email: String,
-    ) -> Reply<()> {
+    /// Marks an account as verified on this device, after the user compared
+    /// its safety number, or removes the mark.
+    fn set_identity_verified(&self, _account: ItemId, _verified: bool) -> Reply<()> {
         unsupported()
     }
     fn change_member_role(&self, _workspace: ItemId, _account: ItemId, _role: ItemId) -> Reply<()> {
@@ -191,9 +185,6 @@ pub trait Manage: Backend {
     }
     /// Removes a member, or this account itself to leave the workspace.
     fn remove_member(&self, _workspace: ItemId, _account: ItemId) -> Reply<()> {
-        unsupported()
-    }
-    fn accepted_invitations(&self) -> Reply<Vec<InvitationItem>> {
         unsupported()
     }
     /// The workspace's settings, if this device can read them.
@@ -210,9 +201,6 @@ pub trait Manage: Backend {
         _workspace: ItemId,
         _settings: WorkspaceSettings,
     ) -> Reply<()> {
-        unsupported()
-    }
-    fn settle_invitation(&self, _invitation: InvitationItem, _add: bool) -> Reply<()> {
         unsupported()
     }
 

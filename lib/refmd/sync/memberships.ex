@@ -13,6 +13,7 @@ defmodule Refmd.Sync.Memberships do
   alias Refmd.Sync.Scopes
 
   @authorization_entry 16
+  @manage_members 9
 
   @doc "The PubSub topic on which changes to an account's memberships are announced."
   def topic(account), do: "memberships:" <> Base.url_encode64(account, padding: false)
@@ -44,6 +45,24 @@ defmodule Refmd.Sync.Memberships do
         false
     end
   end
+
+  @doc "The members of `workspace` that may add members, in its latest state."
+  @spec managers(binary()) :: [binary()]
+  def managers(workspace) do
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        for {member, _role, permissions} <- Protocol.workspace_view_state(view).members,
+            Bitwise.band(permissions, Bitwise.bsl(1, @manage_members)) != 0,
+            do: member
+
+      _ ->
+        []
+    end
+  end
+
+  @doc "Whether `account` may add members to `workspace` in its latest state."
+  @spec manager?(binary(), binary()) :: boolean()
+  def manager?(workspace, account), do: account in managers(workspace)
 
   @doc "Announces that the memberships of `accounts` may have changed."
   def changed(accounts) do

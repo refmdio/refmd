@@ -61,8 +61,8 @@ fn level_of(level: crate::ShareLevel) -> ShareLevel {
     }
 }
 
-/// An accepted invitation for display, with the safety number the user
-/// compares before adding the account.
+/// An added invitation for display, with the safety number the user may
+/// compare with the added person.
 pub(super) fn invitation(engine: &crate::Engine, invitation: &AcceptedInvitation) -> Invitation {
     Invitation {
         email: invitation.email.clone(),
@@ -239,6 +239,10 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         owner: member.owner,
                         you: member.you,
                         email: engine.member_email(member.account),
+                        safety_number: (!member.you)
+                            .then(|| engine.safety_number(member.account))
+                            .flatten(),
+                        verified: engine.identity_verified(member.account),
                     })
                     .collect();
                 let roles = engine
@@ -269,18 +273,6 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             let (workspace, role) = (id(&workspace)?, id(&role)?);
             invite(workspace, &email, role).await
         }
-        Call::AddMember {
-            workspace,
-            account,
-            role,
-            email,
-        } => {
-            let (workspace, account, role) = (id(&workspace)?, id(&account)?, id(&role)?);
-            change(|engine| {
-                engine.remember_member_email(account, &email)?;
-                engine.change_members(workspace, Intent::AddMember { account, role }, now())
-            })
-        }
         Call::ChangeMemberRole {
             workspace,
             account,
@@ -297,21 +289,9 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 engine.change_members(workspace, Intent::RemoveMember { account }, now())
             })
         }
-        Call::AcceptedInvitations => with_engine(|engine| {
-            let invitations = engine
-                .accepted_invitations()?
-                .iter()
-                .map(|accepted| invitation(engine, accepted))
-                .collect();
-            Ok(Reply::Invitations { invitations })
-        }),
-        Call::SettleInvitation { invitation, add } => {
-            let accepted = AcceptedInvitation {
-                email: invitation.email.trim().to_lowercase(),
-                account: id(&invitation.account)?,
-                workspace: id(&invitation.workspace)?,
-            };
-            change(|engine| engine.settle_invitation(&accepted, add, now()))
+        Call::SetIdentityVerified { account, verified } => {
+            let account = id(&account)?;
+            change(|engine| engine.set_identity_verified(account, verified))
         }
         Call::RestoreWithRecoveryKey { key } => {
             change(|engine| engine.restore_with_recovery_key(&key, now()))
@@ -870,14 +850,15 @@ async fn sign_out_everywhere() -> Result<Reply, String> {
     }
 }
 
-/// Looks up or invites `email`: an existing account is offered for adding
-/// after the user compares its safety number; an address without one is
-/// emailed an invitation, and its account is offered when it is created.
+/// Adds or invites `email` with `role`: an existing account is added at once,
+/// trusted on first use (threat model, N8); an address without one receives a
+/// signed invitation, and a device of a member who may add members adds its
+/// account once it exists (sync, section 11.3).
 async fn invite(workspace: Id, email: &str, role: Id) -> Result<Reply, String> {
     let engine = shared_engine()?;
     let invited = match verified_account(&engine, email, workspace).await? {
         Some(account) => {
-            let engine = engine.borrow();
+            let mut engine = engine.borrow_mut();
             let member = engine
                 .members(workspace)
                 .map_err(|error| error.to_string())?
@@ -886,17 +867,27 @@ async fn invite(workspace: Id, email: &str, role: Id) -> Result<Reply, String> {
             if member {
                 Invited::AlreadyMember
             } else {
-                Invited::Account {
+                let identity_changed = engine.other_account_for_email(email, account).is_some();
+                engine
+                    .change_members(workspace, Intent::AddMember { account, role }, now())
+                    .map_err(|error| error.to_string())?;
+                engine
+                    .remember_member_email(account, email.trim())
+                    .map_err(|error| error.to_string())?;
+                drop(engine);
+                changed();
+                Invited::Added {
                     account: encode_id(&account),
-                    safety_number: engine.safety_number(account),
+                    identity_changed,
                 }
             }
         }
         None => {
-            http::invite(email, workspace)
+            let invitation =
+                with_engine(|engine| engine.sign_invitation(workspace, email, role, now()))?;
+            http::invite(&invitation)
                 .await
                 .map_err(|error| error.to_string())?;
-            with_engine(|engine| engine.remember_invitation(workspace, email.trim(), role))?;
             Invited::Pending
         }
     };

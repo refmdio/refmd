@@ -253,7 +253,8 @@ defmodule RefmdWeb.LoginControllerTest do
         Refmd.Accounts.Invitations.invite(
           "guest@example.com",
           :crypto.strong_rand_bytes(16),
-          :crypto.strong_rand_bytes(16)
+          :crypto.strong_rand_bytes(16),
+          <<1>>
         )
 
       conn = post(build_conn(), ~p"/register", Map.put(params, "email", "guest@example.com"))
