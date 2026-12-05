@@ -163,6 +163,42 @@ impl Document {
         .map_err(|_| Error::Internal("plugin data"))
     }
 
+    /// The document's tags (requirement F-ORG-2), in order. They are keys
+    /// of a map in the metadata, so concurrent additions and removals merge.
+    pub fn tags(&self) -> Vec<String> {
+        match self.doc.get_map(META).get("tags") {
+            Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) => {
+                let mut tags: Vec<String> = map.keys().map(|key| key.to_string()).collect();
+                tags.sort();
+                tags
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Replaces the document's tags, adding and removing only what changed.
+    /// The map is a mergeable child, so devices that add the first tags at
+    /// the same time share one map.
+    pub fn set_tags(&self, tags: &[String]) -> Result<(), Error> {
+        let map = self
+            .doc
+            .get_map(META)
+            .ensure_mergeable_map("tags")
+            .map_err(|_| Error::Internal("tags"))?;
+        let current: Vec<String> = map.keys().map(|key| key.to_string()).collect();
+        for tag in &current {
+            if !tags.contains(tag) {
+                map.delete(tag).map_err(|_| Error::Internal("tags"))?;
+            }
+        }
+        for tag in tags {
+            if !current.contains(tag) {
+                map.insert(tag, true).map_err(|_| Error::Internal("tags"))?;
+            }
+        }
+        Ok(())
+    }
+
     /// The folder that contains the resource, if any.
     pub fn parent(&self) -> Option<Id> {
         match self.doc.get_map(META).get("parent") {

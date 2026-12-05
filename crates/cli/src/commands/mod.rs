@@ -2,7 +2,6 @@
 //! They work on the local engine; synchronizing before and after them is the
 //! caller's choice.
 
-use std::collections::BTreeSet;
 use std::path::{Path as FilePath, PathBuf};
 
 use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
@@ -10,8 +9,9 @@ use refmd_engine::session::auth::encode_id;
 use refmd_engine::{DocumentSummary, Engine, Id};
 use serde_json::{Value, json};
 
+use refmd_engine::transfer::disk::{self, WriteError};
+
 use crate::error::CliError;
-use crate::files;
 use crate::path::{self, Path, Segment, Target};
 use crate::remote::Remote;
 
@@ -412,8 +412,9 @@ pub fn search(
     Ok(Report::new(lines.join("\n"), Value::Array(results)))
 }
 
-/// `export PATH DIRECTORY`: writes documents as Markdown files and folders
-/// as directories.
+/// `export PATH DIRECTORY`: writes documents as Markdown files, folders as
+/// directories, and attachments to an `attachments` directory, with links
+/// between them as relative paths.
 pub fn export(
     remote: &dyn Remote,
     target: &str,
@@ -422,37 +423,22 @@ pub fn export(
 ) -> Result<Report, CliError> {
     let engine = remote.lock()?;
     let resolved = path::resolve(&engine, &Path::parse(target)?)?;
-    let workspace = resolved.workspace();
-    let documents = engine.documents(workspace)?;
-    let mut written = Vec::new();
-    let mut skipped = Vec::new();
-    std::fs::create_dir_all(directory)?;
-    match &resolved {
-        Target::Item { item, .. } if item.kind != KIND_FOLDER => {
-            let mut used = BTreeSet::new();
-            export_item(
-                &engine,
-                workspace,
-                &documents,
-                item,
-                directory,
-                force,
-                &mut used,
-                &mut written,
-                &mut skipped,
-            )?;
-        }
-        _ => export_folder(
-            &engine,
-            workspace,
-            &documents,
-            resolved.as_folder().flatten(),
-            directory,
-            force,
-            &mut written,
-            &mut skipped,
-        )?,
-    }
+    let root = match &resolved {
+        Target::Item { item, .. } => Some(item.resource),
+        Target::Workspace(_) => None,
+    };
+    let export = engine.export_tree(resolved.workspace(), root)?;
+    let written =
+        disk::write_tree(directory, &export.files, force).map_err(|error| match error {
+            WriteError::Exists(path) => CliError::usage(format!(
+                "{} exists; use --force to overwrite",
+                path.display()
+            )),
+            WriteError::InTheWay(_) => CliError::usage(error.to_string()),
+            WriteError::SymbolicLink(_) | WriteError::Io(..) => {
+                CliError::failure(error.to_string())
+            }
+        })?;
     let mut report = Report::new(
         format!(
             "Exported {} file(s) to {}",
@@ -461,83 +447,33 @@ pub fn export(
         ),
         json!({
             "written": written.iter().map(|path: &PathBuf| path.display().to_string()).collect::<Vec<_>>(),
-            "skipped": skipped,
+            "skipped": export.skipped,
+            "missing_attachments": export.missing_attachments,
         }),
     );
-    report.warnings = skipped
+    report.warnings = export
+        .skipped
         .iter()
         .map(|title| format!("skipped {title}: not a Markdown document"))
         .collect();
+    if export.missing_attachments > 0 {
+        report.warnings.push(format!(
+            "{} attachment(s) are not on this device yet; their links are left as they are",
+            export.missing_attachments
+        ));
+    }
     Ok(report)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn export_folder(
-    engine: &Engine,
-    workspace: Id,
-    documents: &[DocumentSummary],
-    parent: Option<Id>,
-    directory: &FilePath,
-    force: bool,
-    written: &mut Vec<PathBuf>,
-    skipped: &mut Vec<String>,
-) -> Result<(), CliError> {
-    let mut used = BTreeSet::new();
-    let mut children = path::children(documents, parent);
-    children.sort_by(|a, b| a.title.cmp(&b.title).then(a.resource.cmp(&b.resource)));
-    for child in &children {
-        export_item(
-            engine, workspace, documents, child, directory, force, &mut used, written, skipped,
-        )?;
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn export_item(
-    engine: &Engine,
-    workspace: Id,
-    documents: &[DocumentSummary],
-    item: &DocumentSummary,
-    directory: &FilePath,
-    force: bool,
-    used: &mut BTreeSet<String>,
-    written: &mut Vec<PathBuf>,
-    skipped: &mut Vec<String>,
-) -> Result<(), CliError> {
-    if item.kind == KIND_FOLDER {
-        let name = files::unique(files::file_name(&item.title), used);
-        let folder = directory.join(name);
-        files::create_directory(&folder)?;
-        return export_folder(
-            engine,
-            workspace,
-            documents,
-            Some(item.resource),
-            &folder,
-            force,
-            written,
-            skipped,
-        );
-    }
-    if item.kind != KIND_MARKDOWN {
-        skipped.push(item.title.clone());
-        return Ok(());
-    }
-    let name = files::unique(format!("{}.md", files::file_name(&item.title)), used);
-    let file = directory.join(name);
-    let text = engine.document_text(workspace, item.resource)?;
-    files::write_file(&file, text.as_bytes(), force)?;
-    written.push(file);
-    Ok(())
-}
-
 /// How deep `import` descends into directories.
-const IMPORT_DEPTH: usize = 64;
+#[cfg(test)]
+const IMPORT_DEPTH: usize = disk::DEPTH;
 
-/// `import SOURCE PATH`: Markdown files become documents and directories
-/// become folders. Hidden entries, symbolic links, and other files are
-/// skipped and reported.
+/// `import SOURCE PATH`: Markdown files become documents and directories on
+/// the way to them folders; links, wiki links, and embeds between them are
+/// kept, embedded files become attachments, and tags in front matter or
+/// written as `#tag` become the documents' tags. Hidden entries are left out;
+/// symbolic links and files nothing embeds are skipped and reported.
 pub fn import(
     remote: &dyn Remote,
     source: &FilePath,
@@ -553,32 +489,21 @@ pub fn import(
             "{target} is a document; import into a workspace or folder"
         ))
     })?;
-    let mut importer = Importer {
-        engine: &mut engine,
-        workspace,
-        overwrite,
-        summary: ImportSummary::default(),
-        visited: BTreeSet::new(),
-    };
-    // The source itself is what the user named, so it may be a link.
-    let metadata = std::fs::metadata(source)
+    let mut tree = disk::DirectorySource::open(source)
         .map_err(|error| CliError::failure(format!("{}: {error}", source.display())))?;
-    if metadata.is_dir() {
-        importer.directory(parent, source, 0)?;
-    } else {
-        importer.file(parent, source, &metadata)?;
-    }
-    let summary = importer.summary;
+    let summary = engine.import_tree(workspace, parent, &mut tree, overwrite, now())?;
     let mut report = Report::new(
         format!(
-            "Imported {} document(s) and {} folder(s); skipped {}",
+            "Imported {} document(s), {} folder(s), and {} attachment(s); skipped {}",
             summary.documents.len(),
             summary.folders,
+            summary.attachments,
             summary.skipped.len()
         ),
         json!({
             "documents": summary.documents,
             "folders": summary.folders,
+            "attachments": summary.attachments,
             "skipped": summary.skipped,
         }),
     );
@@ -588,149 +513,6 @@ pub fn import(
         .map(|(path, reason)| format!("skipped {path}: {reason}"))
         .collect();
     Ok(report)
-}
-
-#[derive(Default)]
-struct ImportSummary {
-    documents: Vec<String>,
-    folders: usize,
-    skipped: Vec<(String, String)>,
-}
-
-/// Walks a directory tree without following symbolic links, so that a tree
-/// prepared by someone else cannot make `import` upload files from outside
-/// it or recurse without end.
-struct Importer<'a> {
-    engine: &'a mut Engine,
-    workspace: Id,
-    overwrite: bool,
-    summary: ImportSummary,
-    /// The directories entered, by their canonical paths.
-    visited: BTreeSet<PathBuf>,
-}
-
-impl Importer<'_> {
-    fn skip(&mut self, path: &FilePath, reason: impl Into<String>) {
-        self.summary
-            .skipped
-            .push((path.display().to_string(), reason.into()));
-    }
-
-    fn directory(
-        &mut self,
-        parent: Option<Id>,
-        directory: &FilePath,
-        depth: usize,
-    ) -> Result<(), CliError> {
-        if depth > IMPORT_DEPTH {
-            self.skip(directory, format!("deeper than {IMPORT_DEPTH} directories"));
-            return Ok(());
-        }
-        let canonical = std::fs::canonicalize(directory)?;
-        if !self.visited.insert(canonical) {
-            self.skip(directory, "already imported through another path");
-            return Ok(());
-        }
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .collect();
-        entries.sort();
-        for entry in entries {
-            if files::is_hidden(&entry) {
-                continue;
-            }
-            let Ok(metadata) = std::fs::symlink_metadata(&entry) else {
-                self.skip(&entry, "unreadable");
-                continue;
-            };
-            if metadata.file_type().is_symlink() {
-                self.skip(&entry, "a symbolic link");
-            } else if metadata.is_dir() {
-                self.folder(parent, &entry, depth)?;
-            } else if metadata.is_file() {
-                self.file(parent, &entry, &metadata)?;
-            } else {
-                self.skip(&entry, "not a regular file");
-            }
-        }
-        Ok(())
-    }
-
-    fn folder(
-        &mut self,
-        parent: Option<Id>,
-        entry: &FilePath,
-        depth: usize,
-    ) -> Result<(), CliError> {
-        let title = entry
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Untitled")
-            .to_owned();
-        let documents = self.engine.documents(self.workspace)?;
-        let segment = Segment::Title(title.clone());
-        let folder = match path::find_child(&documents, parent, &segment)? {
-            Some(item) if item.kind == KIND_FOLDER => item.resource,
-            Some(_) => {
-                self.skip(entry, format!("a document is titled {title}"));
-                return Ok(());
-            }
-            None => {
-                self.summary.folders += 1;
-                self.engine
-                    .create_document(self.workspace, &title, KIND_FOLDER, parent, now())?
-            }
-        };
-        self.directory(Some(folder), entry, depth + 1)
-    }
-
-    fn file(
-        &mut self,
-        parent: Option<Id>,
-        file: &FilePath,
-        metadata: &std::fs::Metadata,
-    ) -> Result<(), CliError> {
-        if !files::is_markdown(file) {
-            self.skip(file, "not a Markdown file");
-            return Ok(());
-        }
-        let bytes = match files::read_file(file, metadata) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.skip(file, error.to_string());
-                return Ok(());
-            }
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            self.skip(file, "not UTF-8 text");
-            return Ok(());
-        };
-        let title = file
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("Untitled")
-            .to_owned();
-        let documents = self.engine.documents(self.workspace)?;
-        let resource = match path::find_child(&documents, parent, &Segment::Title(title.clone()))? {
-            Some(item) if item.kind == KIND_FOLDER => {
-                self.skip(file, format!("a folder is titled {title}"));
-                return Ok(());
-            }
-            Some(_) if !self.overwrite => {
-                self.skip(file, "a document with this title exists; use --overwrite");
-                return Ok(());
-            }
-            Some(item) => item.resource,
-            None => {
-                self.engine
-                    .create_document(self.workspace, &title, KIND_MARKDOWN, parent, now())?
-            }
-        };
-        self.engine
-            .set_document_text(self.workspace, resource, &text, now())?;
-        self.summary.documents.push(title);
-        Ok(())
-    }
 }
 
 /// Resolves a path to a document or folder, not a workspace.

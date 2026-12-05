@@ -37,6 +37,7 @@ pub mod settings;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod transfer;
 pub mod tree;
 #[cfg(target_arch = "wasm32")]
 pub mod web;

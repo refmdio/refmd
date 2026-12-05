@@ -8,7 +8,6 @@ mod browser;
 mod commands;
 mod editor;
 mod error;
-mod files;
 mod mcp;
 mod path;
 mod remote;

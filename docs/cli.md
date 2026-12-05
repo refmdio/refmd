@@ -172,21 +172,32 @@ type of a plugin's document), `parent`, and `path`. `cat --json` adds `text`.
 `refmd export` writes each Markdown document as `TITLE.md` and each folder as a
 directory. Characters that file systems reserve become `_`, and titles that
 differ only in case or reserved characters get ` (2)`, ` (3)`, and so on.
-Existing files are kept unless `--force` is given, which replaces them.
-Symbolic links inside the target directory, even ones that point nowhere, are
-never written through: exporting onto one fails. Documents of plugin-defined
-types are skipped and reported.
+Links between exported documents become relative paths, and links to
+documents outside the export keep only their text. Attachments are written to
+an `attachments` directory at the top of the export and linked by relative
+paths; attachments not yet on the device are reported and their links left as
+they are. Existing files are kept unless `--force` is given, which replaces
+them. Symbolic links inside the target directory, even ones that point
+nowhere, are never written through: exporting onto one fails. Documents of
+plugin-defined types are skipped and reported.
 
 `refmd import` makes each `.md` or `.markdown` file a document titled with the
-file name without its extension, and each directory a folder. Entries whose
-names begin with `.`, such as an Obsidian vault's `.obsidian` directory, are
-ignored. Symbolic links are skipped, so that a directory prepared by someone
-else cannot make the import upload files from outside it, and the import
-descends at most 64 directories deep. Symbolic links, other files, and
-directories beyond that depth are skipped and reported. The source given on
-the command line may itself be a link. A document with the same title
-in the same folder is kept unless `--overwrite` is given; folders with the same
-title are merged.
+file name without its extension, and each directory on the way to one a
+folder. It reads Obsidian vaults: wiki links (`[[Note]]`, `[[Note|text]]`,
+`[[Note#Heading]]`) and relative Markdown links between the files become
+links between the documents; embeds (`![[image.png]]`) and links to other
+files in the source make those files attachments of the documents that use
+them; tags in YAML front matter (`tags:`) and written as `#tag` become the
+documents' tags, and the rest of the front matter is kept. Links in code are
+left as they are, as are wiki links to notes that are not imported. Entries
+whose names begin with `.`, such as an Obsidian vault's `.obsidian`
+directory, are ignored. Symbolic links are skipped, so that a directory
+prepared by someone else cannot make the import upload files from outside it,
+and the import descends at most 64 directories deep. Symbolic links, files
+that no document uses, files larger than 100 MiB, and directories beyond that
+depth are skipped and reported. The source given on the command line may
+itself be a link. A document with the same title in the same folder is kept
+unless `--overwrite` is given; folders with the same title are merged.
 
 ## 7. Security
 

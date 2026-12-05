@@ -1,0 +1,220 @@
+//! Tests of importing and exporting trees of Markdown files.
+
+use super::{MemoryTree, TreeFile, document_url, reference};
+use crate::store::{DatabaseKey, Store};
+use crate::testing::LocalServer;
+use crate::{Engine, Id};
+
+fn engine_with_workspace() -> (Engine, Id) {
+    let mut server = LocalServer::default();
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    engine.create_account(1).unwrap();
+    server.sync(&mut engine).unwrap();
+    let workspace = engine.create_workspace("Vault", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    (engine, workspace)
+}
+
+fn file(path: &str, text: &[u8]) -> TreeFile {
+    TreeFile {
+        path: path.split('/').map(str::to_owned).collect(),
+        bytes: text.to_vec(),
+    }
+}
+
+fn find(engine: &Engine, workspace: Id, title: &str) -> Id {
+    engine
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.title == title)
+        .unwrap()
+        .resource
+}
+
+const PNG: &[u8] = b"\x89PNG diagram";
+
+fn vault() -> MemoryTree {
+    MemoryTree {
+        files: vec![
+            file(
+                "Notes/Plan.md",
+                b"---\ntitle: Plan\ntags: [work, q3]\n---\n# Plan #idea\n\
+                  See [[Ideas|the ideas]], [[Ideas#Later]], and [the readme](../Readme.md).\n\
+                  ![[diagram.png|300]]\n```\n[[Ideas]] stays\n```\n[[Nowhere]] and [site](https://example.com)\n",
+            ),
+            file("Notes/Ideas.md", b"Ideas\n"),
+            file("Notes/diagram.png", PNG),
+            file("Readme.md", b"Start at [the plan](Notes/Plan.md).\n"),
+            file("unused.pdf", b"%PDF"),
+            file(".obsidian/app.json", b"{}"),
+        ],
+    }
+}
+
+#[test]
+fn imports_an_obsidian_vault_with_links_embeds_and_tags() {
+    let (mut engine, workspace) = engine_with_workspace();
+    let summary = engine
+        .import_tree(workspace, None, &mut vault(), false, 3)
+        .unwrap();
+    assert_eq!(summary.documents, ["Ideas", "Plan", "Readme"]);
+    assert_eq!(summary.folders, 1);
+    assert_eq!(summary.attachments, 1);
+    assert_eq!(
+        summary.skipped,
+        [("unused.pdf".to_owned(), "not a Markdown file".to_owned())]
+    );
+
+    let (plan, ideas, readme) = (
+        find(&engine, workspace, "Plan"),
+        find(&engine, workspace, "Ideas"),
+        find(&engine, workspace, "Readme"),
+    );
+    let text = engine.document_text(workspace, plan).unwrap();
+    let ideas_url = document_url(ideas);
+    assert!(
+        text.starts_with("---\ntitle: Plan\n---\n# Plan #idea\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("[the ideas]({ideas_url})")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("[Ideas#Later]({ideas_url}#Later)")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("[the readme]({})", document_url(readme))),
+        "{text}"
+    );
+    assert!(
+        text.contains("```\n[[Ideas]] stays\n```"),
+        "code is kept: {text}"
+    );
+    assert!(text.contains("[[Nowhere]] and [site](https://example.com)"));
+    let embed = text
+        .split("![diagram.png](")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .unwrap();
+    let attachment = reference(embed, "attachment").unwrap();
+    assert_eq!(
+        engine
+            .attachment_data(workspace, attachment)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        PNG
+    );
+    assert_eq!(
+        engine.document_tags(workspace, plan).unwrap(),
+        ["idea", "q3", "work"]
+    );
+
+    // Importing again leaves existing documents unless asked to replace
+    // them.
+    let again = engine
+        .import_tree(workspace, None, &mut vault(), false, 4)
+        .unwrap();
+    assert!(again.documents.is_empty());
+    let replaced = engine
+        .import_tree(workspace, None, &mut vault(), true, 5)
+        .unwrap();
+    assert_eq!(replaced.documents.len(), 3);
+    assert_eq!(engine.documents(workspace).unwrap().len(), 4);
+}
+
+#[test]
+fn exports_links_as_relative_paths_and_attachments_as_files() {
+    let (mut engine, workspace) = engine_with_workspace();
+    engine
+        .import_tree(workspace, None, &mut vault(), false, 3)
+        .unwrap();
+    let export = engine.export_tree(workspace, None).unwrap();
+    let paths: Vec<String> = export
+        .files
+        .iter()
+        .map(|file| file.path.join("/"))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "Notes/Ideas.md",
+            "Notes/Plan.md",
+            "Readme.md",
+            "attachments/diagram.png"
+        ]
+    );
+    assert_eq!(export.files[3].bytes, PNG);
+    let plan = String::from_utf8(export.files[1].bytes.clone()).unwrap();
+    assert!(plan.contains("[the ideas](Ideas.md)"), "{plan}");
+    assert!(plan.contains("[Ideas#Later](Ideas.md#Later)"), "{plan}");
+    assert!(plan.contains("[the readme](../Readme.md)"), "{plan}");
+    assert!(
+        plan.contains("![diagram.png](../attachments/diagram.png)"),
+        "{plan}"
+    );
+    let readme = String::from_utf8(export.files[2].bytes.clone()).unwrap();
+    assert_eq!(readme, "Start at [the plan](Notes/Plan.md).\n");
+
+    // A single document: links to documents outside the export keep their
+    // text.
+    let plan_id = find(&engine, workspace, "Plan");
+    let single = engine.export_tree(workspace, Some(plan_id)).unwrap();
+    let text = String::from_utf8(single.files[0].bytes.clone()).unwrap();
+    assert_eq!(single.files[0].path, ["Plan.md"]);
+    assert!(
+        text.contains("See the ideas, Ideas#Later, and the readme."),
+        "{text}"
+    );
+    assert!(
+        text.contains("![diagram.png](attachments/diagram.png)"),
+        "{text}"
+    );
+
+    // What was exported imports again with its links.
+    let (mut other, second) = engine_with_workspace();
+    let summary = other
+        .import_tree(
+            second,
+            None,
+            &mut MemoryTree {
+                files: export.files.clone(),
+            },
+            false,
+            6,
+        )
+        .unwrap();
+    assert_eq!(summary.attachments, 1);
+    let ideas = find(&other, second, "Ideas");
+    let plan = other
+        .document_text(second, find(&other, second, "Plan"))
+        .unwrap();
+    assert!(
+        plan.contains(&format!("[the ideas]({})", document_url(ideas))),
+        "{plan}"
+    );
+}
+
+#[test]
+fn makes_portable_file_names() {
+    use super::{file_name, is_hidden, is_markdown, unique, unique_file};
+    use std::collections::BTreeSet;
+    assert_eq!(file_name("Plan: Q3/Q4?"), "Plan_ Q3_Q4_");
+    assert_eq!(file_name("notes. "), "notes");
+    assert_eq!(file_name("  "), "Untitled");
+    assert_eq!(file_name("con"), "con_");
+    assert_eq!(file_name("Aux.notes"), "Aux_.notes");
+    assert_eq!(file_name("Console"), "Console");
+    assert_eq!(file_name("会議メモ"), "会議メモ");
+    let mut used = BTreeSet::new();
+    assert_eq!(unique("Plan".into(), &mut used), "Plan");
+    assert_eq!(unique("plan".into(), &mut used), "plan (2)");
+    assert_eq!(unique_file("Plan".into(), "md", &mut used), "Plan.md");
+    assert_eq!(unique_file("plan".into(), "md", &mut used), "plan (2).md");
+    assert!(is_markdown("Plan.MD") && is_markdown("x.markdown") && !is_markdown("a.png"));
+    assert!(is_hidden(".obsidian") && !is_hidden("notes"));
+}
