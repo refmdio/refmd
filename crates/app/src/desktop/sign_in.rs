@@ -51,6 +51,8 @@ pub struct SignInView {
     error: Option<SharedString>,
     notice: Option<SharedString>,
     busy: bool,
+    /// The interface's language, which can be chosen before signing in.
+    preferences: Entity<super::preferences::PreferencesPanel>,
     _task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -84,6 +86,7 @@ impl SignInView {
             error: None,
             notice: notice.map(Into::into),
             busy: false,
+            preferences: cx.new(super::preferences::PreferencesPanel::new),
             _task: None,
             _subscriptions: vec![subscription],
         }
@@ -407,5 +410,12 @@ impl Render for SignInView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(div().w(px(440.)).max_w_full().p_6().child(content))
+            .child(
+                div()
+                    .w(px(440.))
+                    .max_w_full()
+                    .px_6()
+                    .child(self.preferences.clone()),
+            )
     }
 }
