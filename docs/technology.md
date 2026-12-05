@@ -201,8 +201,10 @@ the client has.
 
 ### 3.3 Accessibility
 
-The desktop client meets requirement 2.5 as follows; the web client's
-accessibility mirror is described in section 3.
+The desktop client addresses requirement 2.5 as follows. The web client's
+accessibility mirror is described in section 3; GPUI's web platform does not
+provide it yet. [Accessibility Evaluation](accessibility.md) records the
+evaluation against WCAG 2.2 of both clients and the server pages.
 
 - **Platform accessibility.** GPUI builds an AccessKit tree of the window,
   which the platform adapters expose: AT-SPI on Linux, NSAccessibility on
