@@ -625,6 +625,86 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     );
 }
 
+/// Enter continues and ends Markdown lists, Tab and Shift+Tab indent and
+/// outdent items, each as one undoable edit; Escape still leaves the text,
+/// and nothing happens while an input method composes.
+#[gpui_kit::test]
+fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    let body = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .active_tab()
+                .unwrap()
+                .editor
+                .read(cx)
+                .body()
+                .clone()
+        })
+    };
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
+        body.update(cx, |body, cx| {
+            body.focus(window, cx);
+            let end = body.value().len();
+            body.set_selected_range(end..end, cx);
+        });
+    });
+    let text = |cx: &mut TestAppContext| body(cx).read_with(cx, |body, _| body.value().to_string());
+    let start = text(cx);
+    assert!(start.ends_with("- two"), "{start:?}");
+
+    press(cx, handle, "enter");
+    assert_eq!(text(cx), format!("{start}\n- "));
+    // One undo takes the whole continuation back.
+    press(cx, handle, "secondary-z");
+    assert_eq!(text(cx), start);
+
+    press(cx, handle, "enter");
+    cx.update_window(handle, |_, window, cx| window.input("three", cx))
+        .unwrap();
+    press(cx, handle, "tab");
+    assert_eq!(text(cx), format!("{start}\n  - three"));
+    press(cx, handle, "shift-tab");
+    assert_eq!(text(cx), format!("{start}\n- three"));
+    // Enter in the empty item that follows ends the list.
+    press(cx, handle, "enter enter");
+    assert_eq!(text(cx), format!("{start}\n- three\n"));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(backend.text(ALPHA), format!("{start}\n- three\n"));
+
+    // While text is composed, Enter is the input method's.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
+        body.update(cx, |body, cx| {
+            let end = body.value().len();
+            body.set_selected_range(end..end, cx);
+            body.replace_text_in_range(None, "- ", window, cx);
+            body.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            assert!(body.is_composing());
+        });
+    });
+    press(cx, handle, "enter");
+    assert!(!text(cx).contains("に\n- "), "{:?}", text(cx));
+
+    // Escape leaves the text for the controls before it (WCAG 2.1.2).
+    press(cx, handle, "escape escape");
+    let body = body(cx);
+    let focused = cx
+        .update_window(handle, |_, window, cx| {
+            gpui_kit::Focusable::focus_handle(&body, cx).is_focused(window)
+        })
+        .unwrap();
+    assert!(!focused);
+}
+
 #[test]
 fn only_a_typed_pair_of_brackets_opens_the_picker() {
     use super::doclinks::typed_wiki_open;

@@ -248,6 +248,24 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                         }),
                 )
             })
+            // The keys of the document's text, which cannot be changed.
+            .child(
+                v_flex()
+                    .id("text-keys")
+                    .gap_1()
+                    .child(
+                        crate::shared::workbench::section_heading(
+                            "heading-text-keys",
+                            tr("shortcuts.text_keys"),
+                        )
+                        .text_sm(),
+                    )
+                    .child(
+                        Label::new(tr("shortcuts.text_keys_hint"))
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            )
             .child(
                 div()
                     .id("shortcut-list")

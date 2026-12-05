@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use futures::FutureExt as _;
 use gpui_kit::component::input::{
-    Input, InputEvent, InputState, Position, Textarea, TextareaState,
+    Enter, IndentInline, Input, InputEvent, InputState, OutdentInline, Position, Textarea,
+    TextareaState,
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
@@ -28,6 +29,14 @@ pub enum EditorEvent {
     Saved,
     /// Saving failed with this message.
     Failed(SharedString),
+}
+
+/// The keys that act on Markdown lists in the source.
+#[derive(Clone, Copy)]
+enum ListKey {
+    Enter,
+    Indent,
+    Outdent,
 }
 
 pub struct DocumentEditor<B: Backend> {
@@ -207,6 +216,43 @@ impl<B: Backend> DocumentEditor<B> {
             body.set_cursor_position(caret, window, cx);
         });
         self.save_now(cx);
+    }
+
+    /// Continues, ends, indents, or outdents the Markdown list item or quote
+    /// at the caret as one edit, for Enter, Tab, and Shift+Tab; `false` where
+    /// the key does what it does elsewhere: outside lists, with text
+    /// selected, or while an input method composes text.
+    fn list_key(&mut self, key: ListKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let body = self.body.read(cx);
+        let selection = body.selected_range();
+        if body.is_composing() || !selection.is_empty() {
+            return false;
+        }
+        let text = body.value().to_string();
+        let caret = selection.start.min(text.len());
+        if !text.is_char_boundary(caret) {
+            return false;
+        }
+        let edit = match key {
+            ListKey::Enter => super::lists::enter(&text, caret),
+            ListKey::Indent => super::lists::indent(&text, caret, false),
+            ListKey::Outdent => super::lists::indent(&text, caret, true),
+        };
+        let Some(edit) = edit else {
+            return false;
+        };
+        if edit.range.is_empty() && edit.text.is_empty() {
+            // Nothing to change, such as outdenting an item at the top.
+            return true;
+        }
+        self.body.update(cx, |body, cx| {
+            // One edit of the selection, which undo takes back at once.
+            body.set_selected_range(edit.range.clone(), cx);
+            body.replace(edit.text.clone(), window, cx);
+            body.set_selected_range(edit.caret..edit.caret, cx);
+        });
+        self.schedule_save(cx);
+        true
     }
 
     /// Replaces the text, as an edit of the document, and saves it after a
@@ -462,7 +508,27 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             .appearance(false)
                             .themed_text(&chain, cx)
                             .aria_label(tr("editor.text")),
-                    ),
+                    )
+                    // Before the text area takes them: Enter, Tab, and
+                    // Shift+Tab in Markdown lists and quotes.
+                    .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                        if !action.secondary
+                            && !action.shift
+                            && this.list_key(ListKey::Enter, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                        if this.list_key(ListKey::Indent, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                        if this.list_key(ListKey::Outdent, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    })),
             )
     }
 }

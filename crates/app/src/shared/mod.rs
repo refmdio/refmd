@@ -16,6 +16,7 @@ pub mod forks;
 pub mod history;
 pub mod layout;
 pub mod links;
+pub mod lists;
 pub mod manage;
 pub mod model;
 pub mod moving;
