@@ -476,47 +476,50 @@ current laptop.
 
 | Target | Requirement | Measured | Met |
 | --- | --- | --- | --- |
-| Search across 10,000 documents | 200 ms | 72 ms at the 95th percentile for words in every document, 1% of documents, one document, and Japanese text; at most 11 ms of it in the trigram index, the rest in listing the visible documents | Yes |
-| Opening a cached document of 100 KiB | 500 ms | 0.8 ms (median), 0.9 ms (95th percentile) | Yes |
-| Opening a document of 100 KiB that is not cached | 2 s | 6.2 s through a server for a document of 400 update batches; without a server, 1.3 s for 40 batches, 13.8 s for 400, and 39 s for 2,000 | No |
-| An edit visible to another editor | 250 ms at the 95th percentile, round-trip time up to 100 ms | 34 ms at the 95th percentile (24 ms median) with a round-trip time near zero, so about 134 ms with 100 ms; of this, 6 ms to make and sign the change, 9 ms for the server to evaluate, store, and reply, and the rest for the other editor to take it in | Yes, for two editors |
-| Replacing all keys of a workspace with 10,000 resources | 2 s | 0.55 s to build and sign the replacement and 0.25 s for the server to evaluate, store, and reply; a member taking in a replacement of 2,000 resources needed 216 s | For the replacing device and the server; not for the other members |
-| 50 members, 10 editing one document at once | Section 2.2 | Server: 29% of one core and 154 MiB of memory at peak while 10 editors made 1,000 changes and 49 members received them, with no message queue building up; each scope process used at most 0.2 MiB and each channel process 0.3 MiB. Members: taking in one remote change takes 25 ms for a document of 10 KiB and 55 ms for one of 100 KiB, so a device receiving 50 changes a second falls behind | Server yes; devices no |
+| Search across 10,000 documents | 200 ms | 31 ms at the 95th percentile for words in every document, 36 ms for a phrase in 1% of documents, 27 ms for a word in one document, 25 ms for Japanese text, and 49 ms for two characters, which match titles; at most 12 ms of it in the trigram index, the rest in listing the visible documents | Yes |
+| Opening a cached document of 100 KiB | 500 ms | 1.6 ms (median), 2.1 ms (95th percentile) | Yes |
+| Opening a document of 100 KiB that is not cached | 2 s | 0.17 s through a server for a document of 400 update batches, and 0.15 s when the client requests it before its catch-up reaches it; without a server, 0.07 s for 40 batches, 0.19 s for 400, and 0.49 s for 2,000 | Yes |
+| An edit visible to another editor | 250 ms at the 95th percentile, round-trip time up to 100 ms | 28 ms at the 95th percentile (20 ms median) with a round-trip time near zero, so about 128 ms with 100 ms | Yes |
+| Replacing all keys of a workspace with 10,000 resources | 2 s | 0.27–0.38 s to build and sign the replacement, 0.08 s for the server to evaluate, store, and reply, and 0.43 s for a member's device to verify the replacement and unwrap its keys | Yes |
+| 50 members, 10 editing one document at once | Section 2.2 | Server: at most 1.1% of 32 schedulers and 250 MiB of memory while 10 editors made 1,000 changes in 20 s and 49 members received them, with no message queue longer than 9; each scope process used at most 1.5 MiB and each channel process 0.3 MiB. Devices: a member watching the document took in each change 138 ms (median) and 407 ms (95th percentile) after it was made, and kept up until the end | Yes |
 | Initial download of the web client | 10 MiB compressed | 7.0 MiB with gzip as the deployment serves it, 4.8 MiB with Brotli, 20.0 MiB uncompressed (main module 15.1 MiB, storage worker 4.6 MiB) | Yes |
 
-Other measurements in the same runs: starting the engine on a store of 2,000
-resources takes 1.2 s, about 0.6 ms per resource; creating a document with its
-text takes 69 ms (median) in a workspace of 2,000 resources, and one keystroke
-in a document of 100 KiB takes 61 ms there, both growing with the size of the
-workspace; a new member's first catch-up of 2,000 resources takes 149 s.
+Other measurements in the same runs, for a workspace of 10,000 resources:
+taking in one remote change takes 6–7 ms (median) for documents of 10 and
+100 KiB; creating a document with its text takes 16 ms (median) and one
+keystroke in a document of 100 KiB 7 ms, neither growing with the workspace;
+listing the documents of the workspace takes 23–28 ms; starting the engine
+takes 1.0 s, about 0.1 ms per resource; and a new member's first catch-up of
+the workspace takes 18.5 s. A search right after documents were created in
+bulk first indexes them, which took 15 s for 10,000 documents; a running
+client indexes changed documents a few at a time whenever it has been idle
+for a second, so searches find the index up to date.
 
-### 9.3 Causes of the missed targets
+### 9.3 What these results rest on
 
-Profiles of the client show that storing each change of a document dominates:
-
-- **Every change re-indexes the whole document.** Saving a document deletes
-  its search entry by columns that the full-text index does not index, which
-  scans every entry of the index, and indexes the whole text again. Indexing
-  takes a third of the time of taking in a remote change, and the scan makes
-  every change slower as the workspace grows.
-- **Every change stores the whole collaborative state.** Each change writes a
-  new compressed snapshot of the document, and the database encrypts and
-  authenticates every page it writes.
-- **Changes are stored one at a time.** Each received object is stored in its
-  own transaction, and a batch of changes to one document loads, imports, and
-  saves the document once per change.
-- **New devices replay the whole history.** Clients neither create nor use
-  snapshots, so opening a document that is not cached imports every update
-  batch since its creation, and the server cannot apply history retention.
-- **A new workspace key makes members read everything again.** When a member
-  receives a workspace key, it imports every update batch of the workspace
-  again, not only those it could not read before.
-- **Starting the engine verifies every stored object again,** although each
-  was verified before it was stored.
-
-The planned changes are to index documents lazily by row identifier, to store
-changes incrementally and compact them into a snapshot from time to time, to
-store each received batch in one transaction with one save per document, to
-create and use snapshots, to read again only the objects that lacked a key,
-and to load stored objects without verifying their signatures again. The
-measurements will be repeated after these changes.
+- **Changes are stored incrementally.** A change appends the operations it
+  added to the stored state of its document, and the state is written again
+  as one snapshot only after 128 changes or 256 KiB. A document's metadata is
+  stored apart from its state and written only when it changes.
+- **Search entries are updated lazily.** Saving a document only marks it; the
+  client indexes marked documents when idle and before a search, and finds a
+  document's entry by its row identifier.
+- **Received objects are stored together.** The objects of one batch from the
+  server are stored in one transaction, and a document that several of its
+  changes touch is loaded and stored once. An object's encoding is the last
+  column of its row, so reading the columns that describe objects never reads
+  the encodings, and the queries over objects use indexes on resource, on
+  objects that wait, and on objects whose content waits for a key.
+- **Clients write and use snapshots.** An editor's client writes a snapshot of
+  a document after 100 to 149 update batches or 256 KiB of them
+  ([Synchronization](sync.md), section 8.2). A client that does not hold a
+  document starts it from a snapshot and imports only the changes the
+  snapshot does not cover, and opens a document before its catch-up reaches it
+  by requesting the document's objects.
+- **Work is not repeated.** Only objects that could not be read for lack of a
+  key are read again when a key arrives; objects that wait for account
+  records or earlier entries are evaluated again only after those grew; and a
+  signature is verified once, when its structure is accepted. At start, the
+  client rebuilds its verified state from the records and objects it accepted
+  without verifying their signatures again, since its database authenticates
+  what it holds.

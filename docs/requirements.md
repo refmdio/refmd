@@ -231,10 +231,6 @@ RefMD is under development. These requirements are not met yet:
   client runs the official renderers, but its plugins cannot yet use
   documents, plugin data, credentials, or notifications, and it has no screen
   for installing other plugins or granting capabilities.
-- **Performance** (section 2.3). Opening a document of 100 KiB that is not
-  cached, and members' devices taking in a key replacement of a large
-  workspace, did not meet their targets when last measured
-  ([Technology](technology.md), section 9).
 - **Accessibility** (section 2.5). The web client does not expose its
   interface to screen readers yet ([Accessibility](accessibility.md),
   section 5).
