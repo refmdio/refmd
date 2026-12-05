@@ -213,6 +213,7 @@ pub fn minimum_window_size() -> Size<Pixels> {
 /// Initializes GPUI Kit and opens the application window.
 pub fn open(cx: &mut App) {
     init(cx);
+    shared::theme_parts::register_text_fallbacks(cx);
     // The faces protected surfaces are drawn with (themes section 8).
     #[cfg(not(target_arch = "wasm32"))]
     shared::theme_parts::add_pinned_faces(cx);

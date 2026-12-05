@@ -1071,7 +1071,7 @@ pub fn protected_surface(overlay: bool, cx: &App) -> Div {
         })
         .text_color(foreground)
         .border_color(colors.border)
-        .font_family(PINNED_SANS)
+        .pinned_sans()
 }
 
 /// Whether a protected surface with controls is shown: a protected sheet,
@@ -1121,6 +1121,70 @@ fn release(cx: &mut App) {
 /// whatever the theme names (themes section 8). Theme fonts cannot take
 /// their names (`shared::theme_fonts`).
 pub const PINNED_SANS: &str = "IBM Plex Sans";
+
+/// The faces that draw what the interface's faces lack, such as Japanese,
+/// in the order tried: each platform's sans-serif faces for Japanese, then
+/// for Chinese and Korean. Without them, a weight a platform's sans-serif CJK
+/// face lacks, such as the semibold of headings, falls back to whichever
+/// face has it, which may be a serif one. Faces a machine lacks are skipped.
+const INTERFACE_FALLBACKS: &[&str] = &[
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    "Source Han Sans JP",
+    "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN",
+    "Yu Gothic UI",
+    "Meiryo UI",
+    "Noto Sans CJK SC",
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    "Noto Sans CJK KR",
+    "Apple SD Gothic Neo",
+    "Malgun Gothic",
+];
+
+/// [`INTERFACE_FALLBACKS`] as GPUI takes them.
+pub fn interface_fallbacks() -> FontFallbacks {
+    FontFallbacks::from_fonts(
+        INTERFACE_FALLBACKS
+            .iter()
+            .map(|face| (*face).to_owned())
+            .collect(),
+    )
+}
+
+/// Draws an element's text in the pinned sans face, with its fallbacks.
+pub trait PinnedSans: Styled + Sized {
+    fn pinned_sans(mut self) -> Self {
+        let text = self.text_style();
+        text.font_family = Some(PINNED_SANS.into());
+        text.font_fallbacks = Some(interface_fallbacks());
+        self
+    }
+}
+
+impl<E: Styled> PinnedSans for E {}
+
+/// Gives every window's text [`INTERFACE_FALLBACKS`]: the window's root
+/// surface holds the views and their overlays, which inherit its text style.
+struct TextFallbacks;
+
+impl Render for TextFallbacks {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl gpui_kit::base::RootPlugin for TextFallbacks {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface.text_style().font_fallbacks = Some(interface_fallbacks());
+    }
+}
+
+/// Registers [`TextFallbacks`] for the windows opened afterwards.
+pub fn register_text_fallbacks(cx: &mut App) {
+    gpui_kit::base::Root::register_plugin::<TextFallbacks>(cx, |_, _| TextFallbacks);
+}
 pub const PINNED_MONO: &str = "IBM Plex Mono";
 
 /// Adds the pinned faces to the text system. The web client adds them when
@@ -1164,7 +1228,7 @@ pub fn safe_text(
     };
     gpui_kit::component::label::Label::new(text)
         .text_color(color)
-        .font_family(PINNED_SANS)
+        .pinned_sans()
 }
 
 /// A code to compare or copy on a protected surface, in the pinned
@@ -1236,7 +1300,7 @@ where
                 ..colors.popover
             })
             .text_color(colors.popover_foreground)
-            .font_family(PINNED_SANS)
+            .pinned_sans()
             .ok_variant(ButtonVariant::Custom(ok))
             .cancel_variant(ButtonVariant::Custom(cancel))
     }
@@ -1259,7 +1323,7 @@ where
                 ..colors.popover
             })
             .text_color(colors.popover_foreground)
-            .font_family(PINNED_SANS)
+            .pinned_sans()
     }
 }
 
@@ -1281,7 +1345,7 @@ where
                 ..colors.popover
             })
             .text_color(colors.popover_foreground)
-            .font_family(PINNED_SANS)
+            .pinned_sans()
     }
 }
 
@@ -1579,6 +1643,18 @@ mod tests {
                     .as_ref()
                     .map(|family| family.as_ref()),
                 Some(super::PINNED_SANS)
+            );
+            // What the face lacks, such as Japanese, is drawn by the
+            // platform's sans-serif faces, not whichever face has the weight.
+            assert!(
+                gpui_kit::Styled::style(&mut surface)
+                    .text
+                    .font_fallbacks
+                    .as_ref()
+                    .is_some_and(|fallbacks| fallbacks
+                        .fallback_list()
+                        .iter()
+                        .any(|face| face == "Noto Sans CJK JP"))
             );
             assert!(super::super::theme_fonts::reserved(super::PINNED_SANS));
             assert!(super::super::theme_fonts::reserved(super::PINNED_MONO));
