@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use phoenix_channel_client::SocketStatus;
 use refmd_protocol::wire::Id;
 
 /// Delays between attempts to connect.
@@ -68,6 +69,17 @@ pub fn network_change(online: bool, connected: bool) -> NetworkChange {
     }
 }
 
+/// Whether the socket stopped for good: closed, or disconnected with no
+/// attempt to reconnect scheduled, as when the server ends the sign-in. The
+/// session then connects again itself, which asks for a socket token and so
+/// learns whether the user was signed out.
+pub fn socket_gave_up(status: Option<&SocketStatus>) -> bool {
+    matches!(
+        status,
+        None | Some(SocketStatus::Closed | SocketStatus::Disconnected)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +104,16 @@ mod tests {
         assert_eq!(retry_delay(3, true), Duration::from_secs(10));
         assert_eq!(retry_delay(99, true), Duration::from_secs(60));
         assert_eq!(retry_delay(0, false), OFFLINE_CHECK);
+    }
+
+    #[test]
+    fn a_socket_that_stopped_retrying_ends_the_connection() {
+        assert!(socket_gave_up(None));
+        assert!(socket_gave_up(Some(&SocketStatus::Closed)));
+        assert!(socket_gave_up(Some(&SocketStatus::Disconnected)));
+        assert!(!socket_gave_up(Some(&SocketStatus::WaitingToReconnect)));
+        assert!(!socket_gave_up(Some(&SocketStatus::Connecting)));
+        assert!(!socket_gave_up(Some(&SocketStatus::Connected)));
     }
 
     #[test]

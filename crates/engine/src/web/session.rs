@@ -481,10 +481,13 @@ async fn joined_loop(
                 index_after = INDEX_IDLE;
             }
             now = status.changed().fuse() => {
+                // A socket that will not reconnect by itself, as after the
+                // server ended the sign-in, is connected again from the
+                // start, which finds out whether the user was signed out.
+                if super::offline::socket_gave_up(now.as_ref()) {
+                    return Err(SyncError::Connection("the connection closed".into()));
+                }
                 match now {
-                    None | Some(SocketStatus::Closed) => {
-                        return Err(SyncError::Connection("the connection closed".into()));
-                    }
                     Some(SocketStatus::Connected) if !was_connected => {
                         was_connected = true;
                         catching_up = Some(joined.keys().copied().collect());
@@ -492,7 +495,7 @@ async fn joined_loop(
                         flush_all(context, client, &mut joined, &sender).await?;
                     }
                     Some(SocketStatus::Connected) => {}
-                    Some(_) => {
+                    _ => {
                         if was_connected {
                             context.status(Status::Offline { reason: "Reconnecting".into() });
                         }
