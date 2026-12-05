@@ -10,8 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -343,32 +342,54 @@ impl<B: Manage> Render for SharingPanel<B> {
                             "heading-share-new-link",
                             tr("share.new_link"),
                         ))
-                        .child(h_flex().id("share-level").gap_1().children(
-                            LEVELS.iter().enumerate().map(|(index, (_, label))| {
-                                Button::new(("share-level-option", index))
-                                    .small()
-                                    .label(tr(label))
-                                    .selected(self.level == index)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.level = index;
-                                        cx.notify();
-                                    }))
-                            }),
-                        ))
+                        .child(
+                            h_flex().child(
+                                crate::shared::workbench::segmented(
+                                    "share-level",
+                                    tr("share.new_link"),
+                                    cx,
+                                )
+                                .children(
+                                    LEVELS.iter().enumerate().map(|(index, (_, label))| {
+                                        crate::shared::workbench::segment(
+                                            ("share-level-option", index),
+                                            tr(label),
+                                            self.level == index,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.level = index;
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                                ),
+                            ),
+                        )
                         .child(Label::new(tr("share.expires")).text_sm())
-                        .child(h_flex().id("share-expiry").gap_1().flex_wrap().children(
-                            EXPIRIES.iter().enumerate().map(|(index, (_, label))| {
-                                Button::new(("share-expiry-option", index))
-                                    .small()
-                                    .label(tr(label))
-                                    .selected(self.expiry == index)
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_expiry(index, cx)
-                                        }),
-                                    )
-                            }),
-                        ))
+                        .child(
+                            h_flex().child(
+                                crate::shared::workbench::segmented(
+                                    "share-expiry",
+                                    tr("share.expires"),
+                                    cx,
+                                )
+                                .children(
+                                    EXPIRIES.iter().enumerate().map(|(index, (_, label))| {
+                                        crate::shared::workbench::segment(
+                                            ("share-expiry-option", index),
+                                            tr(label),
+                                            self.expiry == index,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_expiry(index, cx)
+                                            }),
+                                        )
+                                    }),
+                                ),
+                            ),
+                        )
                         .child(
                             v_flex()
                                 .gap_1()
