@@ -158,9 +158,24 @@ defmodule Refmd.Sync.ScopeServer do
   defp reset(state), do: %{state | view: nil, position: 0, library: library()}
 
   # The loaded build of the native protocol library. Views are resources of
-  # the build that made them, so a view made before the library was loaded
-  # again (by the development code reloader) is rebuilt.
-  defp library, do: Refmd.Protocol.module_info(:md5)
+  # the build that made them, so a view made before the development code
+  # reloader loaded the library again is rebuilt. The Elixir module can stay
+  # the same while the library changes, so development builds compare the
+  # library file itself; other builds never reload it.
+  @reloadable Application.compile_env(:refmd, :reload_protocol_library, false)
+
+  if @reloadable do
+    defp library do
+      path = Path.join(:code.priv_dir(:refmd), "native/refmd_nif.so")
+
+      case File.stat(path, time: :posix) do
+        {:ok, %{mtime: mtime, size: size}} -> {mtime, size}
+        {:error, _} -> nil
+      end
+    end
+  else
+    defp library, do: :loaded
+  end
 
   # Only authorization entries, resource keys, link keys, and guest
   # certificates change a server view; a failed submission without them

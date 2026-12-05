@@ -87,3 +87,7 @@ config :swoosh, :api_client, false
 
 # Tests and local development serve the authorization server over HTTP.
 config :refmd, AttestoPhoenix.Config, require_https: false
+
+# Scope servers rebuild their views when the code reloader loads the native
+# protocol library again (Refmd.Sync.ScopeServer).
+config :refmd, :reload_protocol_library, true
