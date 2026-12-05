@@ -198,7 +198,7 @@ impl Hooks for Backend {
             .to_ascii_lowercase();
         (first.starts_with("```") || first.starts_with("~~~"))
             && matches!(language.as_str(), "mermaid" | "math" | "latex")
-            || source.contains("](attachment:")
+            || crate::shared::preview::embeds_attachment(source)
     }
 
     fn document_commands(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
@@ -792,7 +792,9 @@ impl Workbench {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let link = crate::shared::preview::attachment_link(&name, attachment.into());
-                editor.update(cx, |editor, cx| editor.insert_at_cursor(&link, window, cx));
+                editor.update(cx, |editor, cx| {
+                    editor.insert_attachment_link(&link, window, cx)
+                });
                 self.backend.changed();
             }
             Err(refmd_engine::Error::Refused("too_large")) => {

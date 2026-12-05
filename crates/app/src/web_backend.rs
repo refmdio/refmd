@@ -1028,11 +1028,12 @@ impl<T: Transport> Hooks for WebBackend<T> {
         }
     }
 
-    /// Rendered editing draws the blocks the renderer plugins draw as the
-    /// preview does.
+    /// Rendered editing draws the blocks the renderer plugins draw, and
+    /// attached images, as the preview does.
     fn renders_block(source: &str) -> bool {
         crate::shared::preview::fenced_language(source)
             .is_some_and(|language| RENDERED.with(|rendered| rendered.borrow().contains(&language)))
+            || crate::shared::preview::embeds_attachment(source)
     }
 
     type Extra = panels::WebPanels<T>;

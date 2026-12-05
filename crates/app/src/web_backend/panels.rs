@@ -288,7 +288,9 @@ pub fn attach_file<T: Transport>(
         let result = reply.await;
         cx.update(|window, cx| match result {
             Ok(Some(link)) => {
-                editor.update(cx, |editor, cx| editor.insert_at_cursor(&link, window, cx));
+                editor.update(cx, |editor, cx| {
+                    editor.insert_attachment_link(&link, window, cx)
+                });
             }
             Ok(None) => {}
             Err(error) => crate::shared::workbench::notify(window, error, cx),

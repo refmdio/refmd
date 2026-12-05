@@ -182,6 +182,33 @@ impl<B: Backend> DocumentEditor<B> {
         self.save_now(cx);
     }
 
+    /// Inserts the link of an attachment at the caret: an image as a
+    /// paragraph of its own, which previews and rendered editing draw as a
+    /// block, other files as a link in the text.
+    pub fn insert_attachment_link(
+        &mut self,
+        link: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !link.starts_with('!') {
+            self.insert_at_cursor(link, window, cx);
+            return;
+        }
+        let current = self.body.read(cx).value().to_string();
+        let mut cursor = self.body.read(cx).cursor().min(current.len());
+        while !current.is_char_boundary(cursor) {
+            cursor -= 1;
+        }
+        let (updated, after) = as_paragraph(&current, cursor, link);
+        let caret = position(&updated, after);
+        self.body.update(cx, |body, cx| {
+            body.set_value(updated.clone(), window, cx);
+            body.set_cursor_position(caret, window, cx);
+        });
+        self.save_now(cx);
+    }
+
     /// Replaces the text, as an edit of the document, and saves it after a
     /// pause; rendered editing writes its changes this way.
     pub fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -336,6 +363,30 @@ impl<B: Backend> DocumentEditor<B> {
     }
 }
 
+/// `text` with `block` inserted at byte offset `at` as a paragraph of its
+/// own, separated from the text around it by blank lines, and the offset
+/// after it, where the next paragraph starts.
+fn as_paragraph(text: &str, at: usize, block: &str) -> (String, usize) {
+    let (before, after) = text.split_at(at);
+    let lead = if before.is_empty() || before.ends_with("\n\n") {
+        ""
+    } else if before.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let trail = if after.starts_with("\n\n") {
+        ""
+    } else if after.starts_with('\n') || after.is_empty() {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let end = before.len() + lead.len() + block.len();
+    let next = end + if after.is_empty() { 1 } else { 2 };
+    (format!("{before}{lead}{block}{trail}{after}"), next)
+}
+
 fn position(text: &str, offset: usize) -> Position {
     let (line, column) = line_and_column(text, offset);
     Position::new(line, column)
@@ -413,5 +464,35 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             .aria_label(tr("editor.text")),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod paragraph_tests {
+    use super::as_paragraph;
+
+    #[test]
+    fn images_are_inserted_as_paragraphs_of_their_own() {
+        let image = "![a.png](attachment:x)";
+        // Into an empty document.
+        assert_eq!(
+            as_paragraph("", 0, image),
+            (format!("{image}\n"), image.len() + 1)
+        );
+        // Right after a line of text, as after typing it.
+        let (text, next) = as_paragraph("Look:", 5, image);
+        assert_eq!(text, format!("Look:\n\n{image}\n"));
+        assert_eq!(&text[next..], "");
+        // In the middle of a line, which it splits.
+        let (text, next) = as_paragraph("before after", 7, image);
+        assert_eq!(text, format!("before \n\n{image}\n\nafter"));
+        assert_eq!(&text[next..], "after");
+        // Between paragraphs, adding no more blank lines than needed.
+        let (text, next) = as_paragraph("one\n\ntwo", 5, image);
+        assert_eq!(text, format!("one\n\n{image}\n\ntwo"));
+        assert_eq!(&text[next..], "two");
+        let (text, next) = as_paragraph("one\ntwo", 4, image);
+        assert_eq!(text, format!("one\n\n{image}\n\ntwo"));
+        assert_eq!(&text[next..], "two");
     }
 }

@@ -1333,10 +1333,16 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
         .unwrap()
         .document_text(workspace, plan)
         .unwrap();
+    // An image is inserted as a paragraph of its own.
     assert!(text.starts_with("![logo.svg](attachment:"), "{text}");
+    assert!(text.ends_with(")\n"), "{text:?}");
     let attachment = refmd_engine::Id::from(
         crate::shared::preview::attachment_of(
-            text.split('(').nth(1).unwrap().trim_end_matches(')'),
+            text.split('(')
+                .nth(1)
+                .unwrap()
+                .trim_end()
+                .trim_end_matches(')'),
         )
         .unwrap(),
     );
@@ -1358,6 +1364,63 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
+    let preview = cx.read(|cx| workbench.read(cx).preview().unwrap().clone());
+    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into())));
+}
+
+/// An attached image among other text of a paragraph is drawn below the
+/// text before it, not only an image alone in its paragraph.
+#[gpui_kit::test]
+fn shows_an_image_among_the_text_of_a_paragraph(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt as _;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
+    let attachment = engine
+        .lock()
+        .unwrap()
+        .add_attachment(workspace, plan, svg, 4)
+        .unwrap();
+    let link = crate::shared::preview::attachment_link("logo.svg", attachment.into());
+    engine
+        .lock()
+        .unwrap()
+        .set_document_text(workspace, plan, &format!("See {link} and **this**.\n"), 5)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
+        });
+        window.render_frame(cx);
+        window.click(("mode-Preview", 1u64), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let image = window.find_by_label("logo.svg");
+        assert_eq!(image.role(), Some(gpui_kit::Role::Image));
+        assert!(image.visible());
+    })
+    .unwrap();
     let preview = cx.read(|cx| workbench.read(cx).preview().unwrap().clone());
     assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into())));
 }

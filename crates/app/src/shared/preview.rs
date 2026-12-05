@@ -26,6 +26,9 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(5);
 const NODE: &str = "refmd-rendered-block";
 /// The name of the custom Markdown node of an attached image.
 const IMAGE_NODE: &str = "refmd-attached-image";
+/// The name of the custom Markdown node of a paragraph that has attached
+/// images among its text.
+const MIXED_NODE: &str = "refmd-paragraph-with-images";
 
 pub use crate::shared::plugins::view::svg_size;
 
@@ -109,6 +112,12 @@ pub fn fenced_language(source: &str) -> Option<String> {
     })
 }
 
+/// Whether a block of Markdown embeds an attachment, which rendered editing
+/// draws as the preview does, with its images.
+pub fn embeds_attachment(source: &str) -> bool {
+    source.contains("](attachment:")
+}
+
 /// The attachment an image's URL names: `attachment:{id}`.
 pub fn attachment_of(url: &str) -> Option<ItemId> {
     ItemId::decode(url.strip_prefix("attachment:")?)
@@ -160,10 +169,96 @@ pub fn attached_image(data: Vec<u8>) -> Rendered {
 }
 
 /// An image a document embeds from an attachment.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct EmbeddedImage {
     attachment: ItemId,
     alt: String,
+}
+
+/// A part of a paragraph that has attached images among its text: a run of
+/// its Markdown, or an image, drawn below the text before it.
+#[derive(Clone, Debug, PartialEq)]
+enum ParagraphPart {
+    Text(String),
+    Image(EmbeddedImage),
+}
+
+/// The parts of a paragraph, given its children and source, if it embeds an
+/// attached image along with other content; `None` for a paragraph without
+/// one, or with only one image, which is drawn as an image on its own.
+/// `start` is the paragraph's offset in the source its children's positions
+/// count from.
+fn paragraph_parts(
+    children: &[markdown_ast::Node],
+    source: &str,
+    start: usize,
+) -> Option<Vec<ParagraphPart>> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    let mut images = 0;
+    for child in children {
+        let markdown_ast::Node::Image(image) = child else {
+            continue;
+        };
+        let Some(attachment) = attachment_of(&image.url) else {
+            continue;
+        };
+        let position = child.position()?;
+        let (begin, end) = (
+            position.start.offset.checked_sub(start)?,
+            position.end.offset.checked_sub(start)?,
+        );
+        let text = source.get(from..begin)?.trim();
+        if !text.is_empty() {
+            parts.push(ParagraphPart::Text(text.to_owned()));
+        }
+        parts.push(ParagraphPart::Image(EmbeddedImage {
+            attachment,
+            alt: image.alt.clone(),
+        }));
+        images += 1;
+        from = end;
+    }
+    let rest = source.get(from..)?.trim();
+    if !rest.is_empty() {
+        parts.push(ParagraphPart::Text(rest.to_owned()));
+    }
+    (images > 0 && parts.len() > 1).then_some(parts)
+}
+
+/// An attached image as the preview draws it, or its state while it loads or
+/// after it failed.
+fn draw_image(
+    images: &Option<Arc<dyn AttachedImages>>,
+    embedded: &EmbeddedImage,
+    cx: &App,
+) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    match images
+        .as_ref()
+        .map(|images| images.get(embedded.attachment))
+    {
+        Some(Rendered::Image(image, width, height)) if width > 0. => {
+            img(image).w(px(width)).h(px(height)).into_any_element()
+        }
+        Some(Rendered::Image(image, _, _)) => {
+            img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
+        }
+        Some(Rendered::Pending) => {
+            Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
+                .text_sm()
+                .text_color(muted)
+                .into_any_element()
+        }
+        Some(Rendered::Failed(error)) => Label::new(tr_with(
+            "preview.show_failed",
+            &[("name", &embedded.alt), ("error", &error.to_string())],
+        ))
+        .text_sm()
+        .text_color(cx.theme().danger)
+        .into_any_element(),
+        None => div().into_any_element(),
+    }
 }
 
 /// A fenced block that a renderer draws.
@@ -270,6 +365,7 @@ impl Render for Preview {
         let renderer = self.renderer.clone();
         let parser = self.renderer.clone();
         let images = self.images.clone();
+        let mixed_images = self.images.clone();
         let dark = cx.theme().mode.is_dark();
         let view = super::theme_parts::text_view(
             crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone())),
@@ -277,7 +373,7 @@ impl Render for Preview {
             cx,
         )
         .selectable(true)
-        .markdown_block_parser(move |node, _| match node {
+        .markdown_block_parser(move |node, context| match node {
             markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
                 [markdown_ast::Node::Image(image)] => {
                     let attachment = attachment_of(&image.url)?;
@@ -297,7 +393,18 @@ impl Render for Preview {
                         }),
                     )
                 }
-                _ => None,
+                // Images among other text are drawn too, each below the text
+                // before it.
+                children => {
+                    let source = context.node_source(node)?;
+                    let start = node.position()?.start.offset;
+                    let parts = paragraph_parts(children, source, start)?;
+                    Some(
+                        MarkdownNode::new(MIXED_NODE, parts)
+                            .text(source.to_owned())
+                            .markdown(source.to_owned()),
+                    )
+                }
             },
             markdown_ast::Node::Code(code) => {
                 let language = code.lang.as_deref()?.to_ascii_lowercase();
@@ -322,34 +429,49 @@ impl Render for Preview {
             let Some(embedded) = node.data::<EmbeddedImage>() else {
                 return div().into_any_element();
             };
-            let muted = cx.theme().muted_foreground;
             let part = within(&content_chain("preview"), PartName::new("image"));
-            let image = match images
-                .as_ref()
-                .map(|images| images.get(embedded.attachment))
-            {
-                Some(Rendered::Image(image, width, height)) if width > 0. => {
-                    img(image).w(px(width)).h(px(height)).into_any_element()
-                }
-                Some(Rendered::Image(image, _, _)) => {
-                    img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
-                }
-                Some(Rendered::Pending) => {
-                    Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
-                        .text_sm()
-                        .text_color(muted)
-                        .into_any_element()
-                }
-                Some(Rendered::Failed(error)) => Label::new(tr_with(
-                    "preview.show_failed",
-                    &[("name", &embedded.alt), ("error", &error.to_string())],
-                ))
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .into_any_element(),
-                None => div().into_any_element(),
-            };
+            let image = draw_image(&images, embedded, cx);
             div().themed(&part, cx).child(image).into_any_element()
+        })
+        .markdown_block_renderer(MIXED_NODE, move |node, _, cx| {
+            let Some(parts) = node.data::<Vec<ParagraphPart>>() else {
+                return div().into_any_element();
+            };
+            let key = node.source_range().map_or(0, |range| range.start);
+            let image_part = within(&content_chain("preview"), PartName::new("image"));
+            v_flex()
+                .gap_2()
+                .children(parts.iter().enumerate().map(|(index, part)| {
+                    match part {
+                        ParagraphPart::Text(text) => {
+                            crate::shared::links::guard(TextView::markdown(
+                                ElementId::NamedInteger(
+                                    "paragraph-text".into(),
+                                    (key * 64 + index) as u64,
+                                ),
+                                text.clone(),
+                            ))
+                            .selectable(true)
+                            .into_any_element()
+                        }
+                        ParagraphPart::Image(embedded) => div()
+                            .id(ElementId::NamedInteger(
+                                "paragraph-image".into(),
+                                (key * 64 + index) as u64,
+                            ))
+                            .themed(&image_part, cx)
+                            .role(Role::Image)
+                            .test_support()
+                            .aria_label(if embedded.alt.is_empty() {
+                                tr("preview.attached_image").to_string()
+                            } else {
+                                embedded.alt.clone()
+                            })
+                            .child(draw_image(&mixed_images, embedded, cx))
+                            .into_any_element(),
+                    }
+                }))
+                .into_any_element()
         })
         .markdown_block_renderer(NODE, move |node, _, cx| {
             let Some(block) = node.data::<Block>() else {
