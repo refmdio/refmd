@@ -577,6 +577,7 @@ impl PluginsPanel {
                 };
                 alert.on_ok(move |_, window, cx| {
                     let candidate: Candidate = candidate.clone();
+                    let name = crate::shared::plugins::localized(&candidate.manifest.name);
                     this.update(cx, |this, cx| {
                         let result = if replacing {
                             this.admin.registry().replace(candidate);
@@ -585,7 +586,12 @@ impl PluginsPanel {
                             this.admin.registry().install(candidate)
                         };
                         this.message = Some(match result {
-                            Ok(()) => (tr("common.done"), false),
+                            Ok(()) => {
+                                // The address is done with.
+                                this.address
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                (tr_with("plugins.installed", &[("name", &name)]), false)
+                            }
                             Err(error) => (error.into(), true),
                         });
                         this.refresh(window, cx);
