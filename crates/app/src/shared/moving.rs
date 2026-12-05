@@ -1,7 +1,6 @@
 //! Moving the open document or the shown folder into another folder, and
 //! moving it to the trash, from the document menu of either client.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::*;
 
@@ -98,7 +97,7 @@ pub fn choose_move_target<B: Backend + Hooks>(
         .find(|document| document.resource == target)
         .map(|document| display_title(&document.title))
         .unwrap_or_default();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let this = this.clone();
         dialog
             .title(tr_with("tree.move_title", &[("name", &name)]))
@@ -107,18 +106,17 @@ pub fn choose_move_target<B: Backend + Hooks>(
                 |(index, (parent, path))| {
                     let this = this.clone();
                     let parent = *parent;
-                    Button::new(("move-target", index))
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .icon(gpui_kit::component::IconName::Folder)
-                        .label(path.clone())
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| {
-                                move_target(this, target, parent, window, cx)
-                            })
+                    crate::shared::workbench::list_row(
+                        ("move-target", index),
+                        Some(gpui_kit::component::IconName::Folder),
+                        path.clone(),
+                        None,
+                        cx,
+                    )
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| move_target(this, target, parent, window, cx))
                             .ok();
-                        })
+                    })
                 },
             )))
     });

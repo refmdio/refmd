@@ -638,7 +638,7 @@ impl<B: Hooks> Workbench<B> {
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(Label::new(label.clone()))
+                        .child(Label::new(label.clone()).text_sm())
                         .child(Input::new(&name).id("name-input").aria_label(label.clone())),
                 )
                 .footer(
@@ -1019,17 +1019,17 @@ impl<B: Hooks> Workbench<B> {
                         let hit = hit.clone();
                         let this = this.clone();
                         let title = display_title(&hit.title);
-                        Button::new(("search-result", index))
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .icon(IconName::FileText)
-                            .label(title)
-                            .tooltip(workspace.clone())
-                            .on_click(move |_, window, cx| {
-                                this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
-                                    .ok();
-                            })
+                        list_row(
+                            ("search-result", index),
+                            Some(IconName::FileText),
+                            title,
+                            Some(workspace.clone()),
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
+                                .ok();
+                        })
                     }),
             )
             .into_any_element()
@@ -1274,6 +1274,43 @@ pub fn announcer(cx: &App) -> impl IntoElement {
     .absolute()
     .size_0()
     .overflow_hidden()
+}
+
+/// A row of a list the user picks from, such as search results or members:
+/// a quiet full-width button whose content starts at the leading edge, with
+/// an optional icon and a muted detail at the trailing edge. Its accessible
+/// name carries both texts.
+pub fn list_row(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    cx: &App,
+) -> Button {
+    let label: SharedString = label.into();
+    let name: SharedString = match &detail {
+        Some(detail) => format!("{label}, {detail}").into(),
+        None => label.clone(),
+    };
+    let muted = cx.theme().muted_foreground;
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .accessibility_label(name)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .items_center()
+                .when_some(icon, |this, icon| {
+                    this.child(Icon::new(icon).small().text_color(muted))
+                })
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when_some(detail, |this, detail| {
+                    this.child(div().flex_none().text_xs().text_color(muted).child(detail))
+                }),
+        )
 }
 
 /// The heading of a section of a panel, sheet, or screen, which assistive

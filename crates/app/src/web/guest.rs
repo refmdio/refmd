@@ -5,11 +5,12 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -307,19 +308,18 @@ impl GuestView {
                 .children(self.documents.iter().enumerate().map(|(index, document)| {
                     let this = this.clone();
                     let target = document.clone();
-                    Button::new(("guest-document", index))
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .icon(IconName::FileText)
-                        .label(display_title(&document.title))
-                        .when(open.as_ref() == Some(&document.id), |button| {
-                            button.primary()
-                        })
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.open_document(&target, window, cx))
-                                .ok();
-                        })
+                    crate::shared::workbench::list_row(
+                        ("guest-document", index),
+                        Some(IconName::FileText),
+                        display_title(&document.title),
+                        None,
+                        cx,
+                    )
+                    .selected(open.as_ref() == Some(&document.id))
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.open_document(&target, window, cx))
+                            .ok();
+                    })
                 }))
                 .into_any_element(),
         )

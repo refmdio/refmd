@@ -432,15 +432,19 @@ impl<B: Manage> Render for SharingPanel<B> {
                             h_flex()
                                 .justify_end()
                                 .gap_2()
-                                .child(
-                                    Button::new("withdraw-publication")
-                                        .ghost()
-                                        .label(tr("share.withdraw"))
-                                        .disabled(self.publishing)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.publish(true, cx)),
-                                        ),
-                                )
+                                .when(self.published.is_some(), |this| {
+                                    this.child(
+                                        Button::new("withdraw-publication")
+                                            .ghost()
+                                            .label(tr("share.withdraw"))
+                                            .disabled(self.publishing)
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.publish(true, cx)
+                                                }),
+                                            ),
+                                    )
+                                })
                                 .child(
                                     Button::new("publish-document")
                                         .label(tr("share.publish_ellipsis"))

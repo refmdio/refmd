@@ -217,13 +217,15 @@ impl<B: References> Render for DocumentDetails<B> {
         v_flex()
             .id("document-details")
             .test_support()
-            .size_full()
+            .w_full()
             .gap_4()
-            .overflow_y_scroll()
             .child(
                 v_flex()
                     .gap_2()
-                    .child(Label::new(tr("tags.title")).font_weight(FontWeight::SEMIBOLD))
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-tags",
+                        tr("tags.title"),
+                    ))
                     .when(self.tags.is_empty(), |this| {
                         this.child(Label::new(tr("tags.none")).text_sm().text_color(muted))
                     })
@@ -261,18 +263,15 @@ impl<B: References> Render for DocumentDetails<B> {
                         h_flex()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.input).small().id("tag-input")),
+                                div().flex_1().child(
+                                    Input::new(&self.input)
+                                        .id("tag-input")
+                                        .aria_label(tr("tags.add_placeholder")),
+                                ),
                             )
-                            .child(
-                                Button::new("add-tag")
-                                    .small()
-                                    .label(tr("tags.add"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_typed(window, cx)
-                                    })),
-                            ),
+                            .child(Button::new("add-tag").label(tr("tags.add")).on_click(
+                                cx.listener(|this, _, window, cx| this.add_typed(window, cx)),
+                            )),
                     )
                     .when(!suggestions.is_empty(), |this| {
                         this.child(
@@ -296,7 +295,10 @@ impl<B: References> Render for DocumentDetails<B> {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(Label::new(tr("tags.linked_from")).font_weight(FontWeight::SEMIBOLD))
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-linked-from",
+                        tr("tags.linked_from"),
+                    ))
                     .map(|this| match &self.backlinks {
                         None => this.child(Label::new(tr("tags.loading")).text_color(muted)),
                         Some(backlinks) if backlinks.is_empty() => this.child(
@@ -307,14 +309,13 @@ impl<B: References> Render for DocumentDetails<B> {
                         Some(backlinks) => {
                             this.children(backlinks.iter().map(|item| {
                                 let resource = item.resource;
-                                Button::new(SharedString::from(format!(
-                                    "backlink-{}",
-                                    resource.encode()
-                                )))
-                                .ghost()
-                                .small()
-                                .icon(IconName::FileText)
-                                .label(display_title(&item.title))
+                                crate::shared::workbench::list_row(
+                                    SharedString::from(format!("backlink-{}", resource.encode())),
+                                    Some(IconName::FileText),
+                                    display_title(&item.title),
+                                    None,
+                                    cx,
+                                )
                                 .on_click(cx.listener(
                                     move |_, _, _, cx| cx.emit(DetailsEvent::Open(resource)),
                                 ))
@@ -324,7 +325,6 @@ impl<B: References> Render for DocumentDetails<B> {
                     .child(
                         h_flex().child(
                             Button::new("copy-document-link")
-                                .small()
                                 .label(tr("tags.copy_link"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
@@ -377,7 +377,7 @@ pub fn open_details<B: Hooks + References>(
         this.open_document(*resource, window, cx);
     })
     .detach();
-    let heading = display_title(&title);
+    let heading = tr_with("tags.sheet_title", &[("title", &display_title(&title))]);
     window.open_sheet(cx, move |sheet, _, _| {
         sheet
             .title(heading.clone())

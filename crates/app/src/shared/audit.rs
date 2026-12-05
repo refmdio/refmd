@@ -287,7 +287,7 @@ impl<B: Audit> Render for AuditPanel<B> {
         v_flex()
             .id("audit-panel")
             .test_support()
-            .size_full()
+            .w_full()
             .gap_3()
             .child(Label::new(tr("audit.hint")).text_sm().text_color(muted))
             .when(forbidden, |this| {
@@ -335,10 +335,10 @@ impl<B: Audit> Render for AuditPanel<B> {
                 },
             )
             .child(
+                // The sheet scrolls the rows: a region of its own here
+                // would have no height to fill.
                 v_flex()
                     .id("audit-rows")
-                    .flex_1()
-                    .overflow_y_scroll()
                     .children(rows.into_iter().map(|row| {
                         let id = SharedString::from(format!(
                             "audit-{}-{:?}-{}",

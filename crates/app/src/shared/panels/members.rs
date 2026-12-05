@@ -582,17 +582,19 @@ impl<B: Manage> Render for MembersPanel<B> {
             .map(|(index, member)| {
                 let account = member.account;
                 let name = self.display_name(member);
-                Button::new(("member", index))
-                    .ghost()
-                    .w_full()
-                    .justify_start()
-                    .selected(self.selected == Some(account))
-                    .label(format!("{name} · {}", member.role_name))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(account);
-                        cx.notify();
-                    }))
-                    .into_any_element()
+                crate::shared::workbench::list_row(
+                    ("member", index),
+                    None,
+                    name,
+                    Some(member.role_name.clone().into()),
+                    cx,
+                )
+                .selected(self.selected == Some(account))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = Some(account);
+                    cx.notify();
+                }))
+                .into_any_element()
             })
             .collect();
         let roles = self.roles.clone();
@@ -617,16 +619,22 @@ impl<B: Manage> Render for MembersPanel<B> {
                                 .aria_label(tr("members.email_address")),
                         )
                         .child(
-                            RadioGroup::horizontal("invite-role")
-                                .selected_index(Some(self.invite_role))
-                                .children(roles.iter().enumerate().map(|(index, role)| {
-                                    Radio::new(("invite-role-option", index))
-                                        .label(role.name.clone())
-                                }))
-                                .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                    this.invite_role = *index;
-                                    cx.notify();
-                                })),
+                            h_flex()
+                                .gap_3()
+                                .flex_wrap()
+                                .child(Label::new(tr("members.role")).text_sm())
+                                .child(
+                                    RadioGroup::horizontal("invite-role")
+                                        .selected_index(Some(self.invite_role))
+                                        .children(roles.iter().enumerate().map(|(index, role)| {
+                                            Radio::new(("invite-role-option", index))
+                                                .label(role.name.clone())
+                                        }))
+                                        .on_change(cx.listener(|this, index: &usize, _, cx| {
+                                            this.invite_role = *index;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                         .child(
                             h_flex().justify_end().child(

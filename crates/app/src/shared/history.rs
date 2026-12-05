@@ -227,15 +227,15 @@ impl<B: History> Render for HistoryPanel<B> {
                             .iter()
                             .enumerate()
                             .map(|(index, (version, email))| {
-                                Button::new(("version", index))
-                                    .ghost()
-                                    .w_full()
-                                    .justify_start()
-                                    .selected(self.selected == Some(index))
-                                    .label(self.label(version, email.as_ref()))
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.select(index, cx)),
-                                    )
+                                crate::shared::workbench::list_row(
+                                    ("version", index),
+                                    None,
+                                    self.label(version, email.as_ref()),
+                                    None,
+                                    cx,
+                                )
+                                .selected(self.selected == Some(index))
+                                .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
                             }),
                     ),
             )
