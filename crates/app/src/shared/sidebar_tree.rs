@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -65,6 +66,10 @@ pub struct KeyboardTree {
     open: Open,
     menu: Option<Menu>,
     theme: Chain,
+    /// The row being renamed in place, with the field of its new name, and
+    /// what Escape in the field does.
+    renaming: Option<(ItemId, Entity<InputState>)>,
+    cancel: Option<Open>,
 }
 
 impl KeyboardTree {
@@ -84,7 +89,21 @@ impl KeyboardTree {
             open: Rc::new(open),
             menu: None,
             theme,
+            renaming: None,
+            cancel: None,
         }
+    }
+
+    /// Shows the field of a row's new name in place of its title; the tree
+    /// leaves its keys to the field meanwhile.
+    pub fn renaming(
+        mut self,
+        renaming: Option<(ItemId, Entity<InputState>)>,
+        cancel: impl Fn(ItemId, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.renaming = renaming;
+        self.cancel = Some(Rc::new(cancel));
+        self
     }
 
     /// The menu of a row, opened by a secondary click or Shift+F10.
@@ -207,6 +226,8 @@ impl RenderOnce for KeyboardTree {
         let visible = shown(&self.rows, &open);
         let count = visible.len();
         let rows = Rc::new(self.rows);
+        let renaming = self.renaming.clone();
+        let typing = renaming.is_some();
         let keys = {
             let (rows, open, state, activate) = (
                 rows.clone(),
@@ -217,6 +238,9 @@ impl RenderOnce for KeyboardTree {
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
                 let keystroke = &event.keystroke;
                 let modifiers = &keystroke.modifiers;
+                if typing {
+                    return;
+                }
                 if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
                     return;
                 }
@@ -263,6 +287,11 @@ impl RenderOnce for KeyboardTree {
                     .map(|(position, (index, depth))| {
                         let row = rows[index].clone();
                         let id = row.id;
+                        let field = renaming
+                            .as_ref()
+                            .filter(|(renamed, _)| *renamed == id)
+                            .map(|(_, input)| input.clone());
+                        let editing = field.is_some();
                         let on_cursor = cursor == Some(id);
                         let open_row = open.contains(&id);
                         // Every folder has its chevron, an empty one too.
@@ -359,7 +388,29 @@ impl RenderOnce for KeyboardTree {
                                     .gap_2()
                                     .justify_between()
                                     .overflow_x_hidden()
-                                    .child(div().truncate().child(row.title.clone()))
+                                    .map(|this| match field {
+                                        Some(input) => {
+                                            let cancel = self.cancel.clone();
+                                            this.child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    // Escape keeps the old name.
+                                                    .capture_key_down(move |event, window, cx| {
+                                                        if event.keystroke.key == "escape"
+                                                            && let Some(cancel) = &cancel
+                                                        {
+                                                            cx.stop_propagation();
+                                                            cancel(id, window, cx);
+                                                        }
+                                                    })
+                                                    .child(Input::new(&input).xsmall()),
+                                            )
+                                        }
+                                        None => {
+                                            this.child(div().truncate().child(row.title.clone()))
+                                        }
+                                    })
                                     .when_some(row.detail.clone(), |this, detail| {
                                         this.child(
                                             div()
@@ -371,6 +422,9 @@ impl RenderOnce for KeyboardTree {
                                     }),
                             )
                             .on_click(move |_, window, cx| {
+                                if editing {
+                                    return;
+                                }
                                 state.update(cx, |state, _| state.cursor = Some(id));
                                 activate(id, window, cx);
                             });

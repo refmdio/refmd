@@ -87,9 +87,18 @@ pub fn choose_move_target<B: Backend + Hooks>(
     window: &mut Window,
     cx: &mut Context<Workbench<B>>,
 ) {
-    let Some(target) = target(workbench, cx) else {
-        return;
-    };
+    if let Some(target) = target(workbench, cx) {
+        choose_move(workbench, target, window, cx);
+    }
+}
+
+/// Opens the dialog that chooses where a document or folder moves.
+pub fn choose_move<B: Backend + Hooks>(
+    workbench: &mut Workbench<B>,
+    target: ItemId,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
     let choices = choices(workbench, target);
     let this = cx.entity().downgrade();
     let name = workbench
@@ -153,7 +162,19 @@ pub fn trash_target<B: Backend + Hooks>(
     window: &mut Window,
     cx: &mut Context<Workbench<B>>,
 ) {
-    let (Some(workspace), Some(target)) = (workbench.workspace, target(workbench, cx)) else {
+    if let Some(target) = target(workbench, cx) {
+        trash(workbench, target, window, cx);
+    }
+}
+
+/// Moves a document or folder to the trash, closing its tabs.
+pub fn trash<B: Backend + Hooks>(
+    workbench: &mut Workbench<B>,
+    target: ItemId,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    let Some(workspace) = workbench.workspace else {
         return;
     };
     workbench.save_editor(cx);

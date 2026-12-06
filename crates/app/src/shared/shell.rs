@@ -7,7 +7,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -74,6 +74,9 @@ pub struct Shell {
     /// Whether the share popover stepped aside for a dialog, such as the
     /// confirmation to revoke a link, and comes back when it closes.
     pub share_aside: bool,
+    /// The document or folder being renamed in the tree, with the field of
+    /// its new name.
+    pub renaming: Option<(ItemId, Entity<InputState>, Subscription)>,
 }
 
 impl Default for Shell {
@@ -88,6 +91,7 @@ impl Default for Shell {
             sharing: None,
             share_open: false,
             share_aside: false,
+            renaming: None,
         }
     }
 }
@@ -640,6 +644,19 @@ impl<B: Hooks> Workbench<B> {
                     .ok();
                 },
             )
+            .renaming(
+                self.shell
+                    .renaming
+                    .as_ref()
+                    .map(|(resource, input, _)| (*resource, input.clone())),
+                {
+                    let this = cx.entity().downgrade();
+                    move |_, window, cx| {
+                        this.update(cx, |this, cx| this.finish_rename(false, window, cx))
+                            .ok();
+                    }
+                },
+            )
             .row_menu(move |resource, popup, window, cx| {
                 Workbench::<B>::tree_menu(&menu, resource, popup, window, cx)
             })
@@ -720,6 +737,8 @@ impl<B: Hooks> Workbench<B> {
                     None => item,
                 }
             };
+        // Opening or creating, then moving, then renaming and deleting, as
+        // a file explorer's menu has them.
         let mut popup = popup;
         if folder {
             if editable {
@@ -744,24 +763,120 @@ impl<B: Hooks> Workbench<B> {
             }
             popup = popup.item(run(
                 tr("shell.folder_details"),
-                None,
+                Some(Icon::new(Lucide::Info)),
                 |this, folder, window, cx| this.open_document(folder, window, cx),
             ));
         } else {
             popup = popup
                 .item(run(
                     tr("shell.open_in_new_tab"),
-                    None,
+                    Some(Icon::new(Lucide::FilePlus)),
                     |this, resource, window, cx| this.open_in_new_tab(resource, window, cx),
                 ))
                 .item(run(
                     tr("shell.open_to_the_right"),
-                    None,
+                    Some(Icon::new(Lucide::Columns2)),
                     |this, resource, window, cx| this.open_to_the_right(resource, window, cx),
                 ));
         }
+        if editable {
+            popup = popup
+                .separator()
+                .item(run(
+                    tr("tree.move_menu"),
+                    Some(Icon::new(Lucide::FolderInput)),
+                    |this, resource, window, cx| {
+                        super::moving::choose_move(this, resource, window, cx)
+                    },
+                ))
+                .separator()
+                .item(run(
+                    tr("tree.rename_menu"),
+                    Some(Icon::new(Lucide::Pencil)),
+                    |this, resource, window, cx| this.start_rename(resource, window, cx),
+                ))
+                .item(
+                    run(
+                        tr("tree.move_to_trash"),
+                        Some(Icon::new(Lucide::Trash)),
+                        |this, resource, window, cx| {
+                            super::moving::trash(this, resource, window, cx)
+                        },
+                    )
+                    .danger(),
+                );
+        }
         let _ = window;
         popup
+    }
+
+    /// Starts renaming a document or folder in place, in the tree, with its
+    /// title selected. Enter or leaving the field keeps the new name, and
+    /// Escape the old one.
+    pub fn start_rename(&mut self, resource: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self
+            .documents
+            .iter()
+            .find(|document| document.resource == resource)
+            .map(|document| document.title.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_rename(true, window, cx);
+            }
+        });
+        input.update(cx, |input, cx| {
+            input.select_all(window, cx);
+            input.focus(window, cx);
+        });
+        self.shell.renaming = Some((resource, input, subscription));
+        cx.notify();
+    }
+
+    /// Ends renaming in the tree: keeps the new name with `keep`, unless it
+    /// is empty or unchanged, and gives the tree focus again.
+    pub fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((resource, input, _)) = self.shell.renaming.take() else {
+            return;
+        };
+        let title = input.read(cx).value().trim().to_owned();
+        let current = self
+            .documents
+            .iter()
+            .find(|document| document.resource == resource)
+            .map(|document| document.title.clone());
+        let focus = self.document_tree.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+        let (Some(workspace), true) = (
+            self.workspace,
+            keep && !title.is_empty() && current.as_deref() != Some(title.as_str()),
+        ) else {
+            return;
+        };
+        let reply = self.backend.rename(workspace, resource, title);
+        super::backend::settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            match result {
+                Ok(()) => {
+                    // The tabs and the open editors show the new title.
+                    let editors: Vec<_> = this
+                        .editing
+                        .open
+                        .iter()
+                        .filter(|(key, _)| (key.1, key.2) == (workspace, resource))
+                        .map(|(_, open)| open.editor.clone())
+                        .collect();
+                    for editor in editors {
+                        editor.update(cx, |editor, cx| editor.refresh(window, cx));
+                    }
+                    this.refresh_lists(cx);
+                }
+                Err(error) => super::workbench::notify(window, error, cx),
+            }
+        });
     }
 
     /// Opens a document in a new tab of the focused pane.

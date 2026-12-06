@@ -2884,3 +2884,112 @@ fn the_ribbon_holds_the_sidebar_toggle_until_hidden(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// A document is renamed in place from its row's menu in the tree: Escape
+/// keeps the old name and Enter the new one, which its tab shows; the menu
+/// also moves it to the trash.
+#[gpui_kit::test]
+fn renames_and_trashes_from_the_trees_menu(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Chooses `label` from the menu of the tree's row titled `row`.
+    let choose = |cx: &mut TestAppContext, row: &str, label: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let center = window
+                .find_all_by_role(gpui_kit::Role::TreeItem)
+                .into_iter()
+                .find(|item| item.label() == Some(row))
+                .expect("the row")
+                .bounds()
+                .center();
+            window.pointer_down(center, gpui_kit::MouseButton::Right, cx);
+            window.pointer_up(center, gpui_kit::MouseButton::Right, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let item = window
+                .find_all_by_label(label)
+                .into_iter()
+                .find(|item| item.role() == Some(gpui_kit::Role::MenuItem))
+                .expect("the menu item")
+                .bounds()
+                .center();
+            window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let title = || {
+        engine
+            .lock()
+            .unwrap()
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|document| document.resource == plan)
+            .map(|document| document.title)
+    };
+    let rename = crate::i18n::tr("tree.rename_menu");
+
+    choose(cx, "Plan", &rename);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Roadmap", cx);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(title().as_deref(), Some("Plan"), "Escape keeps the name");
+
+    choose(cx, "Plan", &rename);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Roadmap", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(title().as_deref(), Some("Roadmap"));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_all_by_role(gpui_kit::Role::Tab)
+                .iter()
+                .any(|tab| tab.label() == Some("Roadmap"))
+        );
+    })
+    .unwrap();
+
+    choose(cx, "Roadmap", &crate::i18n::tr("tree.move_to_trash"));
+    assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
+}
