@@ -189,7 +189,9 @@ const LEVEL: f32 = 1.0625;
 impl RenderOnce for KeyboardTree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.read(cx);
-        let focused = state.focus.contains_focused(window, cx);
+        // The row the keyboard is on is outlined while the keyboard moves
+        // through the tree, not after a click.
+        let focused = state.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let open = state.open.clone();
         let cursor = state
             .cursor

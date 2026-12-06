@@ -282,6 +282,9 @@ impl<B: Hooks> Workbench<B> {
             .px_2()
             .gap_1()
             .items_center()
+            // The line under the header runs on under the tabs.
+            .border_b_1()
+            .border_color(cx.theme().sidebar_border)
             .themed(&chain(&["window", "sidebar", "sidebar-header"]), cx)
             .child(
                 h_flex()

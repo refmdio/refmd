@@ -34,6 +34,10 @@ pub const READABLE: f32 = 43.75;
 const TAB_HEIGHT: f32 = 2.125;
 const TAB_WIDTH: f32 = 12.5;
 
+/// The group of a tab's elements, whose close button shows while the
+/// pointer is over the tab.
+const TAB_GROUP: &str = "pane-tab";
+
 /// The height of a tab's header with its commands, in rem.
 const VIEW_HEADER: f32 = 2.375;
 
@@ -94,8 +98,11 @@ impl<B: Hooks> Workbench<B> {
         };
         let active = pane.active;
         let empty = pane.tabs.is_empty();
+        let count = titles.len();
         let tabs = titles.iter().enumerate().map(|(index, title)| {
             let selected = index == active;
+            // A short line between two tabs neither of which is shown.
+            let separated = !selected && index + 1 < count && index + 1 != active;
             let label: SharedString = title.clone().into();
             let part = PartName::new("tab").state(States::SELECTED, selected);
             let close = Button::new(ElementId::NamedInteger(
@@ -107,6 +114,13 @@ impl<B: Hooks> Workbench<B> {
             .icon(IconName::Close)
             .tooltip(tr_with("tabs.close_named", &[("title", title)]))
             .accessibility_label(tr_with("tabs.close_named", &[("title", title)]))
+            // Other tabs show theirs while the pointer is over them; the
+            // keyboard closes the shown tab.
+            .when(!selected, |this| {
+                this.tab_stop(false)
+                    .invisible()
+                    .group_hover(TAB_GROUP, |style| style.visible())
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.close_tab(id, index, window, cx)
@@ -120,9 +134,11 @@ impl<B: Hooks> Workbench<B> {
                 .aria_label(label.clone())
                 .aria_selected(selected)
                 .test_support()
+                .group(TAB_GROUP)
                 .flex()
                 .items_center()
                 .gap_1()
+                .relative()
                 .h(rems(TAB_HEIGHT))
                 .w(rems(TAB_WIDTH))
                 .min_w(rems(3.))
@@ -132,15 +148,23 @@ impl<B: Hooks> Workbench<B> {
                 .rounded_t(rems(0.625))
                 .text_size(rems(0.8125))
                 .when(selected, |this| {
-                    this.bg(theme.background)
-                        .text_color(theme.foreground)
-                        .border_1()
-                        .border_b_0()
-                        .border_color(theme.border)
+                    this.text_color(theme.foreground)
+                        .child(tab_shape(theme.background, theme.border))
                 })
                 .when(!selected, |this| {
                     this.text_color(theme.muted_foreground)
                         .hover(|this| this.bg(theme.secondary_hover))
+                })
+                .when(separated, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top(px(8.))
+                            .w(px(1.))
+                            .h(px(15.))
+                            .bg(theme.border),
+                    )
                 })
                 .themed(&within(&bar_chain, part), cx)
                 .child(div().flex_1().min_w_0().truncate().child(label))
@@ -677,6 +701,68 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 }
+
+/// The shown tab's outline: rounded at the top, and flaring out at the foot
+/// into the line under the tabs, so that the tab and the document under it
+/// read as one surface. Drawn behind the tab's title, reaching past its
+/// sides by the flare.
+fn tab_shape(fill: Hsla, line: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let radius = px(FLARE);
+            let (x0, x1) = (bounds.left(), bounds.right());
+            let (left, right) = (x0 + radius, x1 - radius);
+            let (top, bottom) = (bounds.top(), bounds.bottom());
+            let half = px(0.5);
+            let mut shape = PathBuilder::fill();
+            shape.move_to(point(x0, bottom - px(1.)));
+            shape.curve_to(point(left, bottom - radius), point(left, bottom - px(1.)));
+            shape.line_to(point(left, top + radius));
+            shape.curve_to(point(left + radius, top), point(left, top));
+            shape.line_to(point(right - radius, top));
+            shape.curve_to(point(right, top + radius), point(right, top));
+            shape.line_to(point(right, bottom - radius));
+            shape.curve_to(point(x1, bottom - px(1.)), point(right, bottom - px(1.)));
+            shape.line_to(point(x1, bottom));
+            shape.line_to(point(x0, bottom));
+            shape.close();
+            if let Ok(path) = shape.build() {
+                window.paint_path(path, fill);
+            }
+            let mut outline = PathBuilder::stroke(px(1.));
+            outline.move_to(point(x0, bottom - half));
+            outline.curve_to(
+                point(left + half, bottom - radius),
+                point(left + half, bottom - half),
+            );
+            outline.line_to(point(left + half, top + radius));
+            outline.curve_to(
+                point(left + radius, top + half),
+                point(left + half, top + half),
+            );
+            outline.line_to(point(right - radius, top + half));
+            outline.curve_to(
+                point(right - half, top + radius),
+                point(right - half, top + half),
+            );
+            outline.line_to(point(right - half, bottom - radius));
+            outline.curve_to(point(x1, bottom - half), point(right - half, bottom - half));
+            if let Ok(path) = outline.build() {
+                window.paint_path(path, line);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .bottom_0()
+    .left(px(-FLARE))
+    .right(px(-FLARE))
+}
+
+/// The radius of the shown tab's corners and of the flare at its foot, in
+/// pixels.
+const FLARE: f32 = 10.;
 
 /// A document's title above its text, as its first heading.
 pub fn inline_title(title: impl Into<SharedString>) -> AnyElement {
