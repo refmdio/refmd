@@ -1358,17 +1358,13 @@ pub fn open_panel_dialog(title: SharedString, content: AnyView, window: &mut Win
         dialog_part(move |dialog, window, _| {
             let width = width.min(window.viewport_size().width - px(48.));
             let height = (window.viewport_size().height - px(200.)).clamp(px(240.), px(640.));
-            dialog
-                .title(title.clone())
-                .w(width)
-                .margin_top(px(60.))
-                .child(
-                    div()
-                        .id("panel-dialog")
-                        .max_h(height)
-                        .overflow_y_scroll()
-                        .child(content.clone()),
-                )
+            dialog.title(title.clone()).w(width).centered().child(
+                div()
+                    .id("panel-dialog")
+                    .max_h(height)
+                    .overflow_y_scroll()
+                    .child(content.clone()),
+            )
         }),
     );
 }

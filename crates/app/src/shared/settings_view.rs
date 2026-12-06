@@ -370,10 +370,12 @@ pub fn open_paged_dialog(
         cx,
         dialog_part(move |dialog, window, _| {
             let width = width.min(window.viewport_size().width - px(48.));
+            // In the middle of the window, which a fixed offset from its top
+            // left only in windows of the dialog's own height.
             dialog
                 .title(title.clone())
                 .w(width)
-                .margin_top(px(60.))
+                .centered()
                 .child(shown.clone())
         }),
     );
