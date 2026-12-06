@@ -584,9 +584,11 @@ pub fn title_field(title: &Entity<InputState>, editable: bool) -> Input {
         .id("document-title")
         .readonly(!editable)
         .appearance(false)
-        // A target of at least 24 pixels (WCAG 2.5.8).
-        .py_1()
+        // As tall as a line of its text, so that descenders show, and a
+        // target of at least 24 pixels (WCAG 2.5.8).
+        .h(rems(1.618 * 1.3))
         .text_size(rems(1.618))
+        .line_height(relative(1.3))
         .font_weight(FontWeight::BOLD)
         .aria_label(tr("editor.title"))
 }
