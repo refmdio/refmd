@@ -574,6 +574,28 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
 
+    // Publishing is a page of its own, shown by its tab.
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+        window.render_frame(cx);
+        assert!(window.try_find("publish-document").is_none());
+        let tab = window
+            .find_all_by_label(&crate::i18n::tr("share.publish_section"))
+            .into_iter()
+            .find(|tab| tab.role() == Some(gpui_kit::Role::Tab))
+            .expect("the tab")
+            .bounds()
+            .center();
+        window.pointer_down(tab, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(tab, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).page()),
+        super::panels::sharing::SharePage::Publish
+    );
+
     // Pressing Publish asks; cancelling publishes nothing.
     press(cx, handle, "publish-document");
     assert!(PUBLISHED.with_borrow(Vec::is_empty));
@@ -623,6 +645,11 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
     });
     let (handle, panel) = open(cx, backend.clone());
     cx.run_until_parked();
+    cx.update(|cx| {
+        panel.update(cx, |panel, cx| {
+            panel.show_page(super::panels::sharing::SharePage::Publish, cx)
+        })
+    });
     cx.read(|cx| {
         assert!(panel.read(cx).listed());
         assert_eq!(

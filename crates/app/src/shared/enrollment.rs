@@ -409,7 +409,7 @@ impl<B: Manage> EnrollmentPromptView<B> {
     }
 
     fn render_access(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::shared::workbench::{segment, segmented};
+        use crate::shared::workbench::segmented;
         v_flex()
             .gap_2()
             // A segmented choice, as elsewhere, on the protected surface's
@@ -419,10 +419,11 @@ impl<B: Manage> EnrollmentPromptView<B> {
                     segmented("access-choice", tr("enrollment.access"), cx)
                         .bg(crate::shared::theme_parts::safe_colors(cx).muted)
                         .child(
-                            segment(
+                            safe_segment(
                                 "access-full",
                                 tr("account.full_access_choice"),
                                 !self.limited,
+                                cx,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.limited = false;
@@ -430,10 +431,11 @@ impl<B: Manage> EnrollmentPromptView<B> {
                             })),
                         )
                         .child(
-                            segment(
+                            safe_segment(
                                 "access-limited",
                                 tr("account.limited_access_choice"),
                                 self.limited,
+                                cx,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.limited = true;
@@ -689,4 +691,18 @@ mod row_tests {
         })
         .unwrap();
     }
+}
+
+/// A choice of a segmented control on this protected screen, in its
+/// protected colors.
+fn safe_segment(
+    id: &'static str,
+    label: SharedString,
+    selected: bool,
+    cx: &App,
+) -> gpui_kit::component::button::Button {
+    let colors = crate::shared::theme_parts::safe_colors(cx);
+    crate::shared::workbench::segment(id, label, selected, cx)
+        .text_color(colors.foreground)
+        .when(selected, |this| this.bg(colors.background))
 }

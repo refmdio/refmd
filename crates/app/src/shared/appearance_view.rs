@@ -55,6 +55,7 @@ fn mode_choice(mode: Mode, cx: &App) -> impl IntoElement {
                     mode_id(option),
                     mode_label(option),
                     mode == option,
+                    cx,
                 )
                 .on_click(move |_, window, cx| Appearance::choose_mode(option, Some(window), cx))
             })),

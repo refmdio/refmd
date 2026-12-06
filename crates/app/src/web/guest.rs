@@ -443,6 +443,7 @@ impl GuestView {
                                                 "guest-preview",
                                                 tr("tabs.mode_preview"),
                                                 !showing_source,
+                                                cx,
                                             )
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| {
@@ -455,6 +456,7 @@ impl GuestView {
                                                 "guest-source",
                                                 tr("tabs.mode_source"),
                                                 showing_source,
+                                                cx,
                                             )
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| {
@@ -746,10 +748,12 @@ impl Render for GuestView {
                 pane => pane,
             };
             let choice = |id: &'static str, label: SharedString, target: Pane| {
-                segment(id, label, pane == target).on_click(cx.listener(move |this, _, _, cx| {
-                    this.pane = target;
-                    cx.notify();
-                }))
+                segment(id, label, pane == target, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.pane = target;
+                        cx.notify();
+                    },
+                ))
             };
             v_flex()
                 .flex_1()

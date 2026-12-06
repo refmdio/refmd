@@ -1458,8 +1458,14 @@ pub fn segmented(id: impl Into<ElementId>, label: SharedString, cx: &App) -> Sta
         .bg(cx.theme().muted)
 }
 
-/// One choice of a [`segmented`] control.
-pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Button {
+/// One choice of a [`segmented`] control: the chosen one raised on the
+/// page's background, as a segmented tab is, which reads in every theme.
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Button {
     use gpui_kit::component::Selectable as _;
     Button::new(id)
         .ghost()
@@ -1467,6 +1473,11 @@ pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, selecte
         .label(label.into())
         .selected(selected)
         .toggled(selected)
+        .when(selected, |this| {
+            this.bg(cx.theme().background)
+                .text_color(cx.theme().foreground)
+                .shadow_xs()
+        })
 }
 
 /// The heading of a section of a panel, sheet, or screen, which assistive

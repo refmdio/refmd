@@ -66,9 +66,11 @@ product does and the qualities it must have.
   verify each other's identity at any time; verification is not required to
   add a member.
 - **F-SHARE-2** Members can create share links to a document or folder. Each
-  link grants either view or edit permission, and can have an expiry and a guest
-  limit. People who open a link participate as guests without an account. A
-  guest invitation is a share link for one named guest.
+  link grants view, comment, or edit permission, and can have an expiry and a
+  guest limit. People who open a link participate as guests without an account.
+  A guest invitation is a share link for one named guest. Sharing lists the
+  links with what each allows, its expiry, and its guest limit, to copy or
+  revoke, and keeps publishing (F-SHARE-4) on a page of its own.
 - **F-SHARE-3** Members and guests with the corresponding permission can
   comment on documents. Comments are encrypted like content. A thread is on
   a range of a document's text, which it follows through edits and whose

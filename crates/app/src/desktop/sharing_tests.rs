@@ -102,12 +102,20 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
     })
     .unwrap();
 
-    // An invitation for one named guest.
+    // An invitation for one named guest, who must be named.
     cx.update_window(handle, |_, window, cx| {
         crate::shared::reveal(window, ("share-expiry-option", 0usize), cx);
         window.click(("share-expiry-option", 0usize), cx);
+        crate::shared::reveal(window, ("share-audience-option", 1usize), cx);
+        window.click(("share-audience-option", 1usize), cx);
+        window.render_frame(cx);
+        crate::shared::reveal(window, "create-link", cx);
+        window.click("create-link", cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    let message = cx.read(|cx| panel.read(cx).message().map(str::to_owned));
+    assert_eq!(message.as_deref(), Some("Enter the guest's name."));
     type_into(cx, "share-invitee", "Carol");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

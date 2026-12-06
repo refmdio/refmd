@@ -149,7 +149,8 @@ The check ran before the workbench took its present layout. Since then the
 workspaces moved from a tree to a menu at the sidebar's foot, a document's
 reading view became one button, the settings and a workspace's members,
 audit log, trash, and transfers became dialogs of pages, sharing became a
-popover under its button, and the file tree gained renaming in place. The
+popover under its button, with its links and publishing on two tabs, and
+the file tree gained renaming in place. The
 automated checks of section 1 cover these; Orca's reading of them is to be
 checked again (section 7).
 

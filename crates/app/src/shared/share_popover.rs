@@ -76,7 +76,7 @@ impl<B: Hooks> Workbench<B> {
                 .ok();
             })
             .content(move |_, window, _| {
-                let height = (window.viewport_size().height * 0.7).max(px(240.));
+                let height = (window.viewport_size().height * 0.8).max(px(240.));
                 v_flex()
                     .w(rems(WIDTH))
                     .max_h(height)

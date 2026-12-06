@@ -1,9 +1,11 @@
-//! Sharing a document or folder by link: creating links with a permission
-//! level, an expiry, and a guest limit, or as an invitation for one named
-//! guest; copying their URLs and revoking them; and publishing a document as
-//! a plaintext web page, with its diagrams drawn as images, listed by search
-//! engines only if the person publishing allows it (F-SHARE-2, F-SHARE-4;
-//! sync, sections 8.4 and 9).
+//! Sharing a document or folder, on two pages: its links, and publishing.
+//! Links are listed with what each allows, until when, and for how many
+//! guests, to copy or revoke; a new one is made with a permission level, who
+//! may join through it (anyone with it, up to a number of guests, or one
+//! named guest), and an expiry. A document is published as a plaintext web
+//! page, with its diagrams drawn as images, listed by search engines only if
+//! the person publishing allows it (F-SHARE-2, F-SHARE-4; sync, sections 8.4
+//! and 9).
 
 use crate::shared::theme_parts::{
     SafeTone, Themed as _, alert_part, panel_chain, protected_alert, safe_text,
@@ -16,6 +18,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -44,19 +47,41 @@ const EXPIRIES: [(Option<u64>, &str); 4] = [
 /// The most guests a link may admit.
 const MAX_GUESTS: u32 = 10_000;
 
+/// The pages of the panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SharePage {
+    #[default]
+    Links,
+    Publish,
+}
+
+/// Who may join through a new link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Audience {
+    /// Anyone who has it, up to a number of guests if one is given.
+    #[default]
+    Anyone,
+    /// One guest, named by the person making it: an invitation.
+    Named,
+}
+
 pub struct SharingPanel<B: Manage> {
     backend: Rc<B>,
     workspace: ItemId,
     resource: ItemId,
     links: Vec<LinkItem>,
     can_share: bool,
+    page: SharePage,
     level: usize,
+    audience: Audience,
     expiry: usize,
     /// The guest limit and the invited guest's name of a new link, made
     /// when the panel is first drawn.
     guest_limit: Option<Entity<InputState>>,
     invitee: Option<Entity<InputState>>,
-    message: Option<(SharedString, bool)>,
+    /// The outcome of the last change on each page, and whether it failed.
+    link_message: Option<(SharedString, bool)>,
+    publish_message: Option<(SharedString, bool)>,
     /// Whether this account may publish the document.
     can_publish: bool,
     /// The address of the document's publication, if it is published.
@@ -83,11 +108,14 @@ impl<B: Manage> SharingPanel<B> {
             resource,
             links: Vec::new(),
             can_share: false,
+            page: SharePage::Links,
             level: 0,
+            audience: Audience::Anyone,
             expiry: 0,
             guest_limit: None,
             invitee: None,
-            message: None,
+            link_message: None,
+            publish_message: None,
             can_publish: false,
             published: None,
             listed: false,
@@ -126,8 +154,29 @@ impl<B: Manage> SharingPanel<B> {
         &self.links
     }
 
+    /// The outcome of the last change on the page shown.
     pub fn message(&self) -> Option<&str> {
-        self.message.as_ref().map(|(message, _)| message.as_ref())
+        let message = match self.page {
+            SharePage::Links => &self.link_message,
+            SharePage::Publish => &self.publish_message,
+        };
+        message.as_ref().map(|(message, _)| message.as_ref())
+    }
+
+    /// Shows a page of the panel; publishing only where the account may.
+    pub fn show_page(&mut self, page: SharePage, cx: &mut Context<Self>) {
+        self.page = page;
+        cx.notify();
+    }
+
+    pub fn page(&self) -> SharePage {
+        self.page
+    }
+
+    /// Chooses who may join through a new link.
+    pub fn set_audience(&mut self, audience: Audience, cx: &mut Context<Self>) {
+        self.audience = audience;
+        cx.notify();
     }
 
     pub fn published(&self) -> Option<&str> {
@@ -176,10 +225,10 @@ impl<B: Manage> SharingPanel<B> {
                 this.publishing = false;
                 match result {
                     Ok(()) => {
-                        this.message = Some((tr("share.withdrawn"), false));
+                        this.publish_message = Some((tr("share.withdrawn"), false));
                         this.published = None;
                     }
-                    Err(error) => this.message = Some((error.into(), true)),
+                    Err(error) => this.publish_message = Some((error.into(), true)),
                 }
                 cx.notify();
             });
@@ -253,10 +302,10 @@ impl<B: Manage> SharingPanel<B> {
                     message.push(' ');
                     message.push_str(&tr_with("share.kept_as_code", &[("blocks", &blocks)]));
                 }
-                self.message = Some((message.into(), false));
+                self.publish_message = Some((message.into(), false));
                 self.published = Some(url);
             }
-            Err(error) => self.message = Some((error.into(), true)),
+            Err(error) => self.publish_message = Some((error.into(), true)),
         }
         cx.notify();
     }
@@ -276,7 +325,13 @@ impl<B: Manage> SharingPanel<B> {
                 .map(|input| input.read(cx).value().trim().to_owned())
                 .unwrap_or_default()
         };
-        let invitee_name = Some(text(&self.invitee)).filter(|name| !name.is_empty());
+        let invitee_name = match self.audience {
+            Audience::Anyone => None,
+            Audience::Named => match text(&self.invitee) {
+                name if name.is_empty() => return Err(tr("share.invitee_required")),
+                name => Some(name),
+            },
+        };
         let limit = text(&self.guest_limit);
         let guest_limit = if invitee_name.is_some() || limit.is_empty() {
             None
@@ -306,7 +361,7 @@ impl<B: Manage> SharingPanel<B> {
         let settings = match self.settings(cx) {
             Ok(settings) => settings,
             Err(message) => {
-                self.message = Some((message, true));
+                self.link_message = Some((message, true));
                 cx.notify();
                 return;
             }
@@ -318,7 +373,7 @@ impl<B: Manage> SharingPanel<B> {
             self.backend
                 .create_share_link_with(self.workspace, self.resource, level, settings);
         settle(self, cx, reply, |this, result, cx| {
-            this.message = Some(match result {
+            this.link_message = Some(match result {
                 Ok((_, url)) => {
                     if let Some(url) = url {
                         cx.write_to_clipboard(ClipboardItem::new_string(url));
@@ -336,7 +391,7 @@ impl<B: Manage> SharingPanel<B> {
         settle(self, cx, reply, |this, result, cx| {
             if let Ok(Some(url)) = result {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
-                this.message = Some((tr("share.link_copied"), false));
+                this.link_message = Some((tr("share.link_copied"), false));
             }
             cx.notify();
         });
@@ -386,7 +441,7 @@ impl<B: Manage> SharingPanel<B> {
     fn revoke(&mut self, link: ItemId, cx: &mut Context<Self>) {
         let reply = self.backend.revoke_share_link(self.workspace, link);
         settle(self, cx, reply, |this, result, cx| {
-            this.message = Some(match result {
+            this.link_message = Some(match result {
                 Ok(()) => (tr("share.revoked"), false),
                 Err(error) => (error.into(), true),
             });
@@ -395,8 +450,107 @@ impl<B: Manage> SharingPanel<B> {
     }
 }
 
-impl<B: Manage> Render for SharingPanel<B> {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+/// A line saying what a change did, or why it failed, beside its action.
+fn status_line(
+    id: &'static str,
+    message: Option<(SharedString, bool)>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let (message, error) = message?;
+    let theme = cx.theme();
+    Some(
+        div()
+            .id(id)
+            .role(Role::Status)
+            .aria_label(message.clone())
+            .test_support()
+            .text_sm()
+            .text_color(if error {
+                theme.danger
+            } else {
+                theme.muted_foreground
+            })
+            .child(message)
+            .into_any_element(),
+    )
+}
+
+/// A label above the control it names.
+fn field(label: SharedString, control: impl IntoElement) -> Div {
+    v_flex()
+        .gap_1()
+        .child(Label::new(label).text_sm())
+        .child(control)
+}
+
+impl<B: Manage> SharingPanel<B> {
+    /// The links, each with what it allows, until when, and for how many
+    /// guests, and its commands.
+    fn render_links(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let now = super::super::text::now_millis();
+        v_flex()
+            .gap_2()
+            .child(crate::shared::workbench::section_heading(
+                "heading-share-links",
+                tr("share.links"),
+            ))
+            .when(self.links.is_empty(), |this| {
+                this.child(
+                    Label::new(tr("share.no_links"))
+                        .text_sm()
+                        .text_color(theme.muted_foreground),
+                )
+            })
+            .children(self.links.iter().enumerate().map(|(index, link)| {
+                let id = link.link;
+                let level = LEVELS
+                    .iter()
+                    .find(|(level, _)| *level == link.level)
+                    .map_or_else(|| tr("share.shared"), |(_, label)| tr(label));
+                let (title, details) = describe_link(link, level, now);
+                let copy = Button::new(("copy-link", index))
+                    .small()
+                    .outline()
+                    .label(tr("share.copy_link"))
+                    .disabled(!link.has_secret)
+                    .when(!link.has_secret, |this| {
+                        this.tooltip(tr("share.copy_unavailable"))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy(id, cx)));
+                h_flex()
+                    .id(("share-link", index))
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(title).text_sm())
+                            .child(
+                                Label::new(details)
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    )
+                    .child(copy)
+                    .when(self.can_share, |this| {
+                        this.child(
+                            Button::new(("revoke-link", index))
+                                .small()
+                                .ghost()
+                                .label(tr("share.revoke"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_revoke(id, window, cx)
+                                })),
+                        )
+                    })
+            }))
+            .into_any_element()
+    }
+
+    /// A new link: what it allows, who may join through it, and until when.
+    fn render_new_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let guest_limit = self
             .guest_limit
@@ -406,13 +560,296 @@ impl<B: Manage> Render for SharingPanel<B> {
             .clone();
         let invitee = self
             .invitee
-            .get_or_insert_with(|| {
-                cx.new(|cx| {
-                    InputState::new(window, cx).placeholder(tr("share.invitee_placeholder"))
-                })
-            })
+            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
             .clone();
-        let inviting = !invitee.read(cx).value().trim().is_empty();
+        let inviting = self.audience == Audience::Named;
+        let choices = |id: &'static str,
+                       label: SharedString,
+                       options: Vec<(SharedString, bool)>,
+                       pick: fn(&mut Self, usize, &mut Context<Self>),
+                       cx: &mut Context<Self>| {
+            h_flex().child(
+                crate::shared::workbench::segmented(id, label, cx).children(
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (option, selected))| {
+                            crate::shared::workbench::segment(
+                                (SharedString::from(format!("{id}-option")), index),
+                                option,
+                                selected,
+                                cx,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| pick(this, index, cx)))
+                        }),
+                ),
+            )
+        };
+        let levels = LEVELS
+            .iter()
+            .enumerate()
+            .map(|(index, (_, label))| (tr(label), self.level == index))
+            .collect();
+        let audiences = [
+            (tr("share.audience_anyone"), !inviting),
+            (tr("share.audience_named"), inviting),
+        ]
+        .into();
+        let expiries = EXPIRIES
+            .iter()
+            .enumerate()
+            .map(|(index, (_, label))| (tr(label), self.expiry == index))
+            .collect();
+        v_flex()
+            .gap_3()
+            .child(crate::shared::workbench::section_heading(
+                "heading-share-new-link",
+                tr("share.new_link"),
+            ))
+            .child(field(
+                tr("share.access"),
+                choices(
+                    "share-level",
+                    tr("share.access"),
+                    levels,
+                    |this, index, cx| {
+                        this.level = index;
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ))
+            .child(
+                field(
+                    tr("share.audience"),
+                    choices(
+                        "share-audience",
+                        tr("share.audience"),
+                        audiences,
+                        |this, index, cx| {
+                            let audience = if index == 1 {
+                                Audience::Named
+                            } else {
+                                Audience::Anyone
+                            };
+                            this.set_audience(audience, cx)
+                        },
+                        cx,
+                    ),
+                )
+                .map(|this| {
+                    // The choice's own field, labelled, under it.
+                    let detail = if inviting {
+                        field(
+                            tr("share.invitee"),
+                            Input::new(&invitee)
+                                .id("share-invitee")
+                                .aria_label(tr("share.invitee")),
+                        )
+                        .child(
+                            Label::new(tr("share.invitee_hint"))
+                                .text_xs()
+                                .text_color(muted),
+                        )
+                    } else {
+                        field(
+                            tr("share.guest_limit"),
+                            Input::new(&guest_limit)
+                                .id("share-guest-limit")
+                                .aria_label(tr("share.guest_limit")),
+                        )
+                    };
+                    this.child(div().pt_1().child(detail))
+                }),
+            )
+            .child(field(
+                tr("share.expires"),
+                choices(
+                    "share-expiry",
+                    tr("share.expires"),
+                    expiries,
+                    |this, index, cx| this.set_expiry(index, cx),
+                    cx,
+                ),
+            ))
+            // What creating, copying, or revoking a link did, above the
+            // action, on a line of its own.
+            .children(status_line("share-message", self.link_message.clone(), cx))
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("create-link")
+                        .primary()
+                        .label(if inviting {
+                            tr("share.create_invitation")
+                        } else {
+                            tr("share.create_link")
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// Publishing the document: whether and where it is published, whether
+    /// search engines may list it, and publishing or withdrawing it.
+    fn render_publish(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let published = self.published.clone();
+        v_flex()
+            .gap_3()
+            .child(
+                Label::new(tr("share.publish_section_hint"))
+                    .text_sm()
+                    .text_color(muted),
+            )
+            .child(
+                v_flex()
+                    .id("publication-state")
+                    .test_support()
+                    .gap_1()
+                    .child(
+                        Label::new(if published.is_some() {
+                            tr("share.is_published")
+                        } else {
+                            tr("share.not_published")
+                        })
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .when_some(published.clone(), |this, url| {
+                        let copied = url.clone();
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div().flex_1().min_w_0().text_sm().truncate().child(
+                                        gpui_kit::component::link::Link::new("publication-url")
+                                            .href(url.clone())
+                                            .child(url),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("copy-publication")
+                                        .small()
+                                        .outline()
+                                        .label(tr("share.copy_address"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copied.clone(),
+                                            ));
+                                            this.publish_message =
+                                                Some((tr("share.address_copied"), false));
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Checkbox::new("publish-listed")
+                            .label(tr("share.allow_search_engines"))
+                            .checked(self.listed)
+                            .disabled(self.publishing)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_listed(*checked, cx)
+                            })),
+                    )
+                    .child(
+                        Label::new(tr("share.search_engines_hint"))
+                            .text_xs()
+                            .text_color(muted),
+                    ),
+            )
+            .children(status_line(
+                "publish-message",
+                self.publish_message.clone(),
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .when(published.is_some(), |this| {
+                        this.child(
+                            Button::new("withdraw-publication")
+                                .ghost()
+                                .label(tr("share.withdraw"))
+                                .disabled(self.publishing)
+                                .on_click(cx.listener(|this, _, _, cx| this.publish(true, cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("publish-document")
+                            .primary()
+                            .label(if published.is_some() {
+                                tr("share.republish_ellipsis")
+                            } else {
+                                tr("share.publish_ellipsis")
+                            })
+                            .loading(self.publishing)
+                            .disabled(self.publishing)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_publish(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl<B: Manage> Render for SharingPanel<B> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        // Publishing is a page of its own where the account may publish.
+        let page = if self.can_publish {
+            self.page
+        } else {
+            SharePage::Links
+        };
+        let tabs = self.can_publish.then(|| {
+            let this = cx.entity().downgrade();
+            TabBar::new("share-pages")
+                .segmented()
+                .selected_index(match page {
+                    SharePage::Links => 0,
+                    SharePage::Publish => 1,
+                })
+                .on_click(move |index: &usize, _, cx| {
+                    let page = if *index == 1 {
+                        SharePage::Publish
+                    } else {
+                        SharePage::Links
+                    };
+                    this.update(cx, |this, cx| this.show_page(page, cx)).ok();
+                })
+                .child(Tab::new().flex_1().label(tr("share.tab_links")))
+                .child(Tab::new().flex_1().label(tr("share.publish_section")))
+        });
+        let body = match page {
+            SharePage::Links => v_flex()
+                .gap_3()
+                .child(
+                    Label::new(tr("share.links_hint"))
+                        .text_xs()
+                        .text_color(muted),
+                )
+                .child(self.render_links(cx))
+                // Without the right to share, the outcome of copying shows
+                // under the links.
+                .when(!self.can_share, |this| {
+                    this.children(status_line("share-message", self.link_message.clone(), cx))
+                })
+                .when(self.can_share, |this| {
+                    this.child(div().h_px().bg(cx.theme().border))
+                        .child(self.render_new_link(window, cx))
+                })
+                .into_any_element(),
+            SharePage::Publish => self.render_publish(cx),
+        };
         v_flex()
             .id("share-panel")
             .themed(&panel_chain(false), cx)
@@ -420,251 +857,37 @@ impl<B: Manage> Render for SharingPanel<B> {
             .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()
             .min_w_0()
-            .gap_4()
-            .child(
-                Label::new(tr("share.links_hint"))
-                    .text_sm()
-                    .text_color(muted),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(crate::shared::workbench::section_heading(
-                        "heading-share-links",
-                        tr("share.links"),
-                    ))
-                    .children(self.links.iter().enumerate().map(|(index, link)| {
-                        let id = link.link;
-                        let level = LEVELS
-                            .iter()
-                            .find(|(level, _)| *level == link.level)
-                            .map_or_else(|| tr("share.shared"), |(_, label)| tr(label));
-                        let level = describe_link(link, level);
-                        h_flex()
-                            .id(("share-link", index))
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(Label::new(level)))
-                            .when(link.has_secret, |this| {
-                                this.child(
-                                    Button::new(("copy-link", index))
-                                        .small()
-                                        .label(tr("share.copy_link"))
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| this.copy(id, cx)),
-                                        ),
-                                )
-                            })
-                            .when(self.can_share, |this| {
-                                this.child(
-                                    Button::new(("revoke-link", index))
-                                        .small()
-                                        .ghost()
-                                        .label(tr("share.revoke"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.confirm_revoke(id, window, cx)
-                                        })),
-                                )
-                            })
-                    }))
-                    .when(self.links.is_empty(), |this| {
-                        this.child(Label::new(tr("share.no_links")).text_color(muted))
-                    }),
-            )
-            // The result of creating, copying, or revoking a link, next to
-            // the links.
-            .when_some(self.message.clone(), |this, (message, error)| {
-                this.child(
-                    div()
-                        .id("share-message")
-                        .role(Role::Status)
-                        .aria_label(message.clone())
-                        .test_support()
-                        .text_color(if error { cx.theme().danger } else { muted })
-                        .child(message),
-                )
-            })
-            .when(self.can_share, |this| {
-                this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(crate::shared::workbench::section_heading(
-                            "heading-share-new-link",
-                            tr("share.new_link"),
-                        ))
-                        .child(
-                            h_flex().child(
-                                crate::shared::workbench::segmented(
-                                    "share-level",
-                                    tr("share.new_link"),
-                                    cx,
-                                )
-                                .children(
-                                    LEVELS.iter().enumerate().map(|(index, (_, label))| {
-                                        crate::shared::workbench::segment(
-                                            ("share-level-option", index),
-                                            tr(label),
-                                            self.level == index,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.level = index;
-                                                cx.notify();
-                                            }),
-                                        )
-                                    }),
-                                ),
-                            ),
-                        )
-                        .child(Label::new(tr("share.expires")).text_sm())
-                        .child(
-                            h_flex().child(
-                                crate::shared::workbench::segmented(
-                                    "share-expiry",
-                                    tr("share.expires"),
-                                    cx,
-                                )
-                                .children(
-                                    EXPIRIES.iter().enumerate().map(|(index, (_, label))| {
-                                        crate::shared::workbench::segment(
-                                            ("share-expiry-option", index),
-                                            tr(label),
-                                            self.expiry == index,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_expiry(index, cx)
-                                            }),
-                                        )
-                                    }),
-                                ),
-                            ),
-                        )
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(Label::new(tr("share.invitee")).text_sm())
-                                .child(
-                                    Input::new(&invitee)
-                                        .id("share-invitee")
-                                        .aria_label(tr("share.invitee")),
-                                )
-                                .child(
-                                    Label::new(tr("share.invitee_hint"))
-                                        .text_xs()
-                                        .text_color(muted),
-                                ),
-                        )
-                        .when(!inviting, |this| {
-                            this.child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(Label::new(tr("share.guest_limit")).text_sm())
-                                    .child(
-                                        Input::new(&guest_limit)
-                                            .id("share-guest-limit")
-                                            .aria_label(tr("share.guest_limit")),
-                                    ),
-                            )
-                        })
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("create-link")
-                                    .primary()
-                                    .label(if inviting {
-                                        tr("share.create_invitation")
-                                    } else {
-                                        tr("share.create_link")
-                                    })
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
-                                    ),
-                            ),
-                        ),
-                )
-            })
-            .when(self.can_publish, |this| {
-                this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(crate::shared::workbench::section_heading(
-                            "heading-share-publish-section",
-                            tr("share.publish_section"),
-                        ))
-                        .child(
-                            Label::new(tr("share.publish_section_hint"))
-                                .text_sm()
-                                .text_color(muted),
-                        )
-                        .when_some(self.published.clone(), |this, url| {
-                            this.child(Label::new(url).text_sm())
-                        })
-                        .child(
-                            Checkbox::new("publish-listed")
-                                .label(tr("share.allow_search_engines"))
-                                .checked(self.listed)
-                                .disabled(self.publishing)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.set_listed(*checked, cx)
-                                })),
-                        )
-                        .child(
-                            Label::new(tr("share.search_engines_hint"))
-                                .text_sm()
-                                .text_color(muted),
-                        )
-                        .child(
-                            h_flex()
-                                .justify_end()
-                                .gap_2()
-                                .when(self.published.is_some(), |this| {
-                                    this.child(
-                                        Button::new("withdraw-publication")
-                                            .ghost()
-                                            .label(tr("share.withdraw"))
-                                            .disabled(self.publishing)
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.publish(true, cx)
-                                                }),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    Button::new("publish-document")
-                                        .label(tr("share.publish_ellipsis"))
-                                        .loading(self.publishing)
-                                        .disabled(self.publishing)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.confirm_publish(window, cx)
-                                        })),
-                                ),
-                        ),
-                )
-            })
+            .gap_3()
+            .children(tabs)
+            .child(body)
     }
 }
 
-/// A link as the list shows it: an invitation names its guest; others give
-/// their level, expiry, and guest limit.
-fn describe_link(link: &LinkItem, level: SharedString) -> SharedString {
-    let mut parts: Vec<String> = Vec::new();
-    match &link.invitee_name {
-        Some(name) => parts.push(tr_with("share.invitation_for", &[("name", name)]).to_string()),
-        None => {
-            if let Some(limit) = link.guest_limit {
-                parts.push(crate::i18n::count("share.up_to_guests", limit as usize));
-            }
-        }
+/// A link as the list shows it: what it allows, and for an invitation whom;
+/// then until when it opens and for how many guests.
+fn describe_link(link: &LinkItem, level: SharedString, now: u64) -> (SharedString, SharedString) {
+    let title = match &link.invitee_name {
+        Some(name) => format!(
+            "{level} · {}",
+            tr_with("share.invitation_for", &[("name", name)])
+        ),
+        None => level.to_string(),
+    };
+    let mut details: Vec<String> = Vec::new();
+    details.push(match link.expires {
+        Some(expires) if expires <= now => tr("share.expired").to_string(),
+        Some(expires) => tr_with(
+            "share.expires_at",
+            &[("time", &super::super::text::format_time(expires))],
+        )
+        .to_string(),
+        None => tr("share.no_expiry").to_string(),
+    });
+    if link.invitee_name.is_none() {
+        details.push(match link.guest_limit {
+            Some(limit) => crate::i18n::count("share.up_to_guests", limit as usize),
+            None => tr("share.any_guests").to_string(),
+        });
     }
-    parts.insert(0, level.to_string());
-    if let Some(expires) = link.expires {
-        parts.push(
-            tr_with(
-                "share.expires_at",
-                &[("time", &super::super::text::format_time(expires))],
-            )
-            .to_string(),
-        );
-    }
-    parts.join(" · ").into()
+    (title.into(), details.join(" · ").into())
 }
