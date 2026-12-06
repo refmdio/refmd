@@ -77,6 +77,9 @@ pub struct Shell {
     /// The document or folder being renamed in the tree, with the field of
     /// its new name.
     pub renaming: Option<(ItemId, Entity<InputState>, Subscription)>,
+    /// Whether the window is narrow, where the sidebars take turns with the
+    /// document and a bar above them holds their toggles.
+    pub narrow: bool,
 }
 
 impl Default for Shell {
@@ -92,6 +95,7 @@ impl Default for Shell {
             share_open: false,
             share_aside: false,
             renaming: None,
+            narrow: false,
         }
     }
 }

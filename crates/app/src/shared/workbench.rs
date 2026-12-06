@@ -1227,6 +1227,7 @@ impl<B: Hooks> Render for Workbench<B> {
         // document, as at 320 CSS pixels or with text at 200%, the sidebar
         // and the document take turns (WCAG 1.4.10, 1.4.4).
         let narrow = window.bounds().size.width < window.rem_size() * 48.;
+        self.shell.narrow = narrow;
         let main = v_flex()
             .size_full()
             .min_w_0()

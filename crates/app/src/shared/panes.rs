@@ -87,11 +87,13 @@ impl<B: Hooks> Workbench<B> {
         let header_chain = within(pane_chain, PartName::new("pane-header"));
         let bar_chain = within(&header_chain, PartName::new("tab-bar"));
         let theme = cx.theme().clone();
-        let left_toggle = (!self.shell.left_open
+        let left_toggle = (!self.shell.narrow
+            && !self.shell.left_open
             && !super::shell::ribbon_shown(cx)
             && super::shell::top_left_pane(&self.editing.layout.root) == id)
             .then(|| self.left_toggle(cx));
-        let right_toggle = (super::shell::top_right_pane(&self.editing.layout.root) == id)
+        let right_toggle = (!self.shell.narrow
+            && super::shell::top_right_pane(&self.editing.layout.root) == id)
             .then(|| self.right_toggle(cx));
         let titles: Vec<String> = if pane.tabs.is_empty() {
             vec![tr("tabs.new_tab").to_string()]

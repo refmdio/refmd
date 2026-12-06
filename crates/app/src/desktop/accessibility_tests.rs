@@ -526,6 +526,18 @@ fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
             width < 768. || zoomed,
             "{width} wide, zoomed {zoomed}"
         );
+        // The bar above a narrow window's document holds the right sidebar's
+        // toggle, which the pane's header then leaves out.
+        let toggles = cx
+            .update_window(handle, |_, window, _| {
+                gpui_kit::test::TestQueryExt::find_all_by_label(
+                    window,
+                    &crate::i18n::tr("shell.open_right"),
+                )
+                .len()
+            })
+            .unwrap();
+        assert_eq!(toggles, 1, "{width} wide, zoomed {zoomed}");
         if narrow {
             // The sidebar, in turn, fits as well.
             cx.update_window(handle, |_, window, cx| window.click("toggle-sidebar", cx))
