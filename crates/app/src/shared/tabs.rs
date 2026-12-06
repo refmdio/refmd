@@ -8,18 +8,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command as Palette, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::tab::{Tab as TabItem, TabBar};
-use gpui_kit::component::text::TextView;
-use gpui_kit::component::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -32,18 +25,17 @@ use super::presence::{self, HEARTBEAT_SECONDS, Peers};
 use super::rendered::RenderedEditor;
 use super::shortcuts::ShortcutsView;
 use super::text::display_title;
-use super::theme_parts::{PartName, Themed as _, chain, within};
-use super::theme_style::States;
+use super::theme_parts::{Themed as _, chain};
 use super::workbench::{Hooks, Place, Workbench};
-use crate::i18n::{tr, tr_with};
+use crate::i18n::tr;
 
 /// How long the layout waits for more changes before it is saved.
 const SAVE_LAYOUT_DELAY: Duration = Duration::from_millis(300);
 /// The shortest time between two presence messages.
 const PRESENCE_INTERVAL: Duration = Duration::from_millis(100);
 
-type Document = (ItemId, ItemId);
-type TabKey = (PaneId, ItemId, ItemId);
+pub(crate) type Document = (ItemId, ItemId);
+pub(crate) type TabKey = (PaneId, ItemId, ItemId);
 
 /// The editors of an open tab.
 pub struct OpenTab<B: Hooks> {
@@ -64,7 +56,7 @@ pub struct Editing<B: Hooks> {
     /// The sizes of the panes of each split, by the split's key, so that
     /// commands can resize them as dragging their dividers does.
     splits: std::cell::RefCell<BTreeMap<u64, Entity<ResizableState>>>,
-    open: BTreeMap<TabKey, OpenTab<B>>,
+    pub(crate) open: BTreeMap<TabKey, OpenTab<B>>,
     pub keymap: Keymap,
     pub peers: Peers,
     pub(crate) shortcuts: Option<WeakEntity<ShortcutsView<B>>>,
@@ -78,16 +70,18 @@ pub struct Editing<B: Hooks> {
     tasks: Vec<Task<()>>,
     /// The width of each pane's body in the last frame, by pane, which
     /// decides whether its side panels fit beside the document.
-    pane_widths: Rc<std::cell::RefCell<BTreeMap<u32, Pixels>>>,
+    pub(crate) pane_widths: Rc<std::cell::RefCell<BTreeMap<u32, Pixels>>>,
+    /// Whether the next document opened goes to a new tab rather than in
+    /// place of the focused tab's.
+    pub(crate) new_tab: bool,
 }
 
-/// The width of the comments beside a document, of a plugin's panes, and the
-/// narrowest a document is shown beside them, in rem, so that they grow with
-/// the text: narrower than that, as in a window 320 pixels wide or with text
-/// at 200%, the panels take the document's place (WCAG 1.4.10, 1.4.4).
-const SIDE_WIDTH: f32 = 20.;
-const PLUGIN_PANES_WIDTH: f32 = 17.5;
-const NARROWEST_DOCUMENT: f32 = 20.;
+/// The width of a plugin's panes beside a document, and the narrowest a
+/// document is shown beside them, in rem, so that they grow with the text:
+/// narrower than that, as in a window 320 pixels wide or with text at 200%,
+/// the panes take the document's place (WCAG 1.4.10, 1.4.4).
+pub(crate) const PLUGIN_PANES_WIDTH: f32 = 17.5;
+pub(crate) const NARROWEST_DOCUMENT: f32 = 20.;
 
 impl<B: Hooks> Default for Editing<B> {
     fn default() -> Self {
@@ -104,6 +98,7 @@ impl<B: Hooks> Default for Editing<B> {
             send: None,
             tasks: Vec::new(),
             pane_widths: Default::default(),
+            new_tab: false,
         }
     }
 }
@@ -215,7 +210,9 @@ impl<B: Hooks> Workbench<B> {
         self.editing.open.get(&(pane, tab.workspace, tab.resource))
     }
 
-    /// Opens a document in a tab of the focused pane.
+    /// Opens a document in the focused pane: in place of its tab's
+    /// document, which the tab can go back to, or in a new tab after
+    /// [`Workbench::open_in_new_tab`].
     pub fn open_tab(
         &mut self,
         workspace: ItemId,
@@ -224,9 +221,14 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editing
-            .layout
-            .open(Tab::new(workspace, resource, title));
+        self.save_editor(cx);
+        let tab = Tab::new(workspace, resource, title);
+        if std::mem::take(&mut self.editing.new_tab) {
+            self.editing.layout.open(tab);
+        } else {
+            self.editing.layout.navigate(tab);
+        }
+        self.forget_hidden_tabs(cx);
         self.place = Place::Nothing;
         let pane = self.editing.layout.focused;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
@@ -464,6 +466,63 @@ impl<B: Hooks> Workbench<B> {
         self.layout_changed(cx);
     }
 
+    /// Drops the editors of documents no tab shows any more, as after a tab
+    /// went on to another document, saving them first.
+    fn forget_hidden_tabs(&mut self, cx: &mut Context<Self>) {
+        let tabs: Vec<TabKey> = self
+            .editing
+            .layout
+            .tabs()
+            .iter()
+            .map(|(pane, _, tab)| (*pane, tab.workspace, tab.resource))
+            .collect();
+        let hidden: Vec<TabKey> = self
+            .editing
+            .open
+            .keys()
+            .filter(|key| !tabs.contains(key))
+            .copied()
+            .collect();
+        for key in hidden {
+            if let Some(open) = self.editing.open.remove(&key) {
+                open.editor.update(cx, |editor, cx| editor.save_now(cx));
+            }
+            let document = (key.1, key.2);
+            if !self.is_open_elsewhere(document, None) {
+                self.backend.close_presence(document.0, document.1);
+                self.editing.peers.forget(document);
+            }
+        }
+    }
+
+    /// Shows the document the focused tab showed before.
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_editor(cx);
+        if self.editing.layout.go_back() {
+            self.after_step(window, cx);
+        }
+    }
+
+    /// Shows the document the focused tab went back from.
+    pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_editor(cx);
+        if self.editing.layout.go_forward() {
+            self.after_step(window, cx);
+        }
+    }
+
+    fn after_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_hidden_tabs(cx);
+        self.place = Place::Nothing;
+        let pane = self.editing.layout.focused;
+        if let Some(tab) = self.editing.layout.active_tab().cloned() {
+            self.ensure_tab(pane, &tab, window, cx);
+        }
+        self.focus_active(window, cx);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+
     /// Drops the editors of panes that no longer exist.
     fn forget_closed_panes(&mut self) {
         let panes: Vec<PaneId> = self.editing.layout.panes().iter().map(|p| p.id).collect();
@@ -502,17 +561,17 @@ impl<B: Hooks> Workbench<B> {
         self.editing.layout.active_tab().map(|tab| tab.mode)
     }
 
-    /// Switches the focused tab between its preview and how it was edited.
+    /// Switches the focused tab between reading and editing.
     pub fn toggle_preview_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.mode() {
-            Some(Mode::Preview) => self.set_mode(Mode::Source, window, cx),
+            Some(Mode::Preview) => self.set_mode(Mode::Rendered, window, cx),
             Some(_) => self.set_mode(Mode::Preview, window, cx),
             None => {}
         }
     }
 
     /// Moves keyboard focus into the focused tab's editor.
-    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.editing.layout.active_tab() else {
             self.land_focus(window, cx);
             return;
@@ -640,10 +699,12 @@ impl<B: Hooks> Workbench<B> {
             Command::NewFolder => self.new_folder(window, cx),
             Command::NewWorkspace => self.new_workspace(window, cx),
             Command::LinkToDocument => self.link_to_document(0, window, cx),
-            Command::SearchDocuments => {
-                self.search
-                    .update(cx, |search, cx| search.focus(window, cx));
-            }
+            Command::SearchDocuments => self.focus_search(window, cx),
+            Command::GoBack => self.go_back(window, cx),
+            Command::GoForward => self.go_forward(window, cx),
+            Command::NewTab => self.new_tab(window, cx),
+            Command::ToggleLeftSidebar => self.toggle_left_sidebar(cx),
+            Command::ToggleRightSidebar => self.toggle_right_sidebar(cx),
             Command::EditSource => self.set_mode(Mode::Source, window, cx),
             Command::EditRendered => match self.mode() {
                 Some(Mode::Rendered) => self.set_mode(Mode::Source, window, cx),
@@ -841,7 +902,9 @@ impl<B: Hooks> Workbench<B> {
                 let confirmed = found.clone();
                 dialog
                     .title(tr("tabs.commands"))
-                    .w(px(520.))
+                    .w(cx.theme().font_size * super::panes::READABLE)
+                    .margin_top(px(135.))
+                    .close_button(false)
                     .themed(&chain(&["window", "dialog"]), cx)
                     .child(
                         Palette::new(&state)
@@ -930,33 +993,38 @@ impl<B: Hooks> Workbench<B> {
                 });
                 let (choose, this, cancel_this) = (choose.clone(), this.clone(), this.clone());
                 let (previous, cancel_previous) = (previous.clone(), previous.clone());
-                dialog.title(title.clone()).w(px(520.)).child(
-                    Palette::new(&state)
-                        .placeholder(placeholder.clone())
-                        .filterable(false)
-                        .items(items)
-                        .on_query(|_, window, _| window.refresh())
-                        .on_confirm(move |path, window, cx| {
-                            let Some(item) = chosen.get(path.row).copied() else {
-                                return;
-                            };
-                            window.close_dialog(cx);
-                            let choose = choose.clone();
-                            this.update(cx, |this, cx| {
-                                this.return_focus(previous.clone(), window, cx);
-                                choose(this, item, window, cx)
-                            })
-                            .ok();
-                        })
-                        .on_cancel(move |window, cx| {
-                            window.close_dialog(cx);
-                            cancel_this
-                                .update(cx, |this, cx| {
-                                    this.return_focus(cancel_previous.clone(), window, cx)
+                dialog
+                    .title(title.clone())
+                    .w(cx.theme().font_size * super::panes::READABLE)
+                    .margin_top(px(135.))
+                    .close_button(false)
+                    .child(
+                        Palette::new(&state)
+                            .placeholder(placeholder.clone())
+                            .filterable(false)
+                            .items(items)
+                            .on_query(|_, window, _| window.refresh())
+                            .on_confirm(move |path, window, cx| {
+                                let Some(item) = chosen.get(path.row).copied() else {
+                                    return;
+                                };
+                                window.close_dialog(cx);
+                                let choose = choose.clone();
+                                this.update(cx, |this, cx| {
+                                    this.return_focus(previous.clone(), window, cx);
+                                    choose(this, item, window, cx)
                                 })
                                 .ok();
-                        }),
-                )
+                            })
+                            .on_cancel(move |window, cx| {
+                                window.close_dialog(cx);
+                                cancel_this
+                                    .update(cx, |this, cx| {
+                                        this.return_focus(cancel_previous.clone(), window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    )
             }),
         );
     }
@@ -1013,6 +1081,17 @@ impl<B: Hooks> Workbench<B> {
     /// Opens a document or folder of the selected workspace by typing part
     /// of its name.
     pub fn go_to_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_document(false, window, cx);
+    }
+
+    /// Opens a document chosen by typing part of its name, in a new tab or
+    /// in place of the focused tab's.
+    pub(crate) fn choose_document(
+        &mut self,
+        in_new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let titles: std::collections::HashMap<ItemId, (String, Option<ItemId>)> = self
             .documents
             .iter()
@@ -1045,8 +1124,12 @@ impl<B: Hooks> Workbench<B> {
             tr("command.go_to_document"),
             tr("tabs.type_document"),
             entries,
-            Rc::new(|this, resource, window, cx| {
-                this.open_document(resource, window, cx);
+            Rc::new(move |this, resource, window, cx| {
+                if in_new_tab {
+                    this.open_in_new_tab(resource, window, cx);
+                } else {
+                    this.open_document(resource, window, cx);
+                }
                 // The text of the document it opened, ready for typing.
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |editor, cx| {
@@ -1448,342 +1531,7 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    fn render_pane(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
-        let Some(pane) = self.editing.layout.pane(id) else {
-            return div().into_any_element();
-        };
-        let focused = self.editing.layout.focused == id;
-        let several = self.editing.layout.panes().len() > 1;
-        let mode = pane.active_tab().map(|tab| tab.mode);
-        // A document of a plugin-defined type shows only the plugin's view.
-        let typed = pane
-            .active_tab()
-            .and_then(|tab| self.editing.open.get(&(id, tab.workspace, tab.resource)))
-            .is_some_and(|open| open.kind.is_some());
-        let pane_chain = vec![
-            PartName::new("window"),
-            PartName::new("pane").state(States::FOCUS, focused),
-        ];
-        let header_chain = within(&pane_chain, PartName::new("pane-header"));
-        let bar_chain = within(&header_chain, PartName::new("tab-bar"));
-        let tabs = pane.tabs.iter().enumerate().map(|(index, tab)| {
-            let title = self.tab_title(tab);
-            let label: SharedString = title.clone().into();
-            let part = PartName::new("tab").state(States::SELECTED, index == pane.active);
-            TabItem::new()
-                .themed(&within(&bar_chain, part), cx)
-                .label(label.clone())
-                .aria_label(label.clone())
-                .suffix(
-                    Button::new(ElementId::NamedInteger(
-                        format!("close-tab-{}", id.0).into(),
-                        index as u64,
-                    ))
-                    .ghost()
-                    .small()
-                    .icon(IconName::Close)
-                    .tooltip(tr_with("tabs.close_named", &[("title", &title)]))
-                    .accessibility_label(tr_with("tabs.close_named", &[("title", &title)]))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(id, index, window, cx)
-                    })),
-                )
-        });
-        let mode_button = |name: &'static str, target: Mode, cx: &mut Context<Self>| {
-            Button::new(ElementId::NamedInteger(
-                format!("mode-{name}").into(),
-                u64::from(id.0),
-            ))
-            .ghost()
-            .small()
-            .label(tr(&format!("tabs.mode_{}", target.name())))
-            .selected(mode == Some(target))
-            .toggled(mode == Some(target))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.editing.layout.focus(id);
-                this.set_mode(target, window, cx);
-            }))
-        };
-        let tab_bar = TabBar::new(ElementId::NamedInteger("tabs".into(), u64::from(id.0)))
-            .underline()
-            .pl_2()
-            .selected_index(pane.active)
-            .themed(&bar_chain, cx)
-            .children(tabs)
-            .on_click(cx.listener(move |this, index: &usize, window, cx| {
-                this.activate_tab(id, *index, window, cx)
-            }));
-        // The focused pane's header also carries the commands for its
-        // document, so that they name the document they act on.
-        let commands = if focused && pane.active_tab().is_some() {
-            let this = cx.entity().downgrade();
-            let plugin_actions = self.plugin_document_actions(cx);
-            B::document_commands(self, cx)
-                .into_iter()
-                .chain(std::iter::once(
-                    Button::new("document-menu")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Ellipsis)
-                        .tooltip(tr("tabs.document_menu"))
-                        .accessibility_label(tr("tabs.document_menu"))
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                            let menu = B::document_menu(&this, menu, window, cx);
-                            Workbench::<B>::with_plugin_actions(&this, menu, &plugin_actions)
-                        })
-                        .into_any_element(),
-                ))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // The tabs, and beside them the modes and the document's commands,
-        // which wrap under the tabs in a narrow pane (WCAG 1.4.10).
-        // The sidebars' toggles sit in the corners of the panes' headers.
-        let left_toggle = (!self.shell.left_open
-            && super::shell::top_left_pane(&self.editing.layout.root) == id)
-            .then(|| self.left_toggle(cx));
-        let right_toggle = (super::shell::top_right_pane(&self.editing.layout.root) == id)
-            .then(|| self.right_toggle(cx));
-        let tab_bar = h_flex()
-            .id(ElementId::NamedInteger(
-                "pane-header".into(),
-                u64::from(id.0),
-            ))
-            .w_full()
-            .flex_wrap()
-            // One border spans the header, also when the controls wrap
-            // under the tabs; the tab bar's own baseline and its selected
-            // tab's underline lie on it, one pixel lower.
-            .items_end()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .themed(&header_chain, cx)
-            .children(left_toggle.map(|toggle| div().px_1().py_1().child(toggle)))
-            .child(div().flex_1().min_w(px(160.)).mb(px(-1.)).child(tab_bar))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .items_center()
-                    .when(!typed, |this| {
-                        this.child(
-                            h_flex()
-                                .id(ElementId::NamedInteger("modes".into(), u64::from(id.0)))
-                                .role(Role::Group)
-                                .aria_label(tr("tabs.modes"))
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded(cx.theme().radius)
-                                .bg(cx.theme().muted)
-                                .child(mode_button("Source", Mode::Source, cx))
-                                .child(mode_button("Rendered", Mode::Rendered, cx))
-                                .child(mode_button("Preview", Mode::Preview, cx)),
-                        )
-                    })
-                    // A divider separates the modes from the commands, where
-                    // there are both.
-                    .when(!typed && !commands.is_empty(), |this| {
-                        this.child(div().w_px().h_4().mx_1().bg(cx.theme().border))
-                    })
-                    .children(commands)
-                    .child(
-                        Button::new(ElementId::NamedInteger(
-                            "split-right".into(),
-                            u64::from(id.0),
-                        ))
-                        .ghost()
-                        .small()
-                        .icon(IconName::PanelRight)
-                        .tooltip(tr("command.split_right"))
-                        .accessibility_label(tr("command.split_right"))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.editing.layout.focus(id);
-                                this.split(Axis::Row, window, cx);
-                            },
-                        )),
-                    )
-                    .children(right_toggle),
-            );
-        let carets = pane
-            .active_tab()
-            .map(|tab| self.editing.peers.of(tab.document()))
-            .unwrap_or_default();
-        v_flex()
-            .id(ElementId::NamedInteger("pane".into(), u64::from(id.0)))
-            .test_support()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .when(several, |this| {
-                this.border_t_2().border_color(if focused {
-                    cx.theme().ring
-                } else {
-                    transparent_black()
-                })
-            })
-            .themed(&pane_chain, cx)
-            .on_any_mouse_down(
-                cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
-            )
-            .child(tab_bar)
-            .when(!carets.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .id(ElementId::NamedInteger("present".into(), u64::from(id.0)))
-                        .test_support()
-                        .px_6()
-                        .pt_1()
-                        .gap_3()
-                        .text_xs()
-                        .children(carets.iter().map(|caret| {
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .size_2()
-                                        .rounded_full()
-                                        .bg(presence::color(caret.color, cx)),
-                                )
-                                .child(Label::new(caret.name.clone()).text_xs())
-                        })),
-                )
-            })
-            .child({
-                let side = pane
-                    .active_tab()
-                    .and_then(|tab| B::pane_side(self, (tab.workspace, tab.resource), focused, cx));
-                let plugin_panes = if focused && pane.active_tab().is_some() {
-                    self.render_plugin_panes(cx)
-                } else {
-                    None
-                };
-                let rem = cx.theme().font_size;
-                let needed = side.as_ref().map_or(0., |_| SIDE_WIDTH)
-                    + plugin_panes.as_ref().map_or(0., |_| PLUGIN_PANES_WIDTH);
-                let width = self.editing.pane_widths.borrow().get(&id.0).copied();
-                let beside = needed == 0.
-                    || width.is_none_or(|width| width >= rem * (needed + NARROWEST_DOCUMENT));
-                // The body's width, measured in each frame; a change draws
-                // the window again in the next one.
-                let widths = self.editing.pane_widths.clone();
-                let measure = canvas(
-                    move |bounds, window, _| {
-                        let changed = widths.borrow_mut().insert(id.0, bounds.size.width)
-                            != Some(bounds.size.width);
-                        if changed {
-                            // Not now: the window is being drawn.
-                            window.on_next_frame(|window, _| window.refresh());
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full();
-                if beside {
-                    h_flex()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .items_start()
-                        .child(measure)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .child(self.render_tab_content(id, cx)),
-                        )
-                        .children(
-                            side.map(|side| {
-                                div().w(rem * SIDE_WIDTH).flex_none().h_full().child(side)
-                            }),
-                        )
-                        .children(plugin_panes.map(|panes| {
-                            div()
-                                .w(rem * PLUGIN_PANES_WIDTH)
-                                .flex_none()
-                                .h_full()
-                                .child(panes)
-                        }))
-                } else {
-                    // Too narrow for both: the panels, one above the other,
-                    // in place of the document, which their toggles bring
-                    // back.
-                    h_flex().relative().flex_1().min_h_0().child(measure).child(
-                        v_flex()
-                            .size_full()
-                            .min_w_0()
-                            .children(side.map(|side| div().flex_1().min_h_0().child(side)))
-                            .children(
-                                plugin_panes.map(|panes| div().flex_1().min_h_0().child(panes)),
-                            ),
-                    )
-                }
-            })
-            .into_any_element()
-    }
-
-    /// What a pane shows of its active tab.
-    fn render_tab_content(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
-        let Some(pane) = self.editing.layout.pane(id) else {
-            return div().into_any_element();
-        };
-        let Some(tab) = pane.active_tab() else {
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(Label::new(tr("tabs.no_document")).text_color(cx.theme().muted_foreground))
-                .into_any_element();
-        };
-        let Some(open) = self.editing.open.get(&(id, tab.workspace, tab.resource)) else {
-            return div().into_any_element();
-        };
-        if let Some(kind) = &open.kind {
-            return match &open.view {
-                Some(view) => div()
-                    .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
-                    .size_full()
-                    .overflow_y_scroll()
-                    .px_6()
-                    .py_4()
-                    .child(view.clone())
-                    .into_any_element(),
-                None => Self::render_missing_plugin(kind, cx),
-            };
-        }
-        match tab.mode {
-            Mode::Source => open.editor.clone().into_any_element(),
-            Mode::Rendered => match &open.rendered {
-                Some(rendered) => rendered.clone().into_any_element(),
-                None => open.editor.clone().into_any_element(),
-            },
-            Mode::Preview => match &open.preview {
-                Some(view) => view.clone().into_any_element(),
-                None => {
-                    let text = open.editor.read(cx).body().read(cx).value();
-                    div()
-                        .id(ElementId::NamedInteger("preview".into(), u64::from(id.0)))
-                        .size_full()
-                        .overflow_y_scroll()
-                        .px_6()
-                        .py_4()
-                        .child(super::links::guard(TextView::markdown(
-                            ElementId::NamedInteger("preview-text".into(), u64::from(id.0)),
-                            text,
-                        )))
-                        .into_any_element()
-                }
-            },
-        }
-    }
-
-    fn tab_title(&self, tab: &Tab) -> String {
+    pub(crate) fn tab_title(&self, tab: &Tab) -> String {
         if Some(tab.workspace) == self.workspace
             && let Some(document) = self.documents.iter().find(|d| d.resource == tab.resource)
         {

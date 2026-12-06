@@ -263,7 +263,8 @@ impl RenderOnce for KeyboardTree {
                         let id = row.id;
                         let on_cursor = cursor == Some(id);
                         let open_row = open.contains(&id);
-                        let expandable = row.folder && has_children(&rows, id);
+                        // Every folder has its chevron, an empty one too.
+                        let expandable = row.folder;
                         let (state, activate, toggle_state, menu) = (
                             self.state.clone(),
                             self.open.clone(),

@@ -41,6 +41,8 @@ pub enum LeftView {
 pub enum RightView {
     #[default]
     Outline,
+    /// The documents that link to the active one, and its tags.
+    Links,
     /// The client's view beside the document, such as its comments.
     Client,
 }
@@ -60,6 +62,9 @@ pub struct Shell {
     pub left: LeftView,
     pub right: RightView,
     pub sort: SortOrder,
+    /// The links and tags of the active document, by its workspace and
+    /// resource, when the client has them.
+    pub details: Option<((ItemId, ItemId), AnyView)>,
 }
 
 impl Default for Shell {
@@ -70,6 +75,7 @@ impl Default for Shell {
             left: LeftView::Files,
             right: RightView::Outline,
             sort: SortOrder::NameAscending,
+            details: None,
         }
     }
 }
@@ -655,7 +661,9 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.editing.new_tab = true;
         self.open_document(resource, window, cx);
+        self.editing.new_tab = false;
     }
 
     /// Opens a document in a new pane to the right of the focused one.
@@ -893,7 +901,20 @@ impl<B: Hooks> Workbench<B> {
             )
     }
 
+    /// The right sidebar in place of the document, in a narrow window.
+    pub(crate) fn render_narrow_right_sidebar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.right_sidebar(true, window, cx)
+    }
+
     fn render_right_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.right_sidebar(false, window, cx)
+    }
+
+    fn right_sidebar(&self, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let right = self.shell.right;
         let client = self
             .editing
@@ -911,6 +932,30 @@ impl<B: Hooks> Workbench<B> {
             ),
             right == RightView::Outline,
         )];
+        let details = self
+            .shell
+            .details
+            .as_ref()
+            .filter(|(document, _)| {
+                self.editor.as_ref().is_some_and(|editor| {
+                    let editor = editor.read(cx);
+                    *document == (editor.workspace(), editor.resource())
+                })
+            })
+            .map(|(_, view)| view.clone());
+        if details.is_some() {
+            views.push((
+                Self::view_button(
+                    "view-links",
+                    Icon::new(Lucide::Link),
+                    tr("shell.links"),
+                    right == RightView::Links,
+                    |this, _, cx| this.show_right_view(RightView::Links, cx),
+                    cx,
+                ),
+                right == RightView::Links,
+            ));
+        }
         if client.is_some() {
             views.push((
                 Self::view_button(
@@ -925,8 +970,15 @@ impl<B: Hooks> Workbench<B> {
             ));
         }
         let header = self.sidebar_header("right-views", views, None, cx);
-        let body = match (right, client) {
-            (RightView::Client, Some(client)) => client,
+        let body = match (right, client, details) {
+            (RightView::Client, Some(client), _) => client,
+            (RightView::Links, _, Some(details)) => div()
+                .id("links-view")
+                .size_full()
+                .overflow_y_scroll()
+                .p_3()
+                .child(details)
+                .into_any_element(),
             _ => self.render_outline(cx),
         };
         let _ = window;
@@ -934,8 +986,8 @@ impl<B: Hooks> Workbench<B> {
             .id("right-sidebar")
             .role(Role::Complementary)
             .aria_label(tr("shell.right_sidebar"))
-            .w(rems(SIDEBAR))
-            .flex_none()
+            .when(full, |this| this.w_full())
+            .when(!full, |this| this.w(rems(SIDEBAR)).flex_none())
             .h_full()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)

@@ -161,7 +161,11 @@ impl Workbench {
                 Button::new("share-document")
                     .ghost()
                     .small()
-                    .label(tr("tree.share"))
+                    .icon(gpui_kit::component::Icon::new(
+                        gpui_kit::assets::IconName::Share2,
+                    ))
+                    .tooltip(tr("tree.share"))
+                    .accessibility_label(tr("tree.share"))
                     .on_click(cx.listener(|this, _, window, cx| this.share_target(window, cx)))
                     .into_any_element(),
             );
@@ -170,7 +174,11 @@ impl Workbench {
             Button::new("toggle-comments")
                 .ghost()
                 .small()
-                .label(tr("comments.title"))
+                .icon(gpui_kit::component::Icon::new(
+                    gpui_kit::assets::IconName::MessageSquare,
+                ))
+                .tooltip(tr("comments.title"))
+                .accessibility_label(tr("comments.title"))
                 .selected(comments)
                 .toggled(comments)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))

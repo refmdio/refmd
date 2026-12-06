@@ -1234,6 +1234,14 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::place_view(workbench, cx)
     }
 
+    fn prepare_side_views(
+        workbench: &mut Workbench<Self>,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) {
+        crate::shared::tags::side_details(workbench, window, cx);
+    }
+
     /// The comments of a document show beside the pane that has it open and
     /// has focus.
     fn pane_side(

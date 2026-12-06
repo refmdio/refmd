@@ -1,0 +1,695 @@
+//! A pane of the workbench: its tabs along the top, like a browser's, the
+//! header of the shown tab with going back and forward, where the document
+//! is, how it is shown, and its commands, and the document itself at a
+//! readable width. A pane without a document offers to create one or go to
+//! one.
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::commands::{self, Command};
+use super::layout::{Axis, Mode, PaneId, Tab};
+use super::shell::HEADER;
+use super::tabs::{NARROWEST_DOCUMENT, PLUGIN_PANES_WIDTH};
+use super::text::display_title;
+use super::theme_parts::{PartName, Themed as _, within};
+use super::theme_style::States;
+use super::workbench::{Hooks, Workbench};
+use crate::i18n::{tr, tr_with};
+use gpui_kit::assets::IconName as Lucide;
+
+/// The widest a document's text is shown, in rem: a readable line length.
+pub const READABLE: f32 = 43.75;
+
+/// The height of a tab and the widest a tab is, in rem.
+const TAB_HEIGHT: f32 = 2.125;
+const TAB_WIDTH: f32 = 12.5;
+
+/// The height of a tab's header with its commands, in rem.
+const VIEW_HEADER: f32 = 2.375;
+
+impl<B: Hooks> Workbench<B> {
+    pub(crate) fn render_pane(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(pane) = self.editing.layout.pane(id) else {
+            return div().into_any_element();
+        };
+        let focused = self.editing.layout.focused == id;
+        let pane_chain = vec![
+            PartName::new("window"),
+            PartName::new("pane").state(States::FOCUS, focused),
+        ];
+        let tab = pane.active_tab().cloned();
+        v_flex()
+            .id(ElementId::NamedInteger("pane".into(), u64::from(id.0)))
+            .test_support()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .themed(&pane_chain, cx)
+            .on_any_mouse_down(
+                cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
+            )
+            .child(self.render_tab_header(id, &pane_chain, cx))
+            .child(self.render_view_header(id, tab.as_ref(), focused, cx))
+            .child(match &tab {
+                Some(_) => self.render_pane_body(id, focused, cx),
+                None => self.render_empty_tab(cx),
+            })
+            .into_any_element()
+    }
+
+    /// The tabs of a pane, like a browser's, with a new tab and the list of
+    /// tabs after them; the sidebars' toggles sit in the outer corners.
+    fn render_tab_header(
+        &self,
+        id: PaneId,
+        pane_chain: &[PartName],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(pane) = self.editing.layout.pane(id) else {
+            return div().into_any_element();
+        };
+        let header_chain = within(pane_chain, PartName::new("pane-header"));
+        let bar_chain = within(&header_chain, PartName::new("tab-bar"));
+        let theme = cx.theme().clone();
+        let left_toggle = (!self.shell.left_open
+            && super::shell::top_left_pane(&self.editing.layout.root) == id)
+            .then(|| self.left_toggle(cx));
+        let right_toggle = (super::shell::top_right_pane(&self.editing.layout.root) == id)
+            .then(|| self.right_toggle(cx));
+        let titles: Vec<String> = if pane.tabs.is_empty() {
+            vec![tr("tabs.new_tab").to_string()]
+        } else {
+            pane.tabs.iter().map(|tab| self.tab_title(tab)).collect()
+        };
+        let active = pane.active;
+        let empty = pane.tabs.is_empty();
+        let tabs = titles.iter().enumerate().map(|(index, title)| {
+            let selected = index == active;
+            let label: SharedString = title.clone().into();
+            let part = PartName::new("tab").state(States::SELECTED, selected);
+            let close = Button::new(ElementId::NamedInteger(
+                format!("close-tab-{}", id.0).into(),
+                index as u64,
+            ))
+            .ghost()
+            .small()
+            .icon(IconName::Close)
+            .tooltip(tr_with("tabs.close_named", &[("title", title)]))
+            .accessibility_label(tr_with("tabs.close_named", &[("title", title)]))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_tab(id, index, window, cx)
+            }));
+            div()
+                .id(ElementId::NamedInteger(
+                    format!("tab-{}", id.0).into(),
+                    index as u64,
+                ))
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(selected)
+                .test_support()
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(rems(TAB_HEIGHT))
+                .w(rems(TAB_WIDTH))
+                .min_w(rems(3.))
+                .flex_shrink(1.)
+                .pl_2p5()
+                .pr_1()
+                .rounded_t(rems(0.625))
+                .text_size(rems(0.8125))
+                .when(selected, |this| {
+                    this.bg(theme.background)
+                        .text_color(theme.foreground)
+                        .border_1()
+                        .border_b_0()
+                        .border_color(theme.border)
+                })
+                .when(!selected, |this| {
+                    this.text_color(theme.muted_foreground)
+                        .hover(|this| this.bg(theme.secondary_hover))
+                })
+                .themed(&within(&bar_chain, part), cx)
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when(!empty, |this| this.child(close))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !empty {
+                        this.activate_tab(id, index, window, cx)
+                    }
+                }))
+        });
+        let list = {
+            let this = cx.entity().downgrade();
+            let titles = titles.clone();
+            Button::new(ElementId::NamedInteger("tab-list".into(), u64::from(id.0)))
+                .ghost()
+                .small()
+                .icon(IconName::ChevronDown)
+                .tooltip(tr("tabs.list"))
+                .accessibility_label(tr("tabs.list"))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+                    let mut popup = popup;
+                    for (index, title) in titles.iter().enumerate() {
+                        let this = this.clone();
+                        popup = popup.item(
+                            PopupMenuItem::new(title.clone())
+                                .checked(index == active)
+                                .on_click(move |_, window, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.activate_tab(id, index, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                        );
+                    }
+                    popup
+                })
+        };
+        h_flex()
+            .id(ElementId::NamedInteger(
+                "pane-header".into(),
+                u64::from(id.0),
+            ))
+            .h(rems(HEADER))
+            .flex_none()
+            .w_full()
+            .items_end()
+            .pl_2()
+            .bg(theme.tab_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .themed(&header_chain, cx)
+            .children(
+                left_toggle.map(|toggle| div().h_full().flex().items_center().pr_1().child(toggle)),
+            )
+            .child(
+                h_flex()
+                    .id(ElementId::NamedInteger("tabs".into(), u64::from(id.0)))
+                    .role(Role::TabList)
+                    .aria_label(tr("tabs.tabs"))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .items_end()
+                    .mb(px(-1.))
+                    .themed(&bar_chain, cx)
+                    .children(tabs)
+                    .child(
+                        div().h_full().flex().items_center().pl_1().child(
+                            Button::new(ElementId::NamedInteger("new-tab".into(), u64::from(id.0)))
+                                .ghost()
+                                .small()
+                                .icon(IconName::Plus)
+                                .tooltip(tr("tabs.new_tab"))
+                                .accessibility_label(tr("tabs.new_tab"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.editing.layout.focus(id);
+                                    this.new_tab(window, cx)
+                                })),
+                        ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .h_full()
+                    .px_1()
+                    .gap_1()
+                    .items_center()
+                    .when(!empty, |this| this.child(list))
+                    .children(right_toggle),
+            )
+            .into_any_element()
+    }
+
+    /// The header of a pane's shown tab: back and forward, where the
+    /// document is, and how it is shown, with its commands.
+    fn render_view_header(
+        &self,
+        id: PaneId,
+        tab: Option<&Tab>,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (can_back, can_forward) = tab.map_or((false, false), |tab| {
+            (!tab.back.is_empty(), !tab.forward.is_empty())
+        });
+        let navigation = h_flex()
+            .gap_0p5()
+            .child(
+                Button::new(ElementId::NamedInteger("go-back".into(), u64::from(id.0)))
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(Lucide::ArrowLeft))
+                    .disabled(!can_back)
+                    .tooltip(tr("tabs.go_back"))
+                    .accessibility_label(tr("tabs.go_back"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.editing.layout.focus(id);
+                        this.go_back(window, cx)
+                    })),
+            )
+            .child(
+                Button::new(ElementId::NamedInteger(
+                    "go-forward".into(),
+                    u64::from(id.0),
+                ))
+                .ghost()
+                .small()
+                .icon(Icon::new(Lucide::ArrowRight))
+                .disabled(!can_forward)
+                .tooltip(tr("tabs.go_forward"))
+                .accessibility_label(tr("tabs.go_forward"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.editing.layout.focus(id);
+                    this.go_forward(window, cx)
+                })),
+            );
+        // Where the document is: its folders, then its title.
+        let (folders, title) = match tab {
+            Some(tab) => (self.folders_of(tab), self.tab_title(tab)),
+            None => (Vec::new(), tr("tabs.new_tab").to_string()),
+        };
+        let mut location = h_flex()
+            .id(ElementId::NamedInteger("location".into(), u64::from(id.0)))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .text_size(rems(0.8125))
+            .overflow_x_hidden();
+        for folder in folders {
+            location = location
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(folder),
+                )
+                .child(div().text_color(theme.muted_foreground).child("/"));
+        }
+        location = location.child(div().truncate().child(title));
+        let mode = tab.map(|tab| tab.mode);
+        let typed = tab
+            .and_then(|tab| self.editing.open.get(&(id, tab.workspace, tab.resource)))
+            .is_some_and(|open| open.kind.is_some());
+        let commands = if focused && tab.is_some() {
+            B::document_commands(self, cx)
+        } else {
+            Vec::new()
+        };
+        let reading = mode == Some(Mode::Preview);
+        let view_switch = (tab.is_some() && !typed).then(|| {
+            let label = if reading {
+                tr("tabs.current_reading")
+            } else {
+                tr("tabs.current_editing")
+            };
+            Button::new(ElementId::NamedInteger(
+                "toggle-reading".into(),
+                u64::from(id.0),
+            ))
+            .ghost()
+            .small()
+            .icon(if reading {
+                Icon::new(Lucide::Pencil)
+            } else {
+                Icon::new(Lucide::BookOpen)
+            })
+            .tooltip(label.clone())
+            .accessibility_label(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.editing.layout.focus(id);
+                this.toggle_preview_mode(window, cx)
+            }))
+        });
+        let more = tab.is_some().then(|| {
+            let this = cx.entity().downgrade();
+            let plugin_actions = self.plugin_document_actions(cx);
+            Button::new("document-menu")
+                .ghost()
+                .small()
+                .icon(IconName::EllipsisVertical)
+                .tooltip(tr("tabs.document_menu"))
+                .accessibility_label(tr("tabs.document_menu"))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                    let menu = Workbench::<B>::view_menu(&this, id, mode, typed, menu, cx);
+                    let menu = B::document_menu(&this, menu, window, cx);
+                    Workbench::<B>::with_plugin_actions(&this, menu, &plugin_actions)
+                })
+        });
+        let carets = tab
+            .map(|tab| self.editing.peers.of(tab.document()))
+            .unwrap_or_default();
+        h_flex()
+            .id(ElementId::NamedInteger(
+                "view-header".into(),
+                u64::from(id.0),
+            ))
+            .h(rems(VIEW_HEADER))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .items_center()
+            .child(navigation)
+            .child(location)
+            .when(!carets.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .id(ElementId::NamedInteger("present".into(), u64::from(id.0)))
+                        .test_support()
+                        .gap_3()
+                        .text_xs()
+                        .children(carets.iter().map(|caret| {
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .size_2()
+                                        .rounded_full()
+                                        .bg(super::presence::color(caret.color, cx)),
+                                )
+                                .child(Label::new(caret.name.clone()).text_xs())
+                        })),
+                )
+            })
+            .children(commands)
+            .children(view_switch)
+            .children(more)
+            .into_any_element()
+    }
+
+    /// The first items of a document's menu: how it is shown, and opening it
+    /// beside or below.
+    fn view_menu(
+        this: &WeakEntity<Self>,
+        id: PaneId,
+        mode: Option<Mode>,
+        typed: bool,
+        menu: PopupMenu,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let run = |label: SharedString,
+                   checked: Option<bool>,
+                   action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let this = this.clone();
+            let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.editing.layout.focus(id);
+                    action(this, window, cx)
+                })
+                .ok();
+            });
+            match checked {
+                Some(checked) => item.checked(checked),
+                None => item,
+            }
+        };
+        let mut menu = menu;
+        if !typed {
+            menu = menu
+                .item(run(
+                    tr("tabs.reading_view"),
+                    Some(mode == Some(Mode::Preview)),
+                    |this, window, cx| this.toggle_preview_mode(window, cx),
+                ))
+                .item(run(
+                    tr("tabs.source_mode"),
+                    Some(mode == Some(Mode::Source)),
+                    |this, window, cx| match this.mode() {
+                        Some(Mode::Source) => this.set_mode(Mode::Rendered, window, cx),
+                        _ => this.set_mode(Mode::Source, window, cx),
+                    },
+                ))
+                .separator();
+        }
+        menu.item(run(tr("command.split_right"), None, |this, window, cx| {
+            this.split(Axis::Row, window, cx)
+        }))
+        .item(run(tr("command.split_down"), None, |this, window, cx| {
+            this.split(Axis::Column, window, cx)
+        }))
+        .separator()
+    }
+
+    /// The titles of the folders a tab's document is in, outermost first.
+    fn folders_of(&self, tab: &Tab) -> Vec<String> {
+        if Some(tab.workspace) != self.workspace {
+            return Vec::new();
+        }
+        let mut folders = Vec::new();
+        let mut parent = self
+            .documents
+            .iter()
+            .find(|document| document.resource == tab.resource)
+            .and_then(|document| document.parent);
+        while let Some(folder) = parent {
+            let Some(document) = self
+                .documents
+                .iter()
+                .find(|document| document.resource == folder)
+            else {
+                break;
+            };
+            folders.insert(0, display_title(&document.title));
+            parent = document.parent;
+            if folders.len() > 32 {
+                break;
+            }
+        }
+        folders
+    }
+
+    /// A pane without a document: commands to create one or go to one, with
+    /// their shortcuts.
+    fn render_empty_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let keymap = &self.editing.keymap;
+        let action = |id: &'static str,
+                      icon: Icon,
+                      label: SharedString,
+                      command: Command,
+                      cx: &mut Context<Self>| {
+            let shortcut = keymap
+                .shortcut(command)
+                .and_then(|shortcut| commands::keystroke(&shortcut));
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .test_support()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w(rems(10.5))
+                .h(rems(2.375))
+                .px_3()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .text_size(rems(0.875))
+                .hover(|this| this.bg(theme.secondary_hover))
+                .child(icon.small())
+                .child(div().flex_1().child(label))
+                .children(shortcut.map(Kbd::new))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.run_command(command, window, cx)),
+                )
+        };
+        let editable = self
+            .workspace
+            .is_some_and(|workspace| self.can_edit_in(workspace));
+        v_flex()
+            .id("empty-tab")
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .when(editable, |this| {
+                this.child(action(
+                    "empty-new-note",
+                    Icon::new(Lucide::FilePlus),
+                    tr("workbench.new_document"),
+                    Command::NewDocument,
+                    cx,
+                ))
+            })
+            .child(action(
+                "empty-go-to",
+                Icon::new(IconName::Search),
+                tr("command.go_to_document"),
+                Command::GoToDocument,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// A new tab: the quick switcher, whose choice opens in a new tab.
+    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_new_tab = self.editing.layout.active_tab().is_some();
+        self.choose_document(in_new_tab, window, cx);
+    }
+
+    /// The document of a pane, with what plugins show beside it.
+    fn render_pane_body(&self, id: PaneId, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let plugin_panes = if focused {
+            self.render_plugin_panes(cx)
+        } else {
+            None
+        };
+        let rem = cx.theme().font_size;
+        let needed = plugin_panes.as_ref().map_or(0., |_| PLUGIN_PANES_WIDTH);
+        let width = self.editing.pane_widths.borrow().get(&id.0).copied();
+        let beside =
+            needed == 0. || width.is_none_or(|width| width >= rem * (needed + NARROWEST_DOCUMENT));
+        // The body's width, measured in each frame; a change draws the
+        // window again in the next one.
+        let widths = self.editing.pane_widths.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let changed =
+                    widths.borrow_mut().insert(id.0, bounds.size.width) != Some(bounds.size.width);
+                if changed {
+                    // Not now: the window is being drawn.
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        if beside {
+            h_flex()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .items_start()
+                .child(measure)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.render_tab_content(id, cx)),
+                )
+                .children(plugin_panes.map(|panes| {
+                    div()
+                        .w(rem * PLUGIN_PANES_WIDTH)
+                        .flex_none()
+                        .h_full()
+                        .child(panes)
+                }))
+                .into_any_element()
+        } else {
+            // Too narrow for both: the panes in place of the document.
+            h_flex()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(measure)
+                .children(plugin_panes.map(|panes| div().size_full().child(panes)))
+                .into_any_element()
+        }
+    }
+
+    /// What a pane shows of its active tab.
+    fn render_tab_content(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(pane) = self.editing.layout.pane(id) else {
+            return div().into_any_element();
+        };
+        let Some(tab) = pane.active_tab() else {
+            return self.render_empty_tab(cx);
+        };
+        let Some(open) = self.editing.open.get(&(id, tab.workspace, tab.resource)) else {
+            return div().into_any_element();
+        };
+        if let Some(kind) = &open.kind {
+            return match &open.view {
+                Some(view) => div()
+                    .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py_4()
+                    .child(view.clone())
+                    .into_any_element(),
+                None => Self::render_missing_plugin(kind, cx),
+            };
+        }
+        match tab.mode {
+            Mode::Source => open.editor.clone().into_any_element(),
+            Mode::Rendered => match &open.rendered {
+                Some(rendered) => rendered.clone().into_any_element(),
+                None => open.editor.clone().into_any_element(),
+            },
+            Mode::Preview => {
+                let title = self.tab_title(tab);
+                let body = match &open.preview {
+                    Some(view) => view.clone().into_any_element(),
+                    None => {
+                        let text = open.editor.read(cx).body().read(cx).value();
+                        div()
+                            .id(ElementId::NamedInteger("preview".into(), u64::from(id.0)))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(div().w_full().max_w(rems(READABLE)).px_8().pb_8().child(
+                                super::links::guard(TextView::markdown(
+                                    ElementId::NamedInteger("preview-text".into(), u64::from(id.0)),
+                                    text,
+                                )),
+                            ))
+                            .into_any_element()
+                    }
+                };
+                // The title above the text, as in editing.
+                v_flex()
+                    .size_full()
+                    .child(
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .w_full()
+                                .max_w(rems(READABLE))
+                                .px_8()
+                                .pt_8()
+                                .child(inline_title(title)),
+                        ),
+                    )
+                    .child(div().flex_1().min_h_0().w_full().child(body))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+/// A document's title above its text, as its first heading.
+pub fn inline_title(title: impl Into<SharedString>) -> AnyElement {
+    div()
+        .id("inline-title")
+        .role(Role::Heading)
+        .aria_level(1)
+        .test_support()
+        .w_full()
+        .pb(rems(0.8))
+        .text_size(rems(1.618))
+        .font_weight(FontWeight::BOLD)
+        .line_height(rems(1.95))
+        .child(title.into())
+        .into_any_element()
+}

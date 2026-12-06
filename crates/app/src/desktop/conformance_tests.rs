@@ -70,7 +70,7 @@ fn the_palette_lists_and_runs_the_desktops_commands(cx: &mut TestAppContext) {
             .0
     });
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-shift-p", cx);
+        window.press("ctrl-p", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -239,7 +239,7 @@ fn tabs_of_a_lost_workspace_close(cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| {
             workbench.update(cx, |workbench, cx| {
                 workbench.select_workspace(workspace.into(), cx);
-                workbench.open_document(document.into(), window, cx)
+                workbench.open_in_new_tab(document.into(), window, cx)
             })
         })
         .unwrap();

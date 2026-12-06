@@ -657,7 +657,7 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
             workbench.open_document(resource, window, cx)
         });
         window.render_frame(cx);
-        window.click(("mode-Preview", 1u64), cx);
+        window.click(("toggle-reading", 1u64), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1334,7 +1334,7 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
 
     // Typing a command's title in the palette and pressing Enter runs it.
     let members = crate::i18n::tr("members.menu").to_string();
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-p", cx))
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-p", cx))
         .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.input(&members, cx))

@@ -269,7 +269,7 @@ fn tabs_split_move_close_and_return_after_a_restart(cx: &mut TestAppContext) {
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
-        wb.open_document(BETA, window, cx);
+        wb.open_in_new_tab(BETA, window, cx);
         // Opening a document again shows its tab.
         wb.open_document(ALPHA, window, cx);
     });
@@ -288,7 +288,7 @@ fn tabs_split_move_close_and_return_after_a_restart(cx: &mut TestAppContext) {
         [vec!["Alpha", "Beta"], vec!["Alpha"]]
     );
     act(cx, handle, &workbench, |wb, window, cx| {
-        wb.open_document(BETA, window, cx);
+        wb.open_in_new_tab(BETA, window, cx);
         wb.run_command(Command::PreviousTab, window, cx);
         wb.set_mode(Mode::Rendered, window, cx);
         wb.run_command(Command::FocusPreviousPane, window, cx);
@@ -342,7 +342,7 @@ fn the_palette_runs_commands_and_shortcuts_can_be_changed(cx: &mut TestAppContex
     });
 
     // The palette finds a command by scattered letters and runs it.
-    press(cx, handle, "ctrl-shift-p");
+    press(cx, handle, "ctrl-p");
     cx.update_window(handle, |_, window, cx| {
         window.input("splt rght", cx);
         window.render_frame(cx);
@@ -403,11 +403,12 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     init(cx);
     let (backend, senders) = Memory::new();
     let (handle, workbench) = open(cx, &backend);
+    // A document opens in rendered editing.
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
         window.focus(&wb.focus, cx);
+        wb.set_mode(Mode::Rendered, window, cx);
     });
-    press(cx, handle, "ctrl-e");
     let rendered = cx.read(|cx| {
         let wb = workbench.read(cx);
         assert_eq!(wb.mode(), Some(Mode::Rendered));
@@ -495,12 +496,13 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
         assert_eq!(input.as_ref(), "# Alphaか");
     });
     press(cx, handle, "escape");
-    press(cx, handle, "ctrl-/");
+    // Ctrl+E reads the document, and edits it again.
+    press(cx, handle, "ctrl-e");
     cx.read(|cx| assert_eq!(workbench.read(cx).mode(), Some(Mode::Preview)));
-    press(cx, handle, "ctrl-/");
+    press(cx, handle, "ctrl-e");
     cx.read(|cx| {
         let wb = workbench.read(cx);
-        assert_eq!(wb.mode(), Some(Mode::Source));
+        assert_eq!(wb.mode(), Some(Mode::Rendered));
         let body = wb.editor().unwrap().read(cx).body().read(cx).value();
         assert!(body.starts_with("# Alphaか"));
     });
@@ -513,6 +515,7 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(BETA, window, cx);
+        wb.set_mode(Mode::Source, window, cx);
         let body = wb.editor().unwrap().read(cx).body().clone();
         body.update(cx, |body, cx| body.focus(window, cx));
     });
@@ -579,6 +582,7 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     // replaces the brackets.
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Source, window, cx);
         let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
         body.update(cx, |body, cx| {
             body.focus(window, cx);
@@ -652,6 +656,7 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
     };
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Source, window, cx);
         let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
         body.update(cx, |body, cx| {
             body.focus(window, cx);

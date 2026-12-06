@@ -14,7 +14,7 @@ use gpui_kit::component::input::{
     TextareaState,
 };
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -498,16 +498,16 @@ impl<B: Backend> Render for DocumentEditor<B> {
                 );
         }
         let chain = editor_chain("source");
-        v_flex()
-            .id("document-editor")
-            .track_focus(&self.focus)
+        // The title above the text, as its first heading, in a column of a
+        // readable width.
+        let column = v_flex()
             .size_full()
             .min_h_0()
-            .gap_2()
-            .px_6()
-            .pt_4()
+            .max_w(rems(super::panes::READABLE))
+            .px_8()
+            .pt_8()
             .pb_2()
-            .themed(&chain, cx)
+            .gap_3()
             .when(!self.editable, |this| this.child(read_only_notice(cx)))
             .child(
                 div()
@@ -523,25 +523,12 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         this.save_now(cx);
                         this.body.update(cx, |body, cx| body.focus(window, cx));
                     }))
-                    .child(
-                        Input::new(&self.title)
-                            .id("document-title")
-                            .readonly(!self.editable)
-                            .appearance(false)
-                            // A target of at least 24 pixels (WCAG 2.5.8).
-                            .py_1()
-                            .text_xl()
-                            .font_semibold()
-                            .aria_label(tr("editor.title")),
-                    ),
+                    .child(title_field(&self.title, self.editable)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_2()
                     .child(
                         Textarea::new(&self.body)
                             .accessibility_id("document-body")
@@ -571,8 +558,30 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             cx.stop_propagation();
                         }
                     })),
-            )
+            );
+        v_flex()
+            .id("document-editor")
+            .track_focus(&self.focus)
+            .size_full()
+            .min_h_0()
+            .items_center()
+            .themed(&chain, cx)
+            .child(column)
     }
+}
+
+/// A document's title as its first heading, above its text, which renames
+/// the document as it is typed.
+pub fn title_field(title: &Entity<InputState>, editable: bool) -> Input {
+    Input::new(title)
+        .id("document-title")
+        .readonly(!editable)
+        .appearance(false)
+        // A target of at least 24 pixels (WCAG 2.5.8).
+        .py_1()
+        .text_size(rems(1.618))
+        .font_weight(FontWeight::BOLD)
+        .aria_label(tr("editor.title"))
 }
 
 #[cfg(test)]

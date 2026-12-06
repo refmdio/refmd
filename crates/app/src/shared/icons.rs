@@ -42,6 +42,7 @@ app_icons!(
     Pencil,
     Presentation,
     Settings,
+    Share2,
     SquareTerminal,
     Tags,
     TextSearch,

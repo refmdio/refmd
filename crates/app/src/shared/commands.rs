@@ -24,6 +24,11 @@ pub enum Command {
     NewFolder,
     NewWorkspace,
     SearchDocuments,
+    GoBack,
+    GoForward,
+    NewTab,
+    ToggleLeftSidebar,
+    ToggleRightSidebar,
     LinkToDocument,
     EditSource,
     EditRendered,
@@ -50,7 +55,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 28] = [
+    pub const ALL: [Command; 33] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -59,6 +64,11 @@ impl Command {
         Command::NewFolder,
         Command::NewWorkspace,
         Command::SearchDocuments,
+        Command::GoBack,
+        Command::GoForward,
+        Command::NewTab,
+        Command::ToggleLeftSidebar,
+        Command::ToggleRightSidebar,
         Command::LinkToDocument,
         Command::EditSource,
         Command::EditRendered,
@@ -92,6 +102,11 @@ impl Command {
             Command::NewFolder => "new_folder",
             Command::NewWorkspace => "new_workspace",
             Command::SearchDocuments => "search_documents",
+            Command::GoBack => "go_back",
+            Command::GoForward => "go_forward",
+            Command::NewTab => "new_tab",
+            Command::ToggleLeftSidebar => "toggle_left_sidebar",
+            Command::ToggleRightSidebar => "toggle_right_sidebar",
             Command::LinkToDocument => "link_to_document",
             Command::EditSource => "edit_source",
             Command::EditRendered => "edit_rendered",
@@ -140,6 +155,8 @@ impl Command {
                 | Command::NextTab
                 | Command::PreviousTab
                 | Command::MoveTabToNextPane
+                | Command::GoBack
+                | Command::GoForward
         )
     }
 
@@ -148,9 +165,9 @@ impl Command {
         // Command on macOS, natively or in a browser; Control elsewhere.
         if crate::command_key() {
             return match self {
-                Command::ShowCommands => Some("cmd-shift-p"),
+                Command::ShowCommands => Some("cmd-p"),
                 Command::KeyboardShortcuts => Some("cmd-,"),
-                Command::GoToDocument => Some("cmd-p"),
+                Command::GoToDocument => Some("cmd-o"),
                 Command::ZoomIn => Some("cmd-="),
                 Command::ZoomOut => Some("cmd--"),
                 Command::ResetZoom => Some("cmd-0"),
@@ -159,9 +176,11 @@ impl Command {
                 Command::NewFolder => Some("cmd-shift-n"),
                 // Cmd-K links, as in most editors; search has Cmd-Shift-F.
                 Command::SearchDocuments => Some("cmd-shift-f"),
+                Command::GoBack => Some("cmd-alt-left"),
+                Command::GoForward => Some("cmd-alt-right"),
+                Command::NewTab => Some("cmd-t"),
                 Command::LinkToDocument => Some("cmd-k"),
-                Command::EditRendered => Some("cmd-e"),
-                Command::TogglePreview => Some("cmd-/"),
+                Command::TogglePreview => Some("cmd-e"),
                 Command::SplitRight => Some("cmd-\\"),
                 Command::CloseTab => Some("cmd-w"),
                 Command::NextTab => Some("ctrl-tab"),
@@ -170,9 +189,9 @@ impl Command {
             };
         }
         match self {
-            Command::ShowCommands => Some("ctrl-shift-p"),
+            Command::ShowCommands => Some("ctrl-p"),
             Command::KeyboardShortcuts => Some("ctrl-,"),
-            Command::GoToDocument => Some("ctrl-p"),
+            Command::GoToDocument => Some("ctrl-o"),
             Command::ZoomIn => Some("ctrl-="),
             Command::ZoomOut => Some("ctrl--"),
             Command::ResetZoom => Some("ctrl-0"),
@@ -180,9 +199,11 @@ impl Command {
             Command::NewDocument => Some("ctrl-n"),
             Command::NewFolder => Some("ctrl-shift-n"),
             Command::SearchDocuments => Some("ctrl-shift-f"),
+            Command::GoBack => Some("ctrl-alt-left"),
+            Command::GoForward => Some("ctrl-alt-right"),
+            Command::NewTab => Some("ctrl-t"),
             Command::LinkToDocument => Some("ctrl-k"),
-            Command::EditRendered => Some("ctrl-e"),
-            Command::TogglePreview => Some("ctrl-/"),
+            Command::TogglePreview => Some("ctrl-e"),
             Command::SplitRight => Some("ctrl-\\"),
             Command::CloseTab => Some("ctrl-w"),
             Command::NextTab => Some("ctrl-tab"),

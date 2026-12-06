@@ -593,17 +593,24 @@ impl Render for Preview {
                 .child(view)
                 .into_any_element();
         }
+        // The text in a column of a readable width, in the middle of the
+        // pane, which scrolls at its edge.
         let element = div()
             .id("preview")
             .size_full()
             .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
             .themed(&super::theme_parts::editor_chain("preview"), cx)
             .child(
                 div()
                     .id("preview-content")
                     .test_support()
-                    .px_6()
-                    .py_4()
+                    .w_full()
+                    .max_w(rems(super::panes::READABLE))
+                    .px_8()
+                    .pb_8()
                     .themed(&content_chain("preview"), cx)
                     .child(view),
             );
@@ -655,12 +662,12 @@ mod tests {
                     })
                 })
                 .expect("open test window");
-            // The text starts inside the preview's padding.
+            // The text starts inside the column's padding.
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window.click_at(
-                    "probe",
-                    gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(24.)),
+                    "preview-content",
+                    gpui_kit::point(gpui_kit::px(38.), gpui_kit::px(10.)),
                     cx,
                 );
             })

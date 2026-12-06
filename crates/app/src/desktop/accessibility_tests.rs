@@ -211,7 +211,7 @@ fn documents_workspaces_and_dialogs_work_from_the_keyboard(cx: &mut TestAppConte
     );
 
     // A document, opened by typing part of its name.
-    keys(cx, &["ctrl-p"]);
+    keys(cx, &["ctrl-o"]);
     type_text(cx, "quart");
     keys(cx, &["enter"]);
     let opened = cx.read(|cx| {
@@ -222,8 +222,13 @@ fn documents_workspaces_and_dialogs_work_from_the_keyboard(cx: &mut TestAppConte
     });
     assert_eq!(opened, Some(plan.into()));
 
-    // Tab indents in the text; Escape leaves it for the controls before it.
+    // In the source, Tab indents in the text; Escape leaves it for the
+    // controls before it.
     cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_mode(crate::shared::layout::Mode::Source, window, cx)
+        });
+        window.render_frame(cx);
         let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
         body.update(cx, |body, cx| body.focus(window, cx));
     })
@@ -251,7 +256,7 @@ fn documents_workspaces_and_dialogs_work_from_the_keyboard(cx: &mut TestAppConte
     let before = cx
         .update_window(handle, |_, window, _| focused(window))
         .unwrap();
-    keys(cx, &["ctrl-shift-p", "escape"]);
+    keys(cx, &["ctrl-p", "escape"]);
     let after = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -672,7 +677,7 @@ fn the_sign_in_screens_are_announced_and_read(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// The view mode buttons say which mode is on, as toggle buttons.
+/// The view switch says which view is on: editing or reading.
 #[gpui_kit::test]
 fn view_modes_say_which_is_on(cx: &mut TestAppContext) {
     init(cx);
@@ -701,22 +706,30 @@ fn view_modes_say_which_is_on(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+    // The view switch says which view is on, and switches to the other.
+    let label = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find(("toggle-reading", 1u64))
+                .label()
+                .map(str::to_owned)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        label(cx).as_deref(),
+        Some(&*crate::i18n::tr("tabs.current_editing"))
+    );
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let toggled: Vec<Option<String>> = window
-            .elements()
-            .into_iter()
-            .filter(|element| element.checked() == Some(true))
-            .map(|element| element.label().map(str::to_owned))
-            .collect();
-        assert!(
-            toggled
-                .iter()
-                .any(|label| label.as_deref() == Some(&*crate::i18n::tr("tabs.mode_source"))),
-            "{toggled:?}"
-        );
+        window.click(("toggle-reading", 1u64), cx)
     })
     .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        label(cx).as_deref(),
+        Some(&*crate::i18n::tr("tabs.current_reading"))
+    );
 }
 
 /// The window names the open document by its title, also after the title

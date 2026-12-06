@@ -1268,7 +1268,7 @@ fn shortcuts_work_after_a_dialog_from_a_menu_closes(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(!window.has_active_dialog(cx));
-        window.press("ctrl-shift-p", cx);
+        window.press("ctrl-p", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1317,7 +1317,7 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
             workbench.open_document(crate::shared::ItemId::from(document), window, cx)
         });
         window.render_frame(cx);
-        window.click(("mode-Preview", 1u64), cx);
+        window.click(("toggle-reading", 1u64), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1352,7 +1352,7 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
     // The keyboard returns to the text.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-/", cx);
+        window.press("ctrl-e", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1756,7 +1756,7 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click(("mode-Preview", 1u64), cx);
+        window.click(("toggle-reading", 1u64), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1808,7 +1808,7 @@ fn shows_an_image_among_the_text_of_a_paragraph(cx: &mut TestAppContext) {
             workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
         window.render_frame(cx);
-        window.click(("mode-Preview", 1u64), cx);
+        window.click(("toggle-reading", 1u64), cx);
     })
     .unwrap();
     cx.run_until_parked();

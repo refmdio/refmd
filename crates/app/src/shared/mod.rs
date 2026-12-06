@@ -26,6 +26,7 @@ pub mod manage;
 pub mod model;
 pub mod moving;
 pub mod panels;
+pub mod panes;
 pub mod plugins;
 pub mod presence;
 pub mod preview;

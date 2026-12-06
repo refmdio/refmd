@@ -324,6 +324,14 @@ impl Hooks for Backend {
         })
     }
 
+    fn prepare_side_views(
+        workbench: &mut Workbench,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        crate::shared::tags::side_details(workbench, window, cx);
+    }
+
     /// The comments of a document show beside the pane that has it open
     /// and has focus.
     fn pane_side(
@@ -738,11 +746,15 @@ impl Workbench {
         let Some(editor) = self.editor.clone() else {
             return;
         };
+        // The comments show in the right sidebar.
         if self.extra.comments.take().is_none() {
             let backend = self.backend.clone();
             self.extra.comments = Some(cx.new(|cx| {
                 crate::shared::comments::CommentsPanel::new(backend, &editor, window, cx)
             }));
+            self.show_right_view(crate::shared::shell::RightView::Client, cx);
+        } else if self.shell.right == crate::shared::shell::RightView::Client {
+            self.shell.right = crate::shared::shell::RightView::Outline;
         }
         cx.notify();
     }

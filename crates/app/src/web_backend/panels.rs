@@ -227,13 +227,21 @@ pub fn document_commands<T: Transport>(
         Button::new("share-document")
             .small()
             .ghost()
-            .label(tr("tree.share"))
+            .icon(gpui_kit::component::Icon::new(
+                gpui_kit::assets::IconName::Share2,
+            ))
+            .tooltip(tr("tree.share"))
+            .accessibility_label(tr("tree.share"))
             .on_click(cx.listener(|this, _, window, cx| open_sharing(this, window, cx)))
             .into_any_element(),
         Button::new("toggle-comments")
             .small()
             .ghost()
-            .label(tr("comments.title"))
+            .icon(gpui_kit::component::Icon::new(
+                gpui_kit::assets::IconName::MessageSquare,
+            ))
+            .tooltip(tr("comments.title"))
+            .accessibility_label(tr("comments.title"))
             .selected(comments)
             .toggled(comments)
             .on_click(cx.listener(|this, _, window, cx| toggle_comments(this, window, cx)))
@@ -297,9 +305,13 @@ pub fn toggle_comments<T: Transport>(
     let Some(editor) = this.editor.clone() else {
         return;
     };
+    // The comments show in the right sidebar.
     if this.extra.comments.take().is_none() {
         let backend = this.backend.clone();
         this.extra.comments = Some(cx.new(|cx| CommentsPanel::new(backend, &editor, window, cx)));
+        this.show_right_view(crate::shared::shell::RightView::Client, cx);
+    } else if this.shell.right == crate::shared::shell::RightView::Client {
+        this.shell.right = crate::shared::shell::RightView::Outline;
     }
     cx.notify();
 }

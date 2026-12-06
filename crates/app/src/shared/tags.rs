@@ -397,6 +397,45 @@ pub fn open_details<B: Hooks + References>(
     focus_sheet(&sheet_focus, window, cx);
 }
 
+/// Keeps the links and tags of the active document for the right sidebar.
+pub fn side_details<B: Hooks + References>(
+    workbench: &mut Workbench<B>,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    let Some(editor) = workbench.editor.clone() else {
+        workbench.shell.details = None;
+        return;
+    };
+    let document = {
+        let editor = editor.read(cx);
+        (editor.workspace(), editor.resource())
+    };
+    if workbench
+        .shell
+        .details
+        .as_ref()
+        .is_some_and(|(shown, _)| *shown == document)
+    {
+        return;
+    }
+    let title = workbench
+        .documents
+        .iter()
+        .find(|item| item.resource == document.1)
+        .map(|item| item.title.clone())
+        .unwrap_or_default();
+    let backend = workbench.backend.clone();
+    let details =
+        cx.new(|cx| DocumentDetails::new(backend, document.0, document.1, title, window, cx));
+    cx.subscribe_in(&details, window, |this, _, event, window, cx| {
+        let DetailsEvent::Open(resource) = event;
+        this.open_document(*resource, window, cx);
+    })
+    .detach();
+    workbench.shell.details = Some((document, details.into()));
+}
+
 /// The Tags and Links command above the open document.
 pub fn details_button<B: Hooks + References>(workbench: &WeakEntity<Workbench<B>>) -> AnyElement {
     let workbench = workbench.clone();

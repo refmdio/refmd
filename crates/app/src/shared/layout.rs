@@ -14,9 +14,10 @@ pub const SETTING: &str = "layout";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     /// The Markdown text.
-    #[default]
     Source,
-    /// The rendered document, with the text of the block under the caret.
+    /// The rendered document, with the text of the block under the caret:
+    /// how a document is edited unless the user asks for its source.
+    #[default]
     Rendered,
     /// The rendered document, read-only.
     Preview,
@@ -41,6 +42,14 @@ impl Mode {
     }
 }
 
+/// A document a tab showed, to go back or forward to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Visit {
+    pub workspace: ItemId,
+    pub resource: ItemId,
+    pub title: String,
+}
+
 /// A document open in a pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
@@ -49,6 +58,10 @@ pub struct Tab {
     /// The title shown until the document's current title is known.
     pub title: String,
     pub mode: Mode,
+    /// The documents the tab showed before, the latest last, and those it
+    /// went back from, while the application runs.
+    pub back: Vec<Visit>,
+    pub forward: Vec<Visit>,
 }
 
 impl Tab {
@@ -58,7 +71,24 @@ impl Tab {
             resource,
             title: title.into(),
             mode: Mode::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
         }
+    }
+
+    fn visit(&self) -> Visit {
+        Visit {
+            workspace: self.workspace,
+            resource: self.resource,
+            title: self.title.clone(),
+        }
+    }
+
+    /// Shows another document in the tab, as following a link does.
+    fn show(&mut self, visit: Visit) {
+        self.workspace = visit.workspace;
+        self.resource = visit.resource;
+        self.title = visit.title;
     }
 
     pub fn document(&self) -> (ItemId, ItemId) {
@@ -199,6 +229,72 @@ impl Layout {
                 pane.active = index;
             }
         }
+    }
+
+    /// Shows a document in the focused pane's tab in place of the one it
+    /// shows, which the tab can go back to; or shows the document's tab, if
+    /// the pane has one, or a new tab in an empty pane.
+    pub fn navigate(&mut self, tab: Tab) {
+        let focused = self.focused;
+        let pane = self.pane_mut(focused).expect("the focused pane exists");
+        if let Some(index) = pane.position(tab.document()) {
+            pane.active = index;
+            return;
+        }
+        let Some(current) = pane.tabs.get_mut(pane.active) else {
+            pane.tabs.push(tab);
+            pane.active = 0;
+            return;
+        };
+        current.back.push(current.visit());
+        current.forward.clear();
+        current.mode = tab.mode;
+        current.show(tab.visit());
+    }
+
+    /// Shows the document the focused tab showed before; whether it had one.
+    pub fn go_back(&mut self) -> bool {
+        self.step(true)
+    }
+
+    /// Shows the document the focused tab went back from; whether it had one.
+    pub fn go_forward(&mut self) -> bool {
+        self.step(false)
+    }
+
+    fn step(&mut self, back: bool) -> bool {
+        let focused = self.focused;
+        let Some(pane) = self.pane_mut(focused) else {
+            return false;
+        };
+        let active = pane.active;
+        let Some(tab) = pane.tabs.get(active) else {
+            return false;
+        };
+        let target = if back {
+            tab.back.last()
+        } else {
+            tab.forward.last()
+        }
+        .cloned();
+        // A document open in another tab of the pane is not shown twice.
+        let Some(target) = target.filter(|target| {
+            pane.position((target.workspace, target.resource))
+                .is_none_or(|index| index == active)
+        }) else {
+            return false;
+        };
+        let tab = &mut pane.tabs[active];
+        let current = tab.visit();
+        if back {
+            tab.back.pop();
+            tab.forward.push(current);
+        } else {
+            tab.forward.pop();
+            tab.back.push(current);
+        }
+        tab.show(target);
+        true
     }
 
     /// Shows a tab and gives its pane focus.
@@ -538,6 +634,8 @@ fn node_from_json(value: &Value, next: &mut u32, depth: usize) -> Option<Node> {
                         .as_str()
                         .and_then(Mode::from_name)
                         .unwrap_or_default(),
+                    back: Vec::new(),
+                    forward: Vec::new(),
                 })
             })
             .collect();
@@ -570,6 +668,38 @@ mod tests {
 
     fn tab(byte: u8) -> Tab {
         Tab::new(ItemId([1; 16]), ItemId([byte; 16]), format!("Doc {byte}"))
+    }
+
+    /// Opening a document shows it in the tab, which goes back and forward
+    /// through what it showed; a document open in another tab is shown
+    /// there rather than twice.
+    #[test]
+    fn a_tab_goes_back_and_forward_through_what_it_showed() {
+        let mut layout = Layout::default();
+        let resource = |layout: &Layout| layout.active_tab().map(|tab| tab.resource.0[0]);
+        assert!(!layout.go_back());
+        layout.navigate(tab(2));
+        layout.navigate(tab(3));
+        layout.navigate(tab(4));
+        assert_eq!(layout.focused_pane().tabs.len(), 1);
+        assert_eq!(resource(&layout), Some(4));
+        assert!(layout.go_back());
+        assert!(layout.go_back());
+        assert_eq!(resource(&layout), Some(2));
+        assert_eq!(layout.active_tab().unwrap().title, "Doc 2");
+        assert!(!layout.go_back());
+        assert!(layout.go_forward());
+        assert_eq!(resource(&layout), Some(3));
+        // Going somewhere new forgets where it went back from.
+        layout.navigate(tab(5));
+        assert!(!layout.go_forward());
+        assert!(layout.go_back());
+        assert_eq!(resource(&layout), Some(3));
+        // A document with a tab of its own is shown in that tab.
+        layout.open(tab(6));
+        layout.navigate(tab(3));
+        assert_eq!(layout.focused_pane().tabs.len(), 2);
+        assert_eq!(resource(&layout), Some(3));
     }
 
     #[test]

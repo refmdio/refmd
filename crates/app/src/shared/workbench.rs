@@ -89,6 +89,15 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
         editor
     }
 
+    /// Prepares the views of the active document in the right sidebar, such
+    /// as its links and tags, while the sidebar is open.
+    fn prepare_side_views(
+        _: &mut Workbench<Self>,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+
     /// What shows beside one pane's document, such as its comments: the
     /// pane's workspace and document, and whether it has focus.
     fn pane_side(
@@ -802,7 +811,8 @@ impl<B: Hooks> Workbench<B> {
                         if let Ok(documents) = result {
                             this.documents = documents;
                         }
-                        this.open_document(resource, window, cx);
+                        // A new document opens in a new tab.
+                        this.open_in_new_tab(resource, window, cx);
                         if let Some(editor) = &this.editor {
                             editor.update(cx, |editor, cx| editor.focus_title(window, cx));
                         }
@@ -964,7 +974,7 @@ impl<B: Hooks> Workbench<B> {
         );
     }
 
-    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_left_view(super::shell::LeftView::Search, cx);
         self.sidebar_open = true;
         self.search
@@ -1041,9 +1051,9 @@ impl<B: Hooks> Workbench<B> {
     /// 2.4.3).
     pub fn land_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.land_pending = false;
-        if let Some(editor) = &self.editor {
-            let body = editor.read(cx).body().clone();
-            body.update(cx, |body, cx| body.focus(window, cx));
+        if self.editor.is_some() && self.editing.layout.active_tab().is_some() {
+            // The open document, as it is shown.
+            self.focus_active(window, cx);
         } else if !self.documents.is_empty() && self.workspace.is_some() {
             self.shell.left = super::shell::LeftView::Files;
             window.focus(&self.document_tree.read(cx).focus.clone(), cx);
@@ -1159,6 +1169,9 @@ impl<B: Hooks> Focusable for Workbench<B> {
 
 impl<B: Hooks> Render for Workbench<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.shell.right_open {
+            B::prepare_side_views(self, window, cx);
+        }
         // Once the lists arrive, focus moves from the window to a control
         // (WCAG 2.4.3), unless something took it meanwhile.
         if self.land_pending && self.lists_loaded {
@@ -1215,9 +1228,10 @@ impl<B: Hooks> Render for Workbench<B> {
         if !narrow {
             return element.child(self.render_frame(main, window, cx));
         }
-        // In a narrow window the files take the document's place, and the
-        // status follows them.
+        // In a narrow window the files, or the right sidebar's views, take
+        // the document's place, and the status follows the document.
         let open = self.sidebar_open;
+        let right = !open && self.shell.right_open;
         element.child(
             v_flex()
                 .w_full()
@@ -1247,7 +1261,9 @@ impl<B: Hooks> Render for Workbench<B> {
                                     this.sidebar_open = !this.sidebar_open;
                                     cx.notify();
                                 })),
-                        ),
+                        )
+                        .child(div().flex_1())
+                        .child(self.right_toggle(cx)),
                 )
                 .child(if open {
                     div()
@@ -1255,6 +1271,13 @@ impl<B: Hooks> Render for Workbench<B> {
                         .min_h_0()
                         .w_full()
                         .child(self.render_narrow_sidebar(window, cx))
+                        .into_any_element()
+                } else if right {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_narrow_right_sidebar(window, cx))
                         .into_any_element()
                 } else {
                     div()

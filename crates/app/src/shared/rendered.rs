@@ -486,22 +486,48 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .retain(|source, _| sources.contains(source.as_str()));
         let empty = self.blocks.is_empty() && active.is_none();
         let editable = self.editor.read(cx).editable();
+        let title = self.editor.read(cx).title_input().clone();
+        let editor = self.editor.clone();
         div()
             .id("rendered-editor")
             .key_context("RenderedEditor")
             .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
             .themed(&editor_chain("rendered"), cx)
             .child(
                 v_flex()
-                    .px_6()
-                    .py_4()
+                    .w_full()
+                    .max_w(rems(super::panes::READABLE))
+                    .px_8()
+                    .py_8()
                     .gap_2()
                     .themed(&content_chain("rendered"), cx)
                     .when(!editable, |this| {
                         this.child(super::editor::read_only_notice(cx))
                     })
+                    // The title above the text, as its first heading: Enter
+                    // in it goes on to the text's first block.
+                    .child(
+                        div()
+                            .pb_1()
+                            .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
+                                if action.secondary || title.read(cx).is_composing() {
+                                    return;
+                                }
+                                cx.stop_propagation();
+                                editor.update(cx, |editor, cx| editor.save_now(cx));
+                                let end = this.blocks.first().map_or(0, |block| block.range.end);
+                                this.edit_range(0..end, false, window, cx);
+                            }))
+                            .child(super::editor::title_field(
+                                self.editor.read(cx).title_input(),
+                                editable,
+                            )),
+                    )
                     .children(children)
                     .when(empty, |this| {
                         this.child(
