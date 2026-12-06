@@ -44,6 +44,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --exclude app --locked
 
+      - name: Lint and test the web font builder
+        run: |
+          cargo clippy -p refmd-web-api --features web-fonts --all-targets --locked -- -D warnings
+          cargo test -p refmd-web-api --features web-fonts --bin web-fonts --locked
+
       - name: Test the core on WebAssembly
         run: |
           curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz \

@@ -215,7 +215,11 @@ whose interface messages it covers, and its groups of code points; adding a
 script is adding an entry. The task downloads each font and license and
 checks their hashes, and the `web-fonts` program of the `refmd-web-api` crate
 subsets the fonts with allsorts, leaving out the code points IBM Plex Sans and
-earlier fonts already cover. Noto Sans JP is split, the most needed first,
+earlier fonts already cover, and gives each subset IBM Plex Sans's line
+metrics (its `hhea` ascent, descent, and line gap, and the Windows metrics of
+`OS/2`): GPUI places a line's baseline by the largest ascent and descent among
+the fonts drawing it, and Noto Sans JP's, taller above the baseline, put a
+line with Japanese text about a pixel lower than one without, as in a button. Noto Sans JP is split, the most needed first,
 into the characters
 of the interface's Japanese messages, which load as soon as the interface is
 in Japanese; kana, punctuation, symbols, and full-width forms; the kanji of

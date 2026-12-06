@@ -13,6 +13,13 @@
 //!   most frequent first;
 //! - `rest`: everything else.
 //!
+//! Each subset takes the bundled font's line metrics, so that a line keeps
+//! its baseline whichever of the fonts draw it: GPUI places a line's
+//! baseline by the largest ascent and descent among the fonts of its
+//! glyphs, and the CJK fonts' metrics, taller above the baseline than the
+//! Latin font's, put Japanese text about a pixel lower in its line than
+//! English, as in a button.
+//!
 //! Each subset is named by the first half of its SHA-384 hash and stored
 //! beside a gzip copy; `manifest.json` lists each subset's file, hash, size,
 //! code point ranges, and family, and each font's license is copied beside
@@ -63,6 +70,7 @@ fn run() -> Result<(), Failure> {
     };
     let out = PathBuf::from(text(&plan, "out")?);
     let latin = std::fs::read(text(&plan, "latin")?)?;
+    let line = LineMetrics::read(&latin)?;
     // Code points that the bundled font or an earlier subset covers.
     let mut covered: BTreeSet<u32> = Font::read(&latin)?.mappings()?.into_keys().collect();
 
@@ -115,7 +123,8 @@ fn run() -> Result<(), Failure> {
                         glyphs.push(glyph);
                     }
                 }
-                let data = font.subset(&glyphs)?;
+                let mut data = font.subset(&glyphs)?;
+                line.apply(&mut data)?;
                 let digest = Sha384::digest(&data);
                 let name = format!("{}.otf", hex(&digest[..16]));
                 write(&out.join(&name), &data)?;
@@ -217,6 +226,115 @@ impl<'a> Font<'a> {
     }
 }
 
+/// A font's line metrics: its ascent, descent, and line gap, in its units
+/// per em, as `hhea` gives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineMetrics {
+    units_per_em: u16,
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+}
+
+impl LineMetrics {
+    fn read(font: &[u8]) -> Result<Self, Failure> {
+        let head = table(font, b"head")?;
+        let hhea = table(font, b"hhea")?;
+        let i16_at = |table: &[u8], at: usize| i16::from_be_bytes([table[at], table[at + 1]]);
+        Ok(Self {
+            units_per_em: u16::from_be_bytes([head[18], head[19]]),
+            ascent: i16_at(hhea, 4),
+            descent: i16_at(hhea, 6),
+            line_gap: i16_at(hhea, 8),
+        })
+    }
+
+    /// Gives `font` these metrics, scaled to its units per em, in `hhea`
+    /// and in the Windows metrics of `OS/2`, and its checksums again.
+    fn apply(&self, font: &mut [u8]) -> Result<(), Failure> {
+        let units = f32::from(LineMetrics::read(font)?.units_per_em);
+        let scale =
+            |value: i16| (f32::from(value) * units / f32::from(self.units_per_em)).round() as i16;
+        let (ascent, descent, line_gap) = (
+            scale(self.ascent),
+            scale(self.descent),
+            scale(self.line_gap),
+        );
+        let hhea = table_range(font, b"hhea")?;
+        font[hhea.start + 4..hhea.start + 6].copy_from_slice(&ascent.to_be_bytes());
+        font[hhea.start + 6..hhea.start + 8].copy_from_slice(&descent.to_be_bytes());
+        font[hhea.start + 8..hhea.start + 10].copy_from_slice(&line_gap.to_be_bytes());
+        if let Ok(os2) = table_range(font, b"OS/2") {
+            let win_ascent = ascent.max(0).unsigned_abs();
+            let win_descent = descent.min(0).unsigned_abs();
+            font[os2.start + 74..os2.start + 76].copy_from_slice(&win_ascent.to_be_bytes());
+            font[os2.start + 76..os2.start + 78].copy_from_slice(&win_descent.to_be_bytes());
+        }
+        checksum(font)
+    }
+}
+
+/// A record of the table directory: the table's tag, the place of the
+/// record, and the bytes the table spans.
+type Record = ([u8; 4], usize, std::ops::Range<usize>);
+
+/// The table directory's records.
+fn records(font: &[u8]) -> Result<Vec<Record>, Failure> {
+    let count = usize::from(u16::from_be_bytes(
+        font.get(4..6).ok_or("not a font")?.try_into()?,
+    ));
+    (0..count)
+        .map(|index| {
+            let record = 12 + index * 16;
+            let bytes = font
+                .get(record..record + 16)
+                .ok_or("a truncated table directory")?;
+            let tag: [u8; 4] = bytes[0..4].try_into()?;
+            let offset = u32::from_be_bytes(bytes[8..12].try_into()?) as usize;
+            let length = u32::from_be_bytes(bytes[12..16].try_into()?) as usize;
+            if offset + length > font.len() {
+                return Err("a table past the font's end".into());
+            }
+            Ok((tag, record, offset..offset + length))
+        })
+        .collect()
+}
+
+fn table_range(font: &[u8], tag: &[u8; 4]) -> Result<std::ops::Range<usize>, Failure> {
+    records(font)?
+        .into_iter()
+        .find(|(found, _, _)| found == tag)
+        .map(|(_, _, range)| range)
+        .ok_or_else(|| format!("no {} table", String::from_utf8_lossy(tag)).into())
+}
+
+fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], Failure> {
+    Ok(&font[table_range(font, tag)?])
+}
+
+/// The OpenType checksum of `bytes`: the sum of their big-endian words,
+/// the last padded with zeros.
+fn sum(bytes: &[u8]) -> u32 {
+    bytes.chunks(4).fold(0u32, |total, word| {
+        let mut padded = [0u8; 4];
+        padded[..word.len()].copy_from_slice(word);
+        total.wrapping_add(u32::from_be_bytes(padded))
+    })
+}
+
+/// Sets each table's checksum and the font's `head` adjustment again.
+fn checksum(font: &mut [u8]) -> Result<(), Failure> {
+    let head = table_range(font, b"head")?;
+    font[head.start + 8..head.start + 12].copy_from_slice(&[0; 4]);
+    for (_, record, range) in records(font)? {
+        let checksum = sum(&font[range]);
+        font[record + 4..record + 8].copy_from_slice(&checksum.to_be_bytes());
+    }
+    let adjustment = 0xB1B0_AFBAu32.wrapping_sub(sum(font));
+    font[head.start + 8..head.start + 12].copy_from_slice(&adjustment.to_be_bytes());
+    Ok(())
+}
+
 /// The characters of the interface's messages in `language`: the `ja:`
 /// values of a catalog of every language, or every value of the language's
 /// own catalog file.
@@ -306,4 +424,75 @@ fn gzip(path: &Path, data: &[u8]) -> Result<(), Failure> {
     encoder.write_all(data)?;
     encoder.finish()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineMetrics, checksum, records, sum, table_range};
+
+    fn latin() -> Vec<u8> {
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../app/assets/fonts/IBMPlexSans-Regular.ttf"
+        ))
+        .unwrap()
+    }
+
+    /// Whether every table's checksum and the font's adjustment hold.
+    fn checksums_hold(font: &[u8]) -> bool {
+        let head = table_range(font, b"head").unwrap();
+        let mut zeroed = font.to_vec();
+        zeroed[head.start + 8..head.start + 12].copy_from_slice(&[0; 4]);
+        let tables = records(font)
+            .unwrap()
+            .into_iter()
+            .all(|(_, record, range)| {
+                u32::from_be_bytes(font[record + 4..record + 8].try_into().unwrap())
+                    == sum(&zeroed[range])
+            });
+        let adjustment =
+            u32::from_be_bytes(font[head.start + 8..head.start + 12].try_into().unwrap());
+        tables && adjustment == 0xB1B0_AFBAu32.wrapping_sub(sum(&zeroed))
+    }
+
+    /// A font given another's line metrics reads them back, scaled to its
+    /// own units per em, with its checksums whole.
+    #[test]
+    fn subsets_take_the_latin_fonts_line_metrics() {
+        let mut font = latin();
+        assert!(checksums_hold(&font));
+        let taller = LineMetrics {
+            units_per_em: 2000,
+            ascent: 2320,
+            descent: -576,
+            line_gap: 0,
+        };
+        taller.apply(&mut font).unwrap();
+        assert_eq!(
+            LineMetrics::read(&font).unwrap(),
+            LineMetrics {
+                units_per_em: 1000,
+                ascent: 1160,
+                descent: -288,
+                line_gap: 0,
+            }
+        );
+        let os2 = table_range(&font, b"OS/2").unwrap();
+        assert_eq!(
+            &font[os2.start + 74..os2.start + 78],
+            &[0x04, 0x88, 0x01, 0x20]
+        );
+        assert!(checksums_hold(&font));
+        // And back again.
+        LineMetrics::read(&latin())
+            .unwrap()
+            .apply(&mut font)
+            .unwrap();
+        assert_eq!(
+            LineMetrics::read(&font).unwrap(),
+            LineMetrics::read(&latin()).unwrap()
+        );
+        checksum(&mut font).unwrap();
+        assert!(checksums_hold(&font));
+    }
 }
