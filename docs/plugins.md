@@ -253,6 +253,11 @@ which plugin the document needs (F-EXT-6).
 - Without the plugin, or with it turned off, the tab says which plugin and
   type the document needs, and that the plugin is installed and turned on in
   Plugins.
+- The document's text, which a plugin may keep its content in as the
+  journal does, stays the user's: Open as Markdown in the document menu,
+  and on the screen that says the plugin is needed, shows and edits it as
+  a Markdown document, and Open as followed by the type's name shows the
+  plugin's view again.
 
 ### 5.4 Editor extensions
 

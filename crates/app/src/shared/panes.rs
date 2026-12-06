@@ -603,10 +603,14 @@ impl<B: Hooks> Workbench<B> {
                     .child(div().truncate().child(path))
             });
         let mode = tab.map(|tab| tab.mode);
-        let typed = tab
+        let open = tab
             .and_then(Tab::document)
-            .and_then(|(workspace, resource)| self.editing.open.get(&(id, workspace, resource)))
-            .is_some_and(|open| open.kind.is_some());
+            .and_then(|(workspace, resource)| self.editing.open.get(&(id, workspace, resource)));
+        // A document of a plugin's type, unless it shows its text.
+        let typed = open.is_some_and(|open| open.kind.is_some() && !open.as_text);
+        // Its plugin's view or its text, and the type's name.
+        let text_toggle =
+            open.and_then(|open| Some((open.as_text, self.type_name(open.kind.as_deref()?))));
         let commands = if focused && tab.is_some() {
             B::document_commands(self, cx)
         } else {
@@ -647,7 +651,14 @@ impl<B: Hooks> Workbench<B> {
                 .tooltip(tr("tabs.document_menu"))
                 .accessibility_label(tr("tabs.document_menu"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                    let menu = Workbench::<B>::view_menu(&this, id, mode, typed, menu, cx);
+                    let menu = Workbench::<B>::view_menu(
+                        &this,
+                        id,
+                        mode,
+                        (typed, text_toggle.clone()),
+                        menu,
+                        cx,
+                    );
                     let menu = B::document_menu(&this, menu, window, cx);
                     Workbench::<B>::with_plugin_actions(&this, menu, &plugin_actions)
                 })
@@ -700,7 +711,7 @@ impl<B: Hooks> Workbench<B> {
         this: &WeakEntity<Self>,
         id: PaneId,
         mode: Option<Mode>,
-        typed: bool,
+        (typed, text_toggle): (bool, Option<(bool, String)>),
         menu: PopupMenu,
         _: &mut Context<PopupMenu>,
     ) -> PopupMenu {
@@ -720,9 +731,27 @@ impl<B: Hooks> Workbench<B> {
                 None => item,
             }
         };
+        // A document of a plugin's type shows its plugin's view or its text.
+        let mut menu = menu;
+        if let Some((as_text, name)) = text_toggle {
+            let label = if as_text {
+                tr_with("tabs.open_as_type", &[("type", &name)])
+            } else {
+                tr("tabs.open_as_markdown")
+            };
+            let this = this.clone();
+            menu = menu
+                .item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.editing.layout.focus(id);
+                        this.show_as_text(id, !as_text, window, cx)
+                    })
+                    .ok();
+                }))
+                .separator();
+        }
         // How the document shows: plain Markdown, the view, rendered
         // editing, or plain Markdown with the view beside it.
-        let mut menu = menu;
         if !typed {
             menu = menu
                 .item(run(
@@ -980,7 +1009,7 @@ impl<B: Hooks> Workbench<B> {
         let Some(open) = self.editing.open.get(&(id, workspace, resource)) else {
             return div().into_any_element();
         };
-        if let Some(kind) = &open.kind {
+        if let Some(kind) = open.kind.as_ref().filter(|_| !open.as_text) {
             return match &open.view {
                 Some(view) => div()
                     .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
@@ -991,7 +1020,7 @@ impl<B: Hooks> Workbench<B> {
                     .py_4()
                     .child(view.clone())
                     .into_any_element(),
-                None => Self::render_missing_plugin(kind, cx),
+                None => Self::render_missing_plugin(kind, id, cx),
             };
         }
         match tab.mode {

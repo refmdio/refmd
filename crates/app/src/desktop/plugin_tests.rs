@@ -614,3 +614,95 @@ fn journals_are_created_from_the_tree_and_an_empty_tab(cx: &mut TestAppContext) 
         journals(&engine).len() == 3
     });
 }
+
+/// A document of a plugin's type shows its text as Markdown from the
+/// document menu, and its plugin's view again; without its plugin, the
+/// screen that says so shows the text too.
+#[gpui_kit::test]
+fn typed_documents_open_as_markdown(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    if backend.plugins().plugin("org.refmd.journal").is_none() {
+        eprintln!("the official plugins aren't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let journal = {
+        let mut engine = engine.lock().unwrap();
+        let journal = engine
+            .create_document(workspace, "Journal", "org.refmd.journal/journal", None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, journal, "## 2026-12-07\n\n- 10:00 Hello\n", 3)
+            .unwrap();
+        journal
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(journal.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let pane = cx.read(|cx| workbench.read(cx).layout().panes()[0].id);
+    let showing = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::test::TestQueryExt as _;
+            window.render_frame(cx);
+            (
+                window.try_find("plugin-document-view").is_some(),
+                window.elements().into_iter().any(|element| {
+                    element
+                        .value()
+                        .is_some_and(|text| text.contains("- 10:00 Hello"))
+                }),
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(showing(cx), (true, false));
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.show_as_text(pane, true, window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle(cx, "show the text", &|cx| showing(cx).1);
+    assert!(!showing(cx).0);
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.show_as_text(pane, false, window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(showing(cx).0);
+
+    // Without the plugin.
+    backend.plugins().set_enabled("org.refmd.journal", false);
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.close_active_tab_for_test(window, cx);
+            workbench.open_document(journal.into(), window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-missing-text", cx);
+    })
+    .unwrap();
+    settle(cx, "show the text without the plugin", &|cx| showing(cx).1);
+}

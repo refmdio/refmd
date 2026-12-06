@@ -8,7 +8,7 @@ use futures::future::LocalBoxFuture;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
@@ -379,8 +379,13 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// What shows in place of a document of a plugin-defined type whose
-    /// plugin is not installed or is turned off (F-EXT-6).
-    pub(crate) fn render_missing_plugin(kind: &str, cx: &App) -> AnyElement {
+    /// plugin is not installed or is turned off (F-EXT-6), with a button
+    /// that shows its text instead.
+    pub(crate) fn render_missing_plugin(
+        kind: &str,
+        pane: crate::shared::layout::PaneId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (plugin, id) = parse_kind(kind).unwrap_or((kind, ""));
         v_flex()
             .id("plugin-missing")
@@ -388,6 +393,7 @@ impl<B: Hooks> Workbench<B> {
             .size_full()
             .items_center()
             .justify_center()
+            .gap_3()
             .p_6()
             .child(
                 Label::new(tr_with(
@@ -396,7 +402,51 @@ impl<B: Hooks> Workbench<B> {
                 ))
                 .text_color(cx.theme().muted_foreground),
             )
+            .child(
+                gpui_kit::component::button::Button::new("plugin-missing-text")
+                    .small()
+                    .label(tr("tabs.open_as_markdown"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.editing.layout.focus(pane);
+                        this.show_as_text(pane, true, window, cx)
+                    })),
+            )
             .into_any_element()
+    }
+
+    /// The name of a plugin's document type, or its identifier when its
+    /// plugin is missing.
+    pub(crate) fn type_name(&self, kind: &str) -> String {
+        self.document_types()
+            .into_iter()
+            .find(|known| known.kind() == kind)
+            .map(|known| known.name)
+            .unwrap_or_else(|| kind.to_owned())
+    }
+
+    /// Shows the focused tab's document of a plugin's type as its text, or
+    /// in its plugin's view again.
+    pub(crate) fn show_as_text(
+        &mut self,
+        pane: crate::shared::layout::PaneId,
+        as_text: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((workspace, resource)) = self
+            .editing
+            .layout
+            .pane(pane)
+            .and_then(|pane| pane.active_tab())
+            .and_then(|tab| tab.document())
+        else {
+            return;
+        };
+        if let Some(open) = self.editing.open.get_mut(&(pane, workspace, resource)) {
+            open.as_text = as_text;
+        }
+        self.sync_editor(window, cx);
+        cx.notify();
     }
 
     /// Shows a plugin's pane beside the editor, or hides it.

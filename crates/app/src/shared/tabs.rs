@@ -44,6 +44,9 @@ pub struct OpenTab<B: Hooks> {
     /// view of it when the plugin is turned on (docs/plugins.md, 5.3).
     pub kind: Option<String>,
     pub view: Option<Entity<super::plugins::view::PluginView>>,
+    /// Whether such a document shows its text as Markdown instead, as when
+    /// its plugin is missing or its text needs mending.
+    pub as_text: bool,
     pub rendered: Option<Entity<RenderedEditor<B>>>,
     /// The client's preview, when it has one.
     pub preview: Option<AnyView>,
@@ -395,6 +398,7 @@ impl<B: Hooks> Workbench<B> {
                     editor,
                     kind,
                     view,
+                    as_text: false,
                     rendered: None,
                     preview: None,
                     _subscriptions: subscriptions,
