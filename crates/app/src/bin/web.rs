@@ -140,6 +140,9 @@ impl gpui_kit::AssetSource for WebAssets {
         if path == "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" {
             return Ok(Some(Cow::Borrowed(IBM_PLEX_SANS)));
         }
+        if let Some(icon) = app::shared::plugins::icon::load(path) {
+            return Ok(Some(icon));
+        }
         match app::shared::icons::AppIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => WebIcons.load(path),

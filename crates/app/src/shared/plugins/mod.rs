@@ -5,6 +5,7 @@
 //! in Wasmtime and the web client in the browser, behind [`PluginHost`].
 
 pub mod decorations;
+pub mod icon;
 pub mod manager;
 pub mod panel;
 pub mod processing;
@@ -201,7 +202,7 @@ pub struct DocumentType {
     pub extension: Option<String>,
     /// The icon of New followed by the type's name in the file tree's and
     /// the empty tab's offers.
-    pub icon: gpui_kit::assets::IconName,
+    pub icon: icon::PluginIcon,
 }
 
 impl DocumentType {
@@ -223,19 +224,6 @@ pub fn parse_kind(kind: &str) -> Option<(&str, &str)> {
     (!plugin.is_empty() && !id.is_empty() && !id.contains('/')).then_some((plugin, id))
 }
 
-/// The icon a document type names, from the set the clients carry
-/// (section 5.3), or a puzzle piece.
-pub fn type_icon(name: &str) -> gpui_kit::assets::IconName {
-    use gpui_kit::assets::IconName;
-    match name {
-        "notebook-pen" => IconName::NotebookPen,
-        "calendar" => IconName::Calendar,
-        "kanban" => IconName::SquareKanban,
-        "list-todo" => IconName::ListTodo,
-        _ => IconName::Puzzle,
-    }
-}
-
 /// The document types of the plugins that are turned on.
 pub fn document_types(plugins: &[PluginInfo]) -> Vec<DocumentType> {
     plugins
@@ -253,7 +241,7 @@ pub fn document_types(plugins: &[PluginInfo]) -> Vec<DocumentType> {
                         id: contribution_id(&kind["id"])?,
                         name: localized(&kind["name"]),
                         extension: kind["extension"].as_str().map(str::to_owned),
-                        icon: type_icon(kind["icon"].as_str().unwrap_or_default()),
+                        icon: icon::PluginIcon::parse(&kind["icon"]),
                     })
                 })
         })

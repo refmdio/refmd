@@ -863,7 +863,7 @@ impl<B: Hooks> Workbench<B> {
                 .map(|kind| {
                     let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
                     let id = SharedString::from(format!("empty-new-{}", kind.kind()));
-                    let icon = Icon::new(kind.icon);
+                    let icon = kind.icon.icon();
                     Button::new(id)
                         .outline()
                         .rounded(px(999.))

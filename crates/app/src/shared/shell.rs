@@ -747,18 +747,16 @@ impl<B: Hooks> Workbench<B> {
                 for kind in &types {
                     let (this, kind) = (this.clone(), kind.clone());
                     let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
-                    popup = popup.item(
-                        PopupMenuItem::new(label)
-                            .icon(Icon::new(kind.icon))
-                            .on_click(move |_, window, cx| {
-                                let kind = kind.clone();
-                                this.update(cx, |this, cx| {
-                                    this.folder = None;
-                                    this.new_typed_document(kind, window, cx)
-                                })
-                                .ok();
-                            }),
-                    );
+                    popup = popup.item(PopupMenuItem::new(label).icon(kind.icon.icon()).on_click(
+                        move |_, window, cx| {
+                            let kind = kind.clone();
+                            this.update(cx, |this, cx| {
+                                this.folder = None;
+                                this.new_typed_document(kind, window, cx)
+                            })
+                            .ok();
+                        },
+                    ));
                 }
                 popup
             })
@@ -868,7 +866,7 @@ impl<B: Hooks> Workbench<B> {
                 for kind in types {
                     let this = this.clone();
                     let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
-                    let icon = Icon::new(kind.icon);
+                    let icon = kind.icon.icon();
                     popup = popup.item(PopupMenuItem::new(label).icon(icon).on_click(
                         move |_, window, cx| {
                             let kind = kind.clone();

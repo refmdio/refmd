@@ -194,6 +194,15 @@ for the plugin's views ([Themes](themes.md), section 10). Text shown to users
 may be given as an object keyed by language tag, such as
 `{"en": "Board", "ja": "ボード"}`.
 
+A contribution with an icon, such as a document type, a view, or a command
+in the ribbon, gives it as `icon`: the name of one the clients carry,
+`notebook-pen`, `calendar`, `kanban`, `list-todo`, `file-text`, `clock`,
+`tags`, `link`, `message-square`, or `list-tree`; or the plugin's own SVG
+markup, at most 32 KiB, which the client sanitizes as it does renderers'
+images (section 5.2) and draws in the color of the text around it, as its
+own icons, so that it follows the theme. Anything else is drawn as a
+puzzle piece.
+
 ## 5. Contributions
 
 ### 5.1 Commands
@@ -235,14 +244,12 @@ which plugin the document needs (F-EXT-6).
   Identifiers of contributions are not empty and contain no `/`.
 - New followed by the type's name, for each type of a plugin that is turned
   on, creates a document of the type, titled with its name: in the folder
-  shown from the command palette and from a new, empty tab, in the folder
-  from a folder's menu in the file tree, and at the top of the workspace
-  from the tree's menu below its rows. `icon`, optional, is its
-  icon there: `notebook-pen`, `calendar`, `kanban`, or `list-todo`, and a
-  puzzle piece otherwise. A plugin creates one with
-  `document.create`, giving `type` as its type's identifier, with or without
-  its own prefix; a plugin creates only Markdown documents and documents of
-  its own types.
+  shown from the command palette and from a new, empty tab, in the folder from
+  a folder's menu in the file tree, and at the top of the workspace from the
+  tree's menu below its rows, with the type's `icon` (section 4). A plugin
+  creates one with `document.create`, giving `type` as its type's identifier,
+  with or without its own prefix; a plugin creates only Markdown documents and
+  documents of its own types.
 - The document opens in a tab that shows the view the plugin returns for
   `view.open` with `view`, the type's identifier, and `document`. The view's
   requests give the plugin the document, which it may read and edit, and

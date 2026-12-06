@@ -20,6 +20,7 @@ app_icons!(
     ArrowRight,
     ArrowUpDown,
     BookOpen,
+    Calendar,
     ChevronsDownUp,
     ChevronsUpDown,
     CircleUser,
@@ -28,41 +29,41 @@ app_icons!(
     File,
     FileArchive,
     FileCode,
-    FileSearch,
     FileImage,
     FileMusic,
     FilePlus,
+    Files,
+    FileSearch,
     FileSpreadsheet,
     FileText,
     FileVideoCamera,
     FolderInput,
-    Files,
     FolderPlus,
     Info,
     Keyboard,
     Link,
+    ListTodo,
     ListTree,
     MessageSquare,
     MessageSquarePlus,
+    NotebookPen,
+    Palette,
     PanelLeft,
     PanelRight,
-    Palette,
     Pencil,
     Presentation,
     Puzzle,
     Reply,
     RotateCcw,
-    Settings,
     ScrollText,
+    Settings,
     Share2,
+    SquareKanban,
     SquareTerminal,
     Tags,
     TextSearch,
     Trash,
     Users,
-    ListTodo,
-    NotebookPen,
-    SquareKanban,
 );
 
 /// The desktop client's icons: the application's, then GPUI Kit's own set.
@@ -72,6 +73,9 @@ pub struct DesktopAssets;
 #[cfg(not(target_arch = "wasm32"))]
 impl gpui_kit::AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(icon) = crate::shared::plugins::icon::load(path) {
+            return Ok(Some(icon));
+        }
         match AppIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => gpui_kit::assets::Assets.load(path),
