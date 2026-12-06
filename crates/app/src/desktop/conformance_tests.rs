@@ -51,7 +51,6 @@ fn the_palette_lists_and_runs_the_desktops_commands(cx: &mut TestAppContext) {
     });
     for title in [
         "Share…",
-        "Comments",
         "Members and settings…",
         "Move to trash",
         "Notifications",

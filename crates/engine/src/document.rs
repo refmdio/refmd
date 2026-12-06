@@ -312,6 +312,36 @@ impl Document {
             .map(|position| position.current.pos)
     }
 
+    /// Stable positions of a range of characters: of its first character and
+    /// of its last, so that text typed at either edge stays outside it.
+    /// `None` for an empty range.
+    pub fn range_cursors(&self, range: std::ops::Range<usize>) -> Option<(Vec<u8>, Vec<u8>)> {
+        let body = self.body();
+        let length = body.len_unicode();
+        let (start, end) = (range.start.min(length), range.end.min(length));
+        if start >= end {
+            return None;
+        }
+        let first = body.get_cursor(start, loro::cursor::Side::Middle)?;
+        let last = body.get_cursor(end - 1, loro::cursor::Side::Middle)?;
+        Some((first.encode(), last.encode()))
+    }
+
+    /// The characters a range of [`Document::range_cursors`] covers now: it
+    /// shrinks as its text is deleted, to an empty range where all of it was.
+    pub fn cursor_range(&self, first: &[u8], last: &[u8]) -> Option<std::ops::Range<usize>> {
+        let position = |cursor: &[u8]| {
+            let cursor = loro::cursor::Cursor::decode(cursor).ok()?;
+            self.doc.get_cursor_pos(&cursor).ok()
+        };
+        let (first, last) = (position(first)?, position(last)?);
+        let start = first.current.pos;
+        // A last character that is gone leaves its place, which ends the
+        // range; one that is there ends it after itself.
+        let end = last.current.pos + usize::from(last.update.is_none());
+        Some(start..end.max(start))
+    }
+
     /// Moves the resource into `parent`, or to the top level.
     pub fn set_parent(&self, parent: Option<Id>) -> Result<(), Error> {
         match parent {

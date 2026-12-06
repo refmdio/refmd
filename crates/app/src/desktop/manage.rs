@@ -8,7 +8,7 @@ use refmd_engine::{Id, Intent, Permission, Permissions};
 use refmd_protocol::account::ScopeEntry;
 
 use super::backend::{Backend, describe, now};
-use crate::shared::comments::{Comment, CommentThread, Comments};
+use crate::shared::comments::{Author, Comment, CommentThread, Comments};
 use crate::shared::history::{DocumentVersion, History, Versions};
 use crate::shared::manage::{
     DayRange, DeviceItem, EnrollmentAccess, Invited, LinkItem, LinkSettings, Links, Manage,
@@ -722,17 +722,21 @@ fn comment_items(
         .map(|thread| CommentThread {
             thread: thread.thread.into(),
             resolved: thread.resolved,
-            anchor: thread.anchor,
+            range: thread.range,
             comments: thread
                 .comments
                 .into_iter()
                 .map(|comment| Comment {
                     comment: comment.comment.into(),
-                    author: comment.author.map(Into::into),
-                    author_email: comment
-                        .author
-                        .and_then(|account| engine.person_name(account)),
+                    author: match comment.author {
+                        Some(account) => Author::Account {
+                            account: account.into(),
+                            name: engine.person_name(account),
+                        },
+                        None => Author::Guest { name: None },
+                    },
                     text: comment.text,
+                    created: comment.created,
                     edited: comment.edited,
                     deleted: comment.deleted,
                     mine: comment.mine,
@@ -758,7 +762,7 @@ impl Comments for Backend {
         workspace: ItemId,
         resource: ItemId,
         thread: Option<ItemId>,
-        anchor: Option<usize>,
+        range: Option<std::ops::Range<usize>>,
         text: String,
     ) -> Reply<()> {
         self.change(|engine| {
@@ -767,11 +771,29 @@ impl Comments for Backend {
                     workspace.into(),
                     resource.into(),
                     thread.map(Into::into),
-                    anchor,
+                    range,
                     &text,
                     now(),
                 )
                 .map(|_| ())
+        })
+    }
+
+    fn edit_comment(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        comment: ItemId,
+        text: String,
+    ) -> Reply<()> {
+        self.change(|engine| {
+            engine.edit_comment(
+                workspace.into(),
+                resource.into(),
+                comment.into(),
+                &text,
+                now(),
+            )
         })
     }
 

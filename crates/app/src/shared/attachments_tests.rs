@@ -235,6 +235,8 @@ mod workbench {
 
     impl crate::shared::manage::Manage for Files {}
 
+    impl crate::shared::comments::Comments for Files {}
+
     impl Hooks for Files {
         type Extra = ();
 

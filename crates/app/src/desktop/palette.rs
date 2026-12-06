@@ -27,9 +27,6 @@ pub fn commands(workbench: &Workbench, cx: &App) -> Vec<ClientCommand<Backend>> 
             command(tr("tree.share"), |this, window, cx| {
                 this.share_target(window, cx)
             }),
-            command(tr("comments.title"), |this, window, cx| {
-                this.toggle_comments(window, cx)
-            }),
             command(tr("history.menu"), |this, window, cx| {
                 this.open_history(window, cx)
             }),

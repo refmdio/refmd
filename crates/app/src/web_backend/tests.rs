@@ -1055,7 +1055,7 @@ fn comments_and_history_go_through_the_worker() {
         workspace,
         resource,
         None,
-        Some(3),
+        Some(3..5),
         "Hi".into(),
     ))
     .ok();
@@ -1064,7 +1064,7 @@ fn comments_and_history_go_through_the_worker() {
     let calls = &worker.requests;
     assert!(calls.iter().any(|call| matches!(
         call,
-        Call::PostComment { anchor: Some(3), text, .. } if text == "Hi"
+        Call::PostComment { range: Some(range), text, .. } if text == "Hi" && *range == (3..5)
     )));
     assert!(
         calls
@@ -1298,7 +1298,6 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
     let after = titles(cx);
     for key in [
         "tree.share",
-        "comments.title",
         "tags.menu",
         "tree.attach_menu",
         "history.menu",

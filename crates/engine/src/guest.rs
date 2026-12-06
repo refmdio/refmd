@@ -1090,7 +1090,9 @@ pub struct GuestComment {
     /// Whether the author is a member of the workspace.
     pub member: bool,
     pub text: String,
-    pub edited: bool,
+    /// When it was written, by its author's clock, and last edited.
+    pub created: Timestamp,
+    pub edited: Option<Timestamp>,
     pub deleted: bool,
     /// Whether this guest wrote it.
     pub mine: bool,
@@ -1104,8 +1106,10 @@ pub struct GuestThread {
     pub thread: Id,
     pub comments: Vec<GuestComment>,
     pub resolved: bool,
-    /// The character offset the thread is anchored to now, if it exists.
-    pub anchor: Option<usize>,
+    /// The characters of the document the thread comments on now: empty
+    /// where all of them were deleted, and `None` for a thread on the whole
+    /// document.
+    pub range: Option<std::ops::Range<usize>>,
 }
 
 impl GuestEngine {
@@ -1181,7 +1185,8 @@ impl GuestEngine {
                         guest_name,
                         member,
                         text: String::from_utf8_lossy(&body.text).into_owned(),
-                        edited: false,
+                        created: body.created,
+                        edited: None,
                         deleted: false,
                         mine,
                         pending,
@@ -1191,11 +1196,14 @@ impl GuestEngine {
                         threads[thread].comments.push(entry);
                     } else {
                         index.insert(comment, (threads.len(), 0));
+                        let range = (!body.start.is_empty())
+                            .then(|| text.cursor_range(&body.start, &body.end))
+                            .map(|range| range.unwrap_or(0..0));
                         threads.push(GuestThread {
                             thread: comment,
                             comments: vec![entry],
                             resolved: false,
-                            anchor: text.cursor_offset(&body.anchor),
+                            range,
                         });
                     }
                 }
@@ -1203,7 +1211,7 @@ impl GuestEngine {
                     if let Some((thread, position)) = index.get(&comment).copied() {
                         let entry = &mut threads[thread].comments[position];
                         entry.text = String::from_utf8_lossy(&body.text).into_owned();
-                        entry.edited = true;
+                        entry.edited = Some(body.created);
                     }
                 }
                 (CommentEventType::Delete, None) => {
@@ -1230,13 +1238,11 @@ impl GuestEngine {
         &mut self,
         resource: Id,
         thread: Option<Id>,
-        anchor: Option<usize>,
+        range: Option<std::ops::Range<usize>>,
         text: &str,
         created: Timestamp,
     ) -> Result<Id, Error> {
-        use refmd_protocol::content::{
-            CommentBody, CommentEventType, ContentHeader, seal_comment_event,
-        };
+        use refmd_protocol::content::{CommentBody, CommentEventType};
         if !self.can_comment() {
             return Err(Error::Refused("the link does not allow comments"));
         }
@@ -1244,24 +1250,122 @@ impl GuestEngine {
             return Err(Error::Refused("empty comment"));
         }
         let comment = Id::random()?;
-        let signer = self.signer()?;
-        let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
-        let anchor = match (thread, anchor) {
-            (None, Some(offset)) => document::load(
+        let (start, end) = match (thread, range) {
+            (None, Some(range)) => document::load(
                 self.store.connection(),
                 self.workspace,
                 resource,
                 &self.certificate_hash,
             )?
-            .cursor_at(offset)
-            .unwrap_or_default(),
-            _ => Vec::new(),
+            .range_cursors(range)
+            .ok_or(Error::Refused("no text to comment on"))?,
+            _ => (Vec::new(), Vec::new()),
         };
         let body = CommentBody {
             thread: thread.unwrap_or(comment),
-            anchor,
+            start,
+            end,
+            created,
             text: text.as_bytes().to_vec(),
         };
+        self.comment_event(
+            resource,
+            CommentEventType::Post,
+            comment,
+            Some(&body),
+            created,
+        )?;
+        Ok(comment)
+    }
+
+    /// Replaces the text of the guest's own comment.
+    pub fn edit_comment(
+        &mut self,
+        resource: Id,
+        comment: Id,
+        text: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        use refmd_protocol::content::{CommentBody, CommentEventType};
+        if text.trim().is_empty() {
+            return Err(Error::Refused("empty comment"));
+        }
+        let thread = self.own_comment_thread(resource, comment)?;
+        let body = CommentBody {
+            thread,
+            start: Vec::new(),
+            end: Vec::new(),
+            created,
+            text: text.as_bytes().to_vec(),
+        };
+        self.comment_event(
+            resource,
+            CommentEventType::Edit,
+            comment,
+            Some(&body),
+            created,
+        )
+    }
+
+    /// Deletes the guest's own comment.
+    pub fn delete_comment(
+        &mut self,
+        resource: Id,
+        comment: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        use refmd_protocol::content::CommentEventType;
+        self.own_comment_thread(resource, comment)?;
+        self.comment_event(resource, CommentEventType::Delete, comment, None, created)
+    }
+
+    /// Resolves a thread, or reopens it.
+    pub fn resolve_thread(
+        &mut self,
+        resource: Id,
+        thread: Id,
+        resolved: bool,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        use refmd_protocol::content::CommentEventType;
+        let kind = if resolved {
+            CommentEventType::Resolve
+        } else {
+            CommentEventType::Reopen
+        };
+        self.comment_event(resource, kind, thread, None, created)
+    }
+
+    /// The thread of one of the guest's own comments, which only its author
+    /// edits or deletes (key hierarchy, section 6.4).
+    fn own_comment_thread(&self, resource: Id, comment: Id) -> Result<Id, Error> {
+        self.comments(resource)?
+            .into_iter()
+            .find(|thread| {
+                thread
+                    .comments
+                    .iter()
+                    .any(|entry| entry.comment == comment && entry.mine && !entry.deleted)
+            })
+            .map(|thread| thread.thread)
+            .ok_or(Error::Refused("forbidden"))
+    }
+
+    /// Signs, queues, and checks a comment event as the guest.
+    fn comment_event(
+        &mut self,
+        resource: Id,
+        kind: refmd_protocol::content::CommentEventType,
+        comment: Id,
+        body: Option<&refmd_protocol::content::CommentBody>,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        use refmd_protocol::content::{ContentHeader, seal_comment_event};
+        if !self.can_comment() {
+            return Err(Error::Refused("the link does not allow comments"));
+        }
+        let signer = self.signer()?;
+        let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
         let workspace = self.workspace;
         let signing = &self.signing;
         let submission = self
@@ -1282,15 +1386,8 @@ impl GuestEngine {
                     signer,
                     sequence,
                 };
-                let event = seal_comment_event(
-                    header,
-                    CommentEventType::Post,
-                    comment,
-                    Some(&body),
-                    &key,
-                    generation,
-                    signing,
-                )?;
+                let event =
+                    seal_comment_event(header, kind, comment, body, &key, generation, signing)?;
                 let submission = Submission {
                     objects: vec![AnyObject::CommentEvent(event).to_object()],
                 };
@@ -1318,7 +1415,7 @@ impl GuestEngine {
             }
             return Err(Error::Refused(rejection.reason()));
         }
-        Ok(comment)
+        Ok(())
     }
 }
 

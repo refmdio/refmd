@@ -1573,8 +1573,34 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     );
 }
 
+/// Clicks the item `label` of the menu a button opens.
+fn choose_from_menu(
+    window: &mut gpui_kit::Window,
+    trigger: gpui_kit::ElementId,
+    label: &str,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    window.render_frame(cx);
+    window.click(trigger, cx);
+    window.render_frame(cx);
+    let item = window
+        .find_all_by_label(label)
+        .into_iter()
+        .find(|item| item.role() == Some(gpui_kit::Role::MenuItem))
+        .expect("the menu item")
+        .bounds()
+        .center();
+    window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+    window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+}
+
+/// A thread is started on the selected text from the comments in the right
+/// sidebar, which marks the text, shows it when the thread is picked, and
+/// takes a reply, an edit of one's own comment, resolving, reopening, and a
+/// deletion.
 #[gpui_kit::test]
-fn comments_on_a_document_and_resolves_the_thread(cx: &mut TestAppContext) {
+fn comments_on_selected_text_from_the_sidebar(cx: &mut TestAppContext) {
     use refmd_engine::document::KIND_MARKDOWN;
 
     init(cx);
@@ -1607,55 +1633,100 @@ fn comments_on_a_document_and_resolves_the_thread(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+    // "Ship" selected, a thread is started on it from the sidebar.
+    let editor = cx.read(|cx| workbench.read(cx).editor().unwrap().clone());
     cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |editor, cx| editor.reveal(11..15, window, cx));
         window.render_frame(cx);
-        window.click("new-comment", cx);
-        window.input("Which release?", cx);
-        window.press("enter", cx);
+        window.click("add-comment", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    let panel = cx.read(|cx| workbench.read(cx).comments_panel().unwrap().clone());
-    let threads = cx.read(|cx| panel.read(cx).threads().to_vec());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Which release?", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let view = cx.read(|cx| workbench.read(cx).comments_view().unwrap().clone());
+    let threads = cx.read(|cx| view.read(cx).threads().to_vec());
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].comments[0].text, "Which release?");
+    assert_eq!(threads[0].range, Some(11..15));
     assert!(threads[0].comments[0].mine);
+    // The text is marked.
+    cx.read(|cx| assert_eq!(editor.read(cx).comment_ranges(cx), vec![11..15_usize]));
 
+    // Picked elsewhere, the text shows selected again.
+    cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |editor, cx| editor.reveal(0..5, window, cx));
+        window.render_frame(cx);
+        window.click(("show-thread", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(editor.read(cx).selected_chars(cx), Some(11..15));
+        assert_eq!(view.read(cx).active(), Some(threads[0].thread));
+    });
+
+    // A reply, then an edit of the first comment.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(("reply-to", 0usize), cx);
+        window.render_frame(cx);
+        window.input("1.0", cx);
+        window.press("ctrl-enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
+        choose_from_menu(
+            window,
+            ("comment-actions", 0usize).into(),
+            &crate::i18n::tr("comments.edit"),
+            cx,
+        );
         window.render_frame(cx);
-        window.input("1.0", cx);
-        window.click("send-reply", cx);
+        window.press("ctrl-a", cx);
+        window.input("Which release, 1.0?", cx);
+        window.press("ctrl-enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
+    let threads = engine.lock().unwrap().comments(workspace, plan).unwrap();
+    assert_eq!(threads[0].comments[1].text, "1.0");
+    assert_eq!(threads[0].comments[0].text, "Which release, 1.0?");
+    assert!(threads[0].comments[0].edited.is_some());
+
+    // Resolved, the thread folds away and its text is no longer marked.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(("resolve", 0usize), cx);
     })
     .unwrap();
     cx.run_until_parked();
-    let threads = engine.lock().unwrap().comments(workspace, plan).unwrap();
-    assert_eq!(threads[0].comments.len(), 2);
-    assert_eq!(threads[0].comments[1].text, "1.0");
-    assert!(threads[0].resolved);
-
-    // Deleting one's own comment asks first. The resolved thread shows
-    // again to reach it.
+    assert!(engine.lock().unwrap().comments(workspace, plan).unwrap()[0].resolved);
+    cx.read(|cx| assert!(editor.read(cx).comment_ranges(cx).is_empty()));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("toggle-resolved", cx);
+        window.render_frame(cx);
+        window.click(("resolve", 0usize), cx);
     })
     .unwrap();
     cx.run_until_parked();
+    assert!(!engine.lock().unwrap().comments(workspace, plan).unwrap()[0].resolved);
+
+    // Deleting one's own comment asks first.
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(("delete-comment", 1usize), cx);
+        choose_from_menu(
+            window,
+            ("comment-actions", 1usize).into(),
+            &crate::i18n::tr("common.delete"),
+            cx,
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -1670,15 +1741,6 @@ fn comments_on_a_document_and_resolves_the_thread(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(deleted(&engine));
-    assert!(
-        engine
-            .lock()
-            .unwrap()
-            .scopes_with_outbox()
-            .unwrap()
-            .is_empty(),
-        "sent"
-    );
 }
 
 #[gpui_kit::test]
@@ -2309,7 +2371,7 @@ fn shows_a_mention_and_opens_its_document(cx: &mut TestAppContext) {
             workspace,
             plan,
             None,
-            Some(0),
+            None,
             "@bob@example.com please review",
             4,
         )
@@ -2357,7 +2419,7 @@ fn shows_a_mention_and_opens_its_document(cx: &mut TestAppContext) {
             .map(|editor| editor.read(cx).resource())
     });
     assert_eq!(opened, Some(crate::shared::ItemId::from(plan)));
-    assert!(cx.read(|cx| workbench.read(cx).comments_panel().is_some()));
+    assert!(cx.read(|cx| workbench.read(cx).comments_shown()));
     assert!(
         bob.lock()
             .unwrap()
@@ -3421,4 +3483,102 @@ fn code_blocks_are_highlighted_without_a_label_above(cx: &mut TestAppContext) {
     let (named, plain) = (height(cx, named.into()), height(cx, plain.into()));
     assert!(plain > gpui_kit::px(20.), "{plain:?}");
     assert_eq!(named, plain);
+}
+
+/// The shortcut and the editor's context menu start a thread on the
+/// selection; the view of a split view marks the commented text too.
+#[gpui_kit::test]
+fn comments_start_from_the_keyboard_and_mark_the_view(cx: &mut TestAppContext) {
+    use crate::shared::layout::OpenMode;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = {
+        let mut engine = engine.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "Goals: ship the client", 3)
+            .unwrap();
+        engine
+            .post_comment(workspace, plan, None, Some(7..11), "Which release?", 4)
+            .unwrap();
+        plan
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_open_mode(OpenMode::Split, cx);
+            workbench.open_document(crate::shared::ItemId::from(plan), window, cx);
+            workbench.show_comments(window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // The view beside the plain Markdown marks "ship".
+    let marks = cx.read(|cx| {
+        let workbench = workbench.read(cx);
+        let view = workbench.layout().panes()[1].id;
+        let preview = workbench.editing.open[&(view, workspace.into(), plan.into())]
+            .preview
+            .clone()
+            .unwrap()
+            .downcast::<crate::shared::preview::Preview>()
+            .unwrap();
+        preview.read(cx).marks().to_vec()
+    });
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].range, 7..11);
+
+    // The shortcut starts a thread on the selection.
+    let editor = cx.read(|cx| workbench.read(cx).editor().unwrap().clone());
+    cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.reveal(15..21, window, cx);
+            editor.body().update(cx, |body, cx| body.focus(window, cx));
+        });
+        window.render_frame(cx);
+        window.press("ctrl-alt-m", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("comment-composer").is_some());
+        window.input("Desktop or web?", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let threads = engine.lock().unwrap().comments(workspace, plan).unwrap();
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[1].range, Some(15..21));
+
+    // So does the context menu's item, by its action.
+    cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.reveal(0..5, window, cx);
+            editor.body().update(cx, |body, cx| body.focus(window, cx));
+        });
+        window.dispatch_action(Box::new(crate::shared::comments_host::AddComment), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("comment-composer").is_some());
+    })
+    .unwrap();
 }

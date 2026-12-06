@@ -401,9 +401,10 @@ peer identifier. It rejects anything that fails these checks.
 ### 6.4 Comments
 
 Comments are an append-only sequence of signed **comment events** per document.
-The events are: posting a comment, which starts or extends a thread anchored to
-a position in the document; editing or deleting one's own comment; resolving or
-reopening a thread; and deleting another principal's comment. Each event has a
+The events are: posting a comment, which starts a thread on a range of the
+document's text or on the whole document, or replies to a thread; editing or
+deleting one's own comment; resolving or reopening a thread; and deleting
+another principal's comment. Each event has a
 header like that of an update batch, and its body is encrypted with the comment
 key. A client applies an event only if its signer's principal holds `comment`
 in the referenced authorization state and, for editing or deleting a comment,

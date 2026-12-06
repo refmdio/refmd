@@ -12,6 +12,8 @@ pub mod blocks;
 pub mod code_colors;
 pub mod commands;
 pub mod comments;
+pub mod comments_host;
+pub mod comments_view;
 pub mod contrast;
 pub mod doclinks;
 pub mod dragging;

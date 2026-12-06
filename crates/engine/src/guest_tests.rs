@@ -359,7 +359,7 @@ fn guests_comment_at_the_comment_level() {
     guest.set_display_name("Ada", 7).unwrap();
     assert!(guest.can_comment());
     let thread = guest
-        .post_comment(plan, None, Some(6), "Which world?", 8)
+        .post_comment(plan, None, Some(6..11), "Which world?", 8)
         .unwrap();
     // Not yet sent, the comment shows as pending.
     let threads = guest.comments(plan).unwrap();
@@ -372,7 +372,7 @@ fn guests_comment_at_the_comment_level() {
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].comments[0].text, "Which world?");
     assert_eq!(threads[0].comments[0].author, None);
-    assert_eq!(threads[0].anchor, Some(6));
+    assert_eq!(threads[0].range, Some(6..11));
     alice
         .post_comment(workspace, plan, Some(thread), None, "This one", 9)
         .unwrap();
@@ -384,12 +384,35 @@ fn guests_comment_at_the_comment_level() {
     assert_eq!(threads[0].comments[1].text, "This one");
     assert_eq!(threads[0].comments[0].guest_name.as_deref(), Some("Ada"));
 
+    // The guest edits its own comment, not the member's, and resolves the
+    // thread; then deletes its comment.
+    guest
+        .edit_comment(plan, thread, "Which world, this one?", 11)
+        .unwrap();
+    let reply = guest.comments(plan).unwrap()[0].comments[1].comment;
+    assert!(guest.edit_comment(plan, reply, "Changed", 11).is_err());
+    assert!(guest.delete_comment(plan, reply, 11).is_err());
+    guest.resolve_thread(plan, thread, true, 12).unwrap();
+    let threads = guest.comments(plan).unwrap();
+    assert_eq!(threads[0].comments[0].text, "Which world, this one?");
+    assert_eq!(threads[0].comments[0].edited, Some(11));
+    assert!(threads[0].resolved);
+    guest.delete_comment(plan, thread, 13).unwrap();
+    flush(&mut server, &guest);
+    server.sync(&mut alice).unwrap();
+    let threads = alice.comments(workspace, plan).unwrap();
+    assert!(threads[0].resolved && threads[0].comments[0].deleted);
+
     // A view link reads comments but does not comment.
     let mut viewer = join(&mut server, &alice, workspace, viewing);
     catch_up(&server, &mut viewer);
     assert_eq!(viewer.comments(plan).unwrap()[0].comments.len(), 2);
     assert!(!viewer.can_comment());
-    assert!(viewer.post_comment(plan, None, Some(0), "Hi", 10).is_err());
+    assert!(
+        viewer
+            .post_comment(plan, None, Some(0..1), "Hi", 10)
+            .is_err()
+    );
 }
 
 #[test]

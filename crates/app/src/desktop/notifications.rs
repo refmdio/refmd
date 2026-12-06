@@ -305,9 +305,7 @@ impl Workbench {
                         cx.spawn_in(window, async move |this, cx| {
                             this.update_in(cx, |this, window, cx| {
                                 this.open_document(resource, window, cx);
-                                if this.comments_panel().is_none() {
-                                    this.toggle_comments(window, cx);
-                                }
+                                this.show_comments(window, cx);
                             })
                             .ok();
                         })

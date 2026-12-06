@@ -309,13 +309,30 @@ pub enum Call {
     GuestComments {
         resource: String,
     },
-    /// Posts a comment as the guest: a new thread anchored at a character
-    /// offset, or a reply to `thread`.
+    /// Posts a comment as the guest: a new thread on a range of characters,
+    /// or on the whole document with none, or a reply to `thread`.
     GuestComment {
         resource: String,
         thread: Option<String>,
-        anchor: Option<u64>,
+        range: Option<std::ops::Range<u64>>,
         text: String,
+    },
+    /// Replaces the text of the guest's own comment.
+    GuestEditComment {
+        resource: String,
+        comment: String,
+        text: String,
+    },
+    /// Deletes the guest's own comment.
+    GuestDeleteComment {
+        resource: String,
+        comment: String,
+    },
+    /// Resolves a thread as the guest, or reopens it.
+    GuestResolveThread {
+        resource: String,
+        thread: String,
+        resolved: bool,
     },
 
     // Device settings of the interface, such as its layout and shortcuts.
@@ -426,13 +443,20 @@ pub enum Call {
         workspace: String,
         resource: String,
     },
-    /// Posts a comment: a new thread anchored at a character offset, or a
-    /// reply to `thread`.
+    /// Posts a comment: a new thread on a range of characters, or on the
+    /// whole document with none, or a reply to `thread`.
     PostComment {
         workspace: String,
         resource: String,
         thread: Option<String>,
-        anchor: Option<u64>,
+        range: Option<std::ops::Range<u64>>,
+        text: String,
+    },
+    /// Replaces the text of one's own comment.
+    EditComment {
+        workspace: String,
+        resource: String,
+        comment: String,
         text: String,
     },
     DeleteComment {
@@ -568,7 +592,10 @@ pub struct MemberComment {
     /// The address the author was added with, if this browser knows it.
     pub author_email: Option<String>,
     pub text: String,
-    pub edited: bool,
+    /// When it was written, in milliseconds by its author's clock, and last
+    /// edited.
+    pub created: u64,
+    pub edited: Option<u64>,
     pub deleted: bool,
     pub mine: bool,
     pub pending: bool,
@@ -580,8 +607,9 @@ pub struct MemberThread {
     pub id: String,
     pub comments: Vec<MemberComment>,
     pub resolved: bool,
-    /// The character offset the thread is anchored to, if it still exists.
-    pub anchor: Option<u64>,
+    /// The characters the thread comments on: empty where all of them were
+    /// deleted, `None` for the whole document.
+    pub range: Option<std::ops::Range<u64>>,
 }
 
 /// A version of a document: a change, named by its CRDT peer and last
@@ -611,7 +639,10 @@ pub struct GuestComment {
     pub guest_name: Option<String>,
     pub member: bool,
     pub text: String,
-    pub edited: bool,
+    /// When it was written, in milliseconds by its author's clock, and last
+    /// edited.
+    pub created: u64,
+    pub edited: Option<u64>,
     pub deleted: bool,
     pub mine: bool,
     pub pending: bool,
@@ -623,8 +654,9 @@ pub struct GuestThread {
     pub id: String,
     pub comments: Vec<GuestComment>,
     pub resolved: bool,
-    /// The character offset the thread is anchored to, if it still exists.
-    pub anchor: Option<u64>,
+    /// The characters the thread comments on: empty where all of them were
+    /// deleted, `None` for the whole document.
+    pub range: Option<std::ops::Range<u64>>,
 }
 
 /// The guest of an open share link.

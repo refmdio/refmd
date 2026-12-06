@@ -10,7 +10,6 @@ use gpui_kit::*;
 
 use super::{Transport, WebBackend};
 use crate::i18n::tr;
-use crate::shared::comments::CommentsPanel;
 use crate::shared::history::{HistoryEvent, HistoryPanel};
 use crate::shared::panels::devices::{AccountEvent, AccountPanel};
 use crate::shared::panels::members::{MembersEvent, MembersPanel};
@@ -24,8 +23,6 @@ pub struct WebPanels<T: Transport> {
     pub sharing: Option<Entity<SharingPanel<WebBackend<T>>>>,
     pub devices: Option<Entity<AccountPanel<WebBackend<T>>>>,
     pub trash: Option<Entity<TrashView<WebBackend<T>>>>,
-    /// The comments beside the open document, while they are shown.
-    pub comments: Option<Entity<CommentsPanel<WebBackend<T>>>>,
     pub history: Option<Entity<HistoryPanel<WebBackend<T>>>>,
     pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
 }
@@ -37,7 +34,6 @@ impl<T: Transport> Default for WebPanels<T> {
             sharing: None,
             devices: None,
             trash: None,
-            comments: None,
             history: None,
             plugins: None,
         }
@@ -211,7 +207,7 @@ pub fn document_commands<T: Transport>(
     if this.editor.is_none() {
         return Vec::new();
     }
-    let comments = this.extra.comments.is_some();
+    let comments = this.comments_shown();
     let Some(document) = open_document(this, cx) else {
         return Vec::new();
     };
@@ -239,7 +235,7 @@ pub fn document_commands<T: Transport>(
             .accessibility_label(tr("comments.title"))
             .selected(comments)
             .toggled(comments)
-            .on_click(cx.listener(|this, _, window, cx| toggle_comments(this, window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
             .into_any_element(),
     ]
 }
@@ -273,42 +269,6 @@ pub fn document_menu<T: Transport>(
             tr("tree.move_to_trash"),
             crate::shared::moving::trash_target,
         ))
-}
-
-/// The comments of a document show beside the pane that has it open and has
-/// focus.
-pub fn pane_side<T: Transport>(
-    this: &Bench<T>,
-    (workspace, resource): (crate::shared::ItemId, crate::shared::ItemId),
-    focused: bool,
-    cx: &mut Context<Bench<T>>,
-) -> Option<AnyElement> {
-    let comments = this.extra.comments.clone()?;
-    let shown = {
-        let comments = comments.read(cx);
-        (workspace, resource) == (comments.workspace(), comments.resource())
-    };
-    (focused && shown).then(|| comments.into_any_element())
-}
-
-/// Shows or hides the comments beside the open document.
-pub fn toggle_comments<T: Transport>(
-    this: &mut Bench<T>,
-    window: &mut Window,
-    cx: &mut Context<Bench<T>>,
-) {
-    let Some(editor) = this.editor.clone() else {
-        return;
-    };
-    // The comments show in the right sidebar.
-    if this.extra.comments.take().is_none() {
-        let backend = this.backend.clone();
-        this.extra.comments = Some(cx.new(|cx| CommentsPanel::new(backend, &editor, window, cx)));
-        this.show_right_view(crate::shared::shell::RightView::Client, cx);
-    } else if this.shell.right == crate::shared::shell::RightView::Client {
-        this.shell.right = crate::shared::shell::RightView::Outline;
-    }
-    cx.notify();
 }
 
 /// Lets the user pick a file and attaches it to the open document at the
@@ -518,7 +478,9 @@ pub fn changed<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>) {
     if let Some(view) = &this.extra.trash {
         view.update(cx, |view, cx| view.refresh(cx));
     }
-    if let Some(panel) = &this.extra.comments {
-        panel.update(cx, |panel, cx| panel.refresh(cx));
+    // The comments shown, whatever changed: the session does not say
+    // which documents' comments did.
+    if let Some(view) = this.comments_view().cloned() {
+        view.update(cx, |view, cx| view.refresh(cx));
     }
 }

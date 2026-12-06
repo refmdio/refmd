@@ -221,7 +221,10 @@ pub fn handles(call: &Call) -> bool {
         | Call::SetDisplayName { .. }
         | Call::LeaveLink
         | Call::GuestComments { .. }
-        | Call::GuestComment { .. } => true,
+        | Call::GuestComment { .. }
+        | Call::GuestEditComment { .. }
+        | Call::GuestDeleteComment { .. }
+        | Call::GuestResolveThread { .. } => true,
         Call::Workspaces
         | Call::Documents { .. }
         | Call::DocumentText { .. }
@@ -261,7 +264,9 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                     .map(|thread| super::messages::GuestThread {
                         id: encode_id(&thread.thread),
                         resolved: thread.resolved,
-                        anchor: thread.anchor.map(|anchor| anchor as u64),
+                        range: thread
+                            .range
+                            .map(|range| range.start as u64..range.end as u64),
                         comments: thread
                             .comments
                             .into_iter()
@@ -270,6 +275,7 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                                 guest_name: comment.guest_name,
                                 member: comment.member,
                                 text: comment.text,
+                                created: comment.created,
                                 edited: comment.edited,
                                 deleted: comment.deleted,
                                 mine: comment.mine,
@@ -284,18 +290,45 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
         Call::GuestComment {
             resource,
             thread,
-            anchor,
+            range,
             text,
         } => {
             let resource = id(&resource)?;
             let thread = thread.as_deref().map(id).transpose()?;
-            let result = with_guest(|guest| {
-                guest.post_comment(resource, thread, anchor.map(|a| a as usize), &text, now())
-            });
+            let range = range.map(|range| range.start as usize..range.end as usize);
+            let result =
+                with_guest(|guest| guest.post_comment(resource, thread, range, &text, now()));
             changed();
             result.map(|comment| Reply::Created {
                 id: encode_id(&comment),
             })
+        }
+        Call::GuestEditComment {
+            resource,
+            comment,
+            text,
+        } => {
+            let (resource, comment) = (id(&resource)?, id(&comment)?);
+            let result = with_guest(|guest| guest.edit_comment(resource, comment, &text, now()));
+            changed();
+            result.map(|()| Reply::Done)
+        }
+        Call::GuestDeleteComment { resource, comment } => {
+            let (resource, comment) = (id(&resource)?, id(&comment)?);
+            let result = with_guest(|guest| guest.delete_comment(resource, comment, now()));
+            changed();
+            result.map(|()| Reply::Done)
+        }
+        Call::GuestResolveThread {
+            resource,
+            thread,
+            resolved,
+        } => {
+            let (resource, thread) = (id(&resource)?, id(&thread)?);
+            let result =
+                with_guest(|guest| guest.resolve_thread(resource, thread, resolved, now()));
+            changed();
+            result.map(|()| Reply::Done)
         }
         Call::Workspaces => with_guest(|guest| {
             Ok(Reply::Workspaces {

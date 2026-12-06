@@ -883,13 +883,20 @@ Signed CommentEventContent CommentEvent;  /* label refmd.v1.comment-event */
 
 struct {
     Id thread;                /* equal to comment when starting a thread */
-    opaque anchor<0..2^16-1>; /* position in the collaborative document */
+    opaque start<0..2^16-1>;  /* where the commented text starts */
+    opaque end<0..2^16-1>;    /* where it ends */
+    Timestamp created;        /* when the author wrote it */
     opaque text<0..2^20-1>;
 } CommentBody;
 ```
 
 `CommentBody` is used for `post` and `edit`. For the other types the plaintext
-is empty.
+is empty. `start` and `end` are stable positions in the collaborative document
+(Loro cursors) of the first character the thread comments on and of the place
+after its last, so that text typed at either edge stays outside. They are
+empty in a reply, in an edit, and in a thread on the whole document. `created`
+is the author's clock, as claimed by the author, and serves only to show when a
+comment was written or edited.
 
 ### 8.5 Presence
 

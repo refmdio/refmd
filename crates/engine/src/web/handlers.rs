@@ -484,7 +484,9 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         .map(|thread| MemberThread {
                             id: encode_id(&thread.thread),
                             resolved: thread.resolved,
-                            anchor: thread.anchor.map(|anchor| anchor as u64),
+                            range: thread
+                                .range
+                                .map(|range| range.start as u64..range.end as u64),
                             comments: thread
                                 .comments
                                 .into_iter()
@@ -495,6 +497,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                                         .author
                                         .and_then(|account| engine.person_name(account)),
                                     text: comment.text,
+                                    created: comment.created,
                                     edited: comment.edited,
                                     deleted: comment.deleted,
                                     mine: comment.mine,
@@ -510,7 +513,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             workspace,
             resource,
             thread,
-            anchor,
+            range,
             text,
         } => {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
@@ -521,12 +524,21 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         workspace,
                         resource,
                         thread,
-                        anchor.map(|anchor| anchor as usize),
+                        range.map(|range| range.start as usize..range.end as usize),
                         &text,
                         now(),
                     )
                     .map(|_| ())
             })
+        }
+        Call::EditComment {
+            workspace,
+            resource,
+            comment,
+            text,
+        } => {
+            let (workspace, resource, comment) = (id(&workspace)?, id(&resource)?, id(&comment)?);
+            change(|engine| engine.edit_comment(workspace, resource, comment, &text, now()))
         }
         Call::DeleteComment {
             workspace,

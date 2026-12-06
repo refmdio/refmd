@@ -9,8 +9,8 @@ use crate::suite::signature;
 use crate::wire::label::{aead, signature as label};
 use crate::wire::ops::{decrypt, encrypt, signed, verify_signed};
 use crate::wire::{
-    AeadCiphertext, Decode, Encode, Error, Id, Reader, SignaturePublicKey, Signed, Writer, decode,
-    encode,
+    AeadCiphertext, Decode, Encode, Error, Id, Reader, SignaturePublicKey, Signed, Timestamp,
+    Writer, decode, encode,
 };
 
 /// `CommentEventType`.
@@ -39,7 +39,13 @@ pub type CommentEvent = Signed<CommentEventContent>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommentBody {
     pub thread: Id,
-    pub anchor: Vec<u8>,
+    /// Where the text a thread comments on starts and ends, as stable
+    /// positions in the collaborative document; both empty for a reply, an
+    /// edit, or a thread on the whole document.
+    pub start: Vec<u8>,
+    pub end: Vec<u8>,
+    /// When the author wrote it, by the author's clock.
+    pub created: Timestamp,
     pub text: Vec<u8>,
 }
 
@@ -163,7 +169,9 @@ impl Decode for CommentEventContent {
 impl Encode for CommentBody {
     fn encode(&self, writer: &mut Writer) {
         self.thread.encode(writer);
-        writer.opaque(0xffff, &self.anchor);
+        writer.opaque(0xffff, &self.start);
+        writer.opaque(0xffff, &self.end);
+        writer.u64(self.created);
         writer.opaque((1 << 20) - 1, &self.text);
     }
 }
@@ -172,7 +180,9 @@ impl Decode for CommentBody {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
             thread: Id::decode(reader)?,
-            anchor: reader.opaque(0, 0xffff)?.to_vec(),
+            start: reader.opaque(0, 0xffff)?.to_vec(),
+            end: reader.opaque(0, 0xffff)?.to_vec(),
+            created: reader.u64()?,
             text: reader.opaque(0, (1 << 20) - 1)?.to_vec(),
         })
     }

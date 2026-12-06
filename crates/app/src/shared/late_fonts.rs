@@ -26,6 +26,11 @@ pub fn add(fonts: Vec<Cow<'static, [u8]>>, cx: &mut App) -> gpui_kit::Result<()>
     Ok(())
 }
 
+/// How many times fonts were added so far.
+pub fn generation(cx: &App) -> u64 {
+    cx.try_global::<Added>().map_or(0, |added| added.0)
+}
+
 /// The id a Markdown view of `id` has with the fonts added so far.
 pub fn view_id(id: impl Into<ElementId>, cx: &App) -> ElementId {
     let id = id.into();

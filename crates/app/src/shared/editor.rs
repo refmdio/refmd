@@ -47,6 +47,8 @@ pub struct DocumentEditor<B: Backend> {
     /// plugins' decorations, each its own layer.
     presence_marks: Option<TextDecorationCollection>,
     plugin_marks: Option<TextDecorationCollection>,
+    /// The ranges threads comment on.
+    comment_marks: Option<TextDecorationCollection>,
     /// The language the placeholders were last given in.
     language: Option<crate::i18n::Language>,
     /// The text and title last read from or written to the backend.
@@ -141,6 +143,7 @@ impl<B: Backend> DocumentEditor<B> {
             body,
             presence_marks: None,
             plugin_marks: None,
+            comment_marks: None,
             synced_text: text,
             synced_title: title_value,
             save: None,
@@ -227,6 +230,69 @@ impl<B: Backend> DocumentEditor<B> {
             .as_ref()
             .map(|layer| layer.get_ranges(cx))
             .unwrap_or_default()
+    }
+
+    /// Marks the ranges threads comment on, in characters: a background
+    /// and an underline in the `warning` token, stronger for the thread the
+    /// reader is on.
+    pub fn set_comment_marks(&mut self, marks: &[super::comments::Mark], cx: &mut Context<Self>) {
+        let text = self.body.read(cx).value();
+        let warning = cx.theme().warning;
+        let decorations = marks
+            .iter()
+            .map(|mark| {
+                TextDecoration::new(
+                    super::comments::byte_range(&text, &mark.range),
+                    gpui_kit::HighlightStyle {
+                        background_color: Some(warning.opacity(if mark.active {
+                            0.4
+                        } else {
+                            0.18
+                        })),
+                        underline: Some(gpui_kit::UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(warning),
+                            wavy: false,
+                        }),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let layer = self.comment_marks.take();
+        self.comment_marks = Some(self.set_layer(layer, decorations, cx));
+    }
+
+    /// The ranges of the comment marks, as drawn now, in bytes.
+    pub fn comment_ranges(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
+        self.comment_marks
+            .as_ref()
+            .map(|layer| layer.get_ranges(cx))
+            .unwrap_or_default()
+    }
+
+    /// The characters selected in the text, if any.
+    pub fn selected_chars(&self, cx: &App) -> Option<std::ops::Range<usize>> {
+        let body = self.body.read(cx);
+        let range = super::comments::char_range(&body.value(), &body.selected_range());
+        (!range.is_empty()).then_some(range)
+    }
+
+    /// Selects the characters `range` of the text and scrolls them into
+    /// view, without taking focus.
+    pub fn reveal(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.body.update(cx, |body, cx| {
+            let text = body.value();
+            let bytes = super::comments::byte_range(&text, &range);
+            let (line, column) = crate::shared::text::line_and_column(&text, bytes.start);
+            body.set_cursor_position(Position::new(line, column), window, cx);
+            body.set_selected_range(bytes, cx);
+        });
     }
 
     fn set_layer(
@@ -608,6 +674,23 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     .child(
                         Editor::new(&self.body)
                             .gutter_style(line_numbers(cx))
+                            // Its usual commands, and commenting on the
+                            // selection.
+                            .context_menu({
+                                let body = self.body.clone();
+                                move |menu, _, cx| {
+                                    let capabilities = body.read(cx).context_menu_capabilities();
+                                    gpui_kit::component::input::default_context_menu(
+                                        menu,
+                                        capabilities,
+                                    )
+                                    .separator()
+                                    .menu(
+                                        tr("comments.add"),
+                                        Box::new(super::comments_host::AddComment),
+                                    )
+                                }
+                            })
                             .readonly(!self.editable)
                             .h_full()
                             .appearance(false)

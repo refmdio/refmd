@@ -231,7 +231,9 @@ by the file, that its actions name the file ("Save as… notes.txt"), and
 that the question before saving it is a dialog named by its title.
 
 Not checked with Orca: notifications as they arrive, the members, share,
-history, comments, and plugin panels, the command palette, the Japanese
+history, and plugin panels, the comments in the sidebar (their cards,
+the box a comment is written in, and the menu of one's own comment, whose
+names and roles the tests check), the command palette, the Japanese
 interface, braille output, and Orca on Wayland.
 
 ## 5. Web Client

@@ -55,7 +55,7 @@ pub enum Place {
 
 /// What a client adds to the shared workbench. Every hook has a default that
 /// adds nothing.
-pub trait Hooks: Backend + super::manage::Manage + Sized {
+pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + Sized {
     /// The state of the client's own panels.
     type Extra: 'static;
 
@@ -95,17 +95,6 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
         _: &mut Window,
         _: &mut Context<Workbench<Self>>,
     ) {
-    }
-
-    /// What shows beside one pane's document, such as its comments: the
-    /// pane's workspace and document, and whether it has focus.
-    fn pane_side(
-        _: &Workbench<Self>,
-        _: (ItemId, ItemId),
-        _: bool,
-        _: &mut Context<Workbench<Self>>,
-    ) -> Option<AnyElement> {
-        None
     }
 
     /// The view of a folder, when the client has one.
@@ -1233,6 +1222,11 @@ impl<B: Hooks> Render for Workbench<B> {
         self.end_drag(cx);
         let element = v_flex()
             .id("workbench")
+            .on_action(
+                cx.listener(|this, _: &super::comments_host::AddComment, window, cx| {
+                    this.add_comment(window, cx)
+                }),
+            )
             .track_focus(&self.focus)
             .key_context("Workbench")
             .on_action(

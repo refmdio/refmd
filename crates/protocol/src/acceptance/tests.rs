@@ -1445,7 +1445,9 @@ mod principals {
                 Id::random().unwrap(),
                 Some(&CommentBody {
                     thread: Id::random().unwrap(),
-                    anchor: Vec::new(),
+                    start: Vec::new(),
+                    end: Vec::new(),
+                    created: 0,
                     text: b"note".to_vec(),
                 }),
                 &resource_key_bytes(0),
@@ -1771,7 +1773,9 @@ mod principals {
             sequence.set(sequence.get() + 1);
             let body = CommentBody {
                 thread: comment,
-                anchor: Vec::new(),
+                start: Vec::new(),
+                end: Vec::new(),
+                created: 0,
                 text: text.as_bytes().to_vec(),
             };
             let event = seal_comment_event(

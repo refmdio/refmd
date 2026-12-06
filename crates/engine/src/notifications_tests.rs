@@ -55,7 +55,7 @@ fn members_are_told_of_shares_mentions_replies_and_new_devices() {
             workspace,
             plan,
             None,
-            Some(0),
+            None,
             "@bob@example.com can you check?",
             5,
         )

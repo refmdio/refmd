@@ -45,8 +45,8 @@ pub enum RightView {
     Outline,
     /// The documents that link to the active one, and its tags.
     Links,
-    /// The client's view beside the document, such as its comments.
-    Client,
+    /// The comments of the focused document.
+    Comments,
 }
 
 /// How the files are sorted, folders always first.
@@ -82,6 +82,8 @@ pub struct Shell {
     pub narrow: bool,
     /// Where a tab or document being dragged would drop now.
     pub drop: Option<super::dragging::DropTarget>,
+    /// The comments view, once shown, and what it asks of the workbench.
+    pub comments: Option<(Entity<super::comments_view::CommentsView>, Subscription)>,
 }
 
 impl Default for Shell {
@@ -99,6 +101,7 @@ impl Default for Shell {
             renaming: None,
             narrow: false,
             drop: None,
+            comments: None,
         }
     }
 }
@@ -1155,12 +1158,13 @@ impl<B: Hooks> Workbench<B> {
 
     fn right_sidebar(&self, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let right = self.shell.right;
-        let client = self
+        // The comments of the focused document, once their view is made.
+        let comments = self
             .editing
             .layout
             .active_tab()
             .and_then(|tab| tab.document())
-            .and_then(|document| B::pane_side(self, document, true, cx));
+            .and(self.comments_view().cloned());
         let mut views = vec![(
             Self::view_button(
                 "view-outline",
@@ -1196,22 +1200,28 @@ impl<B: Hooks> Workbench<B> {
                 right == RightView::Links,
             ));
         }
-        if client.is_some() {
+        if self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(|tab| tab.document())
+            .is_some()
+        {
             views.push((
                 Self::view_button(
-                    "view-client",
+                    "view-comments",
                     Icon::new(Lucide::MessageSquare),
                     tr("comments.title"),
-                    right == RightView::Client,
-                    |this, _, cx| this.show_right_view(RightView::Client, cx),
+                    right == RightView::Comments,
+                    |this, window, cx| this.show_comments(window, cx),
                     cx,
                 ),
-                right == RightView::Client,
+                right == RightView::Comments,
             ));
         }
         let header = self.sidebar_header("right-views", views, None, cx);
-        let body = match (right, client, details) {
-            (RightView::Client, Some(client), _) => client,
+        let body = match (right, comments, details) {
+            (RightView::Comments, Some(comments), _) => comments.into_any_element(),
             (RightView::Links, _, Some(details)) => div()
                 .id("links-view")
                 .size_full()

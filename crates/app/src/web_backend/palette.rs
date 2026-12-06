@@ -28,7 +28,6 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
     if workbench.editor.is_some() {
         commands.extend([
             command(tr("tree.share"), panels::open_sharing),
-            command(tr("comments.title"), panels::toggle_comments),
             command(tr("history.menu"), panels::open_history),
         ]);
     }

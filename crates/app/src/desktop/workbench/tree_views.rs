@@ -144,7 +144,7 @@ impl Workbench {
         let can_share = self
             .workspace
             .is_some_and(|workspace| self.backend.engine().can_share(Id::from(workspace)));
-        let comments = self.extra.comments.is_some();
+        let comments = self.comments_shown();
         let mut commands = Vec::new();
         let document = self
             .editing
@@ -179,7 +179,9 @@ impl Workbench {
                 .accessibility_label(tr("comments.title"))
                 .selected(comments)
                 .toggled(comments)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
+                .on_click(
+                    cx.listener(|this, _, window, cx| Workbench::toggle_comments(this, window, cx)),
+                )
                 .into_any_element(),
         );
         commands

@@ -1,36 +1,44 @@
-//! The comments of the open document, beside its editor: threads anchored
-//! to positions in the text, replies, resolving, and deleting one's own
-//! comments (key hierarchy, section 6.4). Each client answers [`Comments`]:
-//! the desktop from its engine, the web client from its engine worker.
+//! Comments on documents (key hierarchy, section 6.4): threads on a range of
+//! a document's text or on the whole document, replies, editing and
+//! deleting one's own comments, and resolving threads. Members read and
+//! write them through [`Comments`], which each client answers from its
+//! engine; the comments view (`comments_view`) reads any [`CommentSource`],
+//! a member's or a share link guest's.
 
-use crate::shared::theme_parts::{PartName, Themed as _, alert_part, panel_chain, within};
+use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
-
-use crate::i18n::{tr, tr_with};
-use crate::shared::backend::{Backend, Reply, settle};
-use crate::shared::editor::DocumentEditor;
+use crate::i18n::tr;
+use crate::shared::backend::{Backend, Reply};
 use crate::shared::model::ItemId;
+
+/// Who wrote a comment, as the reader may name them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Author {
+    /// An account, with the name this device knows it by, if any.
+    Account {
+        account: ItemId,
+        name: Option<String>,
+    },
+    /// A guest of a share link, with the name they gave, if the reader sees
+    /// it.
+    Guest { name: Option<String> },
+    /// A member, whom the reader, a guest, does not see named.
+    Member,
+}
 
 /// A comment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comment {
     pub comment: ItemId,
-    /// The account that wrote it, or `None` for a guest.
-    pub author: Option<ItemId>,
-    /// The address the author was added with, if this device knows it.
-    pub author_email: Option<String>,
+    pub author: Author,
     pub text: String,
-    pub edited: bool,
+    /// When it was written, in milliseconds by its author's clock, and last
+    /// edited.
+    pub created: u64,
+    pub edited: Option<u64>,
     pub deleted: bool,
-    /// Whether this account wrote it.
+    /// Whether the reader wrote it.
     pub mine: bool,
     /// Not yet stored by the server.
     pub pending: bool,
@@ -42,8 +50,16 @@ pub struct CommentThread {
     pub thread: ItemId,
     pub comments: Vec<Comment>,
     pub resolved: bool,
-    /// The character offset the thread is anchored to now, if it exists.
-    pub anchor: Option<usize>,
+    /// The characters of the document the thread comments on: empty where
+    /// all of them were deleted, and `None` for the whole document.
+    pub range: Option<Range<usize>>,
+}
+
+impl CommentThread {
+    /// Whether the text the thread commented on was deleted.
+    pub fn text_deleted(&self) -> bool {
+        self.range.as_ref().is_some_and(Range::is_empty)
+    }
 }
 
 fn unsupported<T: 'static>() -> Reply<T> {
@@ -52,21 +68,31 @@ fn unsupported<T: 'static>() -> Reply<T> {
     )))
 }
 
-/// The comments of documents, which every method answers as unavailable
-/// until a client implements it.
+/// The comments of documents for members, which every method answers as
+/// unavailable until a client implements it.
 pub trait Comments: Backend {
     /// A document's threads, in the order they were started.
     fn comments(&self, _workspace: ItemId, _resource: ItemId) -> Reply<Vec<CommentThread>> {
         unsupported()
     }
-    /// Posts a comment: a new thread anchored at a character offset, or a
-    /// reply to `thread`.
+    /// Posts a comment: a new thread on a range of characters, or on the
+    /// whole document with none, or a reply to `thread`.
     fn post_comment(
         &self,
         _workspace: ItemId,
         _resource: ItemId,
         _thread: Option<ItemId>,
-        _anchor: Option<usize>,
+        _range: Option<Range<usize>>,
+        _text: String,
+    ) -> Reply<()> {
+        unsupported()
+    }
+    /// Replaces the text of one's own comment.
+    fn edit_comment(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _comment: ItemId,
         _text: String,
     ) -> Reply<()> {
         unsupported()
@@ -86,397 +112,117 @@ pub trait Comments: Backend {
     }
 }
 
-pub struct CommentsPanel<B: Comments> {
-    backend: Rc<B>,
-    workspace: ItemId,
-    resource: ItemId,
-    editor: WeakEntity<DocumentEditor<B>>,
-    threads: Vec<CommentThread>,
-    new_comment: Entity<InputState>,
-    reply: Entity<InputState>,
-    replying_to: Option<ItemId>,
-    show_resolved: bool,
-    error: Option<SharedString>,
-    _subscriptions: Vec<Subscription>,
+/// Where the comments view reads and writes the comments of one document.
+pub trait CommentSource {
+    fn threads(&self) -> Reply<Vec<CommentThread>>;
+    /// Posts a comment: a new thread on a range of characters, or on the
+    /// whole document with none, or a reply to `thread`.
+    fn post(&self, thread: Option<ItemId>, range: Option<Range<usize>>, text: String) -> Reply<()>;
+    fn edit(&self, comment: ItemId, text: String) -> Reply<()>;
+    fn delete(&self, comment: ItemId) -> Reply<()>;
+    fn resolve(&self, thread: ItemId, resolved: bool) -> Reply<()>;
+    /// What the reader may do.
+    fn abilities(&self) -> Abilities;
 }
 
-impl<B: Comments> CommentsPanel<B> {
-    pub fn new(
-        backend: Rc<B>,
-        editor: &Entity<DocumentEditor<B>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let (workspace, resource) = {
-            let editor = editor.read(cx);
-            (editor.workspace(), editor.resource())
-        };
-        let new_comment =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("comments.placeholder")));
-        let reply = cx.new(|cx| InputState::new(window, cx).placeholder(tr("comments.reply")));
-        let subscriptions = vec![
-            cx.subscribe_in(&new_comment, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.post(window, cx);
-                }
-            }),
-            cx.subscribe_in(&reply, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.send_reply(window, cx);
-                }
-            }),
-        ];
-        let mut panel = Self {
-            backend,
-            workspace,
-            resource,
-            editor: editor.downgrade(),
-            threads: Vec::new(),
-            new_comment,
-            reply,
-            replying_to: None,
-            show_resolved: false,
-            error: None,
-            _subscriptions: subscriptions,
-        };
-        panel.refresh(cx);
-        panel
+/// What the reader of comments may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Abilities {
+    /// Start threads and reply.
+    pub comment: bool,
+    /// Edit and delete their own comments.
+    pub edit_own: bool,
+    pub delete_own: bool,
+    /// Resolve and reopen threads.
+    pub resolve: bool,
+}
+
+/// A member's comments on a document.
+pub struct MemberComments<B: Comments> {
+    pub backend: Rc<B>,
+    pub workspace: ItemId,
+    pub resource: ItemId,
+}
+
+impl<B: Comments> CommentSource for MemberComments<B> {
+    fn threads(&self) -> Reply<Vec<CommentThread>> {
+        self.backend.comments(self.workspace, self.resource)
     }
 
-    pub fn threads(&self) -> &[CommentThread] {
-        &self.threads
+    fn post(&self, thread: Option<ItemId>, range: Option<Range<usize>>, text: String) -> Reply<()> {
+        self.backend
+            .post_comment(self.workspace, self.resource, thread, range, text)
     }
 
-    pub fn workspace(&self) -> ItemId {
-        self.workspace
+    fn edit(&self, comment: ItemId, text: String) -> Reply<()> {
+        self.backend
+            .edit_comment(self.workspace, self.resource, comment, text)
     }
 
-    pub fn resource(&self) -> ItemId {
-        self.resource
+    fn delete(&self, comment: ItemId) -> Reply<()> {
+        self.backend
+            .delete_comment(self.workspace, self.resource, comment)
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let reply = self.backend.comments(self.workspace, self.resource);
-        settle(self, cx, reply, |this, result, cx| {
-            this.threads = result.unwrap_or_default();
-            cx.notify();
-        });
+    fn resolve(&self, thread: ItemId, resolved: bool) -> Reply<()> {
+        self.backend
+            .resolve_thread(self.workspace, self.resource, thread, resolved)
     }
 
-    /// The character offset of the editor's caret.
-    fn caret(&self, cx: &App) -> Option<usize> {
-        let editor = self.editor.upgrade()?;
-        let body = editor.read(cx).body().read(cx);
-        let text = body.value();
-        let cursor = body.cursor().min(text.len());
-        Some(text[..cursor].chars().count())
-    }
-
-    fn post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.new_comment.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return;
+    // Every role of a workspace may comment; the engine refuses a device
+    // that may not, and says so.
+    fn abilities(&self) -> Abilities {
+        Abilities {
+            comment: true,
+            edit_own: true,
+            delete_own: true,
+            resolve: true,
         }
-        let anchor = self.caret(cx);
-        let reply = self
-            .backend
-            .post_comment(self.workspace, self.resource, None, anchor, text);
-        // Cleared at once; a comment that is refused says so.
-        self.new_comment
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.finish(reply, cx);
-    }
-
-    fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.replying_to else {
-            return;
-        };
-        let text = self.reply.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        let reply =
-            self.backend
-                .post_comment(self.workspace, self.resource, Some(thread), None, text);
-        self.replying_to = None;
-        self.reply
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.finish(reply, cx);
-    }
-
-    /// Shows a change's failure, if any, and reads the threads again.
-    /// Asks before deleting one's own comment, which others see deleted.
-    fn confirm_delete(&mut self, comment: ItemId, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(
-            cx,
-            alert_part(move |alert, _, _| {
-                let this = this.clone();
-                alert
-                    .title(tr("comments.delete_title"))
-                    .description(tr("comments.delete_hint"))
-                    .confirm()
-                    .ok_text(tr("comments.delete"))
-                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                    .on_ok(move |_, _, cx| {
-                        this.update(cx, |this, cx| {
-                            let reply =
-                                this.backend
-                                    .delete_comment(this.workspace, this.resource, comment);
-                            this.finish(reply, cx);
-                        })
-                        .ok();
-                        true
-                    })
-            }),
-        );
-    }
-
-    fn finish(&mut self, reply: Reply<()>, cx: &mut Context<Self>) {
-        settle(self, cx, reply, |this, result, cx| {
-            this.error = result.err().map(Into::into);
-            this.refresh(cx);
-        });
-    }
-
-    fn author(&self, comment: &Comment) -> String {
-        if comment.mine {
-            return tr("common.you").to_string();
-        }
-        match comment.author {
-            Some(account) => comment.author_email.clone().unwrap_or_else(|| {
-                let short = crate::shared::text::short_id(&account.0);
-                tr_with("common.account_named", &[("short", &short)]).to_string()
-            }),
-            None => tr("common.guest").to_string(),
-        }
-    }
-
-    /// The line of the document a thread is anchored to.
-    fn excerpt(&self, thread: &CommentThread, cx: &App) -> Option<String> {
-        let editor = self.editor.upgrade()?;
-        let text = editor.read(cx).body().read(cx).value().to_string();
-        let offset = thread.anchor?;
-        let byte = text
-            .char_indices()
-            .nth(offset)
-            .map_or(text.len(), |(index, _)| index);
-        let start = text[..byte].rfind('\n').map_or(0, |index| index + 1);
-        let end = text[byte..]
-            .find('\n')
-            .map_or(text.len(), |index| byte + index);
-        let line: String = text[start..end].chars().take(80).collect();
-        (!line.trim().is_empty()).then_some(line)
     }
 }
 
-impl<B: Comments> Render for CommentsPanel<B> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let resolved = self.threads.iter().filter(|thread| thread.resolved).count();
-        let visible: Vec<(usize, CommentThread)> = self
-            .threads
-            .iter()
-            .cloned()
-            .enumerate()
-            .filter(|(_, thread)| self.show_resolved || !thread.resolved)
-            .collect();
-        v_flex()
-            .id("comments")
-            .themed(&panel_chain(false), cx)
-            .test_support()
-            // The pane gives the panel its width: beside the document, or in
-            // its place in a narrow pane.
-            .size_full()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .p_3()
-            .gap_3()
-            .overflow_y_scroll()
-            .child(crate::shared::workbench::section_heading(
-                "heading-comments-title",
-                tr("comments.title"),
-            ))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        Input::new(&self.new_comment)
-                            .id("new-comment")
-                            .aria_label(tr("comments.new")),
-                    )
-                    .child(
-                        h_flex().justify_end().child(
-                            Button::new("post-comment")
-                                .small()
-                                .label(tr("comments.comment"))
-                                .on_click(cx.listener(|this, _, window, cx| this.post(window, cx))),
-                        ),
-                    ),
-            )
-            .when_some(self.error.clone(), |this, error| {
-                this.child(Label::new(error).text_sm().text_color(cx.theme().danger))
-            })
-            .when(visible.is_empty(), |this| {
-                this.child(Label::new(tr("comments.none")).text_sm().text_color(muted))
-            })
-            .children(visible.into_iter().map(|(index, thread)| {
-                let thread_id = thread.thread;
-                let replying = self.replying_to == Some(thread_id);
-                let excerpt = self.excerpt(&thread, cx);
-                v_flex()
-                    .id(("thread", index))
-                    .gap_2()
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .when_some(excerpt, |this, line| {
-                        this.child(Label::new(format!("“{line}”")).text_xs().text_color(muted))
-                    })
-                    .children(
-                        thread
-                            .comments
-                            .iter()
-                            .enumerate()
-                            .map(|(position, comment)| {
-                                let id = comment.comment;
-                                let deletable = comment.mine && !comment.deleted;
-                                v_flex()
-                                    .id(("comment", index * 1000 + position))
-                                    .themed(
-                                        &within(&panel_chain(false), PartName::new("comment")),
-                                        cx,
-                                    )
-                                    .gap_1()
-                                    .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .child(
-                                                Label::new(self.author(comment))
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD),
-                                            )
-                                            .when(comment.edited, |this| {
-                                                this.child(
-                                                    Label::new(tr("comments.edited"))
-                                                        .text_xs()
-                                                        .text_color(muted),
-                                                )
-                                            })
-                                            .when(comment.pending, |this| {
-                                                this.child(
-                                                    Label::new(tr("comments.not_sent"))
-                                                        .text_xs()
-                                                        .text_color(muted),
-                                                )
-                                            })
-                                            // One's own comment's command, in
-                                            // its header.
-                                            .when(deletable, |this| {
-                                                this.child(div().flex_1()).child(
-                                                    Button::new((
-                                                        "delete-comment",
-                                                        index * 1000 + position,
-                                                    ))
-                                                    .ghost()
-                                                    .small()
-                                                    .label(tr("common.delete"))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.confirm_delete(id, window, cx)
-                                                        },
-                                                    )),
-                                                )
-                                            }),
-                                    )
-                                    .child(if comment.deleted {
-                                        Label::new(tr("comments.deleted"))
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .into_any_element()
-                                    } else {
-                                        Label::new(comment.text.clone())
-                                            .text_sm()
-                                            .into_any_element()
-                                    })
-                            }),
-                    )
-                    .when(replying, |this| {
-                        this.child(
-                            Input::new(&self.reply)
-                                .id("reply")
-                                .aria_label(tr("comments.reply")),
-                        )
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("send-reply")
-                                    .small()
-                                    .label(tr("comments.reply"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_reply(window, cx)
-                                    })),
-                            ),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .justify_end()
-                            .when(!replying, |this| {
-                                this.child(
-                                    Button::new(("reply-to", index))
-                                        .ghost()
-                                        .small()
-                                        .label(tr("comments.reply"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.replying_to = Some(thread_id);
-                                            this.reply
-                                                .update(cx, |input, cx| input.focus(window, cx));
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new(("resolve", index))
-                                    .ghost()
-                                    .small()
-                                    .label(if thread.resolved {
-                                        tr("comments.reopen")
-                                    } else {
-                                        tr("comments.resolve")
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let reply = this.backend.resolve_thread(
-                                            this.workspace,
-                                            this.resource,
-                                            thread_id,
-                                            !thread.resolved,
-                                        );
-                                        this.finish(reply, cx);
-                                    })),
-                            ),
-                    )
-            }))
-            .when(resolved > 0, |this| {
-                this.child(
-                    Button::new("toggle-resolved")
-                        .ghost()
-                        .small()
-                        .label(if self.show_resolved {
-                            tr("comments.hide_resolved").to_string()
-                        } else {
-                            tr_with(
-                                "comments.show_resolved",
-                                &[("count", &resolved.to_string())],
-                            )
-                            .to_string()
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_resolved = !this.show_resolved;
-                            cx.notify();
-                        })),
-                )
-            })
+/// A range of a document's text that a thread comments on, as the document
+/// marks it: `active` for the thread the reader is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub thread: ItemId,
+    pub range: Range<usize>,
+    pub active: bool,
+}
+
+/// The byte offsets in `text` of a range of characters.
+pub fn byte_range(text: &str, range: &Range<usize>) -> Range<usize> {
+    let byte = |chars: usize| {
+        text.char_indices()
+            .nth(chars)
+            .map_or(text.len(), |(index, _)| index)
+    };
+    byte(range.start)..byte(range.end)
+}
+
+/// The characters of `text` in a range of byte offsets.
+pub fn char_range(text: &str, range: &Range<usize>) -> Range<usize> {
+    let chars = |byte: usize| {
+        let mut byte = byte.min(text.len());
+        while !text.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        text[..byte].chars().count()
+    };
+    chars(range.start)..chars(range.end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{byte_range, char_range};
+
+    #[test]
+    fn ranges_of_characters_and_bytes() {
+        let text = "日本 go";
+        assert_eq!(byte_range(text, &(1..4)), 3..8);
+        assert_eq!(char_range(text, &(3..8)), 1..4);
+        assert_eq!(byte_range(text, &(4..9)), 8..9);
+        // Inside a character, its start.
+        assert_eq!(char_range(text, &(4..5)), 1..1);
     }
 }

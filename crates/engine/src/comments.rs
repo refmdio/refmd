@@ -1,8 +1,8 @@
 //! Comments on documents (key hierarchy, section 6.4; wire format, section
 //! 8.4): signed comment events whose bodies are encrypted under the comment
-//! key of the document's key version. A thread starts with a comment
-//! anchored to a stable position in the document; later comments reply to
-//! it. Comments can be edited or deleted by their authors, deleted by
+//! key of the document's key version. A thread starts with a comment on a
+//! range of the document's text, kept by stable positions, or on the whole
+//! document; later comments reply to it. Comments can be edited or deleted by their authors, deleted by
 //! members holding manage_comments, and threads resolved and reopened.
 
 use std::collections::BTreeMap;
@@ -26,7 +26,9 @@ pub struct Comment {
     /// The account that wrote it, or `None` for a guest.
     pub author: Option<Id>,
     pub text: String,
-    pub edited: bool,
+    /// When it was written, by its author's clock, and last edited.
+    pub created: Timestamp,
+    pub edited: Option<Timestamp>,
     pub deleted: bool,
     /// Whether this account wrote it.
     pub mine: bool,
@@ -40,9 +42,10 @@ pub struct CommentThread {
     pub thread: Id,
     pub comments: Vec<Comment>,
     pub resolved: bool,
-    /// The character offset the thread is anchored to now, if it still
-    /// exists.
-    pub anchor: Option<usize>,
+    /// The characters of the document the thread comments on now: empty
+    /// where all of them were deleted, and `None` for a thread on the whole
+    /// document.
+    pub range: Option<std::ops::Range<usize>>,
 }
 
 impl Engine {
@@ -132,7 +135,8 @@ impl Engine {
                         comment,
                         author,
                         text,
-                        edited: false,
+                        created: body.created,
+                        edited: None,
                         deleted: false,
                         mine: author.is_some() && author == own,
                         pending,
@@ -142,11 +146,15 @@ impl Engine {
                         threads[thread].comments.push(entry);
                     } else {
                         index.insert(comment, (threads.len(), 0));
+                        let range = (!body.start.is_empty())
+                            .then(|| document.cursor_range(&body.start, &body.end))
+                            // A range that cannot be read is taken as deleted.
+                            .map(|range| range.unwrap_or(0..0));
                         threads.push(CommentThread {
                             thread: comment,
                             comments: vec![entry],
                             resolved: false,
-                            anchor: document.cursor_offset(&body.anchor),
+                            range,
                         });
                     }
                 }
@@ -154,7 +162,7 @@ impl Engine {
                     if let Some((thread, position)) = index.get(&comment).copied() {
                         let entry = &mut threads[thread].comments[position];
                         entry.text = String::from_utf8_lossy(&body.text).into_owned();
-                        entry.edited = true;
+                        entry.edited = Some(body.created);
                     }
                 }
                 (CommentEventType::Delete, None) => {
@@ -175,14 +183,15 @@ impl Engine {
         Ok(threads)
     }
 
-    /// Posts a comment: a new thread anchored at a character offset of the
-    /// document, or a reply to `thread`. Returns the comment.
+    /// Posts a comment: a new thread on a range of the document's
+    /// characters, or on the whole document with none, or a reply to
+    /// `thread`. Returns the comment.
     pub fn post_comment(
         &mut self,
         workspace: Id,
         resource: Id,
         thread: Option<Id>,
-        anchor: Option<usize>,
+        range: Option<std::ops::Range<usize>>,
         text: &str,
         created: Timestamp,
     ) -> Result<Id, Error> {
@@ -190,18 +199,20 @@ impl Engine {
             return Err(Error::Refused("empty comment"));
         }
         let comment = Id::random()?;
-        let anchor = match (thread, anchor) {
-            (None, Some(offset)) => {
+        let (start, end) = match (thread, range) {
+            (None, Some(range)) => {
                 let (_, certificate, _, _) = self.identity()?;
                 document::load(self.store().connection(), workspace, resource, &certificate)?
-                    .cursor_at(offset)
-                    .unwrap_or_default()
+                    .range_cursors(range)
+                    .ok_or(Error::Refused("no text to comment on"))?
             }
-            _ => Vec::new(),
+            _ => (Vec::new(), Vec::new()),
         };
         let body = CommentBody {
             thread: thread.unwrap_or(comment),
-            anchor,
+            start,
+            end,
+            created,
             text: text.as_bytes().to_vec(),
         };
         self.comment_event(
@@ -249,7 +260,9 @@ impl Engine {
         }
         let body = CommentBody {
             thread: thread.thread,
-            anchor: Vec::new(),
+            start: Vec::new(),
+            end: Vec::new(),
+            created,
             text: text.as_bytes().to_vec(),
         };
         self.comment_event(

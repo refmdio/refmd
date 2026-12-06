@@ -119,7 +119,9 @@ fn comment_events_carry_bodies_only_for_posts_and_edits() {
     let (key, public) = signer();
     let body = CommentBody {
         thread: Id([3; 16]),
-        anchor: vec![1, 2],
+        start: vec![1, 2],
+        end: vec![3, 4],
+        created: 1_700_000_000_000,
         text: b"looks good".to_vec(),
     };
     let post = seal_comment_event(

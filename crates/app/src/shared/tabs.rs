@@ -76,6 +76,9 @@ pub struct Editing<B: Hooks> {
     pub(crate) new_tab: bool,
     /// How documents open, as this device's setting says.
     pub open_mode: OpenMode,
+    /// The ranges the threads of each document comment on, as the comments
+    /// view marks them.
+    pub(crate) marks: BTreeMap<Document, Vec<super::comments::Mark>>,
     /// How far each pane of a split view was last scrolled to keep it in
     /// step with the other, so that following it is not taken for the user
     /// scrolling it.
@@ -107,6 +110,7 @@ impl<B: Hooks> Default for Editing<B> {
             new_tab: false,
             open_mode: OpenMode::default(),
             scrolled: BTreeMap::new(),
+            marks: BTreeMap::new(),
         }
     }
 }
@@ -340,6 +344,8 @@ impl<B: Hooks> Workbench<B> {
                         EditorEvent::Saved => {
                             this.refresh_lists(cx);
                             this.refresh_others(editor, window, cx);
+                            let text = editor.read(cx).body().read(cx).value();
+                            this.comments_saved(document, text, cx);
                             if this.editor.as_ref() == Some(editor) {
                                 this.plugins_follow_document(true, window, cx);
                                 // The window names the document by the
@@ -383,6 +389,10 @@ impl<B: Hooks> Workbench<B> {
             self.show_carets(document, cx);
         }
         self.prepare_mode(key, tab.mode, window, cx);
+        // A new pane of a document marks its comments too.
+        if self.editing.marks.contains_key(&document) {
+            self.apply_marks(document, cx);
+        }
     }
 
     /// Creates what a tab's mode shows.
@@ -658,6 +668,12 @@ impl<B: Hooks> Workbench<B> {
     /// Makes the focused pane's tab the open document of the workbench.
     pub(crate) fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_views(window, cx);
+        // The comments are read as a document opens, so that the text they
+        // are on is marked also while the sidebar shows something else.
+        if self.focused_document_shown() {
+            self.ensure_comments_view(window, cx);
+        }
+        self.sync_comments(cx);
         let active = self.active_tab().map(|open| open.editor.clone());
         let changed =
             active.as_ref().map(Entity::entity_id) != self.editor.as_ref().map(Entity::entity_id);
@@ -1038,6 +1054,8 @@ impl<B: Hooks> Workbench<B> {
             Command::ShowPreview => self.set_mode(Mode::Preview, window, cx),
             Command::TogglePreview => self.toggle_preview_mode(window, cx),
             Command::SplitView => self.split_view(window, cx),
+            Command::AddComment => self.add_comment(window, cx),
+            Command::ToggleComments => self.toggle_comments(window, cx),
             Command::SplitRight => self.split(Axis::Row, window, cx),
             Command::SplitDown => self.split(Axis::Column, window, cx),
             Command::CloseTab => self.close_active_tab(window, cx),
@@ -1804,6 +1822,8 @@ impl<B: Hooks> Workbench<B> {
         let Some((workspace, resource)) = tab.document() else {
             return;
         };
+        // The thread whose text holds the caret is the one the reader is on.
+        self.comments_caret(selection.1, cx);
         let current = ((workspace, resource), selection);
         if self.editing.sent == Some(current) {
             return;

@@ -35,6 +35,8 @@ pub enum Command {
     ShowPreview,
     TogglePreview,
     SplitView,
+    AddComment,
+    ToggleComments,
     SplitRight,
     SplitDown,
     CloseTab,
@@ -56,7 +58,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 34] = [
+    pub const ALL: [Command; 36] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -76,6 +78,8 @@ impl Command {
         Command::ShowPreview,
         Command::TogglePreview,
         Command::SplitView,
+        Command::AddComment,
+        Command::ToggleComments,
         Command::SplitRight,
         Command::SplitDown,
         Command::CloseTab,
@@ -115,6 +119,8 @@ impl Command {
             Command::ShowPreview => "show_preview",
             Command::TogglePreview => "toggle_preview",
             Command::SplitView => "split_view",
+            Command::AddComment => "add_comment",
+            Command::ToggleComments => "toggle_comments",
             Command::SplitRight => "split_right",
             Command::SplitDown => "split_down",
             Command::CloseTab => "close_tab",
@@ -153,6 +159,8 @@ impl Command {
                 | Command::ShowPreview
                 | Command::TogglePreview
                 | Command::SplitView
+                | Command::AddComment
+                | Command::ToggleComments
                 | Command::SplitRight
                 | Command::SplitDown
                 | Command::CloseTab
@@ -185,6 +193,7 @@ impl Command {
                 Command::NewTab => Some("cmd-t"),
                 Command::LinkToDocument => Some("cmd-k"),
                 Command::TogglePreview => Some("cmd-e"),
+                Command::AddComment => Some("cmd-alt-m"),
                 Command::SplitRight => Some("cmd-\\"),
                 Command::CloseTab => Some("cmd-w"),
                 Command::NextTab => Some("ctrl-tab"),
@@ -208,6 +217,7 @@ impl Command {
             Command::NewTab => Some("ctrl-t"),
             Command::LinkToDocument => Some("ctrl-k"),
             Command::TogglePreview => Some("ctrl-e"),
+            Command::AddComment => Some("ctrl-alt-m"),
             Command::SplitRight => Some("ctrl-\\"),
             Command::CloseTab => Some("ctrl-w"),
             Command::NextTab => Some("ctrl-tab"),

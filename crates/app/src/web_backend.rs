@@ -1248,25 +1248,6 @@ impl<T: Transport> Hooks for WebBackend<T> {
         crate::shared::tags::side_details(workbench, window, cx);
     }
 
-    /// The comments of a document show beside the pane that has it open and
-    /// has focus.
-    fn pane_side(
-        workbench: &Workbench<Self>,
-        document: (ItemId, ItemId),
-        focused: bool,
-        cx: &mut gpui_kit::Context<Workbench<Self>>,
-    ) -> Option<gpui_kit::AnyElement> {
-        panels::pane_side(workbench, document, focused, cx)
-    }
-
-    fn document_opened(
-        workbench: &mut Workbench<Self>,
-        _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::Context<Workbench<Self>>,
-    ) {
-        workbench.extra.comments = None;
-    }
-
     fn workspace_pages(
         workbench: &mut Workbench<Self>,
         workspace: ItemId,
@@ -1472,16 +1453,24 @@ fn comment_thread(
     Some(crate::shared::comments::CommentThread {
         thread: item(&thread.id)?,
         resolved: thread.resolved,
-        anchor: thread.anchor.map(|anchor| anchor as usize),
+        range: thread
+            .range
+            .map(|range| range.start as usize..range.end as usize),
         comments: thread
             .comments
             .into_iter()
             .filter_map(|comment| {
                 Some(crate::shared::comments::Comment {
                     comment: item(&comment.id)?,
-                    author: comment.author.as_deref().and_then(item),
-                    author_email: comment.author_email,
+                    author: match comment.author.as_deref().and_then(item) {
+                        Some(account) => crate::shared::comments::Author::Account {
+                            account,
+                            name: comment.author_email,
+                        },
+                        None => crate::shared::comments::Author::Guest { name: None },
+                    },
                     text: comment.text,
+                    created: comment.created,
                     edited: comment.edited,
                     deleted: comment.deleted,
                     mine: comment.mine,
@@ -1517,14 +1506,29 @@ impl<T: Transport> crate::shared::comments::Comments for WebBackend<T> {
         workspace: ItemId,
         resource: ItemId,
         thread: Option<ItemId>,
-        anchor: Option<usize>,
+        range: Option<std::ops::Range<usize>>,
         text: String,
     ) -> Reply<()> {
         self.done(Call::PostComment {
             workspace: workspace.encode(),
             resource: resource.encode(),
             thread: thread.map(|thread| thread.encode()),
-            anchor: anchor.map(|anchor| anchor as u64),
+            range: range.map(|range| range.start as u64..range.end as u64),
+            text,
+        })
+    }
+
+    fn edit_comment(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        comment: ItemId,
+        text: String,
+    ) -> Reply<()> {
+        self.done(Call::EditComment {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+            comment: comment.encode(),
             text,
         })
     }

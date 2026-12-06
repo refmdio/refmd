@@ -31,7 +31,6 @@ pub struct Panels {
     pub share: Option<Entity<crate::shared::panels::sharing::SharingPanel<Backend>>>,
     pub history: Option<Entity<crate::shared::history::HistoryPanel<Backend>>>,
     /// The comments beside the open document, while they are shown.
-    pub comments: Option<Entity<crate::shared::comments::CommentsPanel<Backend>>>,
     pub account: Option<Entity<AccountPanel<Backend>>>,
     pub members: Option<Entity<MembersPanel<Backend>>>,
     /// The trash of the selected workspace, while it is shown.
@@ -146,7 +145,6 @@ impl Hooks for Backend {
         Panels {
             share: None,
             history: None,
-            comments: None,
             account: None,
             members: None,
             trash: None,
@@ -334,22 +332,6 @@ impl Hooks for Backend {
         crate::shared::tags::side_details(workbench, window, cx);
     }
 
-    /// The comments of a document show beside the pane that has it open
-    /// and has focus.
-    fn pane_side(
-        workbench: &Workbench,
-        (workspace, resource): (ItemId, ItemId),
-        focused: bool,
-        cx: &mut Context<Workbench>,
-    ) -> Option<AnyElement> {
-        let comments = workbench.extra.comments.clone()?;
-        let shown = {
-            let comments = comments.read(cx);
-            (workspace, resource) == (comments.workspace(), comments.resource())
-        };
-        (focused && shown).then(|| comments.into_any_element())
-    }
-
     fn place_view(workbench: &Workbench, cx: &mut Context<Workbench>) -> Option<AnyElement> {
         match workbench.place {
             Place::Folder(folder) if workbench.documents.iter().any(|d| d.resource == folder) => {
@@ -517,10 +499,6 @@ impl Hooks for Backend {
         workbench.show_folder(folder, window, cx);
     }
 
-    fn document_opened(workbench: &mut Workbench, _: &mut Window, _: &mut Context<Workbench>) {
-        workbench.extra.comments = None;
-    }
-
     fn changed(
         workbench: &mut Workbench,
         event: &BackendEvent,
@@ -551,17 +529,7 @@ impl Hooks for Backend {
         if let Some(share) = &workbench.extra.share {
             share.update(cx, |panel, cx| panel.refresh(cx));
         }
-        if let Some(editor) = &workbench.editor {
-            let open = {
-                let editor = editor.read(cx);
-                (editor.workspace(), editor.resource())
-            };
-            if documents.contains(&open)
-                && let Some(comments) = &workbench.extra.comments
-            {
-                comments.update(cx, |comments, cx| comments.refresh(cx));
-            }
-        }
+        workbench.comments_changed(documents, cx);
     }
 }
 
@@ -746,31 +714,6 @@ impl Workbench {
             .clone()?
             .downcast::<Preview>()
             .ok()
-    }
-
-    /// The comments panel, while it is shown.
-    pub fn comments_panel(
-        &self,
-    ) -> Option<&Entity<crate::shared::comments::CommentsPanel<Backend>>> {
-        self.extra.comments.as_ref()
-    }
-
-    /// Shows or hides the comments beside the open document.
-    pub fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
-            return;
-        };
-        // The comments show in the right sidebar.
-        if self.extra.comments.take().is_none() {
-            let backend = self.backend.clone();
-            self.extra.comments = Some(cx.new(|cx| {
-                crate::shared::comments::CommentsPanel::new(backend, &editor, window, cx)
-            }));
-            self.show_right_view(crate::shared::shell::RightView::Client, cx);
-        } else if self.shell.right == crate::shared::shell::RightView::Client {
-            self.shell.right = crate::shared::shell::RightView::Outline;
-        }
-        cx.notify();
     }
 
     /// Asks for a file and attaches it to the open document at the cursor.

@@ -68,7 +68,15 @@ product does and the qualities it must have.
   limit. People who open a link participate as guests without an account. A
   guest invitation is a share link for one named guest.
 - **F-SHARE-3** Members and guests with the corresponding permission can
-  comment on documents. Comments are encrypted like content.
+  comment on documents. Comments are encrypted like content. A thread is on
+  a range of a document's text, which it follows through edits and whose
+  text the document marks, or on the whole document. The comments of the
+  focused document show in the sidebar beside it, in the order of their
+  text, with their authors and times: a thread is started on the selection
+  from a command, its shortcut, or the editor's menu, and written there;
+  picking a thread shows its text; one's own comments are edited and
+  deleted, threads resolved and reopened, and resolved threads, threads
+  whose text was deleted, and a search are kept apart.
 - **F-SHARE-4** Members with the corresponding permission can publish a document
   as a public web page. Publication stores the document as plaintext and is an
   explicit action. Published pages show diagrams and formulas as images, and

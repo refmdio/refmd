@@ -9,11 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::label::Label;
-use gpui_kit::component::text::{MarkdownNode, markdown_ast};
+use gpui_kit::component::text::{
+    MarkdownNode, RangeHighlight, TextView, TextViewState, markdown_ast,
+};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use refmd_plugins::sanitize::sanitize_svg;
 
+use super::comments::Mark;
 use super::model::ItemId;
 use super::theme_parts::{PartName, Themed as _, content_chain, within};
 use crate::i18n::{tr, tr_with};
@@ -287,6 +290,13 @@ pub struct Preview {
     /// The page's scrolling, which a split view keeps in step with the
     /// plain Markdown beside it.
     scroll: ScrollHandle,
+    /// The text as the Markdown view holds it, made anew when fonts are
+    /// added (`late_fonts`), with the generation of fonts it was made with.
+    state: Option<(u64, Entity<TextViewState>)>,
+    /// The commented ranges to mark, and what was marked last: the source
+    /// text the marks were placed on, and the marks.
+    marks: Vec<Mark>,
+    marked: Option<(SharedString, Vec<Mark>)>,
 }
 
 /// The view was scrolled by the user.
@@ -308,6 +318,9 @@ impl Preview {
             files: None,
             inline: false,
             scroll: ScrollHandle::new(),
+            state: None,
+            marks: Vec::new(),
+            marked: None,
             seen,
             _poll: None,
         }
@@ -361,9 +374,97 @@ impl Preview {
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
         if text != self.text {
-            self.text = text;
+            self.text = text.clone();
+            if let Some((_, state)) = &self.state {
+                state.update(cx, |state, cx| state.set_text(&text, cx));
+            }
             cx.notify();
         }
+    }
+
+    /// The Markdown view's state, made anew once fonts were added since.
+    fn text_state(&mut self, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        let generation = super::late_fonts::generation(cx);
+        if let Some((made, state)) = &self.state
+            && *made == generation
+        {
+            return state.clone();
+        }
+        let text = self.text.clone();
+        let state = cx.new(|cx| TextViewState::markdown(&text, cx).selectable(true));
+        self.state = Some((generation, state.clone()));
+        self.marked = None;
+        state
+    }
+
+    /// Marks the commented ranges of the text, in characters.
+    pub fn set_marks(&mut self, marks: Vec<Mark>, cx: &mut Context<Self>) {
+        if self.marks != marks {
+            self.marks = marks;
+            cx.notify();
+        }
+    }
+
+    /// The commented ranges marked, in characters.
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    /// The characters selected in the text, if any.
+    pub fn selection(&self, cx: &App) -> Option<std::ops::Range<usize>> {
+        let (_, state) = self.state.as_ref()?;
+        let bytes = state.read(cx).selected_source_range()?;
+        let range = super::comments::char_range(&self.text, &bytes);
+        (!range.is_empty()).then_some(range)
+    }
+
+    /// Scrolls the characters `range` of the text into view.
+    pub fn reveal(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        let Some((_, state)) = self.state.clone() else {
+            return;
+        };
+        let source = super::comments::byte_range(&self.text, &range);
+        state.update(cx, |state, cx| {
+            let Some(rendered) = state.rendered_text().range_for_source(source) else {
+                return;
+            };
+            let _ = state.reveal_range(rendered, cx);
+        });
+    }
+
+    /// Puts the marks on the text the view shows now, once its parse has
+    /// landed, and again when the text or the marks change.
+    fn place_marks(&mut self, state: &Entity<TextViewState>, cx: &mut Context<Self>) {
+        let rendered = state.read(cx).rendered_text();
+        let source = SharedString::from(rendered.source().to_owned());
+        if self
+            .marked
+            .as_ref()
+            .is_some_and(|(text, marks)| *text == source && *marks == self.marks)
+        {
+            return;
+        }
+        let warning = cx.theme().warning;
+        let highlights: Vec<RangeHighlight> = self
+            .marks
+            .iter()
+            .filter_map(|mark| {
+                let bytes = super::comments::byte_range(&source, &mark.range);
+                let range = rendered.range_for_source(bytes)?;
+                Some(RangeHighlight::new(
+                    range,
+                    warning.opacity(if mark.active { 0.4 } else { 0.18 }),
+                ))
+            })
+            .collect();
+        self.marked = Some((source, self.marks.clone()));
+        state.update(cx, |state, cx| {
+            if highlights.is_empty() {
+                state.clear_range_highlights(cx);
+            } else {
+                let _ = state.set_range_highlights(highlights, cx);
+            }
+        });
     }
 
     pub fn text(&self) -> &str {
@@ -429,6 +530,9 @@ pub fn scroll_fraction(offset: Pixels, range: Pixels) -> Option<f32> {
 
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.text_state(cx);
+        self.place_marks(&state, cx);
+        let scroll = self.scroll.clone();
         let renderer = self.renderer.clone();
         let parser = self.renderer.clone();
         let images = self.images.clone();
@@ -437,15 +541,20 @@ impl Render for Preview {
         // Blocks are drawn with the theme in use, and again when it changes.
         let theme: Arc<str> = crate::shared::plugins::view_theme(cx).to_string().into();
         let view = super::theme_parts::text_view(
-            crate::shared::links::guard(super::late_fonts::markdown(
-                "document-preview",
-                self.text.clone(),
-                cx,
-            )),
+            crate::shared::links::guard(TextView::new(&state)),
             &content_chain("preview"),
             cx,
         )
         .selectable(true)
+        // A revealed range scrolls the page until it shows, a third of the
+        // way down.
+        .on_reveal(move |bounds, _, _| {
+            let viewport = scroll.bounds();
+            let target = viewport.top() + viewport.size.height / 3.;
+            let offset = scroll.offset();
+            let y = (offset.y - (bounds.top() - target)).min(px(0.));
+            scroll.set_offset(point(offset.x, y.max(-scroll.max_offset().y)));
+        })
         .markdown_block_parser(move |node, context| match node {
             markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
                 [markdown_ast::Node::Image(image)] => {

@@ -20,6 +20,8 @@ use super::bridge::Bridge;
 use super::guest_comments::GuestComments;
 use crate::i18n::{tr, tr_with};
 use crate::shared::ItemId;
+use crate::shared::comments::Mark;
+use crate::shared::comments_view::{CommentsEvent, CommentsView};
 use crate::shared::editor::{DocumentEditor, EditorEvent};
 use crate::shared::text::display_title;
 use crate::shared::workbench::{Hooks as _, segment, segmented};
@@ -62,8 +64,10 @@ pub struct GuestView {
     open: Open,
     status: Status,
     name: Entity<InputState>,
-    /// The comments of the open document.
-    comments: Option<Entity<GuestComments>>,
+    /// The comments of the open document, and where they come from.
+    comments: Option<(Entity<CommentsView>, Rc<GuestComments>)>,
+    /// The ranges the open document's threads comment on.
+    marks: Vec<Mark>,
     /// What a narrow window shows.
     pane: Pane,
     _subscriptions: Vec<Subscription>,
@@ -104,6 +108,7 @@ impl GuestView {
             status,
             name,
             comments: None,
+            marks: Vec::new(),
             pane: Pane::Document,
             _subscriptions: subscriptions,
         };
@@ -128,8 +133,8 @@ impl GuestView {
                 let reread = open
                     .as_ref()
                     .is_some_and(|open| documents.iter().any(|(_, resource)| resource == open));
-                if reread && let Some(comments) = &self.comments {
-                    comments.update(cx, |comments, cx| comments.refresh(window, cx));
+                if reread && let Some((comments, _)) = &self.comments {
+                    comments.update(cx, |comments, cx| comments.refresh(cx));
                 }
                 if reread {
                     match &self.open {
@@ -173,10 +178,9 @@ impl GuestView {
             let documents = documents.await;
             this.update_in(cx, |this, window, cx| {
                 if let Ok(Reply::Guest { guest }) = info {
-                    if let Some(comments) = &this.comments {
-                        let can_comment = guest.can_comment;
-                        comments
-                            .update(cx, |comments, cx| comments.set_can_comment(can_comment, cx));
+                    if let Some((comments, source)) = &this.comments {
+                        source.can_comment.set(guest.can_comment);
+                        comments.update(cx, |_, cx| cx.notify());
                     }
                     this.guest = guest;
                 }
@@ -209,10 +213,29 @@ impl GuestView {
     }
 
     fn open_document(&mut self, document: &Document, window: &mut Window, cx: &mut Context<Self>) {
-        let bridge = self.bridge.clone();
-        let (resource, can_comment) = (document.id.clone(), self.guest.can_comment);
-        self.comments =
-            Some(cx.new(|cx| GuestComments::new(bridge, resource, can_comment, window, cx)));
+        let source = Rc::new(GuestComments {
+            bridge: self.bridge.clone(),
+            resource: document.id.clone(),
+            can_comment: std::cell::Cell::new(self.guest.can_comment),
+        });
+        let view = match &self.comments {
+            Some((view, _)) => view.clone(),
+            None => {
+                let view = cx.new(|cx| CommentsView::new(window, cx));
+                let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                    this.comments_event(event, window, cx)
+                });
+                self._subscriptions.push(subscription);
+                view
+            }
+        };
+        self.marks.clear();
+        let key = SharedString::from(document.id.clone());
+        let shown = source.clone();
+        view.update(cx, |view, cx| {
+            view.show(key, shown, SharedString::default(), cx)
+        });
+        self.comments = Some((view, source));
         if self.editable() {
             let (Some(workspace), Some(resource)) = (
                 ItemId::decode(&self.guest.workspace),
@@ -224,11 +247,24 @@ impl GuestView {
             let title = document.title.clone();
             let editor =
                 cx.new(|cx| DocumentEditor::new(backend, workspace, resource, &title, window, cx));
-            let subscription = cx.subscribe_in(&editor, window, |_, _, event, window, cx| {
-                if let EditorEvent::Failed(message) = event {
-                    window.push_notification(message.clone(), cx);
-                }
-            });
+            let subscription =
+                cx.subscribe_in(&editor, window, |this, editor, event, window, cx| {
+                    match event {
+                        EditorEvent::Failed(message) => {
+                            window.push_notification(message.clone(), cx)
+                        }
+                        // The comments quote the text as saved.
+                        EditorEvent::Saved => {
+                            let text = editor.read(cx).body().read(cx).value();
+                            if let Some((comments, _)) = &this.comments {
+                                comments.update(cx, |comments, cx| {
+                                    comments.set_text(text, cx);
+                                    comments.refresh_later(cx);
+                                });
+                            }
+                        }
+                    }
+                });
             self._subscriptions.push(subscription);
             self.open = Open::Editor {
                 resource: document.id.clone(),
@@ -280,7 +316,11 @@ impl GuestView {
                     if let Some(preview) = preview {
                         Backend::update_markdown_view(preview, text.clone().into(), cx);
                     }
-                    state.update(cx, |state, cx| state.set_value(text, window, cx));
+                    state.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+                    if let Some((comments, _)) = &this.comments {
+                        comments.update(cx, |comments, cx| comments.set_text(text.into(), cx));
+                    }
+                    this.apply_marks(cx);
                 }
             })
             .ok();
@@ -543,6 +583,129 @@ impl GuestView {
     }
 }
 
+impl GuestView {
+    fn comments_event(
+        &mut self,
+        event: &CommentsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            CommentsEvent::Reveal(range) => self.reveal(range.clone(), window, cx),
+            CommentsEvent::Marks(marks) => {
+                self.marks = marks.clone();
+                self.apply_marks(cx);
+            }
+            CommentsEvent::Compose => {
+                let range = self.selection(cx);
+                if let Some((comments, _)) = &self.comments {
+                    comments.update(cx, |comments, cx| comments.compose(range, window, cx));
+                }
+            }
+        }
+    }
+
+    /// The preview of the open document, if it shows.
+    fn shown_preview(&self) -> Option<Entity<crate::shared::preview::Preview>> {
+        match &self.open {
+            Open::Reader {
+                preview: Some(preview),
+                source: false,
+                ..
+            } => preview.clone().downcast().ok(),
+            _ => None,
+        }
+    }
+
+    /// The characters selected in the open document, if any.
+    fn selection(&self, cx: &App) -> Option<std::ops::Range<usize>> {
+        if let Some(preview) = self.shown_preview() {
+            return preview.read(cx).selection(cx);
+        }
+        match &self.open {
+            Open::Editor { editor, .. } => editor.read(cx).selected_chars(cx),
+            Open::Reader { text, .. } => {
+                let text = text.read(cx);
+                let range =
+                    crate::shared::comments::char_range(&text.value(), &text.selected_range());
+                (!range.is_empty()).then_some(range)
+            }
+            Open::Nothing => None,
+        }
+    }
+
+    /// Shows and selects characters of the open document.
+    fn reveal(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(preview) = self.shown_preview() {
+            preview.update(cx, |preview, cx| preview.reveal(range, cx));
+            return;
+        }
+        match &self.open {
+            Open::Editor { editor, .. } => {
+                editor.update(cx, |editor, cx| editor.reveal(range, window, cx))
+            }
+            Open::Reader { text, .. } => text.update(cx, |text, cx| {
+                let value = text.value();
+                let bytes = crate::shared::comments::byte_range(&value, &range);
+                let (line, column) = crate::shared::text::line_and_column(&value, bytes.start);
+                text.set_cursor_position(
+                    gpui_kit::component::input::Position::new(line, column),
+                    window,
+                    cx,
+                );
+                text.set_selected_range(bytes, cx);
+            }),
+            Open::Nothing => {}
+        }
+    }
+
+    /// Marks the commented ranges in the open document.
+    fn apply_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = self.marks.clone();
+        match &self.open {
+            Open::Editor { editor, .. } => {
+                editor.update(cx, |editor, cx| editor.set_comment_marks(&marks, cx))
+            }
+            Open::Reader { text, preview, .. } => {
+                if let Some(preview) = preview
+                    .clone()
+                    .and_then(|view| view.downcast::<crate::shared::preview::Preview>().ok())
+                {
+                    let marks = marks.clone();
+                    preview.update(cx, |preview, cx| preview.set_marks(marks, cx));
+                }
+                let warning = cx.theme().warning;
+                text.update(cx, |text, cx| {
+                    let value = text.value();
+                    let decorations = marks
+                        .iter()
+                        .map(|mark| {
+                            gpui_kit::component::input::TextDecoration::new(
+                                crate::shared::comments::byte_range(&value, &mark.range),
+                                gpui_kit::HighlightStyle {
+                                    background_color: Some(warning.opacity(if mark.active {
+                                        0.4
+                                    } else {
+                                        0.18
+                                    })),
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .collect();
+                    text.set_decorations(decorations, cx);
+                });
+            }
+            Open::Nothing => {}
+        }
+    }
+}
+
 impl Render for GuestView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A new comment thread starts at the reader's caret.
@@ -567,8 +730,9 @@ impl Render for GuestView {
             }
             Open::Nothing => None,
         };
-        if let Some(comments) = &self.comments {
-            comments.update(cx, |comments, _| comments.set_anchor(caret));
+        // The thread whose text holds the caret is the one the guest is on.
+        if let (Some((comments, _)), Some(caret)) = (&self.comments, caret) {
+            comments.update(cx, |comments, cx| comments.caret(caret as usize, cx));
         }
         // In a window narrower than 40 rem, as at 320 CSS pixels or with
         // text at 200%, the documents, the document, and its comments take
@@ -616,7 +780,9 @@ impl Render for GuestView {
                 )
                 .child(div().flex_1().min_h_0().map(|this| match pane {
                     Pane::Documents => this.children(self.render_sidebar(cx)),
-                    Pane::Comments => this.children(self.comments.clone()),
+                    Pane::Comments => {
+                        this.children(self.comments.as_ref().map(|(view, _)| view.clone()))
+                    }
                     Pane::Document => this.size_full().child(self.render_main(cx)),
                 }))
                 .into_any_element()
@@ -632,7 +798,20 @@ impl Render for GuestView {
                         .h_full()
                         .child(self.render_main(cx)),
                 )
-                .when_some(self.comments.clone(), |this, comments| this.child(comments))
+                .when_some(
+                    self.comments.as_ref().map(|(view, _)| view.clone()),
+                    |this, comments| {
+                        this.child(
+                            div()
+                                .w(rems(20.))
+                                .flex_none()
+                                .h_full()
+                                .border_l_1()
+                                .border_color(cx.theme().border)
+                                .child(comments),
+                        )
+                    },
+                )
                 .into_any_element()
         };
         v_flex()
