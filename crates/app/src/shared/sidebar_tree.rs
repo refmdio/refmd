@@ -17,6 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::dragging::{DragChip, DraggedItem};
 use super::model::ItemId;
 use super::theme_parts::{Chain, Themed as _};
 
@@ -54,6 +55,7 @@ pub struct TreeRow {
 }
 
 type Open = Rc<dyn Fn(ItemId, &mut Window, &mut App)>;
+type MoveInto = Rc<dyn Fn(ItemId, Option<ItemId>, &mut Window, &mut App)>;
 type Menu = Rc<dyn Fn(ItemId, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// A tree of documents and folders, as in a file explorer.
@@ -70,6 +72,9 @@ pub struct KeyboardTree {
     /// what Escape in the field does.
     renaming: Option<(ItemId, Entity<InputState>)>,
     cancel: Option<Open>,
+    /// Moves a dragged row into a folder, or to the top level, where it is
+    /// dropped.
+    on_move: Option<MoveInto>,
 }
 
 impl KeyboardTree {
@@ -91,7 +96,18 @@ impl KeyboardTree {
             theme,
             renaming: None,
             cancel: None,
+            on_move: None,
         }
+    }
+
+    /// Moves a row dropped on a folder into it, on a row into that row's
+    /// folder, and on the tree's free space to the top level.
+    pub fn on_move(
+        mut self,
+        on_move: impl Fn(ItemId, Option<ItemId>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_move = Some(Rc::new(on_move));
+        self
     }
 
     /// Shows the field of a row's new name in place of its title; the tree
@@ -434,6 +450,39 @@ impl RenderOnce for KeyboardTree {
                                         )
                                     }),
                             )
+                            // Dragged into a pane it opens there; onto a
+                            // folder it moves into it.
+                            .when(!editing, |this| {
+                                this.on_drag(
+                                    DraggedItem {
+                                        resource: id,
+                                        title: row.title.clone(),
+                                        folder: row.folder,
+                                    },
+                                    |dragged, _, _, cx| {
+                                        DragChip::new(dragged.title.clone(), dragged.folder, cx)
+                                    },
+                                )
+                            })
+                            .when_some(self.on_move.clone(), |this, on_move| {
+                                let into = if row.folder { Some(id) } else { row.parent };
+                                let accent = theme.sidebar_accent;
+                                this.drag_over::<DraggedItem>(move |style, dragged, _, _| {
+                                    if dragged.resource == id || !row.folder {
+                                        style
+                                    } else {
+                                        style.bg(accent)
+                                    }
+                                })
+                                .on_drop(
+                                    move |dragged: &DraggedItem, window, cx| {
+                                        cx.stop_propagation();
+                                        if dragged.resource != id {
+                                            on_move(dragged.resource, into, window, cx);
+                                        }
+                                    },
+                                )
+                            })
                             .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                                 pointed.update(cx, |state, cx| {
                                     state.cursor = Some(id);
@@ -455,6 +504,13 @@ impl RenderOnce for KeyboardTree {
                             .child(row_element)
                     }),
             );
+        // Dropped on the tree's free space, a row moves to the top level.
+        let tree = match self.on_move.clone() {
+            Some(on_move) => tree.on_drop(move |dragged: &DraggedItem, window, cx| {
+                on_move(dragged.resource, None, window, cx);
+            }),
+            None => tree,
+        };
         match tree_menu {
             Some(menu) => tree.context_menu(menu).into_any_element(),
             None => tree.into_any_element(),

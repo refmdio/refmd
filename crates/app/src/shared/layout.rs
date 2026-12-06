@@ -147,6 +147,29 @@ pub enum Node {
     Split { axis: Axis, children: Vec<Node> },
 }
 
+/// A side of a pane, where a tab or document dropped near it opens in a new
+/// pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    fn axis(self) -> Axis {
+        match self {
+            Side::Left | Side::Right => Axis::Row,
+            Side::Top | Side::Bottom => Axis::Column,
+        }
+    }
+
+    fn before(self) -> bool {
+        matches!(self, Side::Left | Side::Top)
+    }
+}
+
 /// The panes of the window and the one that has focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -427,10 +450,84 @@ impl Layout {
             tabs,
             active: 0,
         });
-        insert_beside(&mut self.root, focused, axis, new);
+        insert_beside(&mut self.root, focused, axis, false, new);
         normalize(&mut self.root);
         self.focused = id;
         id
+    }
+
+    /// Moves a tab of `from` to `position` among the tabs of `to`, counted
+    /// before the move, and shows it there with focus; in another pane that
+    /// has the document open already, its tab there is shown instead.
+    pub fn place_tab(&mut self, from: PaneId, index: usize, to: PaneId, position: usize) {
+        let Some(tab) = self
+            .pane(from)
+            .and_then(|pane| pane.tabs.get(index).cloned())
+        else {
+            return;
+        };
+        if from == to {
+            let pane = self.pane_mut(to).expect("the pane exists");
+            let tab = pane.tabs.remove(index);
+            let position = if position > index {
+                position - 1
+            } else {
+                position
+            };
+            let position = position.min(pane.tabs.len());
+            pane.tabs.insert(position, tab);
+            pane.active = position;
+            self.focused = to;
+            return;
+        }
+        let Some(target) = self.pane_mut(to) else {
+            return;
+        };
+        match tab
+            .document()
+            .and_then(|document| target.position(document))
+        {
+            Some(existing) => target.active = existing,
+            None => {
+                let position = position.min(target.tabs.len());
+                target.tabs.insert(position, tab);
+                target.active = position;
+            }
+        }
+        self.close(from, index);
+        self.focused = to;
+    }
+
+    /// Opens `tab` in a new pane on `side` of `target`, which takes focus.
+    pub fn split_with(&mut self, target: PaneId, side: Side, tab: Tab) -> PaneId {
+        let id = PaneId(self.next);
+        self.next += 1;
+        let new = Node::Pane(Pane {
+            id,
+            tabs: vec![tab],
+            active: 0,
+        });
+        insert_beside(&mut self.root, target, side.axis(), side.before(), new);
+        normalize(&mut self.root);
+        self.focused = id;
+        id
+    }
+
+    /// Moves a tab of `from` into a new pane on `side` of `target`; a pane's
+    /// only tab stays where it is when split against its own pane.
+    pub fn split_tab(&mut self, from: PaneId, index: usize, target: PaneId, side: Side) {
+        let Some(pane) = self.pane(from) else {
+            return;
+        };
+        let Some(tab) = pane.tabs.get(index).cloned() else {
+            return;
+        };
+        if from == target && pane.tabs.len() == 1 {
+            return;
+        }
+        let new = self.split_with(target, side, tab);
+        self.close(from, index);
+        self.focused = new;
     }
 
     /// Moves a tab to another pane, after its active tab, or shows the
@@ -571,7 +668,9 @@ fn take_pane(node: &mut Node, id: PaneId) -> Option<Vec<Tab>> {
     children.iter_mut().find_map(|child| take_pane(child, id))
 }
 
-fn insert_beside(node: &mut Node, id: PaneId, axis: Axis, new: Node) -> Option<Node> {
+/// Puts `new` beside the pane `id` along `axis`, before or after it;
+/// `new` comes back if the pane is not under `node`.
+fn insert_beside(node: &mut Node, id: PaneId, axis: Axis, before: bool, new: Node) -> Option<Node> {
     match node {
         Node::Pane(pane) if pane.id == id => {
             let old = std::mem::replace(
@@ -582,8 +681,11 @@ fn insert_beside(node: &mut Node, id: PaneId, axis: Axis, new: Node) -> Option<N
                 },
             );
             if let Node::Split { children, .. } = node {
-                children.push(old);
-                children.push(new);
+                if before {
+                    children.extend([new, old]);
+                } else {
+                    children.extend([old, new]);
+                }
             }
             None
         }
@@ -598,10 +700,10 @@ fn insert_beside(node: &mut Node, id: PaneId, axis: Axis, new: Node) -> Option<N
                 let Some(item) = new.take() else { break };
                 let direct = matches!(&children[index], Node::Pane(pane) if pane.id == id);
                 if direct && own == axis {
-                    children.insert(index + 1, item);
+                    children.insert(if before { index } else { index + 1 }, item);
                     return None;
                 }
-                new = insert_beside(&mut children[index], id, axis, item);
+                new = insert_beside(&mut children[index], id, axis, before, item);
             }
             new
         }
@@ -759,6 +861,102 @@ mod tests {
         layout.navigate(tab(3));
         assert_eq!(layout.focused_pane().tabs.len(), 2);
         assert_eq!(resource(&layout), Some(3));
+    }
+
+    /// The titles of each pane's tabs, and the focused pane's place.
+    fn arrangement(layout: &Layout) -> (Vec<Vec<String>>, usize) {
+        let panes = layout.panes();
+        let titles = panes
+            .iter()
+            .map(|pane| {
+                pane.tabs
+                    .iter()
+                    .map(|tab| {
+                        tab.page
+                            .as_ref()
+                            .map(|page| page.title.clone())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .collect();
+        let focused = panes
+            .iter()
+            .position(|pane| pane.id == layout.focused)
+            .unwrap();
+        (titles, focused)
+    }
+
+    /// Dragging a tab puts it where it is dropped: among its pane's tabs,
+    /// among another pane's, which shows the document's tab if it has one
+    /// already, or in a new pane on a side of a pane.
+    #[test]
+    fn tabs_are_placed_and_split_where_they_are_dropped() {
+        let mut layout = Layout::default();
+        layout.open(tab(2));
+        layout.open(tab(3));
+        layout.open(tab(4));
+        let first = layout.focused;
+        layout.place_tab(first, 2, first, 0);
+        assert_eq!(
+            arrangement(&layout),
+            (
+                vec![vec!["Doc 4".into(), "Doc 2".into(), "Doc 3".into()]],
+                0
+            )
+        );
+        assert_eq!(layout.focused_pane().active, 0);
+        layout.place_tab(first, 0, first, 3);
+        assert_eq!(
+            arrangement(&layout).0,
+            [vec!["Doc 2".to_owned(), "Doc 3".into(), "Doc 4".into()]]
+        );
+
+        // On the left of its own pane, in a new pane, which takes focus.
+        layout.split_tab(first, 2, first, Side::Left);
+        assert_eq!(
+            arrangement(&layout),
+            (
+                vec![vec!["Doc 4".into()], vec!["Doc 2".into(), "Doc 3".into()]],
+                0
+            )
+        );
+        let left = layout.focused;
+        // A pane's only tab stays where it is against its own pane.
+        layout.split_tab(left, 0, left, Side::Bottom);
+        assert_eq!(layout.panes().len(), 2);
+
+        // Into the other pane, before its second tab; the pane it left
+        // closes.
+        layout.place_tab(left, 0, first, 1);
+        assert_eq!(
+            arrangement(&layout),
+            (
+                vec![vec!["Doc 2".into(), "Doc 4".into(), "Doc 3".into()]],
+                0
+            )
+        );
+
+        // Below, then a document the other pane has open shows its tab.
+        layout.split_tab(first, 0, first, Side::Bottom);
+        let below = layout.focused;
+        assert_eq!(
+            arrangement(&layout),
+            (
+                vec![vec!["Doc 4".into(), "Doc 3".into()], vec!["Doc 2".into()]],
+                1
+            )
+        );
+        layout.open(tab(3));
+        layout.place_tab(below, 1, first, 0);
+        assert_eq!(
+            arrangement(&layout),
+            (
+                vec![vec!["Doc 4".into(), "Doc 3".into()], vec!["Doc 2".into()]],
+                0
+            )
+        );
+        assert_eq!(layout.focused_pane().active, 1);
     }
 
     /// A new tab shows no document until one is opened, which shows in it,

@@ -80,6 +80,8 @@ pub struct Shell {
     /// Whether the window is narrow, where the sidebars take turns with the
     /// document and a bar above them holds their toggles.
     pub narrow: bool,
+    /// Where a tab or document being dragged would drop now.
+    pub drop: Option<super::dragging::DropTarget>,
 }
 
 impl Default for Shell {
@@ -96,6 +98,7 @@ impl Default for Shell {
             share_aside: false,
             renaming: None,
             narrow: false,
+            drop: None,
         }
     }
 }
@@ -635,6 +638,9 @@ impl<B: Hooks> Workbench<B> {
         } else {
             let open = this.clone();
             let menu = this.clone();
+            let editable_tree = self
+                .workspace
+                .is_some_and(|workspace| self.can_edit_in(workspace));
             KeyboardTree::new(
                 "documents-tree",
                 tr("workbench.documents"),
@@ -648,6 +654,13 @@ impl<B: Hooks> Workbench<B> {
                     .ok();
                 },
             )
+            .when(editable_tree, |tree| {
+                let this = cx.entity().downgrade();
+                tree.on_move(move |resource, into, window, cx| {
+                    this.update(cx, |this, cx| this.move_by_drag(resource, into, window, cx))
+                        .ok();
+                })
+            })
             .renaming(
                 self.shell
                     .renaming
@@ -812,6 +825,29 @@ impl<B: Hooks> Workbench<B> {
         }
         let _ = window;
         popup
+    }
+
+    /// Moves a document or folder dropped in the tree into a folder, or to
+    /// the top level with `into` none; not into itself or what is beneath
+    /// it, nor where it is already.
+    pub fn move_by_drag(
+        &mut self,
+        resource: ItemId,
+        into: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .documents
+            .iter()
+            .find(|document| document.resource == resource)
+            .map(|document| document.parent);
+        let allowed = super::moving::choices(self, resource)
+            .iter()
+            .any(|(parent, _)| *parent == into);
+        if current.is_some_and(|parent| parent != into) && allowed {
+            super::moving::move_target(self, resource, into, window, cx);
+        }
     }
 
     /// Starts renaming a document or folder in place, in the tree, with its

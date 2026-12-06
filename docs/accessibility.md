@@ -97,7 +97,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 2.5.2 Pointer Cancellation | Pass: actions on release | Pass | Pass |
 | 2.5.3 Label in Name | Pass: names are the visible labels | Fail (5) | Pass (6) |
 | 2.5.4 Motion Actuation | N/A | N/A | N/A |
-| 2.5.7 Dragging Movements | Pass: Widen and Narrow Pane, Move…, palette | Pass | N/A |
+| 2.5.7 Dragging Movements | Pass: what dragging tabs and documents does, the tab's and the file tree's menus do (move left or right, split, move to a folder, open in a new tab or to the right), and Widen and Narrow Pane resize | Pass | N/A |
 | 2.5.8 Target Size (Minimum) | Pass | Pass | Pass: language links are 24 pixels tall |
 | 3.1.1 Language of Page | NV | Pass: `lang` follows the interface's language | Pass: every page, including error pages, states its language |
 | 3.1.2 Language of Parts | Pass: language names in their own language are short labels | Pass | Pass |

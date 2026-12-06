@@ -893,3 +893,141 @@ fn closing_the_last_tab_leaves_a_new_tab(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Drags with the pointer, from one point to another, in steps.
+fn drag(
+    window: &mut gpui_kit::Window,
+    from: gpui_kit::Point<gpui_kit::Pixels>,
+    to: gpui_kit::Point<gpui_kit::Pixels>,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::test::TestEventExt as _;
+    let left = gpui_kit::MouseButton::Left;
+    window.pointer_down(from, left, cx);
+    window.pointer_move(
+        from + gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(2.)),
+        Some(left),
+        cx,
+    );
+    window.pointer_move(to, Some(left), cx);
+    window.pointer_move(to, Some(left), cx);
+    window.pointer_up(to, left, cx);
+}
+
+/// A tab dragged before another moves there; dragged near the edge of a
+/// pane it opens in a new pane on that side; a document dragged from the
+/// file tree onto a pane's tabs opens there.
+#[gpui_kit::test]
+fn tabs_and_documents_go_where_they_are_dragged(cx: &mut TestAppContext) {
+    use gpui_kit::{ElementId, point, px};
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.open_in_new_tab(BETA, window, cx);
+    });
+    assert_eq!(panes(cx, &workbench), [["Alpha", "Beta"]]);
+    let tab = |pane: u64, index: u64| ElementId::NamedInteger(format!("tab-{pane}").into(), index);
+
+    // Beta before Alpha.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find(tab(1, 1)).bounds().center();
+        let alpha = window.find(tab(1, 0)).bounds();
+        drag(
+            window,
+            from,
+            point(alpha.left() + px(6.), alpha.center().y),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(panes(cx, &workbench), [["Beta", "Alpha"]]);
+
+    // Alpha to the right edge of the pane: a new pane on the right.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find(tab(1, 1)).bounds().center();
+        let body = window
+            .find(ElementId::NamedInteger("pane-drop".into(), 1))
+            .bounds();
+        drag(
+            window,
+            from,
+            point(body.right() - px(10.), body.center().y),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(panes(cx, &workbench), [vec!["Beta"], vec!["Alpha"]]);
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.editor().unwrap().read(cx).resource(), ALPHA);
+        assert_eq!(wb.drop_target(), None);
+    });
+
+    // Alpha back among the first pane's tabs, after Beta; its pane closes.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find(tab(2, 0)).bounds().center();
+        let beta = window.find(tab(1, 0)).bounds();
+        drag(
+            window,
+            from,
+            point(beta.right() - px(6.), beta.center().y),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(panes(cx, &workbench), [["Beta", "Alpha"]]);
+}
+
+/// A tab's menu moves it as dragging does, for those who do not drag
+/// (WCAG 2.5.7).
+#[gpui_kit::test]
+fn a_tabs_menu_moves_it_without_dragging(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    use gpui_kit::{ElementId, MouseButton};
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.open_in_new_tab(BETA, window, cx);
+    });
+    let choose = |cx: &mut TestAppContext, index: u64, label: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let tab = window
+                .find(ElementId::NamedInteger("tab-1".into(), index))
+                .bounds()
+                .center();
+            window.pointer_down(tab, MouseButton::Right, cx);
+            window.pointer_up(tab, MouseButton::Right, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let item = window
+                .find_all_by_label(label)
+                .into_iter()
+                .find(|item| item.role() == Some(gpui_kit::Role::MenuItem))
+                .expect("the menu item")
+                .bounds()
+                .center();
+            window.pointer_down(item, MouseButton::Left, cx);
+            window.pointer_up(item, MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    choose(cx, 0, &crate::i18n::tr("tabs.move_right"));
+    assert_eq!(panes(cx, &workbench), [["Beta", "Alpha"]]);
+    choose(cx, 1, &crate::i18n::tr("command.split_right"));
+    assert_eq!(panes(cx, &workbench), [vec!["Beta"], vec!["Alpha"]]);
+}

@@ -266,7 +266,13 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Creates the editors of a tab that has none yet; a new tab has none.
-    fn ensure_tab(&mut self, pane: PaneId, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_tab(
+        &mut self,
+        pane: PaneId,
+        tab: &Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(page) = &tab.page else {
             return;
         };
@@ -547,7 +553,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Drops the editors of panes that no longer exist.
-    fn forget_closed_panes(&mut self) {
+    pub(crate) fn forget_closed_panes(&mut self) {
         let panes: Vec<PaneId> = self.editing.layout.panes().iter().map(|p| p.id).collect();
         let tabs: Vec<TabKey> = self
             .editing

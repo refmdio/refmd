@@ -3015,3 +3015,96 @@ fn renames_and_trashes_from_the_trees_menu(cx: &mut TestAppContext) {
     choose(cx, "Roadmap", &crate::i18n::tr("tree.move_to_trash"));
     assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
 }
+
+/// A document dragged onto a folder of the tree moves into it, and one
+/// dragged onto a pane opens there.
+#[gpui_kit::test]
+fn documents_dragged_in_the_tree_move_and_open(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (folder, plan) = {
+        let mut engine = engine.lock().unwrap();
+        let folder = engine
+            .create_document(workspace, "Projects", KIND_FOLDER, None, 3)
+            .unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        (folder, plan)
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let row = |window: &mut gpui_kit::Window, title: &str| {
+        window
+            .find_all_by_role(gpui_kit::Role::TreeItem)
+            .into_iter()
+            .find(|item| item.label() == Some(title))
+            .expect("the row")
+            .bounds()
+            .center()
+    };
+    let drag = |window: &mut gpui_kit::Window,
+                from: gpui_kit::Point<gpui_kit::Pixels>,
+                to: gpui_kit::Point<gpui_kit::Pixels>,
+                cx: &mut gpui_kit::App| {
+        let left = gpui_kit::MouseButton::Left;
+        window.pointer_down(from, left, cx);
+        window.pointer_move(
+            from + gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(2.)),
+            Some(left),
+            cx,
+        );
+        window.pointer_move(to, Some(left), cx);
+        window.pointer_move(to, Some(left), cx);
+        window.pointer_up(to, left, cx);
+    };
+
+    // Into the pane: the document opens there.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let from = row(window, "Plan");
+        let body = window
+            .find(gpui_kit::ElementId::NamedInteger("pane-drop".into(), 1))
+            .bounds()
+            .center();
+        drag(window, from, body, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| workbench
+            .read(cx)
+            .editor()
+            .map(|editor| editor.read(cx).resource())),
+        Some(crate::shared::ItemId::from(plan))
+    );
+
+    // Onto the folder: it moves into it.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let (from, to) = (row(window, "Plan"), row(window, "Projects"));
+        drag(window, from, to, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let parent = engine
+        .lock()
+        .unwrap()
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|document| document.resource == plan)
+        .and_then(|document| document.parent);
+    assert_eq!(parent, Some(folder));
+}

@@ -1209,6 +1209,7 @@ impl<B: Hooks> Render for Workbench<B> {
         // The theme's own colors again, once no protected surface is shown.
         super::theme_parts::release_protected_controls(window, cx);
         self.share_around_dialogs(window, cx);
+        self.end_drag(cx);
         let element = v_flex()
             .id("workbench")
             .track_focus(&self.focus)

@@ -13,6 +13,7 @@ pub mod commands;
 pub mod comments;
 pub mod contrast;
 pub mod doclinks;
+pub mod dragging;
 pub mod editor;
 pub mod enrollment;
 pub mod forks;

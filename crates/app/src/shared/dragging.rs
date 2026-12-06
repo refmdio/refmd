@@ -1,0 +1,332 @@
+//! Dragging tabs and documents. A tab moves among its pane's tabs, to
+//! another pane, or into a new pane on a side of one. A document dragged
+//! from the file tree opens where it is dropped: among a pane's tabs, in a
+//! pane, or in a new pane on a side; dropped on the tree, it moves into a
+//! folder. Each has a way without dragging too (WCAG 2.5.7): the tab's menu,
+//! the tree's menu, and the commands.
+
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::*;
+
+use super::layout::{PaneId, Side, Tab};
+use super::model::ItemId;
+use super::workbench::{Hooks, Workbench};
+
+/// A tab being dragged.
+#[derive(Clone)]
+pub struct DraggedTab {
+    pub pane: PaneId,
+    pub index: usize,
+    pub title: SharedString,
+}
+
+/// A document or folder being dragged from the file tree.
+#[derive(Clone)]
+pub struct DraggedItem {
+    pub resource: ItemId,
+    pub title: SharedString,
+    pub folder: bool,
+}
+
+/// What a dragged tab or document shows under the pointer: its title.
+pub struct DragChip {
+    title: SharedString,
+    folder: bool,
+}
+
+impl DragChip {
+    pub fn new(title: SharedString, folder: bool, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Self { title, folder })
+    }
+}
+
+impl Render for DragChip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .gap_1p5()
+            .px_2()
+            .py_1()
+            .max_w(rems(16.))
+            .rounded(rems(0.375))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .text_size(rems(0.8125))
+            .text_color(theme.popover_foreground)
+            .child(
+                Icon::new(if self.folder {
+                    IconName::Folder
+                } else {
+                    IconName::File
+                })
+                .xsmall()
+                .text_color(theme.muted_foreground),
+            )
+            .child(div().truncate().child(self.title.clone()))
+    }
+}
+
+/// Where a dragged tab or document goes if dropped now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    /// Among a pane's tabs, before the tab at `position`.
+    Tabs { pane: PaneId, position: usize },
+    /// Over a pane's document: into the pane, or into a new pane on a side.
+    Pane { pane: PaneId, side: Option<Side> },
+}
+
+impl DropTarget {
+    fn pane(self) -> PaneId {
+        match self {
+            DropTarget::Tabs { pane, .. } | DropTarget::Pane { pane, .. } => pane,
+        }
+    }
+}
+
+/// The side of `bounds` that `point` is within a quarter of the width or
+/// height from, the nearest if several; none in the middle.
+pub fn side_at(bounds: Bounds<Pixels>, point: Point<Pixels>) -> Option<Side> {
+    let width = bounds.size.width.max(px(1.));
+    let height = bounds.size.height.max(px(1.));
+    let x = (point.x - bounds.left()) / width;
+    let y = (point.y - bounds.top()) / height;
+    [
+        (x, Side::Left),
+        (1. - x, Side::Right),
+        (y, Side::Top),
+        (1. - y, Side::Bottom),
+    ]
+    .into_iter()
+    .filter(|(distance, _)| *distance < 0.25)
+    .min_by(|a, b| a.0.total_cmp(&b.0))
+    .map(|(_, side)| side)
+}
+
+impl<B: Hooks> Workbench<B> {
+    /// Where a drag would drop now, if anywhere.
+    pub(crate) fn drop_target(&self) -> Option<DropTarget> {
+        self.shell.drop
+    }
+
+    /// Notes that a drag over an element of `pane` would drop at `target`,
+    /// while `inside` it; once the pointer leaves the element, forgets a
+    /// target of that pane of the same kind.
+    pub(crate) fn drag_over(&mut self, target: DropTarget, inside: bool, cx: &mut Context<Self>) {
+        let next = if inside {
+            Some(target)
+        } else {
+            match self.shell.drop {
+                Some(current)
+                    if current.pane() == target.pane()
+                        && std::mem::discriminant(&current) == std::mem::discriminant(&target) =>
+                {
+                    None
+                }
+                other => other,
+            }
+        };
+        if next != self.shell.drop {
+            self.shell.drop = next;
+            cx.notify();
+        }
+    }
+
+    /// Forgets where a drag would drop, once no drag is under way.
+    pub(crate) fn end_drag(&mut self, cx: &App) {
+        if self.shell.drop.is_some() && !cx.has_active_drag() {
+            self.shell.drop = None;
+        }
+    }
+
+    /// Puts a dragged tab where it was dropped.
+    pub(crate) fn drop_tab(
+        &mut self,
+        dragged: &DraggedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.shell.drop.take() else {
+            return;
+        };
+        match target {
+            DropTarget::Tabs { pane, position } => {
+                self.place_tab(dragged.pane, dragged.index, pane, position, window, cx)
+            }
+            DropTarget::Pane { pane, side: None } => {
+                let position = self
+                    .editing
+                    .layout
+                    .pane(pane)
+                    .map(|found| found.tabs.len())
+                    .unwrap_or(0);
+                self.place_tab(dragged.pane, dragged.index, pane, position, window, cx)
+            }
+            DropTarget::Pane {
+                pane,
+                side: Some(side),
+            } => self.split_tab(dragged.pane, dragged.index, pane, side, window, cx),
+        }
+    }
+
+    /// Opens a document dragged from the file tree where it was dropped:
+    /// among a pane's tabs, in place of a pane's document, or in a new pane
+    /// on a side. Folders do not open in panes.
+    pub(crate) fn drop_item(
+        &mut self,
+        dragged: &DraggedItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.shell.drop.take() else {
+            return;
+        };
+        if dragged.folder {
+            cx.notify();
+            return;
+        }
+        self.save_editor(cx);
+        match target {
+            DropTarget::Tabs { pane, position } => {
+                self.editing.layout.focus(pane);
+                let count = |this: &Self| {
+                    this.editing
+                        .layout
+                        .pane(pane)
+                        .map_or(0, |found| found.tabs.len())
+                };
+                let before = count(self);
+                self.open_in_new_tab(dragged.resource, window, cx);
+                let index = self.editing.layout.focused_pane().active;
+                // A tab opened after the shown one moves the later tabs on
+                // by one.
+                let position = if count(self) > before && position >= index {
+                    position + 1
+                } else {
+                    position
+                };
+                self.place_tab(pane, index, pane, position, window, cx);
+            }
+            DropTarget::Pane { pane, side: None } => {
+                self.editing.layout.focus(pane);
+                self.open_document(dragged.resource, window, cx);
+            }
+            DropTarget::Pane {
+                pane,
+                side: Some(side),
+            } => {
+                self.editing.layout.split_with(pane, side, Tab::blank());
+                self.open_document(dragged.resource, window, cx);
+            }
+        }
+    }
+
+    /// Moves a tab of `from` to `position` among the tabs of `to`, counted
+    /// before the move, with its editors.
+    pub fn place_tab(
+        &mut self,
+        from: PaneId,
+        index: usize,
+        to: PaneId,
+        position: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_editor(cx);
+        let document = self.tab_document(from, index);
+        self.editing.layout.place_tab(from, index, to, position);
+        self.carry_editors(from, to, document);
+        self.settle_panes(window, cx);
+    }
+
+    /// Moves a tab of `from` into a new pane on `side` of `target`, with its
+    /// editors.
+    pub fn split_tab(
+        &mut self,
+        from: PaneId,
+        index: usize,
+        target: PaneId,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_editor(cx);
+        let document = self.tab_document(from, index);
+        let before = self.editing.layout.panes().len();
+        self.editing.layout.split_tab(from, index, target, side);
+        if self.editing.layout.panes().len() > before || self.editing.layout.pane(from).is_none() {
+            let to = self.editing.layout.focused;
+            self.carry_editors(from, to, document);
+        }
+        self.settle_panes(window, cx);
+    }
+
+    fn tab_document(&self, pane: PaneId, index: usize) -> Option<(ItemId, ItemId)> {
+        self.editing.layout.pane(pane)?.tabs.get(index)?.document()
+    }
+
+    /// Gives a document's editors to the pane its tab moved to, unless the
+    /// pane it left still shows it.
+    fn carry_editors(&mut self, from: PaneId, to: PaneId, document: Option<(ItemId, ItemId)>) {
+        let Some((workspace, resource)) = document else {
+            return;
+        };
+        let still_shown = self
+            .editing
+            .layout
+            .pane(from)
+            .is_some_and(|pane| pane.tabs.iter().any(|tab| tab.document() == document));
+        if from == to || still_shown {
+            return;
+        }
+        if let Some(open) = self.editing.open.remove(&(from, workspace, resource)) {
+            self.editing
+                .open
+                .entry((to, workspace, resource))
+                .or_insert(open);
+        }
+    }
+
+    /// After tabs moved: drops the editors of closed panes and tabs, opens
+    /// those of each pane's shown tab, and gives focus to the focused pane's.
+    fn settle_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_closed_panes();
+        let shown: Vec<(PaneId, Tab)> = self
+            .editing
+            .layout
+            .panes()
+            .iter()
+            .filter_map(|pane| Some((pane.id, pane.active_tab()?.clone())))
+            .collect();
+        for (pane, tab) in shown {
+            self.ensure_tab(pane, &tab, window, cx);
+        }
+        self.place = super::workbench::Place::Nothing;
+        self.focus_active(window, cx);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Side, side_at};
+    use gpui_kit::{Bounds, point, px, size};
+
+    /// A drop near an edge of a pane opens a new pane on that side; in the
+    /// middle, it goes into the pane.
+    #[test]
+    fn sides_are_the_outer_quarters() {
+        let bounds = Bounds::new(point(px(100.), px(100.)), size(px(400.), px(200.)));
+        let at = |x: f32, y: f32| side_at(bounds, point(px(x), px(y)));
+        assert_eq!(at(300., 200.), None);
+        assert_eq!(at(110., 200.), Some(Side::Left));
+        assert_eq!(at(490., 200.), Some(Side::Right));
+        assert_eq!(at(300., 110.), Some(Side::Top));
+        assert_eq!(at(300., 290.), Some(Side::Bottom));
+        // In a corner, the nearer edge.
+        assert_eq!(at(105., 140.), Some(Side::Left));
+        assert_eq!(at(180., 105.), Some(Side::Top));
+    }
+}

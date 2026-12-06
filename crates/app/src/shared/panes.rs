@@ -8,7 +8,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
@@ -17,7 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::commands::{self, Command};
-use super::layout::{Axis, Mode, PaneId, Tab};
+use super::dragging::{DragChip, DraggedItem, DraggedTab, DropTarget, side_at};
+use super::layout::{Axis, Mode, PaneId, Side, Tab};
 use super::shell::HEADER;
 use super::tabs::{NARROWEST_DOCUMENT, PLUGIN_PANES_WIDTH};
 use super::text::display_title;
@@ -66,11 +67,164 @@ impl<B: Hooks> Workbench<B> {
             )
             .child(self.render_tab_header(id, &pane_chain, cx))
             .child(self.render_view_header(id, tab.as_ref(), focused, cx))
-            .child(match &tab {
-                Some(_) => self.render_pane_body(id, focused, cx),
-                None => self.render_empty_tab(focused, cx),
-            })
+            .child(
+                // A dragged tab or document drops into the pane, or near an
+                // edge into a new pane on that side, which a tint shows.
+                div()
+                    .id(ElementId::NamedInteger("pane-drop".into(), u64::from(id.0)))
+                    .test_support()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(match &tab {
+                        Some(_) => self.render_pane_body(id, focused, cx),
+                        None => self.render_empty_tab(focused, cx),
+                    })
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                            this.hover_pane(id, event.bounds, event.event.position, cx)
+                        },
+                    ))
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedItem>, _, cx| {
+                            this.hover_pane(id, event.bounds, event.event.position, cx)
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                        this.drop_tab(dragged, window, cx)
+                    }))
+                    .on_drop(cx.listener(|this, dragged: &DraggedItem, window, cx| {
+                        this.drop_item(dragged, window, cx)
+                    }))
+                    .children(self.drop_tint(id, cx)),
+            )
             .into_any_element()
+    }
+
+    /// Notes the place among a pane's tabs that a drag over one of its tabs
+    /// points at: before the tab, or after it past its middle.
+    fn hover_tab(
+        &mut self,
+        pane: PaneId,
+        index: usize,
+        bounds: Bounds<Pixels>,
+        point: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if bounds.contains(&point) {
+            let position = if point.x < bounds.center().x {
+                index
+            } else {
+                index + 1
+            };
+            self.drag_over(DropTarget::Tabs { pane, position }, true, cx);
+        }
+    }
+
+    /// Notes where a drag over a pane's document would drop: into the pane,
+    /// or near an edge into a new pane on that side.
+    fn hover_pane(
+        &mut self,
+        pane: PaneId,
+        bounds: Bounds<Pixels>,
+        point: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let side = side_at(bounds, point);
+        self.drag_over(DropTarget::Pane { pane, side }, bounds.contains(&point), cx);
+    }
+
+    /// The tint over the part of a pane a drag would drop into.
+    fn drop_tint(&self, pane: PaneId, cx: &App) -> Option<AnyElement> {
+        let Some(DropTarget::Pane { pane: over, side }) = self.drop_target() else {
+            return None;
+        };
+        if over != pane {
+            return None;
+        }
+        let theme = cx.theme();
+        let tint = div().absolute().bg(theme.drop_target).rounded(rems(0.375));
+        Some(
+            match side {
+                None => tint.inset_0(),
+                Some(Side::Left) => tint.left_0().top_0().bottom_0().w(relative(0.5)),
+                Some(Side::Right) => tint.right_0().top_0().bottom_0().w(relative(0.5)),
+                Some(Side::Top) => tint.left_0().right_0().top_0().h(relative(0.5)),
+                Some(Side::Bottom) => tint.left_0().right_0().bottom_0().h(relative(0.5)),
+            }
+            .into_any_element(),
+        )
+    }
+
+    /// A tab's menu: moving it along its pane's tabs or into a new pane, as
+    /// dragging does, and closing it or the others.
+    fn tab_menu(
+        workbench: &WeakEntity<Self>,
+        pane: PaneId,
+        index: usize,
+        count: usize,
+        menu: PopupMenu,
+        _: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let mut menu = menu.item(tab_menu_item(
+            workbench,
+            tr("command.close_tab"),
+            move |this, window, cx| this.close_tab(pane, index, window, cx),
+        ));
+        if count > 1 {
+            menu = menu.item(tab_menu_item(
+                workbench,
+                tr("tabs.close_others"),
+                move |this, window, cx| this.close_other_tabs(pane, index, window, cx),
+            ));
+        }
+        menu = menu.separator();
+        if index > 0 {
+            menu = menu.item(tab_menu_item(
+                workbench,
+                tr("tabs.move_left"),
+                move |this, window, cx| this.place_tab(pane, index, pane, index - 1, window, cx),
+            ));
+        }
+        if index + 1 < count {
+            menu = menu.item(tab_menu_item(
+                workbench,
+                tr("tabs.move_right"),
+                move |this, window, cx| this.place_tab(pane, index, pane, index + 2, window, cx),
+            ));
+        }
+        menu.item(tab_menu_item(
+            workbench,
+            tr("command.split_right"),
+            move |this, window, cx| this.split_tab(pane, index, pane, Side::Right, window, cx),
+        ))
+        .item(tab_menu_item(
+            workbench,
+            tr("command.split_down"),
+            move |this, window, cx| this.split_tab(pane, index, pane, Side::Bottom, window, cx),
+        ))
+    }
+
+    /// Closes the tabs of a pane other than the one at `keep`.
+    pub fn close_other_tabs(
+        &mut self,
+        pane: PaneId,
+        keep: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self
+            .editing
+            .layout
+            .pane(pane)
+            .map_or(0, |found| found.tabs.len());
+        for index in (0..count).rev() {
+            if index != keep {
+                self.close_tab(pane, index, window, cx);
+            }
+        }
     }
 
     /// The tabs of a pane, like a browser's, with a new tab and the list of
@@ -103,8 +257,33 @@ impl<B: Hooks> Workbench<B> {
         let active = pane.active;
         let empty = pane.tabs.is_empty();
         let count = titles.len();
+        let drop = self.drop_target();
         let tabs = titles.iter().enumerate().map(|(index, title)| {
             let selected = index == active;
+            // Where a dragged tab or document would go: a line before this
+            // tab, or after the last.
+            let insert_before = drop
+                == Some(DropTarget::Tabs {
+                    pane: id,
+                    position: index,
+                });
+            let insert_after = index + 1 == count
+                && drop
+                    == Some(DropTarget::Tabs {
+                        pane: id,
+                        position: count,
+                    });
+            let insertion = |left: bool| {
+                div()
+                    .absolute()
+                    .when(left, |this| this.left(px(-1.)))
+                    .when(!left, |this| this.right(px(-1.)))
+                    .top(px(6.))
+                    .bottom(px(4.))
+                    .w(px(2.))
+                    .rounded_full()
+                    .bg(theme.primary)
+            };
             // A short line between two tabs neither of which is shown.
             let separated = !selected && index + 1 < count && index + 1 != active;
             let label: SharedString = title.clone().into();
@@ -129,7 +308,7 @@ impl<B: Hooks> Workbench<B> {
                 cx.stop_propagation();
                 this.close_tab(id, index, window, cx)
             }));
-            div()
+            let tab = div()
                 .id(ElementId::NamedInteger(
                     format!("tab-{}", id.0).into(),
                     index as u64,
@@ -171,14 +350,51 @@ impl<B: Hooks> Workbench<B> {
                     )
                 })
                 .themed(&within(&bar_chain, part), cx)
-                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                 .when(!empty, |this| this.child(close))
+                .when(insert_before, |this| this.child(insertion(true)))
+                .when(insert_after, |this| this.child(insertion(false)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if !empty {
                         this.activate_tab(id, index, window, cx)
                     }
                 }))
+                .when(!empty, |this| {
+                    this.on_drag(
+                        DraggedTab {
+                            pane: id,
+                            index,
+                            title: label.clone(),
+                        },
+                        |dragged, _, _, cx| DragChip::new(dragged.title.clone(), false, cx),
+                    )
+                })
+                .on_drag_move(
+                    cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                        this.hover_tab(id, index, event.bounds, event.event.position, cx)
+                    }),
+                )
+                .on_drag_move(cx.listener(
+                    move |this, event: &DragMoveEvent<DraggedItem>, _, cx| {
+                        this.hover_tab(id, index, event.bounds, event.event.position, cx)
+                    },
+                ))
+                .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                    this.drop_tab(dragged, window, cx)
+                }))
+                .on_drop(cx.listener(|this, dragged: &DraggedItem, window, cx| {
+                    this.drop_item(dragged, window, cx)
+                }));
+            if empty {
+                return tab.into_any_element();
+            }
+            let workbench = cx.entity().downgrade();
+            tab.context_menu(move |menu, _, cx| {
+                Workbench::<B>::tab_menu(&workbench, id, index, count, menu, cx)
+            })
+            .into_any_element()
         });
+        let real_count = pane.tabs.len();
         let list = {
             let this = cx.entity().downgrade();
             let titles = titles.clone();
@@ -246,6 +462,31 @@ impl<B: Hooks> Workbench<B> {
                     .h_full()
                     .items_end()
                     .themed(&bar_chain, cx)
+                    // Past the last tab, a drop puts it at the end.
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                            let target = DropTarget::Tabs {
+                                pane: id,
+                                position: real_count,
+                            };
+                            this.drag_over(target, event.bounds.contains(&event.event.position), cx)
+                        },
+                    ))
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedItem>, _, cx| {
+                            let target = DropTarget::Tabs {
+                                pane: id,
+                                position: real_count,
+                            };
+                            this.drag_over(target, event.bounds.contains(&event.event.position), cx)
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                        this.drop_tab(dragged, window, cx)
+                    }))
+                    .on_drop(cx.listener(|this, dragged: &DraggedItem, window, cx| {
+                        this.drop_item(dragged, window, cx)
+                    }))
                     .children(tabs)
                     .child(
                         div().h_full().flex().items_center().pl_1().child(
@@ -816,4 +1057,16 @@ pub fn inline_title(title: impl Into<SharedString>) -> AnyElement {
         .line_height(rems(1.95))
         .child(title.into())
         .into_any_element()
+}
+
+/// An item of a tab's menu that runs `run` on the workbench.
+fn tab_menu_item<B: Hooks>(
+    workbench: &WeakEntity<Workbench<B>>,
+    label: SharedString,
+    run: impl Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>) + 'static,
+) -> PopupMenuItem {
+    let workbench = workbench.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        workbench.update(cx, |this, cx| run(this, window, cx)).ok();
+    })
 }
