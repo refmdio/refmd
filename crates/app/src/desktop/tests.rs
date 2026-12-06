@@ -2820,6 +2820,23 @@ fn only_protected_settings_pages_raise_the_theme(cx: &mut TestAppContext) {
     cx.update(|cx| settings.update(cx, |settings, cx| settings.select("account", cx)));
     cx.run_until_parked();
     assert!(cx.read(ProtectedShown::active), "the account page");
+    // The account page is protected as a whole: its pane, beside the list of
+    // pages and as tall as it, holds the heading, so that no box of other
+    // colors shows within the page.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let pane = window.find("protected-page").bounds();
+        let list = window.find("settings-pages").bounds();
+        assert_eq!(pane.left(), list.right());
+        assert_eq!((pane.top(), pane.bottom()), (list.top(), list.bottom()));
+        let heading = window.find("settings-heading");
+        assert!(
+            heading
+                .path()
+                .contains(&gpui_kit::ElementId::from("protected-page"))
+        );
+    })
+    .unwrap();
     cx.update(|cx| settings.update(cx, |settings, cx| settings.select("appearance", cx)));
     cx.run_until_parked();
     assert!(

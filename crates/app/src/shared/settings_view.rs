@@ -240,20 +240,12 @@ impl Render for PagedView {
                     .on_click(cx.listener(move |this, _, _, cx| this.show(index, cx)))
             }));
         let content = page.map(|page| {
-            let body = (page.content)(window, cx);
-            let body = if page.protected {
-                protected_surface(true, cx).child(body).into_any_element()
-            } else {
-                body
-            };
-            v_flex()
+            let column = v_flex()
                 .id("settings-content")
                 .role(Role::TabPanel)
                 .aria_label(page.label.clone())
                 .test_support()
-                .flex_1()
-                .min_w_0()
-                .h_full()
+                .size_full()
                 .overflow_y_scroll()
                 .px_8()
                 .py_6()
@@ -263,11 +255,26 @@ impl Render for PagedView {
                         .id("settings-heading")
                         .role(Role::Heading)
                         .aria_level(2)
+                        .test_support()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(page.label.clone()),
                 )
-                .child(body)
+                .child((page.content)(window, cx));
+            // A protected page is protected as a whole, heading and all, in
+            // the colors of the dialog's surface raised to the minimum
+            // contrast, so that it shows no box of other colors within the
+            // dialog.
+            let pane = if page.protected {
+                protected_surface(false, cx).id("protected-page")
+            } else {
+                div().id("page")
+            };
+            pane.test_support()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(column)
         });
         h_flex()
             .id("settings")
