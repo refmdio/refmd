@@ -57,6 +57,8 @@ pub enum ThemeChoice {
     Default,
     /// The built-in high-contrast theme.
     HighContrast,
+    /// A theme GPUI Kit publishes, by what its choice is kept as.
+    Published(String),
     /// An installed theme, by its identifier (themes section 2).
     Installed(String),
 }
@@ -66,15 +68,35 @@ impl ThemeChoice {
         match self {
             Self::Default => "default",
             Self::HighContrast => "high-contrast",
+            Self::Published(slug) => slug,
             Self::Installed(id) => id,
         }
     }
 
+    /// The choice kept as `tag`. Installed themes' identifiers have dots,
+    /// which the other choices' tags have not.
     fn from_tag(tag: &str) -> Self {
         match tag {
             "default" | "" => Self::Default,
             "high-contrast" => Self::HighContrast,
+            slug if theme_builtin::find(slug).is_some() => Self::Published(slug.to_owned()),
             id => Self::Installed(id.to_owned()),
+        }
+    }
+
+    /// The theme's name, as the appearance settings list it.
+    pub fn name(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Default => crate::i18n::tr("theme.default"),
+            Self::HighContrast => crate::i18n::tr("theme.high_contrast"),
+            Self::Published(slug) => theme_builtin::find(slug)
+                .map(|theme| SharedString::from(theme.name.clone()))
+                .unwrap_or_else(|| crate::i18n::tr("theme.default")),
+            Self::Installed(id) => Appearance::installed(cx)
+                .iter()
+                .find(|installed| &installed.id == id)
+                .map(|installed| SharedString::from(installed.name.clone()))
+                .unwrap_or_else(|| SharedString::from(id.clone())),
         }
     }
 }
@@ -839,6 +861,9 @@ fn configurations(theme: &ThemeChoice, cx: &App) -> (Rc<ThemeConfig>, Rc<ThemeCo
         ThemeChoice::HighContrast => {
             pair(&theme_builtin::high_contrast().themes).unwrap_or(default)
         }
+        ThemeChoice::Published(slug) => theme_builtin::find(slug)
+            .map(|theme| (Rc::new(theme.light.clone()), Rc::new(theme.dark.clone())))
+            .unwrap_or(default),
         ThemeChoice::Installed(id) => Appearance::loaded(cx)
             .filter(|package| &package.manifest.id == id)
             .and_then(|package| pair(&package.themes))
@@ -876,6 +901,21 @@ mod tests {
     use gpui_kit::{AsyncApp, TestAppContext};
 
     use super::super::theme_package::testing::{archive, manifest};
+
+    /// Each choice is kept as a tag that gives it back; a tag of nothing
+    /// known with a dot is an installed theme's identifier.
+    #[test]
+    fn theme_choices_are_kept_as_tags() {
+        for choice in [
+            ThemeChoice::Default,
+            ThemeChoice::HighContrast,
+            ThemeChoice::Published("catppuccin-mocha".into()),
+            ThemeChoice::Published("ayu".into()),
+            ThemeChoice::Installed("org.example.nord".into()),
+        ] {
+            assert_eq!(ThemeChoice::from_tag(choice.tag()), choice);
+        }
+    }
     use super::super::theme_store::Source;
     use super::{
         Appearance, AppearanceHost, InstallError, Installed, Mode, NoStorage, SettingValue,

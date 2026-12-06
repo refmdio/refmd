@@ -1,9 +1,171 @@
 //! The themes the clients include besides GPUI Kit's default: a
 //! high-contrast theme in light and dark (requirement F-APP-1, themes
-//! section 8). Text reaches 7:1 against its backgrounds (WCAG 2.2 AAA, 1.4.6)
-//! and borders and focus indicators reach 3:1 or more.
+//! section 8), whose text reaches 7:1 against its backgrounds (WCAG 2.2 AAA,
+//! 1.4.6) and whose borders and focus indicators reach 3:1 or more; and the
+//! themes GPUI Kit publishes, as released with the version the clients use
+//! (`assets/themes`).
+
+use std::sync::LazyLock;
 
 use gpui_kit::component::{ThemeConfig, ThemeSet};
+
+/// A theme GPUI Kit publishes, as the clients offer it: a light and a dark
+/// configuration, or one configuration for both.
+#[derive(Clone)]
+pub struct Published {
+    /// What the choice of the theme is kept as: the name of its file, or,
+    /// for a file with several dark or several light configurations, one
+    /// choice for each, named after it in lowercase with hyphens.
+    pub slug: String,
+    pub name: String,
+    pub author: Option<String>,
+    pub url: Option<String>,
+    pub light: ThemeConfig,
+    pub dark: ThemeConfig,
+}
+
+/// GPUI Kit's theme files, by their names.
+const PUBLISHED: [(&str, &str); 21] = [
+    (
+        "adventure",
+        include_str!("../../assets/themes/adventure.json"),
+    ),
+    ("alduin", include_str!("../../assets/themes/alduin.json")),
+    (
+        "asciinema",
+        include_str!("../../assets/themes/asciinema.json"),
+    ),
+    ("aurora", include_str!("../../assets/themes/aurora.json")),
+    ("ayu", include_str!("../../assets/themes/ayu.json")),
+    (
+        "catppuccin",
+        include_str!("../../assets/themes/catppuccin.json"),
+    ),
+    (
+        "everforest",
+        include_str!("../../assets/themes/everforest.json"),
+    ),
+    (
+        "fahrenheit",
+        include_str!("../../assets/themes/fahrenheit.json"),
+    ),
+    ("flexoki", include_str!("../../assets/themes/flexoki.json")),
+    ("gruvbox", include_str!("../../assets/themes/gruvbox.json")),
+    ("harper", include_str!("../../assets/themes/harper.json")),
+    ("hybrid", include_str!("../../assets/themes/hybrid.json")),
+    (
+        "jellybeans",
+        include_str!("../../assets/themes/jellybeans.json"),
+    ),
+    ("kibble", include_str!("../../assets/themes/kibble.json")),
+    (
+        "macos-classic",
+        include_str!("../../assets/themes/macos-classic.json"),
+    ),
+    (
+        "mellifluous",
+        include_str!("../../assets/themes/mellifluous.json"),
+    ),
+    ("molokai", include_str!("../../assets/themes/molokai.json")),
+    (
+        "solarized",
+        include_str!("../../assets/themes/solarized.json"),
+    ),
+    (
+        "spaceduck",
+        include_str!("../../assets/themes/spaceduck.json"),
+    ),
+    (
+        "tokyonight",
+        include_str!("../../assets/themes/tokyonight.json"),
+    ),
+    (
+        "twilight",
+        include_str!("../../assets/themes/twilight.json"),
+    ),
+];
+
+/// The themes GPUI Kit publishes, in the order of their names.
+pub fn published() -> &'static [Published] {
+    static THEMES: LazyLock<Vec<Published>> = LazyLock::new(|| {
+        let mut themes: Vec<Published> = PUBLISHED
+            .iter()
+            .flat_map(|(file, json)| {
+                let set: ThemeSet =
+                    serde_json::from_str(json).expect("GPUI Kit's theme files are valid");
+                choices(file, &set)
+            })
+            .collect();
+        themes.sort_by_key(|theme| theme.name.to_lowercase());
+        themes
+    });
+    &THEMES
+}
+
+/// The published theme kept as `slug`.
+pub fn find(slug: &str) -> Option<&'static Published> {
+    published().iter().find(|theme| theme.slug == slug)
+}
+
+/// The choices a theme file offers: one for its light and dark
+/// configurations, or, where it has several of one mode, one for each of
+/// them, paired with its first configuration of the other mode.
+fn choices(file: &str, set: &ThemeSet) -> Vec<Published> {
+    let (lights, darks): (Vec<&ThemeConfig>, Vec<&ThemeConfig>) =
+        set.themes.iter().partition(|theme| !theme.mode.is_dark());
+    let published =
+        |slug: String, name: String, light: &ThemeConfig, dark: &ThemeConfig| Published {
+            slug,
+            name,
+            author: set.author.as_ref().map(ToString::to_string),
+            url: set.url.as_ref().map(ToString::to_string),
+            light: light.clone(),
+            dark: dark.clone(),
+        };
+    let several = if darks.len() > 1 {
+        Some((&darks, lights.first()))
+    } else if lights.len() > 1 {
+        Some((&lights, darks.first()))
+    } else {
+        None
+    };
+    match several {
+        Some((variants, other)) => variants
+            .iter()
+            .map(|variant| {
+                let other = other.copied().unwrap_or(variant);
+                let (light, dark) = if variant.mode.is_dark() {
+                    (other, *variant)
+                } else {
+                    (*variant, other)
+                };
+                published(slug(&variant.name), variant.name.to_string(), light, dark)
+            })
+            .collect(),
+        None => {
+            let Some(first) = set.themes.first() else {
+                return Vec::new();
+            };
+            let light = lights.first().copied().unwrap_or(first);
+            let dark = darks.first().copied().unwrap_or(first);
+            vec![published(
+                file.to_owned(),
+                set.name.to_string(),
+                light,
+                dark,
+            )]
+        }
+    }
+}
+
+/// A name in lowercase with hyphens between its words.
+fn slug(name: &str) -> String {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-")
+}
 
 const HIGH_CONTRAST: &str = r##"{
   "name": "High Contrast",
@@ -231,6 +393,44 @@ mod tests {
 
     use super::*;
     use crate::shared::contrast::{adjusted, contrast_ratio};
+
+    /// Every theme file GPUI Kit publishes is offered, one choice for each
+    /// of its dark configurations where it has several, paired with its
+    /// light one; a theme of one mode serves both.
+    #[test]
+    fn every_published_theme_is_offered() {
+        let themes = published();
+        assert_eq!(themes.len(), 26);
+        let slugs: std::collections::HashSet<&str> =
+            themes.iter().map(|theme| theme.slug.as_str()).collect();
+        assert_eq!(slugs.len(), themes.len(), "slugs are unique");
+        for theme in themes {
+            // Distinct from the other choices' tags and installed themes'
+            // identifiers, which have dots.
+            assert!(!theme.slug.contains('.'), "{}", theme.slug);
+            assert!(!["default", "high-contrast", ""].contains(&theme.slug.as_str()));
+            for config in [&theme.light, &theme.dark] {
+                let mut applied = Theme::default();
+                applied.apply_config(&Rc::new(config.clone()));
+            }
+        }
+        let mocha = find("catppuccin-mocha").unwrap();
+        assert_eq!(
+            (mocha.light.name.as_ref(), mocha.dark.name.as_ref()),
+            ("Catppuccin Latte", "Catppuccin Mocha")
+        );
+        let storm = find("tokyo-storm").unwrap();
+        assert_eq!(
+            (storm.light.name.as_ref(), storm.dark.name.as_ref()),
+            ("Tokyo Storm", "Tokyo Storm")
+        );
+        let ayu = find("ayu").unwrap();
+        assert_eq!(ayu.name, "Ayu");
+        assert_eq!(
+            (ayu.light.name.as_ref(), ayu.dark.name.as_ref()),
+            ("Ayu Light", "Ayu Dark")
+        );
+    }
 
     /// In both default themes the window's frame and the document have
     /// colors of their own.

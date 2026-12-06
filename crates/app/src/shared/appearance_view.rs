@@ -11,10 +11,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -526,8 +527,6 @@ impl AppearancePanel {
     fn render_details(&self, theme: &InstalledTheme, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let package = Appearance::loaded(cx).filter(|package| package.manifest.id == theme.id);
-        let adjustments = ContrastReport::adjustments(cx).to_vec();
-        let rule_shortfalls = super::theme_parts::adjustments(cx);
         let report = Appearance::stylesheet(cx).map(|stylesheet| stylesheet.report().clone());
         let not_applied: Vec<&str> = Appearance::stylesheet(cx)
             .map(|stylesheet| {
@@ -631,39 +630,7 @@ impl AppearancePanel {
                         })
                 },
             )
-            .when(
-                !adjustments.is_empty() || !rule_shortfalls.is_empty(),
-                |this| {
-                    // Colors below the minimum contrast: raised, or only
-                    // reported (themes section 8).
-                    this.child(Label::new(tr("theme.contrast_shortfalls")).text_sm())
-                        .children(adjustments.iter().map(|adjustment| {
-                            let ratio = format!("{:.1}", adjustment.ratio());
-                            let key = if adjustment.applied() {
-                                "theme.adjustment"
-                            } else {
-                                "theme.shortfall"
-                            };
-                            Label::new(tr_with(
-                                key,
-                                &[("token", adjustment.token()), ("ratio", &ratio)],
-                            ))
-                            .text_sm()
-                            .text_color(muted)
-                        }))
-                        .children(rule_shortfalls.iter().map(|shortfall| {
-                            let ratio = format!("{:.1}", shortfall.ratio);
-                            let key = if shortfall.applied {
-                                "theme.rule_adjustment"
-                            } else {
-                                "theme.rule_shortfall"
-                            };
-                            Label::new(tr_with(key, &[("part", shortfall.part), ("ratio", &ratio)]))
-                                .text_sm()
-                                .text_color(muted)
-                        }))
-                },
-            )
+            .children(contrast_notes(cx))
             .child(
                 h_flex()
                     .gap_1()
@@ -710,6 +677,124 @@ impl AppearancePanel {
     }
 }
 
+/// The menu of themes: the default and high-contrast themes, the themes
+/// GPUI Kit publishes, and the installed ones, the one in use checked.
+fn theme_menu(theme: &ThemeChoice, installed: &[InstalledTheme], cx: &App) -> impl IntoElement {
+    let current = theme.clone();
+    let installed: Vec<(ThemeChoice, SharedString)> = installed
+        .iter()
+        .map(|installed| {
+            (
+                ThemeChoice::Installed(installed.id.clone()),
+                SharedString::from(installed.name.clone()),
+            )
+        })
+        .collect();
+    Button::new("theme-choice")
+        .small()
+        .outline()
+        .label(theme.name(cx))
+        .icon(IconName::ChevronDown)
+        .accessibility_label(tr_with("theme.choice", &[("name", &theme.name(cx))]))
+        .dropdown_menu(move |menu, _, _| {
+            let item = |choice: ThemeChoice, label: SharedString| {
+                PopupMenuItem::new(label)
+                    .checked(choice == current)
+                    .on_click(move |_, window, cx| {
+                        Appearance::choose_theme(choice.clone(), Some(window), cx)
+                    })
+            };
+            let mut menu = menu
+                .scrollable(true)
+                .max_h(px(420.))
+                .item(item(ThemeChoice::Default, tr("theme.default")))
+                .item(item(ThemeChoice::HighContrast, tr("theme.high_contrast")))
+                .separator();
+            for published in super::theme_builtin::published() {
+                menu = menu.item(item(
+                    ThemeChoice::Published(published.slug.clone()),
+                    SharedString::from(published.name.clone()),
+                ));
+            }
+            if !installed.is_empty() {
+                menu = menu.separator();
+            }
+            for (choice, label) in &installed {
+                menu = menu.item(item(choice.clone(), label.clone()));
+            }
+            menu
+        })
+}
+
+/// A published theme's name, author, and source, and how its colors fall
+/// short of the minimum contrast.
+fn published_details(theme: &super::theme_builtin::Published, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .id("theme-details")
+        .test_support()
+        .gap_2()
+        .child(Label::new(theme.name.clone()).font_weight(FontWeight::SEMIBOLD))
+        .child(
+            Label::new(match &theme.author {
+                Some(author) => tr_with("theme.published_by", &[("author", author)]),
+                None => tr("theme.published"),
+            })
+            .text_sm()
+            .text_color(muted),
+        )
+        .children(
+            theme
+                .url
+                .clone()
+                .map(|url| Label::new(url).text_sm().text_color(muted)),
+        )
+        .children(contrast_notes(cx))
+        .into_any_element()
+}
+
+/// The colors of the theme in use that fall short of the minimum contrast,
+/// raised or only reported (themes section 8), if any.
+fn contrast_notes(cx: &App) -> Option<AnyElement> {
+    let adjustments = ContrastReport::adjustments(cx).to_vec();
+    let rule_shortfalls = super::theme_parts::adjustments(cx);
+    if adjustments.is_empty() && rule_shortfalls.is_empty() {
+        return None;
+    }
+    let muted = cx.theme().muted_foreground;
+    Some(
+        v_flex()
+            .gap_2()
+            .child(Label::new(tr("theme.contrast_shortfalls")).text_sm())
+            .children(adjustments.iter().map(|adjustment| {
+                let ratio = format!("{:.1}", adjustment.ratio());
+                let key = if adjustment.applied() {
+                    "theme.adjustment"
+                } else {
+                    "theme.shortfall"
+                };
+                Label::new(tr_with(
+                    key,
+                    &[("token", adjustment.token()), ("ratio", &ratio)],
+                ))
+                .text_sm()
+                .text_color(muted)
+            }))
+            .children(rule_shortfalls.iter().map(|shortfall| {
+                let ratio = format!("{:.1}", shortfall.ratio);
+                let key = if shortfall.applied {
+                    "theme.rule_adjustment"
+                } else {
+                    "theme.rule_shortfall"
+                };
+                Label::new(tr_with(key, &[("part", shortfall.part), ("ratio", &ratio)]))
+                    .text_sm()
+                    .text_color(muted)
+            }))
+            .into_any_element(),
+    )
+}
+
 impl Render for AppearancePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.compact {
@@ -727,25 +812,6 @@ impl Render for AppearancePanel {
         let installed = Appearance::installed(cx);
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
-        let mut options: Vec<(ThemeChoice, SharedString, SharedString)> = vec![
-            (
-                ThemeChoice::Default,
-                tr("theme.default"),
-                "theme-default".into(),
-            ),
-            (
-                ThemeChoice::HighContrast,
-                tr("theme.high_contrast"),
-                "theme-high-contrast".into(),
-            ),
-        ];
-        options.extend(installed.iter().map(|installed| {
-            (
-                ThemeChoice::Installed(installed.id.clone()),
-                SharedString::from(installed.name.clone()),
-                SharedString::from(format!("theme-{}", installed.id)),
-            )
-        }));
         let selected_installed = match &theme {
             ThemeChoice::Installed(id) => installed
                 .iter()
@@ -778,19 +844,7 @@ impl Render for AppearancePanel {
                             .text_color(muted),
                     ),
             )
-            .child(h_flex().id("theme-choice").gap_1().flex_wrap().children(
-                options.into_iter().map(|(option, label, id)| {
-                    let selected = theme == option;
-                    Button::new(id)
-                        .small()
-                        .label(label)
-                        .selected(selected)
-                        .toggled(selected)
-                        .on_click(move |_, window, cx| {
-                            Appearance::choose_theme(option.clone(), Some(window), cx)
-                        })
-                }),
-            ))
+            .child(theme_menu(&theme, &installed, cx))
             .child(
                 h_flex()
                     .gap_1()
@@ -860,6 +914,13 @@ impl Render for AppearancePanel {
             .when_some(selected_installed.filter(|_| !safe), |this, installed| {
                 this.child(self.render_details(&installed, cx))
             })
+            .when_some(
+                match &theme {
+                    ThemeChoice::Published(slug) if !safe => super::theme_builtin::find(slug),
+                    _ => None,
+                },
+                |this, published| this.child(published_details(published, cx)),
+            )
     }
 }
 
@@ -871,7 +932,7 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
 
     use super::AppearancePanel;
-    use crate::shared::appearance::{Appearance, NoStorage};
+    use crate::shared::appearance::{Appearance, NoStorage, ThemeChoice};
 
     /// Before sign-in, only light, dark, or the system's appearance is
     /// offered; themes are chosen and installed in the preferences.
@@ -903,12 +964,7 @@ mod tests {
                         .try_find_by_label(&label("appearance.dark"))
                         .is_some()
                 );
-                assert_eq!(
-                    window
-                        .try_find_by_label(&label("theme.high_contrast"))
-                        .is_some(),
-                    themes
-                );
+                assert_eq!(window.try_find("theme-choice").is_some(), themes);
                 assert_eq!(
                     window
                         .try_find_by_label(&label("theme.install_file"))
@@ -924,5 +980,46 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    /// The menu of themes lists GPUI Kit's themes, and choosing one applies
+    /// it and shows who made it.
+    #[gpui_kit::test]
+    fn a_published_theme_is_chosen_from_the_menu(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(Rc::new(NoStorage), false, cx);
+        });
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(AppearancePanel::new)
+            })
+            .expect("open test window")
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            crate::shared::choose_menu_item(window, "theme-choice", "Catppuccin Mocha", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                Appearance::theme(cx),
+                ThemeChoice::Published("catppuccin-mocha".into())
+            );
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("theme-choice").label(),
+                Some(&*crate::i18n::tr_with(
+                    "theme.choice",
+                    &[("name", "Catppuccin Mocha")]
+                ))
+            );
+            assert!(window.find("theme-details").visible());
+        })
+        .unwrap();
     }
 }

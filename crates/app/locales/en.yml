@@ -603,6 +603,9 @@ appearance.dark: "Dark"
 theme.label: "Theme"
 theme.default: "Default"
 theme.high_contrast: "High contrast"
+theme.choice: "Theme: %{name}"
+theme.published_by: "By %{author}, as GPUI Kit publishes it"
+theme.published: "As GPUI Kit publishes it"
 theme.default_in_use: "The default theme is in use for now. Choose a theme to use it again."
 
 # Importing and exporting Markdown files.

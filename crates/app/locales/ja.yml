@@ -601,6 +601,9 @@ appearance.dark: "ダーク"
 theme.label: "テーマ"
 theme.default: "標準"
 theme.high_contrast: "ハイコントラスト"
+theme.choice: "テーマ：%{name}"
+theme.published_by: "作者：%{author}（GPUI Kit が公開しているテーマ）"
+theme.published: "GPUI Kit が公開しているテーマ"
 theme.default_in_use: "現在は標準のテーマを使っています。テーマを選ぶと、そのテーマに戻ります。"
 
 # Importing and exporting Markdown files.

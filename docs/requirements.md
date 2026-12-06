@@ -121,7 +121,7 @@ product does and the qualities it must have.
 
 - **F-APP-1** The interface follows the system's light or dark appearance, and
   users can choose light or dark instead. The clients include a high-contrast
-  theme.
+  theme and the themes that GPUI Kit publishes.
 - **F-APP-2** Users can install themes that change the interface's colors,
   fonts, radii, shadows, and syntax highlighting, and the look and layout of
   named parts of the interface and of rendered documents. Themes are data:

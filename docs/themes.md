@@ -19,7 +19,12 @@ nothing. A theme can:
 4. bring its own fonts and background images (section 7).
 
 A client applies one theme at a time, chosen per device. Themes take effect
-in both clients alike.
+in both clients alike. Besides the themes the user installs, the clients
+include their default theme, a high-contrast theme, and the themes that
+GPUI Kit publishes, such as Catppuccin, Gruvbox, Solarized, and Tokyo
+Night, as published with the version of GPUI Kit the clients use. A theme
+with several dark variants is offered once for each, with its light
+variant; a theme of one mode is used in light and dark alike.
 
 ## 2. Theme Packages
 
@@ -326,7 +331,9 @@ buttons, and the tints of outline buttons, included. With the appearance setting
 "Enforce minimum contrast", off by default, it raises them for any theme.
 Apart from the protected parts and the focus ring, a theme's colors are used
 as the theme gives them.
-The built-in themes meet these ratios.
+The default and high-contrast themes meet these ratios. The themes GPUI
+Kit publishes keep their colors as published, and their shortfalls are
+listed in their details as an installed theme's are.
 
 A theme that makes the interface hard to use can always be turned off: the
 command palette offers "Use the default theme", and starting the desktop
