@@ -918,6 +918,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     assert!(!pending[0].lapsed && !pending[0].accepted);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal(window, ("cancel-invitation", 0usize), cx);
         window.click(("cancel-invitation", 0usize), cx);
     })
     .unwrap();

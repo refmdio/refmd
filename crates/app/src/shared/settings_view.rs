@@ -414,7 +414,7 @@ impl<B: Hooks> Workbench<B> {
             page.content = Rc::new(move |window, cx| {
                 let sign_out = sign_out.clone();
                 v_flex()
-                    .gap_4()
+                    .gap_6()
                     .child({
                         let text = tr_with("workbench.signed_in_to", &[("server", &host)]);
                         div()
@@ -433,7 +433,7 @@ impl<B: Hooks> Workbench<B> {
                             .border_color(cx.theme().border)
                             .justify_between()
                             .items_center()
-                            .child(tr("workbench.sign_out"))
+                            .child(div().text_sm().child(tr("workbench.sign_out")))
                             .child(
                                 Button::new("sign-out")
                                     .label(tr("workbench.sign_out_ellipsis"))

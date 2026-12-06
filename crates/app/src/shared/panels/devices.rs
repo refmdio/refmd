@@ -294,7 +294,10 @@ impl<B: Manage> AccountPanel<B> {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_2()
-            .child(Label::new(tr("passkey.section")).font_weight(FontWeight::SEMIBOLD))
+            .child(crate::shared::workbench::section_heading(
+                "heading-passkeys",
+                tr("passkey.section"),
+            ))
             .child(
                 Label::new(tr("passkey.add_hint"))
                     .text_sm()
@@ -555,147 +558,167 @@ impl<B: Manage> Render for AccountPanel<B> {
             })
             .w_full()
             .min_w_0()
-            .gap_4()
-            .child(crate::shared::workbench::section_heading(
-                "heading-account-name",
-                tr("account.your_name"),
-            ))
+            // Each section's heading with what it heads, the sections set
+            // apart further.
+            .gap_6()
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap_2()
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-account-name",
+                        tr("account.your_name"),
+                    ))
                     .child(
-                        Label::new(tr("account.name_hint"))
-                            .text_sm()
-                            .text_color(muted),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
+                        v_flex()
+                            .gap_1()
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.name)
-                                        .id("display-name")
-                                        .aria_label(tr("account.your_name")),
-                                ),
+                                Label::new(tr("account.name_hint"))
+                                    .text_sm()
+                                    .text_color(muted),
                             )
                             .child(
-                                Button::new("save-display-name")
-                                    .label(tr("account.save_name"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_name(cx))),
-                            ),
-                    )
-                    .when_some(self.name_saved.clone(), |this, (message, failed)| {
-                        this.child(
-                            div()
-                                .id("display-name-status")
-                                .role(Role::Status)
-                                .aria_label(message.clone())
-                                .test_support()
-                                .child(Label::new(message).text_sm().text_color(if failed {
-                                    cx.theme().danger
-                                } else {
-                                    muted
-                                })),
-                        )
-                    }),
-            )
-            .child(crate::shared::workbench::section_heading(
-                "heading-account-devices",
-                tr("account.devices"),
-            ))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .children(self.devices.iter().enumerate().map(|(index, device)| {
-                        let detail = match (device.revoked, device.full) {
-                            (true, _) => tr("account.removed"),
-                            (false, true) => tr("account.full_access"),
-                            (false, false) => tr("account.limited_access"),
-                        };
-                        let removable = !device.this_device && !device.revoked;
-                        let changeable = removable && !device.full && self.is_full();
-                        let target = device.clone();
-                        let changed = device.device;
-                        // The name on one line, with the short identifier and
-                        // the access below it; the actions move to a line of
-                        // their own when the panel is narrow.
-                        let short = crate::shared::text::short_id(&device.device.0);
-                        let secondary = if device.this_device {
-                            format!("{} · {short} · {detail}", tr("account.this_device"))
-                        } else {
-                            format!("{short} · {detail}")
-                        };
-                        let actions = h_flex().gap_1().flex_none();
-                        h_flex()
-                            .id(("device", index))
-                            .flex_wrap()
-                            .gap_2()
-                            .py_1()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w(px(160.))
+                                h_flex()
+                                    .gap_2()
                                     .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(Label::new(device_title(device))),
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.name)
+                                                .id("display-name")
+                                                .aria_label(tr("account.your_name")),
+                                        ),
                                     )
-                                    .child(Label::new(secondary).text_sm().text_color(muted)),
+                                    .child(
+                                        Button::new("save-display-name")
+                                            .label(tr("account.save_name"))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.save_name(cx)),
+                                            ),
+                                    ),
                             )
-                            .child(
-                                actions
-                                    .when(changeable, |this| {
-                                        this.child(
-                                            Button::new(("change-device-workspaces", index))
-                                                .ghost()
-                                                .small()
-                                                .label(tr("account.change_workspaces"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.start_changing(changed, cx)
-                                                })),
-                                        )
-                                    })
-                                    .when(removable, |this| {
-                                        this.child(
-                                            Button::new(("remove-device", index))
-                                                .ghost()
-                                                .small()
-                                                .label(tr("common.remove"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.removing = Some(target.clone());
-                                                    this.error = None;
-                                                    cx.notify();
-                                                })),
-                                        )
-                                    }),
-                            )
-                    })),
-            )
-            .when(self.backend.can_sign_out_everywhere(), |this| {
-                this.child(
-                    h_flex().child(
-                        Button::new("sign-out-all-devices")
-                            .label(tr("account.sign_out_all_ellipsis"))
-                            .loading(self.signing_out)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm_sign_out_everywhere(window, cx)
-                            })),
+                            .when_some(self.name_saved.clone(), |this, (message, failed)| {
+                                this.child(
+                                    div()
+                                        .id("display-name-status")
+                                        .role(Role::Status)
+                                        .aria_label(message.clone())
+                                        .test_support()
+                                        .child(Label::new(message).text_sm().text_color(
+                                            if failed { cx.theme().danger } else { muted },
+                                        )),
+                                )
+                            }),
                     ),
-                )
-            })
-            .when_some(self.removing.clone(), |this, device| {
-                this.child(self.render_removing(&device, cx))
-            })
-            .when_some(self.changing.clone(), |this, device| {
-                this.child(self.render_changing(&device, cx))
-            })
-            .when_some(
-                self.removed
-                    .clone()
-                    .filter(|_| self.backend.can_sign_out_everywhere()),
-                |this, name| this.child(self.render_removed(&name, cx)),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-account-devices",
+                        tr("account.devices"),
+                    ))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .children(self.devices.iter().enumerate().map(|(index, device)| {
+                                let detail = match (device.revoked, device.full) {
+                                    (true, _) => tr("account.removed"),
+                                    (false, true) => tr("account.full_access"),
+                                    (false, false) => tr("account.limited_access"),
+                                };
+                                let removable = !device.this_device && !device.revoked;
+                                let changeable = removable && !device.full && self.is_full();
+                                let target = device.clone();
+                                let changed = device.device;
+                                // The name on one line, with the short identifier and
+                                // the access below it; the actions move to a line of
+                                // their own when the panel is narrow.
+                                let short = crate::shared::text::short_id(&device.device.0);
+                                let secondary = if device.this_device {
+                                    format!("{} · {short} · {detail}", tr("account.this_device"))
+                                } else {
+                                    format!("{short} · {detail}")
+                                };
+                                let actions = h_flex().gap_1().flex_none();
+                                h_flex()
+                                    .id(("device", index))
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .py_1()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w(px(160.))
+                                            .child(
+                                                div()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(
+                                                        Label::new(device_title(device)).text_sm(),
+                                                    ),
+                                            )
+                                            .child(
+                                                Label::new(secondary).text_sm().text_color(muted),
+                                            ),
+                                    )
+                                    .child(
+                                        actions
+                                            .when(changeable, |this| {
+                                                this.child(
+                                                    Button::new((
+                                                        "change-device-workspaces",
+                                                        index,
+                                                    ))
+                                                    .ghost()
+                                                    .small()
+                                                    .label(tr("account.change_workspaces"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.start_changing(changed, cx)
+                                                    })),
+                                                )
+                                            })
+                                            .when(removable, |this| {
+                                                this.child(
+                                                    Button::new(("remove-device", index))
+                                                        .ghost()
+                                                        .small()
+                                                        .label(tr("common.remove"))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.removing =
+                                                                    Some(target.clone());
+                                                                this.error = None;
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                            })),
+                    )
+                    .when(self.backend.can_sign_out_everywhere(), |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("sign-out-all-devices")
+                                    .label(tr("account.sign_out_all_ellipsis"))
+                                    .loading(self.signing_out)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_sign_out_everywhere(window, cx)
+                                    })),
+                            ),
+                        )
+                    })
+                    .when_some(self.removing.clone(), |this, device| {
+                        this.child(self.render_removing(&device, cx))
+                    })
+                    .when_some(self.changing.clone(), |this, device| {
+                        this.child(self.render_changing(&device, cx))
+                    })
+                    .when_some(
+                        self.removed
+                            .clone()
+                            .filter(|_| self.backend.can_sign_out_everywhere()),
+                        |this, name| this.child(self.render_removed(&name, cx)),
+                    ),
             )
             .when(self.backend.can_add_passkey(), |this| {
                 this.child(self.render_passkeys(cx))

@@ -204,13 +204,10 @@ impl<B: Manage> Render for RecommendationsPanel<B> {
             .id("recommended-plugins")
             .test_support()
             .gap_2()
-            .child(
-                crate::shared::workbench::section_heading(
-                    "heading-recommend-title",
-                    tr("recommend.title"),
-                )
-                .text_sm(),
-            )
+            .child(crate::shared::workbench::section_heading(
+                "heading-recommend-title",
+                tr("recommend.title"),
+            ))
             .child(Label::new(tr("recommend.hint")).text_xs().text_color(muted))
             .children(
                 self.recommended

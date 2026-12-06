@@ -511,7 +511,10 @@ impl AppearancePanel {
             v_flex()
                 .id("theme-settings")
                 .gap_2()
-                .child(section_heading("heading-theme-settings", tr("theme.settings")).text_sm())
+                .child(section_heading(
+                    "heading-theme-settings",
+                    tr("theme.settings"),
+                ))
                 .children(rows)
                 .child(
                     h_flex().child(
@@ -854,12 +857,18 @@ impl Render for AppearancePanel {
                 .cloned(),
             _ => None,
         };
+        // Each setting a row, its name and what it does at the start and
+        // its control at the end, as on the other pages.
         v_flex()
             .id("appearance-section")
             .test_support()
             .gap_3()
-            .child(section_heading("heading-appearance", tr("appearance.label")).text_sm())
-            .child(mode_choice(mode, cx))
+            .child(super::settings_view::setting_row(
+                tr("appearance.mode"),
+                None,
+                mode_choice(mode, cx),
+                cx,
+            ))
             .child(super::settings_view::setting_row(
                 tr("appearance.show_ribbon"),
                 Some(tr("appearance.show_ribbon_hint")),
@@ -869,34 +878,20 @@ impl Render for AppearancePanel {
                     .on_click(|checked, _, cx| Appearance::set_show_ribbon(*checked, cx)),
                 cx,
             ))
-            .child(section_heading("heading-theme", tr("theme.label")).text_sm())
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        Switch::new("theme-enforce-contrast")
-                            .checked(Appearance::enforce_contrast(cx))
-                            .label(tr("theme.enforce_contrast"))
-                            .accessibility_label(tr("theme.enforce_contrast"))
-                            .on_click(|checked, window, cx| {
-                                Appearance::set_enforce_contrast(*checked, Some(window), cx)
-                            }),
-                    )
-                    .child(
-                        Label::new(tr("theme.enforce_contrast_hint"))
-                            .text_sm()
-                            .text_color(muted),
-                    ),
-            )
-            .child(h_flex().child(theme_menu(&theme, &installed, cx)))
+            .child(super::settings_view::setting_row(
+                tr("theme.label"),
+                None,
+                theme_menu(&theme, &installed, cx),
+                cx,
+            ))
+            // Installing, under the theme chosen, on the page's edge.
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .flex_wrap()
                     .child(
                         Button::new("theme-install-file")
-                            .small()
-                            .ghost()
+                            .outline()
                             .label(tr("theme.install_file"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.install_from_file(window, cx)
@@ -904,8 +899,7 @@ impl Render for AppearancePanel {
                     )
                     .child(
                         Button::new("theme-install-address")
-                            .small()
-                            .ghost()
+                            .outline()
                             .label(tr("theme.install_address"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.show_address(window, cx)),
@@ -965,6 +959,17 @@ impl Render for AppearancePanel {
                 },
                 |this, published| this.child(self.render_published(published, cx)),
             )
+            .child(super::settings_view::setting_row(
+                tr("theme.enforce_contrast"),
+                Some(tr("theme.enforce_contrast_hint")),
+                Switch::new("theme-enforce-contrast")
+                    .checked(Appearance::enforce_contrast(cx))
+                    .accessibility_label(tr("theme.enforce_contrast"))
+                    .on_click(|checked, window, cx| {
+                        Appearance::set_enforce_contrast(*checked, Some(window), cx)
+                    }),
+                cx,
+            ))
     }
 }
 

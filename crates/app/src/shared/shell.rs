@@ -312,13 +312,24 @@ impl<B: Hooks> Workbench<B> {
                     .child(self.left_toggle(cx)),
             )
             .child(
+                // The line beside the ribbon is drawn over it, so that its
+                // buttons are centered in the same width as the sidebar's
+                // button above them.
                 v_flex()
+                    .relative()
                     .flex_1()
                     .items_center()
                     .pt_2()
                     .gap(px(6.))
-                    .border_r_1()
-                    .border_color(theme.sidebar_border)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(px(1.))
+                            .bg(theme.sidebar_border),
+                    )
                     .children(actions),
             )
             .into_any_element()
@@ -698,7 +709,9 @@ impl<B: Hooks> Workbench<B> {
                     .id("files")
                     .flex_1()
                     .min_h_0()
-                    .px_3()
+                    // The rows' fills on the spine of the header's and the
+                    // footer's buttons.
+                    .px_2()
                     .pb_2()
                     .overflow_y_scroll()
                     .child(body),
@@ -1045,10 +1058,12 @@ impl<B: Hooks> Workbench<B> {
                     .map(workspace_name)
             })
             .unwrap_or_else(|| tr("shell.choose_workspace"));
+        // Its icon and name line up with the tree's chevrons and names above.
         let switcher = Button::new("workspace-menu")
             .ghost()
             .small()
             .w_full()
+            .pl(rems(0.3125))
             .child(
                 h_flex()
                     .w_full()
@@ -1285,7 +1300,7 @@ impl<B: Hooks> Workbench<B> {
             .role(Role::List)
             .aria_label(tr("shell.outline"))
             .size_full()
-            .px_3()
+            .px_2()
             .py_2()
             .overflow_y_scroll()
             .children(headings.into_iter().enumerate().map(|(index, heading)| {

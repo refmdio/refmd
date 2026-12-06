@@ -1045,13 +1045,10 @@ impl Render for PluginsPanel {
                 )
             })
             .when(!self.recommended.is_empty(), |this| {
-                this.child(
-                    crate::shared::workbench::section_heading(
-                        "heading-plugins-recommended",
-                        tr("plugins.recommended"),
-                    )
-                    .text_sm(),
-                )
+                this.child(crate::shared::workbench::section_heading(
+                    "heading-plugins-recommended",
+                    tr("plugins.recommended"),
+                ))
                 .children(self.recommended.clone().into_iter().enumerate().map(
                     |(index, (workspace, id, url, hash))| {
                         h_flex()

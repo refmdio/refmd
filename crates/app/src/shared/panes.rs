@@ -467,9 +467,17 @@ impl<B: Hooks> Workbench<B> {
                     .h(px(1.))
                     .bg(theme.sidebar_border),
             )
-            .children(
-                left_toggle.map(|toggle| div().h_full().flex().items_center().pr_1().child(toggle)),
-            )
+            // The button that opens the left sidebar over the header's back
+            // button.
+            .children(left_toggle.map(|toggle| {
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pl_1()
+                    .pr_1()
+                    .child(toggle)
+            }))
             .child(
                 h_flex()
                     .id(ElementId::NamedInteger("tabs".into(), u64::from(id.0)))
@@ -522,10 +530,12 @@ impl<B: Hooks> Workbench<B> {
                         ),
                     ),
             )
+            // The last button over the header's last, as far from the edge.
             .child(
                 h_flex()
                     .h_full()
-                    .px_1()
+                    .pl_1()
+                    .pr_3()
                     .gap_1()
                     .items_center()
                     .when(!empty, |this| this.child(list))

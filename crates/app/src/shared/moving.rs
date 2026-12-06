@@ -2,7 +2,7 @@
 //! moving it to the trash, from the document menu of either client.
 
 use crate::shared::theme_parts::dialog_part;
-use gpui_kit::component::{WindowExt as _, v_flex};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
@@ -114,8 +114,8 @@ pub fn choose_move<B: Backend + Hooks>(
             dialog
                 .title(tr_with("tree.move_title", &[("name", &name)]))
                 .w(px(420.))
-                .child(v_flex().gap_1().children(choices.iter().enumerate().map(
-                    |(index, (parent, path))| {
+                .child(crate::shared::workbench::list_rows().gap_1().children(
+                    choices.iter().enumerate().map(|(index, (parent, path))| {
                         let this = this.clone();
                         let parent = *parent;
                         crate::shared::workbench::list_row(
@@ -131,8 +131,8 @@ pub fn choose_move<B: Backend + Hooks>(
                             })
                             .ok();
                         })
-                    },
-                )))
+                    }),
+                ))
         }),
     );
 }

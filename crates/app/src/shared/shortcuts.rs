@@ -5,7 +5,8 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -152,12 +153,19 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                 let recording = self.recording == Some(command);
                 let changed = self.keymap.is_changed(command);
                 let id = |name: &str| ElementId::NamedInteger(name.to_owned().into(), index as u64);
+                // The same lanes on every row: the keys, Change, and a menu
+                // of removing the shortcut and restoring the default, each
+                // disabled where it does nothing, so that no row's buttons
+                // move for another's.
+                let this = cx.entity().downgrade();
+                let has_shortcut = shortcut.is_some();
                 h_flex()
                     .id(id("shortcut-row"))
                     .w_full()
                     .gap_2()
                     .py_1()
-                    .child(Label::new(command.title()).flex_1().min_w_0())
+                    .items_center()
+                    .child(Label::new(command.title()).text_sm().flex_1().min_w_0())
                     .child(match (&shortcut, recording) {
                         (_, true) => Label::new(tr("shortcuts.press"))
                             .text_sm()
@@ -187,36 +195,38 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                                 }),
                             ),
                     )
-                    .when(shortcut.is_some(), |row| {
-                        row.child(
-                            Button::new(id("remove-shortcut"))
-                                .ghost()
-                                .small()
-                                .label(tr("common.remove"))
-                                .accessibility_label(tr_with(
-                                    "shortcuts.remove_named",
-                                    &[("command", &command.title())],
-                                ))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.remove(command, cx)),
-                                ),
-                        )
-                    })
-                    .when(changed, |row| {
-                        row.child(
-                            Button::new(id("reset-shortcut"))
-                                .ghost()
-                                .small()
-                                .label(tr("shortcuts.reset"))
-                                .accessibility_label(tr_with(
-                                    "shortcuts.reset_named",
-                                    &[("command", &command.title())],
-                                ))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.reset(command, cx)),
-                                ),
-                        )
-                    })
+                    .child(
+                        Button::new(id("shortcut-actions"))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Ellipsis)
+                            .tooltip(tr("shortcuts.more"))
+                            .accessibility_label(tr_with(
+                                "shortcuts.more_named",
+                                &[("command", &command.title())],
+                            ))
+                            .dropdown_menu(move |menu, _, _| {
+                                let (remove, reset) = (this.clone(), this.clone());
+                                menu.item(
+                                    PopupMenuItem::new(tr("common.remove"))
+                                        .disabled(!has_shortcut)
+                                        .on_click(move |_, _, cx| {
+                                            remove
+                                                .update(cx, |this, cx| this.remove(command, cx))
+                                                .ok();
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(tr("shortcuts.reset"))
+                                        .disabled(!changed)
+                                        .on_click(move |_, _, cx| {
+                                            reset
+                                                .update(cx, |this, cx| this.reset(command, cx))
+                                                .ok();
+                                        }),
+                                )
+                            }),
+                    )
             });
         v_flex()
             .id("keyboard-shortcuts")
@@ -253,13 +263,10 @@ impl<B: Hooks> Render for ShortcutsView<B> {
                 v_flex()
                     .id("text-keys")
                     .gap_1()
-                    .child(
-                        crate::shared::workbench::section_heading(
-                            "heading-text-keys",
-                            tr("shortcuts.text_keys"),
-                        )
-                        .text_sm(),
-                    )
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-text-keys",
+                        tr("shortcuts.text_keys"),
+                    ))
                     .child(
                         Label::new(tr("shortcuts.text_keys_hint"))
                             .text_sm()

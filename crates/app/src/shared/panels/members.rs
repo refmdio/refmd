@@ -852,7 +852,7 @@ impl<B: Manage> Render for MembersPanel<B> {
             .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()
             .min_w_0()
-            .gap_4()
+            .gap_6()
             .when(self.can_manage, |this| {
                 this.child(
                     v_flex()
@@ -936,7 +936,7 @@ impl<B: Manage> Render for MembersPanel<B> {
                         "heading-members-members",
                         tr("members.members"),
                     ))
-                    .children(rows),
+                    .child(crate::shared::workbench::list_rows().children(rows)),
             )
             .when(self.can_manage && !self.pending.is_empty(), |this| {
                 let pending: Vec<AnyElement> = self

@@ -226,25 +226,23 @@ impl<B: History> Render for HistoryPanel<B> {
                 this.child(Label::new(tr("history.none")).text_color(muted))
             })
             .child(
-                v_flex()
-                    .gap_1()
-                    .children(
-                        self.versions
-                            .iter()
-                            .enumerate()
-                            .map(|(index, (version, email))| {
-                                crate::shared::workbench::list_row(
-                                    ("version", index),
-                                    None,
-                                    label(version, email.as_ref()),
-                                    None,
-                                    cx,
-                                )
-                                .selected(self.selected == Some(index))
-                                .toggled(self.selected == Some(index))
-                                .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
-                            }),
-                    ),
+                crate::shared::workbench::list_rows().gap_1().children(
+                    self.versions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (version, email))| {
+                            crate::shared::workbench::list_row(
+                                ("version", index),
+                                None,
+                                label(version, email.as_ref()),
+                                None,
+                                cx,
+                            )
+                            .selected(self.selected == Some(index))
+                            .toggled(self.selected == Some(index))
+                            .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                        }),
+                ),
             )
             .when_some(self.text.clone(), |this, text| {
                 this.child(

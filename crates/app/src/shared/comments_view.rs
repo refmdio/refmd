@@ -771,36 +771,45 @@ impl CommentsView {
                 .child(comment.text.clone())
                 .into_any_element(),
         };
-        v_flex()
+        // The avatar beside a column of the name, the time, and the text,
+        // which share one edge.
+        h_flex()
             .id(("comment", index))
             .themed(&within(&panel_chain(false), PartName::new("comment")), cx)
-            .gap_1()
+            .gap_2()
+            .items_start()
+            .child(Avatar::new().name(avatar_name(comment)).xsmall())
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Avatar::new().name(avatar_name(comment)).xsmall())
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
+                        h_flex()
+                            .gap_2()
+                            .items_start()
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(name),
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(details.join(" · ")),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(details.join(" · ")),
-                            ),
+                            .children(actions),
                     )
-                    .children(actions),
+                    .child(body),
             )
-            .child(div().pl(px(28.)).child(body))
             .into_any_element()
     }
 

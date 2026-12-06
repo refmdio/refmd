@@ -180,19 +180,14 @@ impl<B: Manage> TrashView<B> {
 impl<B: Manage> Render for TrashView<B> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        // A page of the workspace's dialog, under the page's own heading
+        // and within its padding.
         v_flex()
             .id("trash")
             .themed(&panel_chain(false), cx)
             .test_support()
-            .size_full()
-            .p_6()
+            .w_full()
             .gap_3()
-            .overflow_y_scroll()
-            .child(
-                Label::new(tr("tree.trash"))
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
             .child(
                 Label::new(tr("tree.trash_hint"))
                     .text_sm()
@@ -212,7 +207,11 @@ impl<B: Manage> Render for TrashView<B> {
                 )
             })
             .when(self.items.is_empty(), |this| {
-                this.child(Label::new(tr("tree.trash_empty")).text_color(muted))
+                this.child(
+                    Label::new(tr("tree.trash_empty"))
+                        .text_sm()
+                        .text_color(muted),
+                )
             })
             .children(self.items.iter().enumerate().map(|(index, item)| {
                 let resource = item.resource;

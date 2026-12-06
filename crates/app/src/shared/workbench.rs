@@ -1405,6 +1405,13 @@ pub fn list_row(
         )
 }
 
+/// A column of [`list_row`]s in a page or dialog, whose fills reach past
+/// the column's edges by the rows' padding, so that the rows' text lines up
+/// with the headings and fields above them.
+pub fn list_rows() -> Div {
+    v_flex().mx(rems(-0.625))
+}
+
 /// A segmented control: a group of mutually exclusive choices drawn as one
 /// track, such as the language or the appearance, or a pane's view. Add
 /// the choices with [`segment`].
