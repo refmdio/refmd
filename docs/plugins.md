@@ -92,7 +92,7 @@ provide a function answers `not_found`.
 | `document.get` | `document` | `{"workspace", "document", "title", "type", "text"}` | `documents:read`, or the document is given in the request |
 | `document.create` | `workspace`, `parent` (a folder identifier, optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write` |
 | `folder.create` | `workspace`, `parent` (optional), `title` | `{"folder"}` | `documents:write` |
-| `document.edit` | `document`, and either `text` (the whole new text) or `start`, `end` (UTF-8 byte offsets), and `insert` | `null` | `documents:write` |
+| `document.edit` | `document`, and either `text` (the whole new text) or `start`, `end` (UTF-8 byte offsets), and `insert` | `null` | `documents:write`, or the document is of one of the plugin's types and given in the request |
 | `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 5.6) | The stored JSON value, or `null` | None, for a workspace the user chose for the plugin, a document in one, or a document given in the request |
 | `data.set` | `place`, `value` | `null` | As for `data.get`, and permission to edit the resource |
 | `network.fetch` | See section 2.5 | See section 2.5 | `network:{origin}` of the URL |
@@ -100,6 +100,7 @@ provide a function answers `not_found`.
 | `credentials.set` | `name`, `value` (a string, or `null` to delete) | `null` | `credentials` |
 | `notify` | `title`, `body` | `null` | `notifications` |
 | `time.now` | None | The current time in milliseconds since 1970-01-01T00:00:00Z | None |
+| `time.offset` | None | The offset of the device's local time from UTC now, in minutes east of UTC, such as `540` in Japan | None |
 
 ### 2.5 Network requests
 
@@ -155,8 +156,10 @@ in the engine, independently of the WebAssembly engine.
 | `notifications` | Showing notifications |
 
 A plugin always has access to its own plugin data (section 5.6), to the
-current time, and to the documents and selections it is given in a request,
-such as the source of a code block it renders. A plugin never receives private
+current time and the local time zone's offset, and to the documents and
+selections it is given in a request, such as the source of a code block it
+renders; it also changes the text of a document of one of its own types it
+is given, as its view does (section 5.3). A plugin never receives private
 keys or symmetric keys.
 
 A plugin whose servers the user chooses, such as a client for a self-hosted
@@ -238,8 +241,9 @@ which plugin the document needs (F-EXT-6).
   its own types.
 - The document opens in a tab that shows the view the plugin returns for
   `view.open` with `view`, the type's identifier, and `document`. The view's
-  requests give the plugin the document, which it may read and whose state
-  it keeps with `data.get` and `data.set` and the place `type_document`. The
+  requests give the plugin the document, which it may read and edit, and
+  whose state it keeps with `data.get` and `data.set` and the place
+  `type_document`, without `documents:read` or `documents:write`. The
   client asks for the view again when the document changes, as when another
   device or member changed its data.
 - Without the plugin, or with it turned off, the tab says which plugin and
@@ -366,7 +370,7 @@ user interface components. Each component is a JSON object with a `type`:
 | `list` | `items`, an array of components |
 | `table` | `columns`, an array of header texts, and `rows`, arrays of components |
 | `divider` | None |
-| `menu` | `id`, `label`, and `items`, an array of `{"id", "label"}`, shown as a button that opens the items |
+| `menu` | `id`, `label`, and `items`, an array of `{"id", "label"}`, shown as a button that opens the items; `icon`, optional: `more`, for a small button of three dots named by `label`, as beside an item of a list |
 | `card` | `id`, `children`; `draggable`, optional, a boolean |
 | `board` | `id`, and `lanes`, an array of `{"id", "title", "cards"}` where `cards` is an array of `card` components, shown side by side and scrolled horizontally |
 
@@ -388,7 +392,7 @@ User actions on controls are sent to the plugin as `view.event`:
 | --- | --- |
 | `button` | `null` |
 | `checkbox` | The new state, a boolean |
-| `input` | The current text, sent when the field loses focus or when a button of the same view is pressed, before that button's event |
+| `input` | The current text, sent when the field loses focus, on Enter in a single-line field, or when a button of the same view is pressed, before that button's event |
 | `select` | The chosen option's `value` |
 | `menu` | The chosen item's `id` |
 | `card` | `null` when it is activated (clicked, or Enter on it) |
@@ -400,7 +404,13 @@ with the keyboard alone (requirement 2.5).
 
 `view` is the identifier given in `view.open`, or, for a dialog returned by
 `command.run`, the command's identifier. The plugin returns the updated view,
-which replaces the shown one. Plugins
+which replaces the shown one. A view's events are sent one at a time, in the
+order they happened, and the client shows each answer before sending the
+next. A field whose text the user has not changed since it was sent takes
+the value the plugin returns, also while it has focus, as a field emptied
+after the button beside it used its text. When a view changes its
+document, other views of the document, as in another pane, are asked for
+again. Plugins
 do not draw outside images, run scripts in the client, or style the client:
 views follow the client's theme, keyboard operation, and accessibility. A
 plugin styles only its own views, with names, variants, and an optional
@@ -434,7 +444,8 @@ to each open view; the plugin may return an updated view.
 
 - **Official plugins** are bundled with the clients, installed and enabled by
   default where the requirements say so, such as the Mermaid and mathematics
-  renderers (F-EDIT-6), and updated with the client. The desktop client
+  renderers (F-EDIT-6) and the journal ([Journal](plugins/journal.md),
+  F-EXT-7), and updated with the client. The desktop client
   embeds the modules built in `plugins/` (`cargo build --release --target
   wasm32-unknown-unknown`) when they exist at build time. Otherwise, and
   when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
@@ -518,11 +529,12 @@ The web client hosts plugins as follows:
   10,000 host calls and run for a minute of wall-clock time in all; past
   either, or out of CPU time, the page terminates the worker and starts a
   new one for the next request.
-- The official renderers are published by `mix refmd.web_plugins` at
-  `/plugins/web/{hash}.wasm`, named by their SHA-384 hashes, with a manifest
-  of their contributions that the client embeds when it is built. The
-  client fetches a module when a block first needs it and checks it against
-  its hash; the browser and the service worker keep it.
+- The official renderers and the journal are published by
+  `mix refmd.web_plugins` at `/plugins/web/{hash}.wasm`, named by their
+  SHA-384 hashes, with a manifest of their contributions that the client
+  embeds when it is built. The client fetches a module when a block or a
+  document first needs it and checks it against its hash; the browser and
+  the service worker keep it.
 
 What both clients do with contributions, apart from running plugins, is in
 `crates/app/src/shared/plugins`: reading contributions from manifests, views,

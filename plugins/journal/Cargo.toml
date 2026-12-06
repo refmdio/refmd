@@ -1,0 +1,18 @@
+[package]
+name = "refmd-plugin-journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The official journal: short, timestamped entries in a timeline, kept as Markdown in a document of its own type."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

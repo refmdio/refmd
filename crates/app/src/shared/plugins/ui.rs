@@ -240,8 +240,27 @@ impl<B: Hooks> Workbench<B> {
 
     /// Follows a plugin view's changes to documents and data.
     fn watch_view(&mut self, view: &Entity<PluginView>, cx: &mut Context<Self>) {
-        let subscription = cx.subscribe(view, |this, _, event, cx| match event {
-            PluginViewEvent::Wrote => this.plugins_wrote(cx),
+        let subscription = cx.subscribe(view, |this, view, event, cx| match event {
+            PluginViewEvent::Wrote => {
+                this.plugins_wrote(cx);
+                // Other views of the same document, as in another pane,
+                // show what this one changed.
+                let document = view.read(cx).document().map(str::to_owned);
+                let others: Vec<Entity<PluginView>> = this
+                    .editing
+                    .open
+                    .values()
+                    .filter_map(|open| open.view.clone())
+                    .filter(|other| {
+                        *other != view
+                            && document.is_some()
+                            && other.read(cx).document() == document.as_deref()
+                    })
+                    .collect();
+                for other in others {
+                    other.update(cx, |other, cx| other.reopen(cx));
+                }
+            }
         });
         self.plugins._subscriptions.push(subscription);
     }

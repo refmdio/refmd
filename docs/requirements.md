@@ -122,6 +122,9 @@ product does and the qualities it must have.
   capabilities. A workspace can list recommended plugins, which its members are
   offered to install. A document of a plugin-defined type opens only in clients
   that have its plugin, and other clients show which plugin it needs.
+- **F-EXT-7** A journal of short entries, each with the time it was written,
+  shown newest first with tags and the activity of the last weeks, is
+  provided as an official plugin, installed and enabled by default.
 
 ### 1.6 Accounts and Administration
 

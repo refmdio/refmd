@@ -24,9 +24,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_plugins::sanitize::sanitize_svg;
@@ -133,6 +131,24 @@ pub fn svg_size(svg: &str) -> (f32, f32) {
     (width.max(1.), height.max(1.))
 }
 
+/// The identifier of the first control of `tree` whose identifier starts
+/// with `prefix`.
+#[cfg(test)]
+pub fn find_control(tree: Value, prefix: &str) -> Option<String> {
+    if let Some(id) = tree["id"].as_str().filter(|id| id.starts_with(prefix)) {
+        return Some(id.to_owned());
+    }
+    match tree {
+        Value::Object(map) => map
+            .into_iter()
+            .find_map(|(_, value)| find_control(value, prefix)),
+        Value::Array(items) => items
+            .into_iter()
+            .find_map(|value| find_control(value, prefix)),
+        _ => None,
+    }
+}
+
 /// The element identifier of a control.
 pub fn control_id(control: &str) -> SharedString {
     format!("plugin-{control}").into()
@@ -191,6 +207,12 @@ pub struct PluginView {
     tree: Value,
     fields: HashMap<String, Field>,
     busy: bool,
+    /// Events waiting to be sent, and whether they are being sent: one at
+    /// a time, so that the plugin receives them, and the view shows its
+    /// answers, in the order they happened, as a field left by pressing a
+    /// button beside it.
+    queue: std::collections::VecDeque<(String, Value)>,
+    sending: bool,
     error: Option<SharedString>,
     /// The theme last sent to the plugin, as JSON text.
     theme: String,
@@ -201,6 +223,11 @@ pub struct PluginView {
     /// drawn.
     sheet: Option<Rc<Stylesheet>>,
     parts: RefCell<Vec<PluginPart>>,
+    /// The Markdown parts this frame has drawn so far, by a hash of their
+    /// text, which with how many of the same text came before keys each
+    /// one's laid-out text: stable when parts are added before it, and
+    /// never shared by two parts.
+    markdowns: RefCell<HashMap<u64, usize>>,
 }
 
 /// A card being dragged on a board: the view and board it belongs to, and
@@ -302,12 +329,15 @@ impl PluginView {
             tree,
             fields: HashMap::new(),
             busy: false,
+            queue: Default::default(),
+            sending: false,
             error: None,
             theme: super::view_theme(cx).to_string(),
             _theme: None,
             cards: RefCell::default(),
             sheet: None,
             parts: RefCell::default(),
+            markdowns: Default::default(),
         };
         this.sheet = plugin_sheet(&this.host, &this.plugin);
         this.follow_theme(cx);
@@ -334,12 +364,15 @@ impl PluginView {
             tree: Value::Null,
             fields: HashMap::new(),
             busy: false,
+            queue: Default::default(),
+            sending: false,
             error: None,
             theme: super::view_theme(cx).to_string(),
             _theme: None,
             cards: RefCell::default(),
             sheet: None,
             parts: RefCell::default(),
+            markdowns: Default::default(),
         };
         this.sheet = plugin_sheet(&this.host, &this.plugin);
         this.follow_theme(cx);
@@ -453,14 +486,17 @@ impl PluginView {
     }
 
     /// Creates the state of new input fields, and shows values the plugin
-    /// changed in fields the user is not editing.
+    /// changed in fields the user is not editing, or has not changed since
+    /// their text was sent, as a field a plugin empties after a button
+    /// beside it used its text.
     fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut inputs = Vec::new();
         collect_inputs(&self.tree, &mut inputs);
         for (id, value, placeholder, secret, multiline) in inputs {
             match self.fields.get_mut(&id) {
                 Some(field) => {
-                    if field.sent != value && !field.state.focused(window, cx) {
+                    let untouched = field.state.value(cx) == field.sent;
+                    if field.sent != value && (untouched || !field.state.focused(window, cx)) {
                         field.state.set_value(value.clone(), window, cx);
                         field.sent = value;
                     }
@@ -469,7 +505,8 @@ impl PluginView {
                     let control = id.clone();
                     let on_blur =
                         move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
-                            if let InputEvent::Blur = event {
+                            // Leaving the field, or Enter in a single-line one.
+                            if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
                                 let events = this.changed_fields(Some(&control), cx);
                                 this.send(events, cx);
                             }
@@ -529,14 +566,20 @@ impl PluginView {
         events
     }
 
-    /// Sends events to the plugin in order, showing each view it returns.
+    /// Sends events to the plugin in order, after those already waiting,
+    /// showing each view it returns.
     fn send(&mut self, events: Vec<(String, Value)>, cx: &mut Context<Self>) {
         if events.is_empty() {
             return;
         }
+        self.queue.extend(events);
         self.busy = true;
         self.error = None;
         cx.notify();
+        if self.sending {
+            return;
+        }
+        self.sending = true;
         let host = self.host.clone();
         let (plugin, view, document) = (
             self.plugin.clone(),
@@ -544,7 +587,11 @@ impl PluginView {
             self.document.clone(),
         );
         cx.spawn(async move |this, cx| {
-            for (control, value) in events {
+            while let Some((control, value)) = this
+                .update(cx, |this, _| this.queue.pop_front())
+                .ok()
+                .flatten()
+            {
                 let theme = cx.update(|cx| super::view_theme(cx));
                 let mut params = json!({
                     "view": view, "control": control, "value": value, "theme": theme,
@@ -575,7 +622,9 @@ impl PluginView {
                             }
                             Ok(_) => false,
                             Err(error) => {
+                                // What was to follow is dropped with it.
                                 this.error = Some(error.message.into());
+                                this.queue.clear();
                                 true
                             }
                         }
@@ -586,6 +635,7 @@ impl PluginView {
                 }
             }
             this.update(cx, |this, cx| {
+                this.sending = false;
                 this.busy = false;
                 cx.notify();
             })
@@ -751,7 +801,6 @@ impl PluginView {
                             .ghost()
                             .small()
                             .label(crate::i18n::tr("plugins.view_move"))
-                            .disabled(self.busy)
                             .dropdown_menu(move |menu, _, _| {
                                 moves.iter().fold(menu, |menu, (lane, index, label)| {
                                     let (entity, board, card, lane, index) = (
@@ -955,9 +1004,21 @@ impl PluginView {
                     .find(|plugin| plugin.id == self.plugin)
                     .map(|plugin| plugin.grants)
                     .unwrap_or_default();
+                let hash = {
+                    use std::hash::{Hash as _, Hasher as _};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    text("text").hash(&mut hasher);
+                    hasher.finish()
+                };
+                let repeat = {
+                    let mut seen = self.markdowns.borrow_mut();
+                    let count = seen.entry(hash).or_default();
+                    *count += 1;
+                    *count - 1
+                };
                 crate::shared::links::guard_with(
                     crate::shared::late_fonts::markdown(
-                        SharedString::from(format!("plugin-markdown-{}", text("text").len())),
+                        SharedString::from(format!("plugin-markdown-{hash:x}-{repeat}")),
                         text("text"),
                         cx,
                     ),
@@ -992,9 +1053,11 @@ impl PluginView {
             },
             "button" => {
                 let control = id.clone();
+                // Not disabled while earlier events are sent: they are sent
+                // in order, and a press as a field loses focus, which sends
+                // the field's text first, would otherwise be lost.
                 let button = Button::new(control_id(&id))
                     .label(text("label"))
-                    .disabled(self.busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.press(&control, cx)));
                 let button = if component["primary"].as_bool() == Some(true) {
                     button.primary()
@@ -1029,10 +1092,12 @@ impl PluginView {
                     .gap_1()
                     .child(Label::new(text("label")).text_sm())
                     .child(
-                        Textarea::new(&state)
-                            .accessibility_id(control_id(&id))
-                            .h(px(120.))
-                            .aria_label(SharedString::from(text("label"))),
+                        div().id(control_id(&id)).test_support().child(
+                            Textarea::new(&state)
+                                .accessibility_id(control_id(&id))
+                                .h(px(120.))
+                                .aria_label(SharedString::from(text("label"))),
+                        ),
                     )
                     .into_any_element(),
                 None => div().into_any_element(),
@@ -1142,9 +1207,21 @@ impl PluginView {
                     })
                     .collect();
                 let entity = cx.entity().downgrade();
-                Button::new(control_id(&id))
-                    .label(text("label"))
-                    .disabled(self.busy)
+                // With `icon: "more"`, a small button of three dots named,
+                // and told in its tooltip, by the label, as beside an item
+                // of a list.
+                let button = if component["icon"] == "more" {
+                    let label = SharedString::from(text("label"));
+                    Button::new(control_id(&id))
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::component::IconName::Ellipsis)
+                        .tooltip(label.clone())
+                        .accessibility_label(label)
+                } else {
+                    Button::new(control_id(&id)).label(text("label"))
+                };
+                button
                     .dropdown_menu(move |menu, _, _| {
                         items.iter().fold(menu, |menu, (item, label)| {
                             let (entity, control, item) =
@@ -1208,6 +1285,7 @@ fn collect_inputs(component: &Value, out: &mut Vec<(String, String, String, bool
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_fields(window, cx);
+        self.markdowns.borrow_mut().clear();
         v_flex()
             .id(self.id.clone())
             .test_support()

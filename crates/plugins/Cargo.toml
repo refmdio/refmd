@@ -17,6 +17,8 @@ wasmparser = { version = "0.264.0", default-features = false, features = ["std"]
 # WebAssembly engine (docs/plugins.md, section 6).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "parallel-compilation", "runtime", "std"] }
+# The local time zone a plugin asks for (`time.offset`).
+jiff = "1.1.0"
 
 # The web client's plugin worker (src/worker.rs), a Rekindle worker built from
 # the `plugin-worker` binary.

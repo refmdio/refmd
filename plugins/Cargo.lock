@@ -1064,6 +1064,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "refmd-plugin-journal"
+version = "0.1.0"
+dependencies = [
+ "refmd-plugin-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "refmd-plugin-math"
 version = "0.1.0"
 dependencies = [

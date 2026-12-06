@@ -230,3 +230,69 @@ fn plugins_read_and_change_only_what_the_user_lets_them() {
         .is_null()
     );
 }
+
+/// A plugin edits the text of a document of its own type given in the
+/// request without `documents:write`, as a view of the document does, and
+/// no other document: not one of its type it was not given, nor a Markdown
+/// document it was given.
+#[test]
+fn plugins_edit_their_own_documents_given_to_them() {
+    let (mut engine, mut server) = engine();
+    let workspace = engine.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    let journal = engine
+        .create_document(workspace, "Journal", "org.example.journal/journal", None, 3)
+        .unwrap();
+    let other = engine
+        .create_document(workspace, "Other", "org.example.journal/journal", None, 3)
+        .unwrap();
+    let markdown = engine
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let (journal, other, markdown) = (
+        document_id(workspace, journal),
+        document_id(workspace, other),
+        document_id(workspace, markdown),
+    );
+    // No workspace chosen: no documents:read or documents:write.
+    let scope = PluginScope {
+        plugin: "org.example.journal".into(),
+        types: vec!["journal".into()],
+        workspaces: BTreeSet::new(),
+        context: BTreeSet::from([journal.clone(), markdown.clone()]),
+    };
+    let edit = |engine: &mut Engine, document: &str, insert: &str| {
+        engine.plugin_host_call(
+            &scope,
+            "document.edit_own",
+            &json!({ "document": document, "start": 0, "end": 0, "insert": insert }),
+            4,
+        )
+    };
+    let answer = edit(&mut engine, &journal, "- 10:30 Hello\n").unwrap();
+    assert!(answer.wrote);
+    let text = engine
+        .plugin_host_call(&scope, "document.get", &json!({ "document": journal }), 4)
+        .unwrap()
+        .value["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(text, "- 10:30 Hello\n");
+    for document in [&other, &markdown] {
+        assert_eq!(edit(&mut engine, document, "x").unwrap_err().code, "denied");
+    }
+    // Nor through the edit that needs documents:write.
+    assert_eq!(
+        engine
+            .plugin_host_call(
+                &scope,
+                "document.edit",
+                &json!({ "document": journal, "text": "x" }),
+                4
+            )
+            .unwrap_err()
+            .code,
+        "denied"
+    );
+}

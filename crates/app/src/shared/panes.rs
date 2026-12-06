@@ -950,6 +950,7 @@ impl<B: Hooks> Workbench<B> {
             return match &open.view {
                 Some(view) => div()
                     .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
+                    .test_support()
                     .size_full()
                     .overflow_y_scroll()
                     .px_6()

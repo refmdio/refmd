@@ -257,7 +257,25 @@ impl Engine {
             "document.get" => self.plugin_document_get(scope, text(params, "document")?),
             "document.create" => self.plugin_create(scope, params, false, created),
             "folder.create" => self.plugin_create(scope, params, true, created),
-            "document.edit" => self.plugin_edit(scope, params, created),
+            "document.edit" => {
+                let (workspace, _) = parse_document(text(params, "document")?)?;
+                scope.allowed(workspace)?;
+                self.plugin_edit(scope, params, created)
+            }
+            // A plugin without `documents:write` edits only a document of
+            // one of its own types given in the request.
+            "document.edit_own" => {
+                let document = text(params, "document")?;
+                let (workspace, resource) = parse_document(document)?;
+                if !scope.context.contains(document)
+                    || !self.own_kind(scope, workspace, resource)?
+                {
+                    return Err(HostError::denied(
+                        "documents:write is not granted for this document",
+                    ));
+                }
+                self.plugin_edit(scope, params, created)
+            }
             "data.get" => {
                 let (workspace, place) = self.plugin_place(scope, &params["place"])?;
                 let stored = self.plugin_data(workspace, place, &scope.plugin)?;
@@ -397,7 +415,6 @@ impl Engine {
     ) -> Result<HostAnswer, HostError> {
         let document = text(params, "document")?;
         let (workspace, resource) = parse_document(document)?;
-        scope.allowed(workspace)?;
         let summary = self.plugin_summary(workspace, resource)?;
         if summary.kind == KIND_FOLDER {
             return Err(HostError::invalid("a folder has no text"));
@@ -435,6 +452,19 @@ impl Engine {
         })
     }
 
+    /// Whether a document is of one of the plugin's own types.
+    fn own_kind(
+        &self,
+        scope: &PluginScope,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<bool, HostError> {
+        let kind = self.plugin_summary(workspace, resource)?.kind;
+        Ok(parse_plugin_kind(&kind).is_some_and(|(plugin, id)| {
+            plugin == scope.plugin && scope.types.iter().any(|own| own == id)
+        }))
+    }
+
     /// The place of plugin data a request names: the data resource of a
     /// workspace the user chose for the plugin, or a document in one, or a
     /// document given in the request. A plugin cannot keep data where it
@@ -453,11 +483,7 @@ impl Engine {
             // The collaborative state of a document of one of the plugin's
             // own types.
             let (workspace, resource) = scope.document(document)?;
-            let kind = self.plugin_summary(workspace, resource)?.kind;
-            let own = parse_plugin_kind(&kind).is_some_and(|(plugin, id)| {
-                plugin == scope.plugin && scope.types.iter().any(|own| own == id)
-            });
-            if !own {
+            if !self.own_kind(scope, workspace, resource)? {
                 return Err(HostError::invalid(
                     "the document is not of one of the plugin's types",
                 ));

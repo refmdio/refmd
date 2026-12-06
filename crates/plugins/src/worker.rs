@@ -493,6 +493,18 @@ impl Services for WorkerServices {
         Ok(Value::from(js_sys::Date::now() as u64))
     }
 
+    fn time_offset(&mut self) -> Result<Value, PluginError> {
+        // The browser gives minutes west of UTC.
+        let west = js_sys::Date::new_0().get_timezone_offset();
+        Ok(Value::from(-(west as i64)))
+    }
+
+    fn document_edit_own(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
+        let mut params = edit.clone();
+        params["document"] = document.into();
+        self.page("document.edit_own", params)
+    }
+
     /// One HTTPS request by section 2.5, made synchronously, which a worker
     /// may do. The browser sends no cookies to other origins, and only
     /// reaches servers that allow it by CORS.

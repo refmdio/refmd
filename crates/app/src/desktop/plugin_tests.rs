@@ -317,3 +317,163 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
     })
     .unwrap();
 }
+
+/// The official journal, installed and turned on with nothing granted: a
+/// new journal opens in its view, where an entry is written with the time,
+/// edited, and deleted, in the document's Markdown.
+#[gpui_kit::test]
+fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    if backend.plugins().plugin("org.refmd.journal").is_none() {
+        eprintln!("the official plugins aren't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let new_journal = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .plugin_actions(cx)
+            .into_iter()
+            .find(|action| action.title() == "New Journal")
+            .expect("New Journal is offered")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.run_plugin_action(new_journal, window, cx)
+        })
+    })
+    .unwrap();
+    let view = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .active_tab()
+                .and_then(|open| open.view.clone())
+        })
+    };
+    settle(cx, "open the journal", &|cx| {
+        view(cx).is_some_and(|view| cx.read(|cx| view.read(cx).tree().is_object()))
+    });
+    let shown = view(cx).unwrap();
+    let text = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
+        let engine = engine.lock().unwrap();
+        let journal = engine
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.kind == "org.refmd.journal/journal")
+            .expect("a journal")
+            .resource;
+        engine.document_text(workspace, journal).unwrap()
+    };
+
+    // Written in the box, the entry is a line of the day's section.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-draft", cx);
+        window.input("Hello #idea", cx);
+        window.click("plugin-add", cx);
+    })
+    .unwrap();
+    settle(cx, "add the entry", &|_| {
+        text(&engine).contains(" Hello #idea\n")
+    });
+    let written = text(&engine);
+    let lines: Vec<&str> = written.lines().collect();
+    assert!(lines[0].starts_with("## 20"), "{written}");
+    assert!(
+        lines[2].starts_with("- ") && lines[2][2..7].contains(':'),
+        "{written}"
+    );
+    fn has_markdown(tree: &serde_json::Value, text: &str) -> bool {
+        match tree {
+            serde_json::Value::Object(map) => {
+                (map.get("type").is_some_and(|kind| kind == "markdown")
+                    && map.get("text").is_some_and(|found| found == text))
+                    || map.values().any(|value| has_markdown(value, text))
+            }
+            serde_json::Value::Array(items) => items.iter().any(|item| has_markdown(item, text)),
+            _ => false,
+        }
+    }
+    let card = |cx: &mut TestAppContext, text: &str| {
+        cx.read(|cx| {
+            let view = shown.read(cx);
+            !view.busy() && has_markdown(view.tree(), text)
+        })
+    };
+    settle(cx, "show the entry", &|cx| card(cx, "Hello #idea"));
+    // The box is empty again.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        use gpui_kit::test::TestQueryExt as _;
+        let values: Vec<Option<String>> = window
+            .find_all_by_label("New entry")
+            .into_iter()
+            .map(|field| field.value().map(str::to_owned))
+            .collect();
+        assert!(values.contains(&Some(String::new())), "{values:?}");
+    })
+    .unwrap();
+
+    // Edited from its menu, the entry keeps its time.
+    let id = crate::shared::plugins::view::find_control(
+        shown.read_with(cx, |view, _| view.tree().clone()),
+        "entry:",
+    )
+    .expect("the entry's menu");
+    cx.update(|cx| {
+        shown.update(cx, |view, cx| {
+            view.press_with(&id, serde_json::Value::String("edit".into()), cx)
+        })
+    });
+    settle(cx, "start editing", &|cx| {
+        cx.read(|cx| shown.read(cx).tree().to_string().contains("edit-text"))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // The entry is below the window's edge, under the activity.
+        let pane = workbench.read(cx).layout().panes()[0].id;
+        window.scroll(
+            gpui_kit::ElementId::NamedInteger("typed".into(), u64::from(pane.0)),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
+            cx,
+        );
+        window.click("plugin-edit-text", cx);
+        window.press("ctrl-a", cx);
+        window.input("Hello again", cx);
+        window.click("plugin-save-edit", cx);
+    })
+    .unwrap();
+    settle(cx, "save the edit", &|_| {
+        text(&engine).contains(" Hello again\n")
+    });
+    assert_eq!(
+        &text(&engine)[..written.find(" Hello").unwrap()],
+        &written[..written.find(" Hello").unwrap()]
+    );
+
+    // Deleted, it takes its day with it.
+    settle(cx, "show the edit", &|cx| card(cx, "Hello again"));
+    let id = crate::shared::plugins::view::find_control(
+        shown.read_with(cx, |view, _| view.tree().clone()),
+        "entry:",
+    )
+    .expect("the entry's menu");
+    cx.update(|cx| {
+        shown.update(cx, |view, cx| {
+            view.press_with(&id, serde_json::Value::String("delete".into()), cx)
+        })
+    });
+    settle(cx, "delete the entry", &|_| text(&engine).trim().is_empty());
+}

@@ -160,6 +160,12 @@ impl Services for HostServices {
         self.call(&self.plugin.clone(), "document.edit", params)
     }
 
+    fn document_edit_own(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
+        let mut params = edit.clone();
+        params["document"] = document.into();
+        self.call(&self.plugin.clone(), "document.edit_own", params)
+    }
+
     fn data_get(&mut self, plugin: &str, place: &Value) -> Result<Value, PluginError> {
         self.call(plugin, "data.get", json!({ "place": place }))
     }

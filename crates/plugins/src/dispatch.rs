@@ -54,6 +54,34 @@ pub trait Services {
         ))
     }
 
+    /// Edits a document of one of the plugin's own types given in the
+    /// request, for a plugin without `documents:write`; the client refuses
+    /// any other document.
+    fn document_edit_own(&mut self, _document: &str, _edit: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client does not edit a plugin's own documents",
+        ))
+    }
+
+    /// The local time's offset from UTC now, in minutes east of UTC. The
+    /// default reads the system's time zone on native targets; the web
+    /// client provides its own.
+    fn time_offset(&mut self) -> Result<Value, PluginError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let offset = jiff::ZonedDateTime::now().offset().seconds() / 60;
+            Ok(Value::from(offset))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(PluginError::new(
+                "not_found",
+                "this client has no time zone",
+            ))
+        }
+    }
+
     /// The current time in milliseconds since the Unix epoch. The default
     /// reads the system clock on native targets; the web client, which has no
     /// such clock in Rust, provides its own.
@@ -154,6 +182,7 @@ impl Dispatcher {
                 services.folder_create(&params)
             }
             "time.now" => services.time_now(),
+            "time.offset" => services.time_offset(),
             "document.create" => {
                 self.require(&Capability::WriteDocuments)?;
                 text("workspace")?;
@@ -168,7 +197,14 @@ impl Dispatcher {
                 services.document_get(&document)
             }
             "document.edit" => {
-                self.require(&Capability::WriteDocuments)?;
+                let document = text("document")?;
+                // Without `documents:write`, only a document of the
+                // plugin's own type given in the request, which the client
+                // checks (section 5.3).
+                let own = !self.grants.allows(&Capability::WriteDocuments);
+                if own && !self.context.contains(&document) {
+                    self.require(&Capability::WriteDocuments)?;
+                }
                 let whole = params.get("text").is_some_and(Value::is_string);
                 let range = ["start", "end"]
                     .iter()
@@ -179,7 +215,11 @@ impl Dispatcher {
                         "an edit needs text, or start, end, and insert",
                     ));
                 }
-                services.document_edit(&text("document")?, &params)
+                if own {
+                    services.document_edit_own(&document, &params)
+                } else {
+                    services.document_edit(&document, &params)
+                }
             }
             "data.get" => services.data_get(&plugin, params.get("place").unwrap_or(&Value::Null)),
             "data.set" => services.data_set(
@@ -223,5 +263,114 @@ impl Dispatcher {
                 String::from(capability.clone())
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dispatcher, Services};
+    use crate::PluginError;
+    use crate::capability::{Capability, Grants};
+    use serde_json::{Value, json};
+
+    /// Which kind of edit reached the client.
+    #[derive(Default)]
+    struct Edits(Vec<(&'static str, String)>);
+
+    impl Services for Edits {
+        fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn document_get(&mut self, _: &str) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn document_edit(&mut self, document: &str, _: &Value) -> Result<Value, PluginError> {
+            self.0.push(("edit", document.to_owned()));
+            Ok(Value::Null)
+        }
+        fn document_edit_own(&mut self, document: &str, _: &Value) -> Result<Value, PluginError> {
+            self.0.push(("own", document.to_owned()));
+            Ok(Value::Null)
+        }
+        fn data_get(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn data_set(&mut self, _: &str, _: &Value, _: &Value) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn fetch(&mut self, _: &Value) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn credential_set(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+        fn notify(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
+            Ok(Value::Null)
+        }
+    }
+
+    fn edit(dispatcher: &mut Dispatcher, services: &mut Edits, document: &str) -> Value {
+        let request = json!({
+            "method": "document.edit",
+            "params": { "document": document, "start": 0, "end": 0, "insert": "x" },
+        });
+        serde_json::from_slice(&dispatcher.handle(services, request.to_string().as_bytes()))
+            .unwrap()
+    }
+
+    /// Without `documents:write`, an edit of a document given in the request
+    /// goes to the client as an edit of the plugin's own document, which the
+    /// client checks; of any other document, it is refused. With the grant,
+    /// it is an ordinary edit.
+    #[test]
+    fn edits_without_the_grant_are_of_documents_given() {
+        let mut services = Edits::default();
+        let mut dispatcher = Dispatcher::new("org.example.journal", Grants::default());
+        dispatcher.begin(["given".to_owned()]);
+        assert_eq!(
+            edit(&mut dispatcher, &mut services, "given")["result"],
+            Value::Null
+        );
+        assert_eq!(
+            edit(&mut dispatcher, &mut services, "other")["error"]["code"],
+            "denied"
+        );
+        let granted = Grants([Capability::WriteDocuments].into());
+        let mut dispatcher = Dispatcher::new("org.example.journal", granted);
+        dispatcher.begin(["given".to_owned()]);
+        edit(&mut dispatcher, &mut services, "given");
+        edit(&mut dispatcher, &mut services, "other");
+        assert_eq!(
+            services.0,
+            [
+                ("own", "given".to_owned()),
+                ("edit", "given".to_owned()),
+                ("edit", "other".to_owned())
+            ]
+        );
+    }
+
+    /// The local offset is a whole number of minutes within a day.
+    #[test]
+    fn the_local_offset_is_in_minutes() {
+        let mut dispatcher = Dispatcher::new("org.example.journal", Grants::default());
+        let request = json!({ "method": "time.offset" });
+        let answer: Value = serde_json::from_slice(
+            &dispatcher.handle(&mut Edits::default(), request.to_string().as_bytes()),
+        )
+        .unwrap();
+        let minutes = answer["result"].as_i64().unwrap();
+        assert!((-24 * 60..=24 * 60).contains(&minutes));
     }
 }

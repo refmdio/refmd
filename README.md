@@ -21,6 +21,7 @@ RefMD is under active development and is not ready for use.
 - [Plugins](docs/plugins.md)
 - [Themes](docs/themes.md)
 - [Git synchronization plugin](docs/plugins/git.md)
+- [Journal plugin](docs/plugins/journal.md)
 - [Command-line client](docs/cli.md)
 - [Model Context Protocol server](docs/mcp.md)
 - [Operating a server](docs/operations.md)

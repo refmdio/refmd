@@ -8081,6 +8081,7 @@ name = "refmd-plugins"
 version = "0.0.0"
 dependencies = [
  "base64ct",
+ "jiff",
  "js-sys",
  "quick-xml 0.42.0",
  "serde",

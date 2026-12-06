@@ -172,6 +172,11 @@ fn the_official_renderers_are_installed_and_enabled_and_draw_rendered_blocks(
     };
     assert!(mermaid.official && mermaid.record.enabled);
     assert!(math.official && math.record.enabled);
+    // So is the journal, which needs nothing granted.
+    assert!(
+        installed("org.refmd.journal")
+            .is_some_and(|journal| journal.official && journal.record.enabled)
+    );
     // Git is installed too, and waits until the user turns it on.
     assert!(installed("org.refmd.git").is_some_and(|git| !git.record.enabled));
     // Rendered editing draws diagrams and formulas with them.

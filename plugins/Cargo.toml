@@ -2,7 +2,7 @@
 # clients (docs/plugins.md, section 7).
 [workspace]
 resolver = "3"
-members = ["git", "math", "mermaid", "sample"]
+members = ["git", "journal", "math", "mermaid", "sample"]
 
 [workspace.package]
 version = "0.1.0"

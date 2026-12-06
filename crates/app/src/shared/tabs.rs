@@ -184,6 +184,10 @@ impl<B: Hooks> Workbench<B> {
                     this.ensure_tab(pane, &tab, window, cx);
                 }
                 this.sync_editor(window, cx);
+                // Tabs opened before their workspace's documents were listed
+                // learn their titles and types, such as a journal's, which
+                // shows in its plugin's view.
+                this.check_open_documents(window, cx);
             }
             this.editing.layout_loaded = true;
             cx.notify();
@@ -1701,12 +1705,13 @@ impl<B: Hooks> Workbench<B> {
         for (pane, index) in gone.into_iter().rev() {
             self.close_tab(pane, index, window, cx);
         }
-        // Tabs opened before the documents were listed learn their types.
+        // Tabs opened before the documents were listed learn their types,
+        // and those whose plugin was not ready get its view.
         let untyped: Vec<TabKey> = self
             .editing
             .open
             .iter()
-            .filter(|(key, open)| key.1 == workspace && open.kind.is_none())
+            .filter(|(key, open)| key.1 == workspace && open.view.is_none())
             .filter(|(key, _)| {
                 documents
                     .iter()

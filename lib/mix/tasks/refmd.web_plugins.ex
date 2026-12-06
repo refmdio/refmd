@@ -3,7 +3,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   @moduledoc """
   Publishes the official plugins the web client runs (docs/plugins.md,
-  section 7), the Mermaid and mathematics renderers, into
+  section 7), the Mermaid and mathematics renderers and the journal, into
   `priv/static/plugins/web`:
 
       mix refmd.web_plugins [--require]
@@ -19,7 +19,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   use Mix.Task
 
-  @packages ["refmd-plugin-mermaid", "refmd-plugin-math"]
+  @packages ["refmd-plugin-mermaid", "refmd-plugin-math", "refmd-plugin-journal"]
   @built "plugins/target/wasm32-unknown-unknown/release"
   @out "priv/static/plugins/web"
 
