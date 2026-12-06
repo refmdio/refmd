@@ -3,7 +3,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -178,45 +178,21 @@ impl PreferencesPanel {
 impl Render for PreferencesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let options: Vec<(Option<Language>, SharedString)> =
-            std::iter::once((None, tr("language.system")))
-                .chain(
-                    Language::all()
-                        .into_iter()
-                        .map(|language| (Some(language), SharedString::from(language.name()))),
-                )
-                .collect();
+        let this = cx.entity().downgrade();
+        let menu = crate::shared::workbench::language_menu(self.choice, move |choice, _, cx| {
+            this.update(cx, |this, cx| this.choose(choice, cx)).ok();
+        });
         v_flex()
             .id("preferences-panel")
             .test_support()
             .w_full()
             .gap_3()
-            .child(
-                crate::shared::workbench::section_heading(
-                    "heading-language-label",
-                    tr("language.label"),
-                )
-                .text_sm(),
-            )
-            .child(
-                h_flex().child(
-                    crate::shared::workbench::segmented(
-                        "language-choice",
-                        tr("language.label"),
-                        cx,
-                    )
-                    .children(options.into_iter().enumerate().map(
-                        |(index, (choice, label))| {
-                            crate::shared::workbench::segment(
-                                ("language-option", index),
-                                label,
-                                self.choice == choice,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.choose(choice, cx)))
-                        },
-                    )),
-                ),
-            )
+            .child(crate::shared::settings_view::setting_row(
+                tr("language.label"),
+                Some(tr("settings.language_hint")),
+                menu,
+                cx,
+            ))
             .when_some(self.missing_font, |this, font| {
                 this.child(
                     Label::new(tr_with("fonts.missing", &[("font", font)]))

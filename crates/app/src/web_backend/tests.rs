@@ -907,7 +907,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click(("language-option", 2usize), cx);
+        crate::shared::choose_menu_item(window, "language-choice", "日本語", cx);
     })
     .unwrap();
     assert_eq!(

@@ -44,7 +44,7 @@ msgstr "メールアドレス"
 msgid "If the address can sign in, a code is on its way."
 msgstr "このアドレスでサインインできる場合は、コードを送信しました。"
 
-#: lib/refmd_web/components/layouts.ex:36
+#: lib/refmd_web/components/layouts.ex:38
 #, elixir-autogen, elixir-format
 msgid "Language"
 msgstr "言語"

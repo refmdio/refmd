@@ -33,15 +33,25 @@ defmodule RefmdWeb.Layouts do
         <p :for={footer <- @footer} class="aside">{render_slot(footer)}</p>
       </main>
       <footer :if={@languages} class="site-footer">
-        <nav aria-label={gettext("Language")} class="segmented">
-          <a
-            :for={language <- @languages}
-            href={language.url}
-            lang={language.lang}
-            aria-current={language.current && "true"}
-          >
-            {language.label}
-          </a>
+        <%!-- A menu of the languages, which grow as translations are added;
+             it opens without scripts. --%>
+        <nav aria-label={gettext("Language")}>
+          <details class="language-menu">
+            <summary>
+              {Enum.find_value(@languages, &(&1.current && &1.label))}
+            </summary>
+            <ul>
+              <li :for={language <- @languages}>
+                <a
+                  href={language.url}
+                  lang={language.lang}
+                  aria-current={language.current && "true"}
+                >
+                  {language.label}
+                </a>
+              </li>
+            </ul>
+          </details>
         </nav>
       </footer>
     </div>

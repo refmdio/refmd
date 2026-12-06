@@ -5,7 +5,7 @@
 use crate::shared::theme_parts::{dialog_sheet, focus_sheet, protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -400,31 +400,12 @@ struct LanguageChoice {
 }
 
 impl RenderOnce for LanguageChoice {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        use crate::i18n::Language;
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let store = self.store;
-        let current = (store.chosen)();
-        let options = std::iter::once((None, tr("language.system"))).chain(
-            Language::all()
-                .into_iter()
-                .map(|language| (Some(language), SharedString::from(language.name()))),
-        );
-        // The track takes the width of its choices, where the screen puts
-        // it.
-        h_flex().justify_center().child(
-            crate::shared::workbench::segmented("language-choice", tr("language.label"), cx)
-                .children(options.enumerate().map(|(index, (choice, label))| {
-                    crate::shared::workbench::segment(
-                        ("language-option", index),
-                        label,
-                        current == choice,
-                    )
-                    .on_click(move |_, _, cx| {
-                        (store.choose)(choice, cx);
-                        cx.refresh_windows();
-                    })
-                })),
-        )
+        crate::shared::workbench::language_menu((store.chosen)(), move |choice, _, cx| {
+            (store.choose)(choice, cx);
+            cx.refresh_windows();
+        })
     }
 }
 

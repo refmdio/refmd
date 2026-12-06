@@ -288,21 +288,70 @@ form {
   background: var(--danger-surface);
 }
 
-/* The interface language, as a segmented control like the clients'. */
+/* The interface language, as a menu like the clients': the current
+   language, which opens the list of languages above it. */
 .site-footer {
   padding-top: 1rem;
 }
 
-.segmented {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  background: var(--secondary);
-  border-radius: var(--radius-lg);
+.language-menu {
+  position: relative;
+  display: inline-block;
 }
 
-.segmented a {
+.language-menu summary {
   display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.75rem;
+  padding: 0 0.625rem;
+  font-size: 0.8125rem;
+  list-style: none;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.language-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+/* A chevron that turns while the list is open. */
+.language-menu summary::after {
+  content: "";
+  width: 0.375rem;
+  height: 0.375rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.language-menu[open] summary::after {
+  transform: translateY(2px) rotate(-135deg);
+}
+
+.language-menu summary:hover {
+  background: var(--secondary);
+}
+
+.language-menu ul {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  min-width: 10rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+}
+
+.language-menu a {
+  display: flex;
   align-items: center;
   min-height: 1.75rem;
   padding: 0 0.625rem;
@@ -311,12 +360,10 @@ form {
   border-radius: var(--radius);
 }
 
-.segmented a:hover {
-  background: var(--secondary-active);
+.language-menu a:hover {
+  background: var(--secondary);
 }
 
-.segmented a[aria-current="true"] {
+.language-menu a[aria-current="true"] {
   font-weight: 600;
-  background: var(--background);
-  box-shadow: 0 0 0 1px var(--border);
 }

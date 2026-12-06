@@ -15,7 +15,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -551,26 +551,22 @@ impl AppearancePanel {
                 .id("contrast-summary")
                 .test_support()
                 .gap_1()
+                .child(Label::new(summary).text_sm().text_color(muted))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .flex_wrap()
-                        .child(Label::new(summary).text_sm().text_color(muted))
-                        .child(
-                            Button::new("contrast-colors")
-                                .xsmall()
-                                .ghost()
-                                .label(if open {
-                                    tr("theme.contrast_hide")
-                                } else {
-                                    tr("theme.contrast_show")
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.contrast_open = !this.contrast_open;
-                                    cx.notify();
-                                })),
-                        ),
+                    h_flex().child(
+                        Button::new("contrast-colors")
+                            .xsmall()
+                            .ghost()
+                            .label(if open {
+                                tr("theme.contrast_hide")
+                            } else {
+                                tr("theme.contrast_show")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.contrast_open = !this.contrast_open;
+                                cx.notify();
+                            })),
+                    ),
                 )
                 .when(open, |this| {
                     this.children(adjustments.iter().map(|adjustment| {
@@ -801,7 +797,7 @@ fn theme_menu(theme: &ThemeChoice, installed: &[InstalledTheme], cx: &App) -> im
         .small()
         .outline()
         .label(theme.name(cx))
-        .icon(IconName::ChevronDown)
+        .dropdown_caret(true)
         .accessibility_label(tr_with("theme.choice", &[("name", &theme.name(cx))]))
         .dropdown_menu(move |menu, _, _| {
             let item = |choice: ThemeChoice, label: SharedString| {

@@ -1371,6 +1371,44 @@ pub fn list_row(
 /// A segmented control: a group of mutually exclusive choices drawn as one
 /// track, such as the language or the appearance, or a pane's view. Add
 /// the choices with [`segment`].
+/// The choice of the interface's language: a menu of the system's language
+/// and each language the clients are translated into, which grows as
+/// translations are added. `choose` takes `None` for the system's.
+pub fn language_menu(
+    current: Option<crate::i18n::Language>,
+    choose: impl Fn(Option<crate::i18n::Language>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    use crate::i18n::Language;
+    use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+    let name = |choice: Option<Language>| match choice {
+        Some(language) => SharedString::from(language.name()),
+        None => tr("language.system"),
+    };
+    let choose = std::rc::Rc::new(choose);
+    Button::new("language-choice")
+        .small()
+        .outline()
+        .label(name(current))
+        .dropdown_caret(true)
+        .accessibility_label(tr_with("language.choice", &[("name", &name(current))]))
+        .dropdown_menu(move |menu, _, _| {
+            let options = std::iter::once(None).chain(Language::all().into_iter().map(Some));
+            let mut menu = menu.scrollable(true).max_h(px(420.));
+            for (index, choice) in options.enumerate() {
+                let choose = choose.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name(choice))
+                        .checked(choice == current)
+                        .on_click(move |_, window, cx| choose(choice, window, cx)),
+                );
+                if index == 0 {
+                    menu = menu.separator();
+                }
+            }
+            menu
+        })
+}
+
 pub fn segmented(id: impl Into<ElementId>, label: SharedString, cx: &App) -> Stateful<Div> {
     h_flex()
         .id(id)

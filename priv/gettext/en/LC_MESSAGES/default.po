@@ -44,7 +44,7 @@ msgstr ""
 msgid "If the address can sign in, a code is on its way."
 msgstr ""
 
-#: lib/refmd_web/components/layouts.ex:36
+#: lib/refmd_web/components/layouts.ex:38
 #, elixir-autogen, elixir-format
 msgid "Language"
 msgstr ""
