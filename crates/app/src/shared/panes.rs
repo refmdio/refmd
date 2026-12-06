@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::commands::{self, Command};
-use super::dragging::{DragChip, DraggedItem, DraggedTab, DropTarget, side_at};
+use super::dragging::{DragChip, DraggedItem, DraggedTab, DropTarget, TEXT_EDGE, side_at};
 use super::layout::{Axis, Mode, PaneId, Side, Tab};
 use super::shell::HEADER;
 use super::tabs::{NARROWEST_DOCUMENT, PLUGIN_PANES_WIDTH};
@@ -84,12 +84,12 @@ impl<B: Hooks> Workbench<B> {
                     })
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
-                            this.hover_pane(id, event.bounds, event.event.position, cx)
+                            this.hover_pane(id, event.bounds, event.event.position, false, cx)
                         },
                     ))
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<DraggedItem>, _, cx| {
-                            this.hover_pane(id, event.bounds, event.event.position, cx)
+                            this.hover_pane(id, event.bounds, event.event.position, true, cx)
                         },
                     ))
                     .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
@@ -123,17 +123,26 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Notes where a drag over a pane's document would drop: into the pane,
-    /// or near an edge into a new pane on that side.
+    /// Notes where a drag over a pane's document would drop: near an edge
+    /// into a new pane on that side; otherwise into the pane, or, for a
+    /// document over text being edited, into the text as a link.
     fn hover_pane(
         &mut self,
         pane: PaneId,
         bounds: Bounds<Pixels>,
         point: Point<Pixels>,
+        document: bool,
         cx: &mut Context<Self>,
     ) {
-        let side = side_at(bounds, point);
-        self.drag_over(DropTarget::Pane { pane, side }, bounds.contains(&point), cx);
+        let text = document && self.edits_text(pane, cx);
+        let reach = if text { TEXT_EDGE } else { Pixels::MAX };
+        let side = side_at(bounds, point, reach);
+        let target = if text && side.is_none() {
+            DropTarget::Text { pane }
+        } else {
+            DropTarget::Pane { pane, side }
+        };
+        self.drag_over(target, bounds.contains(&point), cx);
     }
 
     /// The tint over the part of a pane a drag would drop into.

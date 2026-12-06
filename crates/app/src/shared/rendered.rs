@@ -50,6 +50,8 @@ pub struct RenderedEditor<B: Hooks> {
     language: Option<crate::i18n::Language>,
     /// The block edited last, which Enter edits again.
     last_block: usize,
+    /// The block a document dragged over the editor is over.
+    drag_block: Option<usize>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -97,6 +99,7 @@ impl<B: Hooks> RenderedEditor<B> {
             remote_waiting: false,
             language: None,
             last_block: 0,
+            drag_block: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -166,6 +169,40 @@ impl<B: Hooks> RenderedEditor<B> {
         let range = block.range.clone();
         self.last_block = index;
         self.edit_range(range, at_end, window, cx);
+    }
+
+    /// Places the caret where a document dragged over the editor was
+    /// dropped, at `point`: in the edited block's text, or at the end of the
+    /// block it was over, which is then edited. Whether it found a place.
+    pub fn place_caret_for_drop(
+        &mut self,
+        point: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let edited = self
+            .active
+            .as_ref()
+            .and_then(|range| self.block_index_at(range.start));
+        match self.drag_block.take() {
+            // In the edited block, where in its text.
+            Some(index) if Some(index) == edited => {
+                if let Some(gpui_kit::component::input::InputHit {
+                    area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
+                    ..
+                }) = self.input.read(cx).hit_test(point)
+                {
+                    self.input
+                        .update(cx, |input, cx| input.set_selected_range(offset..offset, cx));
+                }
+                true
+            }
+            Some(index) => {
+                self.edit_block(index, true, window, cx);
+                true
+            }
+            None => self.active.is_some(),
+        }
     }
 
     /// Edits the block edited last again, from the keyboard.
@@ -414,6 +451,14 @@ impl<B: Hooks> RenderedEditor<B> {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.edit_block(index, true, window, cx)),
             )
+            // A document dragged over the block is linked at its end.
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
+                    if event.bounds.contains(&event.event.position) {
+                        this.drag_block = Some(index);
+                    }
+                },
+            ))
             .child(
                 div()
                     .flex_1()

@@ -1,8 +1,9 @@
 //! Dragging tabs and documents. A tab moves among its pane's tabs, to
 //! another pane, or into a new pane on a side of one. A document dragged
 //! from the file tree opens where it is dropped: among a pane's tabs, in a
-//! pane, or in a new pane on a side; dropped on the tree, it moves into a
-//! folder. Each has a way without dragging too (WCAG 2.5.7): the tab's menu,
+//! pane, or in a new pane on a side; dropped in the text of a document
+//! being edited, a link to it goes there; dropped on the tree, it moves into
+//! a folder. Each has a way without dragging too (WCAG 2.5.7): the tab's menu,
 //! the tree's menu, and the commands.
 
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
@@ -75,34 +76,49 @@ pub enum DropTarget {
     Tabs { pane: PaneId, position: usize },
     /// Over a pane's document: into the pane, or into a new pane on a side.
     Pane { pane: PaneId, side: Option<Side> },
+    /// Into the text of the document a pane edits, as a link to the dragged
+    /// document.
+    Text { pane: PaneId },
 }
 
 impl DropTarget {
     fn pane(self) -> PaneId {
         match self {
-            DropTarget::Tabs { pane, .. } | DropTarget::Pane { pane, .. } => pane,
+            DropTarget::Tabs { pane, .. }
+            | DropTarget::Pane { pane, .. }
+            | DropTarget::Text { pane } => pane,
         }
+    }
+
+    /// Whether it is over a pane's tabs rather than its document.
+    fn over_tabs(self) -> bool {
+        matches!(self, DropTarget::Tabs { .. })
     }
 }
 
-/// The side of `bounds` that `point` is within a quarter of the width or
-/// height from, the nearest if several; none in the middle.
-pub fn side_at(bounds: Bounds<Pixels>, point: Point<Pixels>) -> Option<Side> {
-    let width = bounds.size.width.max(px(1.));
-    let height = bounds.size.height.max(px(1.));
-    let x = (point.x - bounds.left()) / width;
-    let y = (point.y - bounds.top()) / height;
+/// The side of `bounds` that `point` is near, the nearest if several; none
+/// in the middle. Near is within a quarter of the width or height, or within
+/// `reach` if that is less, as over text, which takes the rest.
+pub fn side_at(bounds: Bounds<Pixels>, point: Point<Pixels>, reach: Pixels) -> Option<Side> {
+    let band_x = (bounds.size.width * 0.25).min(reach);
+    let band_y = (bounds.size.height * 0.25).min(reach);
+    let x = point.x - bounds.left();
+    let y = point.y - bounds.top();
     [
-        (x, Side::Left),
-        (1. - x, Side::Right),
-        (y, Side::Top),
-        (1. - y, Side::Bottom),
+        (x / band_x.max(px(1.)), Side::Left),
+        ((bounds.size.width - x) / band_x.max(px(1.)), Side::Right),
+        (y / band_y.max(px(1.)), Side::Top),
+        ((bounds.size.height - y) / band_y.max(px(1.)), Side::Bottom),
     ]
     .into_iter()
-    .filter(|(distance, _)| *distance < 0.25)
+    .filter(|(distance, _)| *distance < 1.)
     .min_by(|a, b| a.0.total_cmp(&b.0))
     .map(|(_, side)| side)
 }
+
+/// How near an edge of text being edited a dragged document opens a new
+/// pane rather than being linked in the text.
+pub const TEXT_EDGE: Pixels = px(32.);
 
 impl<B: Hooks> Workbench<B> {
     /// Where a drag would drop now, if anywhere.
@@ -120,7 +136,7 @@ impl<B: Hooks> Workbench<B> {
             match self.shell.drop {
                 Some(current)
                     if current.pane() == target.pane()
-                        && std::mem::discriminant(&current) == std::mem::discriminant(&target) =>
+                        && current.over_tabs() == target.over_tabs() =>
                 {
                     None
                 }
@@ -167,7 +183,29 @@ impl<B: Hooks> Workbench<B> {
                 pane,
                 side: Some(side),
             } => self.split_tab(dragged.pane, dragged.index, pane, side, window, cx),
+            // Tabs are not linked; only documents from the tree target text.
+            DropTarget::Text { .. } => {}
         }
+    }
+
+    /// Whether a pane edits a Markdown document now, in its text or a
+    /// rendered block, where a dragged document is linked.
+    pub(crate) fn edits_text(&self, pane: PaneId, cx: &App) -> bool {
+        let Some(tab) = self
+            .editing
+            .layout
+            .pane(pane)
+            .and_then(|pane| pane.active_tab())
+        else {
+            return false;
+        };
+        let Some(index) = self.editing.layout.pane(pane).map(|found| found.active) else {
+            return false;
+        };
+        tab.mode != super::layout::Mode::Preview
+            && self
+                .open_tab_at(pane, index)
+                .is_some_and(|open| open.kind.is_none() && open.editor.read(cx).editable())
     }
 
     /// Opens a document dragged from the file tree where it was dropped:
@@ -184,6 +222,10 @@ impl<B: Hooks> Workbench<B> {
         };
         if dragged.folder {
             cx.notify();
+            return;
+        }
+        if let DropTarget::Text { pane } = target {
+            self.link_dropped(dragged.resource, pane, window, cx);
             return;
         }
         self.save_editor(cx);
@@ -219,7 +261,39 @@ impl<B: Hooks> Workbench<B> {
                 self.editing.layout.split_with(pane, side, Tab::blank());
                 self.open_document(dragged.resource, window, cx);
             }
+            DropTarget::Text { .. } => {}
         }
+    }
+
+    /// Puts a link to a dropped document where it was dropped in the text a
+    /// pane edits, or at its caret.
+    fn link_dropped(
+        &mut self,
+        resource: ItemId,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.layout.focused != pane {
+            self.focus_pane(pane, window, cx);
+        }
+        let point = window.mouse_position();
+        let Some(open) = self.active_tab() else {
+            return;
+        };
+        let (editor, rendered) = (open.editor.clone(), open.rendered.clone());
+        if editor.read(cx).resource() == resource {
+            return;
+        }
+        let placed = match (self.mode(), rendered) {
+            (Some(super::layout::Mode::Rendered), Some(rendered)) => rendered
+                .update(cx, |rendered, cx| {
+                    rendered.place_caret_for_drop(point, window, cx)
+                }),
+            _ => editor.update(cx, |editor, cx| editor.place_caret_at(point, cx)),
+        };
+        let _ = placed;
+        self.insert_document_link(resource, 0, window, cx);
     }
 
     /// Moves a tab of `from` to `position` among the tabs of `to`, counted
@@ -311,15 +385,15 @@ impl<B: Hooks> Workbench<B> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, side_at};
-    use gpui_kit::{Bounds, point, px, size};
+    use super::{Side, TEXT_EDGE, side_at};
+    use gpui_kit::{Bounds, Pixels, point, px, size};
 
     /// A drop near an edge of a pane opens a new pane on that side; in the
     /// middle, it goes into the pane.
     #[test]
     fn sides_are_the_outer_quarters() {
         let bounds = Bounds::new(point(px(100.), px(100.)), size(px(400.), px(200.)));
-        let at = |x: f32, y: f32| side_at(bounds, point(px(x), px(y)));
+        let at = |x: f32, y: f32| side_at(bounds, point(px(x), px(y)), Pixels::MAX);
         assert_eq!(at(300., 200.), None);
         assert_eq!(at(110., 200.), Some(Side::Left));
         assert_eq!(at(490., 200.), Some(Side::Right));
@@ -328,5 +402,10 @@ mod tests {
         // In a corner, the nearer edge.
         assert_eq!(at(105., 140.), Some(Side::Left));
         assert_eq!(at(180., 105.), Some(Side::Top));
+        // Over text, only a narrow band at each edge.
+        let text = |x: f32, y: f32| side_at(bounds, point(px(x), px(y)), TEXT_EDGE);
+        assert_eq!(text(150., 140.), None);
+        assert_eq!(text(120., 200.), Some(Side::Left));
+        assert_eq!(text(300., 285.), Some(Side::Bottom));
     }
 }

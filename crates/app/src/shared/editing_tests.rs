@@ -1031,3 +1031,74 @@ fn a_tabs_menu_moves_it_without_dragging(cx: &mut TestAppContext) {
     choose(cx, 1, &crate::i18n::tr("command.split_right"));
     assert_eq!(panes(cx, &workbench), [vec!["Beta"], vec!["Alpha"]]);
 }
+
+/// A document dragged from the file tree into the text of the document a
+/// pane edits is linked where it is dropped, in the source and in a
+/// rendered block.
+#[gpui_kit::test]
+fn a_document_dropped_in_the_text_is_linked_there(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt as _;
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Source, window, cx);
+    });
+    let beta_row = |window: &mut gpui_kit::Window| {
+        window
+            .find_all_by_role(gpui_kit::Role::TreeItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Beta"))
+            .expect("the row")
+            .bounds()
+            .center()
+    };
+    // Onto the start of the source's first line.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let from = beta_row(window);
+        let text = window
+            .find_by_label(&crate::i18n::tr("editor.text"))
+            .bounds();
+        let to = gpui_kit::point(
+            text.left() + gpui_kit::px(4.),
+            text.top() + gpui_kit::px(8.),
+        );
+        drag(window, from, to, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let text = backend.text(ALPHA);
+    assert!(text.starts_with("[Beta]("), "{text}");
+    assert!(
+        text.ends_with("# Alpha\n\nFirst paragraph\n\n- one\n- two"),
+        "{text}"
+    );
+
+    // Onto a rendered block: at its end.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(Mode::Rendered, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let from = beta_row(window);
+        let block = window
+            .find(gpui_kit::ElementId::NamedInteger(
+                "rendered-block".into(),
+                1,
+            ))
+            .bounds()
+            .center();
+        drag(window, from, block, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let text = backend.text(ALPHA);
+    assert!(text.contains("First paragraph[Beta]("), "{text}");
+}
