@@ -101,6 +101,14 @@ impl<B: Hooks> Workbench<B> {
             .flatten()
     }
 
+    /// The document types of the plugins turned on, which New followed by
+    /// a type's name creates, in the file tree's and the empty tab's offers.
+    pub fn document_types(&self) -> Vec<DocumentType> {
+        self.plugin_host()
+            .map(|host| document_types(&enabled(host.as_ref())))
+            .unwrap_or_default()
+    }
+
     /// What plugins offer now, for the command palette.
     pub fn plugin_actions(&self, cx: &App) -> Vec<PluginAction> {
         let Some(host) = self.plugin_host() else {

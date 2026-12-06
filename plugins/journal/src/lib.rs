@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use view::{PAGE, State, t};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.journal","name":{"en":"Journal","ja":"ジャーナル"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Short entries with the time they were written, in a timeline, with tags and the activity of the last weeks.","ja":"日時付きの短いメモをタイムラインに書き留めます。タグで絞り込め、書いた日を一覧できます。"},"contributes":{"document_types":[{"id":"journal","name":{"en":"Journal","ja":"ジャーナル"}}]}}"#
+    r#"{"id":"org.refmd.journal","name":{"en":"Journal","ja":"ジャーナル"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Short entries with the time they were written, in a timeline, with tags and the activity of the last weeks.","ja":"日時付きの短いメモをタイムラインに書き留めます。タグで絞り込め、書いた日を一覧できます。"},"contributes":{"document_types":[{"id":"journal","name":{"en":"Journal","ja":"ジャーナル"},"icon":"notebook-pen"}]}}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Journal);

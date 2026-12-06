@@ -701,6 +701,69 @@ impl<B: Hooks> Workbench<B> {
             })
             .into_any_element()
         };
+        // Below the rows, a secondary click creates at the workspace's top:
+        // a document, a folder, or a document of a plugin's type.
+        let types = if editable {
+            self.document_types()
+        } else {
+            Vec::new()
+        };
+        let this = cx.entity().downgrade();
+        let area = div()
+            .id("files-empty-area")
+            .test_support()
+            .flex_1()
+            .min_h(rems(4.));
+        let empty_area: AnyElement = if !editable {
+            area.into_any_element()
+        } else {
+            area.context_menu(move |popup, _, _| {
+                let (document, folder) = (this.clone(), this.clone());
+                let mut popup = popup
+                    .item(
+                        PopupMenuItem::new(tr("workbench.new_document"))
+                            .icon(Icon::new(Lucide::FilePlus))
+                            .on_click(move |_, window, cx| {
+                                document
+                                    .update(cx, |this, cx| {
+                                        this.folder = None;
+                                        this.new_document(window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(tr("workbench.new_folder"))
+                            .icon(Icon::new(Lucide::FolderPlus))
+                            .on_click(move |_, window, cx| {
+                                folder
+                                    .update(cx, |this, cx| {
+                                        this.folder = None;
+                                        this.new_folder(window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    );
+                for kind in &types {
+                    let (this, kind) = (this.clone(), kind.clone());
+                    let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
+                    popup = popup.item(
+                        PopupMenuItem::new(label)
+                            .icon(Icon::new(kind.icon))
+                            .on_click(move |_, window, cx| {
+                                let kind = kind.clone();
+                                this.update(cx, |this, cx| {
+                                    this.folder = None;
+                                    this.new_typed_document(kind, window, cx)
+                                })
+                                .ok();
+                            }),
+                    );
+                }
+                popup
+            })
+            .into_any_element()
+        };
         v_flex()
             .size_full()
             .child(actions)
@@ -714,7 +777,7 @@ impl<B: Hooks> Workbench<B> {
                     .px_2()
                     .pb_2()
                     .overflow_y_scroll()
-                    .child(body),
+                    .child(v_flex().min_h_full().child(body).child(empty_area)),
             )
             .into_any_element()
     }
@@ -753,8 +816,9 @@ impl<B: Hooks> Workbench<B> {
         let Some(workbench) = this.upgrade() else {
             return popup;
         };
-        let (folder, editable) = {
+        let (folder, editable, types) = {
             let workbench = workbench.read(cx);
+            let types = workbench.document_types();
             let folder = workbench
                 .documents
                 .iter()
@@ -762,7 +826,7 @@ impl<B: Hooks> Workbench<B> {
             let editable = workbench
                 .workspace
                 .is_some_and(|workspace| workbench.can_edit_in(workspace));
-            (folder, editable)
+            (folder, editable, types)
         };
         let run =
             |label: SharedString,
@@ -799,8 +863,24 @@ impl<B: Hooks> Workbench<B> {
                             this.folder = Some(folder);
                             this.new_folder(window, cx)
                         },
-                    ))
-                    .separator();
+                    ));
+                // And a document of each plugin's type, as a journal.
+                for kind in types {
+                    let this = this.clone();
+                    let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
+                    let icon = Icon::new(kind.icon);
+                    popup = popup.item(PopupMenuItem::new(label).icon(icon).on_click(
+                        move |_, window, cx| {
+                            let kind = kind.clone();
+                            this.update(cx, |this, cx| {
+                                this.folder = Some(resource);
+                                this.new_typed_document(kind, window, cx)
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                popup = popup.separator();
             }
             popup = popup.item(run(
                 tr("shell.folder_details"),

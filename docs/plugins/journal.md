@@ -15,8 +15,10 @@ documents, and makes no network requests.
 
 ## 2. Use
 
-**New Journal** in the command palette creates a journal in the folder
-shown. It opens in the journal's view:
+**New Journal** creates a journal and opens it: in a folder from the
+folder's menu in the file tree, at the top of the workspace from the
+tree's menu below its rows, and in the folder shown from a new, empty tab
+or the command palette. It opens in the journal's view:
 
 - A box to write an entry in, and **Add entry**, which adds it with the
   date and time on the device's clock. An entry may have several lines and

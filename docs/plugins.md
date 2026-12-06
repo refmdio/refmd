@@ -233,9 +233,13 @@ which plugin the document needs (F-EXT-6).
 - A document's type, in its encrypted metadata, is the plugin's identifier
   and the type's identifier joined by `/`, such as `org.example.kanban/board`.
   Identifiers of contributions are not empty and contain no `/`.
-- The command palette offers New followed by the type's name for each type of
-  a plugin that is turned on, which creates a document of the type, titled
-  with its name, in the folder shown. A plugin creates one with
+- New followed by the type's name, for each type of a plugin that is turned
+  on, creates a document of the type, titled with its name: in the folder
+  shown from the command palette and from a new, empty tab, in the folder
+  from a folder's menu in the file tree, and at the top of the workspace
+  from the tree's menu below its rows. `icon`, optional, is its
+  icon there: `notebook-pen`, `calendar`, `kanban`, or `list-todo`, and a
+  puzzle piece otherwise. A plugin creates one with
   `document.create`, giving `type` as its type's identifier, with or without
   its own prefix; a plugin creates only Markdown documents and documents of
   its own types.

@@ -60,6 +60,9 @@ app_icons!(
     TextSearch,
     Trash,
     Users,
+    ListTodo,
+    NotebookPen,
+    SquareKanban,
 );
 
 /// The desktop client's icons: the application's, then GPUI Kit's own set.

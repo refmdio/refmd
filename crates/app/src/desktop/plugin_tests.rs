@@ -477,3 +477,140 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
     });
     settle(cx, "delete the entry", &|_| text(&engine).trim().is_empty());
 }
+
+/// A journal is created from the file tree, in a folder from the folder's
+/// menu and at the top from the menu below the rows, and from a new, empty
+/// tab, as well as from the command palette.
+#[gpui_kit::test]
+fn journals_are_created_from_the_tree_and_an_empty_tab(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_FOLDER;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    if backend.plugins().plugin("org.refmd.journal").is_none() {
+        eprintln!("the official plugins aren't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let folder = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Diary", KIND_FOLDER, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let journals = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
+        engine
+            .lock()
+            .unwrap()
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind == "org.refmd.journal/journal")
+            .map(|d| d.parent)
+            .collect::<Vec<_>>()
+    };
+
+    // The folder's menu offers New Journal after New document and New
+    // folder, and creates it in the folder.
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+        window.render_frame(cx);
+        let center = window
+            .find_all_by_role(gpui_kit::Role::TreeItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Diary"))
+            .expect("the folder's row")
+            .bounds()
+            .center();
+        window.pointer_down(center, gpui_kit::MouseButton::Right, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Right, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+        window.render_frame(cx);
+        let labels: Vec<String> = window
+            .find_all_by_role(gpui_kit::Role::MenuItem)
+            .into_iter()
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect();
+        let at = |label: &str| labels.iter().position(|found| found == label);
+        assert!(
+            at("New folder") < at("New Journal") && at("New Journal").is_some(),
+            "{labels:?}"
+        );
+        let item = window
+            .find_all_by_label("New Journal")
+            .into_iter()
+            .find(|item| item.role() == Some(gpui_kit::Role::MenuItem))
+            .expect("New Journal in the folder's menu")
+            .bounds()
+            .center();
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    settle(cx, "create the journal in the folder", &|_| {
+        journals(&engine) == vec![Some(folder)]
+    });
+    settle(cx, "open it", &|cx| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .active_tab()
+                .is_some_and(|open| open.view.is_some())
+        })
+    });
+
+    // Below the rows, the tree's menu creates one at the workspace's top.
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::TestEventExt as _;
+        window.render_frame(cx);
+        let center = window.find("files-empty-area").bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Right, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Right, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+        window.render_frame(cx);
+        let item = window
+            .find_all_by_label("New Journal")
+            .into_iter()
+            .find(|item| item.role() == Some(gpui_kit::Role::MenuItem))
+            .expect("New Journal below the rows")
+            .bounds()
+            .center();
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    settle(cx, "create a journal at the top", &|_| {
+        journals(&engine).contains(&None)
+    });
+
+    // A new, empty tab offers it beside a new document.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.folder = None;
+            workbench.new_tab(window, cx)
+        });
+        window.render_frame(cx);
+        window.click("empty-new-org.refmd.journal/journal", cx);
+    })
+    .unwrap();
+    settle(cx, "create a journal from the empty tab", &|_| {
+        journals(&engine).len() == 3
+    });
+}

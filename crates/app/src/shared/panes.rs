@@ -827,6 +827,39 @@ impl<B: Hooks> Workbench<B> {
         let editable = self
             .workspace
             .is_some_and(|workspace| self.can_edit_in(workspace));
+        // A document of each plugin's type, as a journal, after Markdown.
+        let types: Vec<AnyElement> = if editable {
+            self.document_types()
+                .into_iter()
+                .map(|kind| {
+                    let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
+                    let id = SharedString::from(format!("empty-new-{}", kind.kind()));
+                    let icon = Icon::new(kind.icon);
+                    Button::new(id)
+                        .outline()
+                        .rounded(px(999.))
+                        .accessibility_label(label.clone())
+                        .min_w(rems(10.5))
+                        .h(rems(2.375))
+                        .px_3()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .text_size(rems(0.875))
+                                .child(icon.small())
+                                .child(div().flex_1().child(label)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_typed_document(kind.clone(), window, cx)
+                        }))
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         v_flex()
             .id("empty-tab")
             .flex_1()
@@ -847,6 +880,7 @@ impl<B: Hooks> Workbench<B> {
                             cx,
                         ))
                     })
+                    .children(types)
                     .child(action(
                         "empty-go-to",
                         Icon::new(IconName::Search),
