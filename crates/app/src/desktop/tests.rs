@@ -3741,11 +3741,20 @@ fn comments_work_in_rendered_editing(cx: &mut TestAppContext) {
         })
         .expect("open test window")
     });
+    // The comments are read in plain Markdown; switched to rendered editing,
+    // the tab marks them there too.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
             workbench.open_document(plan.into(), window, cx);
-            workbench.set_mode(Mode::Rendered, window, cx);
             workbench.show_comments(window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_mode(Mode::Rendered, window, cx)
         });
         window.render_frame(cx);
     })

@@ -399,10 +399,6 @@ impl<B: Hooks> Workbench<B> {
             self.show_carets(document, cx);
         }
         self.prepare_mode(key, tab.mode, window, cx);
-        // A new pane of a document marks its comments too.
-        if self.editing.marks.contains_key(&document) {
-            self.apply_marks(document, cx);
-        }
     }
 
     /// Creates what a tab's mode shows.
@@ -413,6 +409,14 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.make_mode(key, mode, window, cx);
+        // A view or rendered editor made now marks the document's comments.
+        if self.editing.marks.contains_key(&(key.1, key.2)) {
+            self.apply_marks((key.1, key.2), cx);
+        }
+    }
+
+    fn make_mode(&mut self, key: TabKey, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.editing.open.get(&key) else {
             return;
         };
