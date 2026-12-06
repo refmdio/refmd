@@ -338,17 +338,14 @@ const TEXT: f32 = 4.5;
 const LARGE_TEXT: f32 = 3.;
 
 /// The background the design tokens give a part, by its name and those of
-/// the parts it is in: the sidebar's, the status bar's, a tab bar's, an
-/// overlay's, or the window's.
+/// the parts it is in: the window's frame around documents (the sidebars,
+/// the tabs, and the status bar), an overlay's, or the window's.
 fn token_background(chain: &[PartName], cx: &App) -> Hsla {
     let theme = Theme::global(cx);
     for part in chain.iter().rev() {
         let color = match part.name {
-            "sidebar" | "sidebar-header" | "tree" | "tree-item" | "workspace-switcher" => {
-                theme.sidebar
-            }
-            "status-bar" => theme.status_bar,
-            "tab-bar" | "tab" => theme.tab_bar,
+            "sidebar" | "sidebar-header" | "tree" | "tree-item" | "workspace-switcher"
+            | "status-bar" | "tab-bar" | "tab" => theme.sidebar,
             "dialog" | "sheet" | "command-palette" | "notification" => theme.popover,
             _ => continue,
         };

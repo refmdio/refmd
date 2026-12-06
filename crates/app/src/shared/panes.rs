@@ -212,7 +212,9 @@ impl<B: Hooks> Workbench<B> {
             .w_full()
             .items_end()
             .pl_2()
-            .bg(theme.tab_bar)
+            // The tabs are on the window's frame, as the sidebars are; the
+            // document under them has its own color.
+            .bg(theme.sidebar)
             .border_b_1()
             .border_color(theme.border)
             .themed(&header_chain, cx)

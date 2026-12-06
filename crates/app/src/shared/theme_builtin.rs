@@ -3,7 +3,7 @@
 //! section 8). Text reaches 7:1 against its backgrounds (WCAG 2.2 AAA, 1.4.6)
 //! and borders and focus indicators reach 3:1 or more.
 
-use gpui_kit::component::ThemeSet;
+use gpui_kit::component::{ThemeConfig, ThemeSet};
 
 const HIGH_CONTRAST: &str = r##"{
   "name": "High Contrast",
@@ -209,6 +209,16 @@ const HIGH_CONTRAST: &str = r##"{
 }"##;
 
 /// The high-contrast theme, light and dark.
+/// GPUI Kit's default dark theme with the window's frame — the sidebars,
+/// the tabs, and the status bar — a shade lighter than the document, as its
+/// tab bar and status bar are, rather than the document's own color, so
+/// that the frame and the document are told apart as in the light theme.
+pub fn default_dark(base: &ThemeConfig) -> ThemeConfig {
+    let mut theme = base.clone();
+    theme.colors.sidebar = base.colors.tab_bar.clone();
+    theme
+}
+
 pub fn high_contrast() -> ThemeSet {
     serde_json::from_str(HIGH_CONTRAST).expect("the high-contrast theme is valid")
 }
@@ -221,6 +231,35 @@ mod tests {
 
     use super::*;
     use crate::shared::contrast::{adjusted, contrast_ratio};
+
+    /// In both default themes the window's frame and the document have
+    /// colors of their own.
+    #[gpui_kit::test]
+    fn the_default_themes_tell_the_frame_from_the_document(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let registry = gpui_kit::component::ThemeRegistry::global(cx);
+            let light = registry.default_light_theme().as_ref().clone();
+            let dark = default_dark(registry.default_dark_theme());
+            for config in [light, dark] {
+                let mut theme = Theme::default();
+                theme.apply_config(&Rc::new(config.clone()));
+                let colors = theme.colors;
+                // A visible step of lightness, not a rounding difference.
+                let step = |a: gpui_kit::Hsla, b: gpui_kit::Hsla| (a.l - b.l).abs();
+                assert!(
+                    step(colors.sidebar, colors.background) >= 0.015,
+                    "{}",
+                    config.name
+                );
+                assert!(
+                    step(colors.sidebar_accent, colors.sidebar) >= 0.015,
+                    "{}",
+                    config.name
+                );
+            }
+        });
+    }
 
     /// Text pairs of the theme reach 7:1 (AAA) without adjustment.
     #[test]

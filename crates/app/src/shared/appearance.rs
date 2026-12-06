@@ -832,7 +832,7 @@ fn configurations(theme: &ThemeChoice, cx: &App) -> (Rc<ThemeConfig>, Rc<ThemeCo
     let registry = ThemeRegistry::global(cx);
     let default = (
         registry.default_light_theme().clone(),
-        registry.default_dark_theme().clone(),
+        Rc::new(theme_builtin::default_dark(registry.default_dark_theme())),
     );
     match theme {
         ThemeChoice::Default => default,
