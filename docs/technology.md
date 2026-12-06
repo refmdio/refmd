@@ -247,9 +247,10 @@ evaluation against WCAG 2.2 of both clients and the server pages.
   that assistive technology reaches has no name.
 - **Keyboard.** Every control is reached with Tab and Shift+Tab, and every
   command is in the command palette, with a shortcut the user can change.
-  The sidebar's tree takes only the pointer, so Go to Document and Switch
-  Workspace choose documents, folders, and workspaces by typing part of
-  their names; Widen Pane and Narrow Pane resize the panes that dividers
+  The file tree moves with the arrow keys, Home, and End, opens a row with
+  Enter, and opens its menu, with renaming and moving, with Shift+F10; Go
+  to Document and Switch Workspace also choose documents, folders, and
+  workspaces by typing part of their names; Widen Pane and Narrow Pane resize the panes that dividers
   resize by dragging; Next Tab, Previous Tab, Focus Next Pane, and Focus
   Previous Pane move between tabs and panes. In a document's text, where Tab
   indents, Escape moves focus to the controls before it, so the text is not

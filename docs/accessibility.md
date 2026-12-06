@@ -145,6 +145,14 @@ names, states, text, caret, and selection, and logged focus, text, caret,
 selection, name, and announcement events. Keys were sent to the window,
 and each step was compared with what Orca said.
 
+The check ran before the workbench took its present layout. Since then the
+workspaces moved from a tree to a menu at the sidebar's foot, a document's
+reading view became one button, the settings and a workspace's members,
+audit log, trash, and transfers became dialogs of pages, sharing became a
+popover under its button, and the file tree gained renaming in place. The
+automated checks of section 1 cover these; Orca's reading of them is to be
+checked again (section 7).
+
 What Orca read:
 
 - Sign-in: each step as it appears, with focus on its main control: "Sign
@@ -290,5 +298,8 @@ The publication pages were not evaluated.
 
 - The web client's DOM mirror of the accessibility tree (section 5).
 - The findings of section 4.1 that are not fixed.
+- Orca's reading of the workbench in its present layout (section 4.1): the
+  tabs and the ribbon, the workspace menu, the file tree's menu and
+  renaming, the dialogs of pages, and the share popover.
 - Screen reader testing with VoiceOver on macOS and with NVDA and Narrator
   on Windows, and of the web client once its mirror exists.
