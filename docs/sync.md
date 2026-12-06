@@ -69,7 +69,12 @@ The server authenticates users and guests, not devices. Every key a device
 uses is certified in its account log, and every structure it signs names its
 certificate, so the server needs no device credential to enforce access.
 
-Connections use TLS 1.3 with hybrid post-quantum key exchange. Clients use
+Connections use TLS 1.3 with hybrid post-quantum key exchange
+(X25519MLKEM768, or SecP256r1MLKEM768). The native and command-line clients
+offer nothing else to the server and refuse a server, or a proxy in front of
+it, that does not agree to them; connections to other hosts, such as plugin
+and theme addresses, prefer them and accept what those hosts offer. The web
+client uses the browser's TLS. Clients use
 Phoenix binary frames: event names are text, and payloads that carry protocol
 data are the binary encodings defined below. Replies that report a status are
 JSON objects.

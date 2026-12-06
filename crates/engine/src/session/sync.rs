@@ -171,7 +171,7 @@ async fn connection(context: &Context) -> Result<Exit, SessionError> {
     let client = Client::connect_with(
         &context.server.socket_url(),
         tokens,
-        Some(super::http::tls_config()),
+        Some(super::http::server_tls()),
         context.engine.clone(),
     )
     .await

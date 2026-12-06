@@ -13,7 +13,7 @@ model, N1).
 | RefMD server | One Elixir release, built by the repository's `Dockerfile`, serving the API, the WebSocket channels, the web client, and published pages on port 4000 |
 | PostgreSQL 19 or later | Accounts, logs, keys, and every stored object |
 | Attachment storage | A local directory, or an S3-compatible bucket |
-| Reverse proxy | Terminates TLS 1.3, preferably with hybrid post-quantum key exchange, and forwards WebSocket upgrades |
+| Reverse proxy | Terminates TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768), which the native clients require, such as nginx with OpenSSL 3.5 or later or Caddy 2.10 or later, and forwards WebSocket upgrades |
 | SMTP relay | Login codes and invitations |
 
 `deploy/compose.yaml` runs the server and PostgreSQL on one host, with

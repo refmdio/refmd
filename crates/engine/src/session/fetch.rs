@@ -99,7 +99,8 @@ async fn fetch_following(mut request: FetchRequest) -> Result<FetchResponse, Htt
 }
 
 async fn send(request: &FetchRequest) -> Result<FetchResponse, HttpError> {
-    let (mut stream, host) = connect(&request.url).await?;
+    // Plugins reach hosts other than the RefMD server.
+    let (mut stream, host) = connect(&request.url, super::http::other_tls()).await?;
     let mut target = request.url.path().to_owned();
     if let Some(query) = request.url.query() {
         target.push('?');

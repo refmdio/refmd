@@ -62,34 +62,65 @@ impl Response {
     }
 }
 
-/// The TLS configuration shared by HTTP requests and the WebSocket: the
-/// platform's trusted roots, which include roots an administrator installed
-/// for a self-hosted server, and the Web PKI roots.
-pub fn tls_config() -> Arc<rustls::ClientConfig> {
+/// The TLS configuration of connections to the RefMD server, by HTTP and the
+/// WebSocket: TLS 1.3 only, with hybrid post-quantum key exchange only
+/// (synchronization, section 2), so that a connection is never agreed on a
+/// key a quantum computer could later recover. A server, or a proxy in front
+/// of it, without them is refused.
+pub fn server_tls() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let native = rustls_native_certs::load_native_certs();
-            for certificate in native.certs {
-                let _ = roots.add(certificate);
-            }
-            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .expect("default protocol versions")
-                .with_root_certificates(roots)
+            use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+            let provider = rustls::crypto::CryptoProvider {
+                kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768],
+                ..default_provider()
+            };
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("TLS 1.3 with the provider's suites")
+                .with_root_certificates(roots())
                 .with_no_client_auth();
             Arc::new(config)
         })
         .clone()
 }
 
+/// The TLS configuration of connections to other servers, such as the
+/// addresses plugins and themes are installed from and the hosts plugins
+/// reach: hybrid post-quantum key exchange and TLS 1.3 first, and what such
+/// a server offers otherwise.
+pub fn other_tls() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("default protocol versions")
+                .with_root_certificates(roots())
+                .with_no_client_auth();
+            Arc::new(config)
+        })
+        .clone()
+}
+
+/// The trusted roots: the platform's, which include roots an administrator
+/// installed for a self-hosted server, and the Web PKI roots.
+fn roots() -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let native = rustls_native_certs::load_native_certs();
+    for certificate in native.certs {
+        let _ = roots.add(certificate);
+    }
+    roots
+}
+
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
-/// Sends a request and reads the whole response.
+/// Sends a request to the RefMD server and reads the whole response.
 pub async fn request(
     method: &str,
     url: &Url,
@@ -101,8 +132,11 @@ pub async fn request(
         .map_err(|_| HttpError::Timeout)?
 }
 
-/// Opens a connection to the URL's server, over TLS for `https`.
-pub(crate) async fn connect(url: &Url) -> Result<(Box<dyn Stream>, String), HttpError> {
+/// Opens a connection to the URL's server, over TLS for `https` with `tls`.
+pub(crate) async fn connect(
+    url: &Url,
+    tls: Arc<rustls::ClientConfig>,
+) -> Result<(Box<dyn Stream>, String), HttpError> {
     let host = url
         .host_str()
         .ok_or_else(|| HttpError::Url("no host".into()))?
@@ -116,7 +150,7 @@ pub(crate) async fn connect(url: &Url) -> Result<(Box<dyn Stream>, String), Http
         "https" => {
             let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
                 .map_err(|error| HttpError::Tls(error.to_string()))?;
-            let connector = tokio_rustls::TlsConnector::from(tls_config());
+            let connector = tokio_rustls::TlsConnector::from(tls);
             Box::new(connector.connect(name, tcp).await?)
         }
         "http" => Box::new(tcp),
@@ -131,7 +165,7 @@ async fn send(
     headers: &[(&str, &str)],
     body: Option<(&str, &[u8])>,
 ) -> Result<Response, HttpError> {
-    let (mut stream, host) = connect(url).await?;
+    let (mut stream, host) = connect(url, server_tls()).await?;
 
     let mut target = url.path().to_owned();
     if let Some(query) = url.query() {
@@ -315,6 +349,69 @@ pub fn form(fields: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that records the key exchange groups a client offers and
+    /// then gives up, having no certificate.
+    #[derive(Debug, Default)]
+    struct Recorder(std::sync::Mutex<Option<Vec<rustls::NamedGroup>>>);
+
+    impl rustls::server::ResolvesServerCert for Recorder {
+        fn resolve(
+            &self,
+            hello: rustls::server::ClientHello<'_>,
+        ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+            *self.0.lock().unwrap() = Some(hello.named_groups().unwrap_or_default().to_vec());
+            None
+        }
+    }
+
+    /// Sends the client's first flight to a server of `versions`; what the
+    /// client offered, once the server agreed on a version.
+    fn offered(
+        client: Arc<rustls::ClientConfig>,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> Option<Vec<rustls::NamedGroup>> {
+        let recorder = Arc::new(Recorder::default());
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(versions)
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(recorder.clone());
+        let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+        let name = ServerName::try_from("refmd.example").unwrap();
+        let mut client = rustls::ClientConnection::new(client, name).unwrap();
+        let mut flight = Vec::new();
+        client.write_tls(&mut flight).unwrap();
+        server.read_tls(&mut &flight[..]).unwrap();
+        assert!(server.process_new_packets().is_err(), "no certificate");
+        recorder.0.lock().unwrap().take()
+    }
+
+    /// The RefMD server is offered TLS 1.3 with hybrid post-quantum key
+    /// exchange alone, so that a server or proxy without them is refused;
+    /// other hosts are offered them first, with what they may offer instead.
+    #[test]
+    fn the_server_is_reached_only_over_post_quantum_tls_1_3() {
+        use rustls::NamedGroup;
+        use rustls::version::{TLS12, TLS13};
+        assert_eq!(
+            offered(server_tls(), &[&TLS13, &TLS12]),
+            Some(vec![
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::secp256r1MLKEM768
+            ])
+        );
+        assert_eq!(offered(server_tls(), &[&TLS12]), None, "TLS 1.2 refused");
+        let other = offered(other_tls(), &[&TLS13, &TLS12]).unwrap();
+        assert_eq!(other[0], NamedGroup::X25519MLKEM768);
+        assert!(other.contains(&NamedGroup::X25519));
+        assert!(
+            offered(other_tls(), &[&TLS12]).is_some(),
+            "TLS 1.2 elsewhere"
+        );
+    }
 
     #[test]
     fn parses_lengths_chunks_and_closed_connections() {
