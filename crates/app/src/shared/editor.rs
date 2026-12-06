@@ -468,8 +468,9 @@ impl<B: Backend> Focusable for DocumentEditor<B> {
     }
 }
 
-impl<B: Backend> Render for DocumentEditor<B> {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl<B: Backend> DocumentEditor<B> {
+    /// Words its placeholders in the interface's language, once it changed.
+    pub fn follow_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let language = crate::i18n::current();
         if self.language != Some(language) {
             self.language = Some(language);
@@ -480,6 +481,12 @@ impl<B: Backend> Render for DocumentEditor<B> {
                 body.set_placeholder(tr("editor.placeholder"), window, cx)
             });
         }
+    }
+}
+
+impl<B: Backend> Render for DocumentEditor<B> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_language(window, cx);
         if self.pending {
             // The text arrives from the server; nothing can be typed before.
             return v_flex()

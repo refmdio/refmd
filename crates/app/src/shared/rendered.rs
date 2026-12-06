@@ -46,6 +46,8 @@ pub struct RenderedEditor<B: Hooks> {
     carets: Vec<Caret>,
     /// A change from others arrived while text was being composed.
     remote_waiting: bool,
+    /// The interface's language its placeholder is worded in.
+    language: Option<crate::i18n::Language>,
     /// The block edited last, which Enter edits again.
     last_block: usize,
     focus: FocusHandle,
@@ -93,6 +95,7 @@ impl<B: Hooks> RenderedEditor<B> {
             views: HashMap::new(),
             carets: Vec::new(),
             remote_waiting: false,
+            language: None,
             last_block: 0,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -484,6 +487,17 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .collect();
         self.views
             .retain(|source, _| sources.contains(source.as_str()));
+        // The placeholders follow the interface's language: this view's,
+        // and those of the document's title and text it shows.
+        let language = crate::i18n::current();
+        if self.language != Some(language) {
+            self.language = Some(language);
+            self.input.update(cx, |input, cx| {
+                input.set_placeholder(tr("editor.placeholder"), window, cx)
+            });
+            self.editor
+                .update(cx, |editor, cx| editor.follow_language(window, cx));
+        }
         let empty = self.blocks.is_empty() && active.is_none();
         let editable = self.editor.read(cx).editable();
         let title = self.editor.read(cx).title_input().clone();
