@@ -607,7 +607,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     .min_h_0()
                     .child(
                         Editor::new(&self.body)
-                            .gutter_style(GutterStyle::default().with_gap(rems(1.)))
+                            .gutter_style(GutterStyle::default().with_gap(rems(GUTTER_GAP)))
                             .readonly(!self.editable)
                             .h_full()
                             .appearance(false)
@@ -661,6 +661,9 @@ pub fn title_field(title: &Entity<InputState>, editable: bool) -> Input {
         .font_weight(FontWeight::BOLD)
         .aria_label(tr("editor.title"))
 }
+
+/// The space between plain Markdown's line numbers and its text, in rem.
+pub const GUTTER_GAP: f32 = 1.75;
 
 /// Keeps the gutter of plain Markdown's line numbers on the document's
 /// background, which its text is drawn on, rather than a code editor's, in
