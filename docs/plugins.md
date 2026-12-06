@@ -440,7 +440,10 @@ to each open view; the plugin may return an updated view.
   when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
   missing renderer leaves its blocks unrendered, and the preview says how to
   build it; the client never stops working for lack of one.
-- **Other plugins** are installed from a file or an HTTPS URL. Before
+- **Other plugins** are installed from a file or an HTTPS URL, chosen in
+  the menu of the Install button of the plugins' settings, as themes are in
+  the appearance settings; an address is typed in a field that opens under
+  the button and says what is wrong with an address it cannot use. Before
   installing, the client shows the plugin's name, publisher, version,
   description, requested capabilities, and module hash, and grants nothing
   until the user grants it.

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
@@ -105,8 +105,11 @@ pub struct AppearancePanel {
     form: Option<SettingsForm>,
     /// An update found for the installed theme in use.
     update: Option<(String, Update)>,
-    /// The address field, while the user enters an address.
+    /// The address field, made when the panel is first drawn, whether it
+    /// shows, and what is wrong with the address typed.
     address: Option<Entity<InputState>>,
+    address_open: bool,
+    address_error: Option<SharedString>,
     /// Whether the colors below the minimum contrast are listed.
     contrast_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -120,6 +123,8 @@ impl AppearancePanel {
             form: None,
             update: None,
             address: None,
+            address_open: false,
+            address_error: None,
             contrast_open: false,
             _subscriptions: Vec::new(),
         }
@@ -246,39 +251,62 @@ impl AppearancePanel {
         .detach();
     }
 
-    fn show_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.address.is_none() {
-            let input = cx
-                .new(|cx| InputState::new(window, cx).placeholder(tr("theme.address_placeholder")));
-            let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.install_from_address(window, cx);
-                }
-            });
-            self._subscriptions.push(subscription);
-            input.update(cx, |input, cx| input.focus(window, cx));
-            self.address = Some(input);
+    /// The address field, made the first time it is needed, which installs
+    /// from the address typed on Enter.
+    fn address_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(input) = &self.address {
+            return input.clone();
         }
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("theme.address_placeholder")));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.install_from_address(window, cx);
+            }
+        });
+        self._subscriptions.push(subscription);
+        self.address = Some(input.clone());
+        input
+    }
+
+    fn show_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_open = true;
+        self.address_error = None;
+        // After the menu that asked for it gives focus back to its button.
+        let input = self.address_input(window, cx);
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    fn close_address(&mut self, cx: &mut Context<Self>) {
+        self.address_open = false;
+        self.address_error = None;
         cx.notify();
     }
 
     fn install_from_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = &self.address else {
+        let Some(input) = self.address.clone().filter(|_| self.address_open) else {
             return;
         };
         let text = input.read(cx).value().to_string();
         let Some(address) = theme_address(&text) else {
-            self.status = Status::Failed(tr("theme.address_invalid"));
+            self.address_error = Some(tr("theme.address_invalid"));
             cx.notify();
             return;
         };
+        // The field closes as the download starts, and is empty when it
+        // opens again; what follows is told beside the theme.
+        self.address_open = false;
+        self.address_error = None;
+        input.update(cx, |input, cx| input.set_value("", window, cx));
         self.status = Status::Working;
         cx.notify();
         let download = Appearance::host(cx).download(&address, cx);
         cx.spawn_in(window, async move |this, cx| match download.await {
             Ok(bytes) => {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.address = None;
                     this.install(bytes, Source::Address(address), window, cx)
                 });
             }
@@ -611,10 +639,15 @@ impl AppearancePanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        // A card, as an installed plugin's is.
         v_flex()
             .id("theme-details")
             .test_support()
             .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(Label::new(theme.name.clone()).font_weight(FontWeight::SEMIBOLD))
             .children(theme.author.as_ref().map(|author| {
                 Label::new(tr_with("theme.by", &[("author", author)]))
@@ -661,9 +694,14 @@ impl AppearancePanel {
         let theme_for_removal = theme.clone();
         let settings = self.render_settings(&theme.id, cx);
         let font_failures = Appearance::font_failures(cx);
+        // A card, as an installed plugin's is.
         v_flex()
             .id("theme-details")
             .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(Label::new(theme.name.clone()).font_weight(FontWeight::SEMIBOLD))
             .child(Label::new(byline).text_sm().text_color(muted))
             .child(Label::new(source).text_sm().text_color(muted))
@@ -844,12 +882,14 @@ impl Render for AppearancePanel {
                 .child(mode_choice(Appearance::mode(cx), cx));
         }
         self.ensure_form(window, cx);
+        // The field is made before it is first asked for, outside the menu
+        // that asks for it.
+        self.address_input(window, cx);
         let mode = Appearance::mode(cx);
         let theme = Appearance::theme(cx);
         let safe = Appearance::safe(cx);
         let installed = Appearance::installed(cx);
         let muted = cx.theme().muted_foreground;
-        let danger = cx.theme().danger;
         let selected_installed = match &theme {
             ThemeChoice::Installed(id) => installed
                 .iter()
@@ -878,69 +918,67 @@ impl Render for AppearancePanel {
                     .on_click(|checked, _, cx| Appearance::set_show_ribbon(*checked, cx)),
                 cx,
             ))
+            // The theme in use, and installing one, from a file or an
+            // address.
             .child(super::settings_view::setting_row(
                 tr("theme.label"),
-                None,
-                theme_menu(&theme, &installed, cx),
-                cx,
-            ))
-            // Installing, under the theme chosen, on the page's edge.
-            .child(
+                Some(tr("theme.label_hint")),
                 h_flex()
                     .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("theme-install-file")
-                            .outline()
-                            .label(tr("theme.install_file"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.install_from_file(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("theme-install-address")
-                            .outline()
-                            .label(tr("theme.install_address"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.show_address(window, cx)),
-                            ),
-                    ),
-            )
-            .when_some(self.address.clone(), |this, input| {
-                this.child(
-                    h_flex()
-                        .gap_1()
-                        // Named by the command that shows it, not by its
-                        // placeholder (WCAG 4.1.2, 2.5.3).
-                        .child(
-                            Input::new(&input)
-                                .small()
-                                .id("theme-address")
-                                .aria_label(tr("theme.install_address")),
+                    .child(theme_menu(&theme, &installed, cx))
+                    .child({
+                        let (file, address) = (cx.entity().downgrade(), cx.entity().downgrade());
+                        super::install_ui::install_button(
+                            "theme-install",
+                            matches!(self.status, Status::Working),
+                            move |window, cx| {
+                                file.update(cx, |this, cx| this.install_from_file(window, cx))
+                                    .ok();
+                            },
+                            move |window, cx| {
+                                address
+                                    .update(cx, |this, cx| this.show_address(window, cx))
+                                    .ok();
+                            },
                         )
-                        .child(
-                            Button::new("theme-address-install")
-                                .small()
-                                .primary()
-                                .label(tr("theme.install"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.install_from_address(window, cx)
-                                })),
-                        ),
-                )
-            })
+                    }),
+                cx,
+            ))
+            .when_some(
+                self.address.clone().filter(|_| self.address_open),
+                |this, input| {
+                    this.child(super::install_ui::address_field(
+                        "theme-address",
+                        &input,
+                        tr("theme.address_label"),
+                        self.address_error.clone(),
+                        matches!(self.status, Status::Working),
+                        |this: &mut Self, window, cx| this.install_from_address(window, cx),
+                        |this: &mut Self, _, cx| this.close_address(cx),
+                        cx,
+                    ))
+                },
+            )
             .map(|this| match &self.status {
                 Status::None => this,
-                Status::Working => {
-                    this.child(Label::new(tr("theme.working")).text_sm().text_color(muted))
-                }
-                Status::Done(text) => this.child(Label::new(text.clone()).text_sm()),
-                Status::Failed(text) => this.child(
-                    div()
-                        .id("theme-status")
-                        .role(Role::Alert)
-                        .child(Label::new(text.clone()).text_sm().text_color(danger)),
-                ),
+                Status::Working => this.child(super::install_ui::status_line(
+                    "theme-status",
+                    tr("theme.working"),
+                    false,
+                    cx,
+                )),
+                Status::Done(text) => this.child(super::install_ui::status_line(
+                    "theme-status",
+                    text.clone(),
+                    false,
+                    cx,
+                )),
+                Status::Failed(text) => this.child(super::install_ui::status_line(
+                    "theme-status",
+                    text.clone(),
+                    true,
+                    cx,
+                )),
             })
             .when(safe, |this| {
                 this.child(
@@ -983,6 +1021,55 @@ mod tests {
     use super::AppearancePanel;
     use crate::shared::appearance::{Appearance, NoStorage, ThemeChoice};
 
+    /// Install, then From address…, opens a field for a theme's address,
+    /// which says what is wrong with one it cannot use, and which Escape
+    /// closes.
+    #[gpui_kit::test]
+    fn a_theme_address_is_typed_in_a_field_that_opens_and_closes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(Rc::new(NoStorage), false, cx);
+        });
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(AppearancePanel::new)
+            })
+            .expect("open test window")
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("theme-address").is_none());
+            crate::shared::choose_menu_item(
+                window,
+                "theme-install",
+                &crate::i18n::tr("install.from_address"),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("ftp://example.com/theme", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("theme-address-error").is_some());
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("theme-address").is_none());
+        })
+        .unwrap();
+    }
+
     /// Before sign-in, only light, dark, or the system's appearance is
     /// offered; themes are chosen and installed in the preferences.
     #[gpui_kit::test]
@@ -1014,12 +1101,7 @@ mod tests {
                         .is_some()
                 );
                 assert_eq!(window.try_find("theme-choice").is_some(), themes);
-                assert_eq!(
-                    window
-                        .try_find_by_label(&label("theme.install_file"))
-                        .is_some(),
-                    themes
-                );
+                assert_eq!(window.try_find("theme-install").is_some(), themes);
                 // The default theme brings no note about adjusted colors.
                 assert!(window.try_find("contrast-summary").is_none());
             })

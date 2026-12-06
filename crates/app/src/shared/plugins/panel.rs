@@ -64,8 +64,11 @@ pub struct PluginsPanel {
     settings: HashMap<String, Entity<TextareaState>>,
     origins: HashMap<String, Entity<InputState>>,
     message: Option<(SharedString, bool)>,
-    /// The address of a plugin to install.
+    /// The address of a plugin to install, while its field is open, and
+    /// what is wrong with the address typed.
     address: Entity<InputState>,
+    address_open: bool,
+    address_error: Option<SharedString>,
     downloading: bool,
     /// The plugin whose access, settings, and commands are shown.
     expanded: Option<String>,
@@ -76,6 +79,7 @@ pub struct PluginsPanel {
     /// Plugins the account's workspaces recommend that are not installed:
     /// the workspace's name, the identifier, address, and module hash.
     recommended: Vec<Offer>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<PluginsEvent> for PluginsPanel {}
@@ -98,6 +102,15 @@ impl PluginsPanel {
     pub fn new(admin: Rc<dyn PluginAdmin>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/plugin.wasm"));
+        // Enter installs from the address typed.
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&address, window, |this, _, event, window, cx| {
+                    if let gpui_kit::component::input::InputEvent::PressEnter { .. } = event {
+                        this.install_typed(window, cx);
+                    }
+                }),
+            ];
         let mut panel = Self {
             admin,
             plugins: Vec::new(),
@@ -106,11 +119,14 @@ impl PluginsPanel {
             origins: HashMap::new(),
             message: None,
             address,
+            address_open: false,
+            address_error: None,
             downloading: false,
             expanded: None,
             recommended: Vec::new(),
             uninstalling: None,
             keep_secrets: false,
+            _subscriptions: subscriptions,
         };
         panel.refresh(window, cx);
         panel
@@ -310,6 +326,36 @@ impl PluginsPanel {
             ),
         });
         self.reload(cx);
+    }
+
+    /// Opens the field to type a plugin's address in, with the caret in it.
+    fn open_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_open = true;
+        self.address_error = None;
+        // After the menu that asked for it gives focus back to its button.
+        let input = self.address.clone();
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    fn close_address(&mut self, cx: &mut Context<Self>) {
+        self.address_open = false;
+        self.address_error = None;
+        cx.notify();
+    }
+
+    /// Installs from the address typed, or says what is wrong with it.
+    fn install_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.address.read(cx).value().to_string();
+        if module_url(&address).is_none() {
+            self.address_error = Some(tr("plugins.enter_address"));
+            cx.notify();
+            return;
+        }
+        self.close_address(cx);
+        self.download(&address, window, cx);
     }
 
     /// Asks for a module file and offers to install it.
@@ -995,54 +1041,56 @@ impl Render for PluginsPanel {
             .w_full()
             .min_w_0()
             .gap_3()
-            .child(
-                Label::new(tr("plugins.hint"))
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            // The two ways to install: from an address, typed here, or from
-            // a file, picked from the system's file dialog.
+            // What plugins are, and installing one, from a file or an
+            // address.
             .child(
                 h_flex()
-                    .gap_2()
-                    .flex_wrap()
+                    .gap_4()
+                    .items_center()
                     .child(
-                        div().flex_1().min_w(px(200.)).child(
-                            Input::new(&self.address)
-                                .id("plugin-address")
-                                .aria_label(tr("plugins.address")),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("plugins.hint")),
                     )
-                    .child(
-                        Button::new("install-from-address")
-                            .label(tr("plugins.install_address"))
-                            .loading(self.downloading)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let address = this.address.read(cx).value().to_string();
-                                this.download(&address, window, cx)
-                            })),
-                    ),
+                    .child({
+                        let (file, address) = (cx.entity().downgrade(), cx.entity().downgrade());
+                        crate::shared::install_ui::install_button(
+                            "install-plugin",
+                            self.downloading,
+                            move |window, cx| {
+                                file.update(cx, |this, cx| this.choose_file(window, cx))
+                                    .ok();
+                            },
+                            move |window, cx| {
+                                address
+                                    .update(cx, |this, cx| this.open_address(window, cx))
+                                    .ok();
+                            },
+                        )
+                    }),
             )
-            .child(
-                h_flex().child(
-                    Button::new("install-plugin")
-                        .label(tr("plugins.install_file"))
-                        .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
-                ),
-            )
+            .when(self.address_open, |this| {
+                this.child(crate::shared::install_ui::address_field(
+                    "plugin-address",
+                    &self.address,
+                    tr("plugins.address"),
+                    self.address_error.clone(),
+                    self.downloading,
+                    |this: &mut Self, window, cx| this.install_typed(window, cx),
+                    |this: &mut Self, _, cx| this.close_address(cx),
+                    cx,
+                ))
+            })
             .when_some(self.message.clone(), |this, (message, error)| {
-                this.child(
-                    div()
-                        .id("plugins-message")
-                        .role(if error { Role::Alert } else { Role::Status })
-                        .aria_label(message.clone())
-                        .test_support()
-                        .child(
-                            Label::new(message)
-                                .text_sm()
-                                .when(error, |label| label.text_color(cx.theme().danger)),
-                        ),
-                )
+                this.child(crate::shared::install_ui::status_line(
+                    "plugins-message",
+                    message,
+                    error,
+                    cx,
+                ))
             })
             .when(!self.recommended.is_empty(), |this| {
                 this.child(crate::shared::workbench::section_heading(
@@ -1083,8 +1131,19 @@ impl Render for PluginsPanel {
                     },
                 ))
             })
+            .child(
+                crate::shared::workbench::section_heading(
+                    "heading-plugins-installed",
+                    tr("plugins.installed_heading"),
+                )
+                .pt_3(),
+            )
             .when(plugins.is_empty(), |this| {
-                this.child(Label::new(tr("plugins.none")).text_sm())
+                this.child(
+                    Label::new(tr("plugins.none"))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                )
             })
             .children(
                 plugins

@@ -2500,11 +2500,28 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     let panel = cx.read(|cx| workbench.read(cx).plugins_panel().unwrap().clone());
+    // Install, then From address…, opens a field for the address.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("plugin-address", cx);
+        crate::shared::choose_menu_item(
+            window,
+            "install-plugin",
+            &crate::i18n::tr("install.from_address"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("not an address", cx);
+        window.click("plugin-address-install", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("plugin-address-error").is_some());
+        window.click("plugin-address-input", cx);
+        window.press("ctrl-a", cx);
         window.input(&address, cx);
-        window.click("install-from-address", cx);
+        window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3794,4 +3811,48 @@ fn comments_work_in_rendered_editing(cx: &mut TestAppContext) {
     let threads = engine.lock().unwrap().comments(workspace, plan).unwrap();
     assert_eq!(threads.len(), 2);
     assert_eq!(threads[1].range, Some(16..22));
+}
+
+/// Enter in a field of the settings acts on the field and leaves the
+/// dialog open: a theme address that cannot be used is refused there.
+#[gpui_kit::test]
+fn enter_in_a_settings_field_keeps_the_dialog_open(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = local_backend();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_settings(Some("appearance"), window, cx);
+        });
+        window.render_frame(cx);
+        crate::shared::choose_menu_item(
+            window,
+            "theme-install",
+            &crate::i18n::tr("install.from_address"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("ftp://example.com/theme", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+        assert!(window.try_find("theme-address-error").is_some());
+    })
+    .unwrap();
 }

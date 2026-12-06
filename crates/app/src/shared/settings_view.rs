@@ -374,8 +374,14 @@ pub fn open_paged_dialog(
             move |dialog, window, _| {
                 let width = width.min(window.viewport_size().width - px(48.));
                 // In the middle of the window, which a fixed offset from its
-                // top left only in windows of the dialog's own height.
-                dialog.title(title.clone()).w(width).centered()
+                // top left only in windows of the dialog's own height. It has
+                // nothing to confirm: Enter in one of its fields, which
+                // reaches the dialog after the field, leaves it open.
+                dialog
+                    .title(title.clone())
+                    .w(width)
+                    .centered()
+                    .on_ok(|_, _, _| false)
             },
             // The list and the page reach the dialog's sides, past the
             // padding its title keeps, so that each is inset evenly on both

@@ -23,6 +23,7 @@ pub mod forks;
 pub mod history;
 pub mod icons;
 pub mod incompatible;
+pub mod install_ui;
 pub mod late_fonts;
 pub mod layout;
 pub mod links;
