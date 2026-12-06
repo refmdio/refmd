@@ -298,9 +298,19 @@ impl Appearance {
     }
 
     /// Whether an installed theme is in use, rather than a built-in one.
-    pub fn installed_theme_in_use(cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|appearance| appearance.in_use().is_some())
+    /// Whether the theme in use is one of RefMD's own, the default or the
+    /// high-contrast theme, which are kept conforming (requirement 2.5): also
+    /// while an installed theme is not read yet, and after a start with the
+    /// default theme. Other themes are used as they are given.
+    pub fn own_theme_in_use(cx: &App) -> bool {
+        cx.try_global::<Self>().is_none_or(|appearance| {
+            appearance.safe
+                || match &appearance.theme {
+                    ThemeChoice::Default | ThemeChoice::HighContrast => true,
+                    ThemeChoice::Published(_) => false,
+                    ThemeChoice::Installed(_) => appearance.in_use().is_none(),
+                }
+        })
     }
 
     /// Whether this start uses the default theme to recover from a theme.

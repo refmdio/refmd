@@ -511,10 +511,11 @@ pub fn adjusted(colors: &ThemeColor, all: bool) -> (ThemeColor, Vec<Adjustment>)
 /// when nothing changes, so that the guard, which observes the theme, does
 /// not erase the record of the change it made itself.
 pub fn guard(cx: &mut App) {
-    // The built-in themes are kept conforming (requirement 2.5); others are
-    // free, apart from the protected tokens, unless the user asks for the
-    // minimum contrast everywhere.
-    let all = !super::appearance::Appearance::installed_theme_in_use(cx)
+    // RefMD's own themes are kept conforming (requirement 2.5); others, the
+    // ones GPUI Kit publishes and installed ones, are used as they are given,
+    // apart from the protected tokens, unless the user asks for the minimum
+    // contrast everywhere.
+    let all = super::appearance::Appearance::own_theme_in_use(cx)
         || super::appearance::Appearance::enforce_contrast(cx)
         || super::theme_parts::ProtectedShown::active(cx);
     let (colors, adjustments) = adjusted(&Theme::global(cx).colors, all);
@@ -805,6 +806,42 @@ mod tests {
             }
         }
         painted
+    }
+
+    /// A theme GPUI Kit publishes is used as published: its colors below
+    /// the minimum contrast are reported, and raised only when the user asks
+    /// for the minimum contrast, apart from the protected tokens.
+    #[gpui_kit::test]
+    fn published_themes_are_raised_only_on_request(cx: &mut gpui_kit::TestAppContext) {
+        use super::{ContrastReport, PROTECTED_TOKENS};
+        use crate::shared::appearance::{Appearance, NoStorage, ThemeChoice};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Appearance::init(std::rc::Rc::new(NoStorage), false, cx);
+            Appearance::choose_theme(ThemeChoice::Published("alduin".into()), None, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let adjustments = ContrastReport::adjustments(cx);
+            assert!(!adjustments.is_empty(), "the theme falls short");
+            for adjustment in adjustments {
+                assert_eq!(
+                    adjustment.applied(),
+                    PROTECTED_TOKENS.contains(&adjustment.token()),
+                    "{}",
+                    adjustment.token()
+                );
+            }
+            Appearance::set_enforce_contrast(true, None, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                ContrastReport::adjustments(cx)
+                    .iter()
+                    .all(|adjustment| adjustment.applied())
+            );
+        });
     }
 
     /// Every button variant, in every state, is legible in the built-in

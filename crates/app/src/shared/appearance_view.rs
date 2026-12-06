@@ -106,6 +106,8 @@ pub struct AppearancePanel {
     update: Option<(String, Update)>,
     /// The address field, while the user enters an address.
     address: Option<Entity<InputState>>,
+    /// Whether the colors below the minimum contrast are listed.
+    contrast_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,6 +119,7 @@ impl AppearancePanel {
             form: None,
             update: None,
             address: None,
+            contrast_open: false,
             _subscriptions: Vec::new(),
         }
     }
@@ -524,6 +527,110 @@ impl AppearancePanel {
         )
     }
 
+    /// How the colors of the theme in use fall short of the minimum
+    /// contrast, if they do (themes section 8): one line saying how many and
+    /// whether they are raised, with the colors listed on request.
+    fn render_contrast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let adjustments = ContrastReport::adjustments(cx).to_vec();
+        let rule_shortfalls = super::theme_parts::adjustments(cx);
+        let count = adjustments.len() + rule_shortfalls.len();
+        if count == 0 {
+            return None;
+        }
+        let raised = adjustments.iter().any(|adjustment| adjustment.applied())
+            || rule_shortfalls.iter().any(|shortfall| shortfall.applied);
+        let muted = cx.theme().muted_foreground;
+        let open = self.contrast_open;
+        let summary = if raised {
+            crate::i18n::count("theme.contrast_raised", count)
+        } else {
+            crate::i18n::count("theme.contrast_below", count)
+        };
+        Some(
+            v_flex()
+                .id("contrast-summary")
+                .test_support()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .child(Label::new(summary).text_sm().text_color(muted))
+                        .child(
+                            Button::new("contrast-colors")
+                                .xsmall()
+                                .ghost()
+                                .label(if open {
+                                    tr("theme.contrast_hide")
+                                } else {
+                                    tr("theme.contrast_show")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.contrast_open = !this.contrast_open;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(open, |this| {
+                    this.children(adjustments.iter().map(|adjustment| {
+                        let ratio = format!("{:.1}", adjustment.ratio());
+                        let key = if adjustment.applied() {
+                            "theme.adjustment"
+                        } else {
+                            "theme.shortfall"
+                        };
+                        Label::new(tr_with(
+                            key,
+                            &[("token", adjustment.token()), ("ratio", &ratio)],
+                        ))
+                        .text_xs()
+                        .text_color(muted)
+                    }))
+                    .children(rule_shortfalls.iter().map(|shortfall| {
+                        let ratio = format!("{:.1}", shortfall.ratio);
+                        let key = if shortfall.applied {
+                            "theme.rule_adjustment"
+                        } else {
+                            "theme.rule_shortfall"
+                        };
+                        Label::new(tr_with(key, &[("part", shortfall.part), ("ratio", &ratio)]))
+                            .text_xs()
+                            .text_color(muted)
+                    }))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// A published theme's name, author, and source, and how its colors fall
+    /// short of the minimum contrast.
+    fn render_published(
+        &self,
+        theme: &super::theme_builtin::Published,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .id("theme-details")
+            .test_support()
+            .gap_2()
+            .child(Label::new(theme.name.clone()).font_weight(FontWeight::SEMIBOLD))
+            .children(theme.author.as_ref().map(|author| {
+                Label::new(tr_with("theme.by", &[("author", author)]))
+                    .text_sm()
+                    .text_color(muted)
+            }))
+            .children(
+                theme
+                    .url
+                    .clone()
+                    .map(|url| Label::new(url).text_sm().text_color(muted)),
+            )
+            .children(self.render_contrast(cx))
+            .into_any_element()
+    }
+
     fn render_details(&self, theme: &InstalledTheme, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let package = Appearance::loaded(cx).filter(|package| package.manifest.id == theme.id);
@@ -630,7 +737,7 @@ impl AppearancePanel {
                         })
                 },
             )
-            .children(contrast_notes(cx))
+            .children(self.render_contrast(cx))
             .child(
                 h_flex()
                     .gap_1()
@@ -726,75 +833,6 @@ fn theme_menu(theme: &ThemeChoice, installed: &[InstalledTheme], cx: &App) -> im
         })
 }
 
-/// A published theme's name, author, and source, and how its colors fall
-/// short of the minimum contrast.
-fn published_details(theme: &super::theme_builtin::Published, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    v_flex()
-        .id("theme-details")
-        .test_support()
-        .gap_2()
-        .child(Label::new(theme.name.clone()).font_weight(FontWeight::SEMIBOLD))
-        .child(
-            Label::new(match &theme.author {
-                Some(author) => tr_with("theme.published_by", &[("author", author)]),
-                None => tr("theme.published"),
-            })
-            .text_sm()
-            .text_color(muted),
-        )
-        .children(
-            theme
-                .url
-                .clone()
-                .map(|url| Label::new(url).text_sm().text_color(muted)),
-        )
-        .children(contrast_notes(cx))
-        .into_any_element()
-}
-
-/// The colors of the theme in use that fall short of the minimum contrast,
-/// raised or only reported (themes section 8), if any.
-fn contrast_notes(cx: &App) -> Option<AnyElement> {
-    let adjustments = ContrastReport::adjustments(cx).to_vec();
-    let rule_shortfalls = super::theme_parts::adjustments(cx);
-    if adjustments.is_empty() && rule_shortfalls.is_empty() {
-        return None;
-    }
-    let muted = cx.theme().muted_foreground;
-    Some(
-        v_flex()
-            .gap_2()
-            .child(Label::new(tr("theme.contrast_shortfalls")).text_sm())
-            .children(adjustments.iter().map(|adjustment| {
-                let ratio = format!("{:.1}", adjustment.ratio());
-                let key = if adjustment.applied() {
-                    "theme.adjustment"
-                } else {
-                    "theme.shortfall"
-                };
-                Label::new(tr_with(
-                    key,
-                    &[("token", adjustment.token()), ("ratio", &ratio)],
-                ))
-                .text_sm()
-                .text_color(muted)
-            }))
-            .children(rule_shortfalls.iter().map(|shortfall| {
-                let ratio = format!("{:.1}", shortfall.ratio);
-                let key = if shortfall.applied {
-                    "theme.rule_adjustment"
-                } else {
-                    "theme.rule_shortfall"
-                };
-                Label::new(tr_with(key, &[("part", shortfall.part), ("ratio", &ratio)]))
-                    .text_sm()
-                    .text_color(muted)
-            }))
-            .into_any_element(),
-    )
-}
-
 impl Render for AppearancePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.compact {
@@ -844,7 +882,7 @@ impl Render for AppearancePanel {
                             .text_color(muted),
                     ),
             )
-            .child(theme_menu(&theme, &installed, cx))
+            .child(h_flex().child(theme_menu(&theme, &installed, cx)))
             .child(
                 h_flex()
                     .gap_1()
@@ -919,7 +957,7 @@ impl Render for AppearancePanel {
                     ThemeChoice::Published(slug) if !safe => super::theme_builtin::find(slug),
                     _ => None,
                 },
-                |this, published| this.child(published_details(published, cx)),
+                |this, published| this.child(self.render_published(published, cx)),
             )
     }
 }
@@ -972,11 +1010,7 @@ mod tests {
                     themes
                 );
                 // The default theme brings no note about adjusted colors.
-                assert!(
-                    window
-                        .try_find_by_label(&crate::i18n::tr("theme.contrast_shortfalls"))
-                        .is_none()
-                );
+                assert!(window.try_find("contrast-summary").is_none());
             })
             .unwrap();
         }
