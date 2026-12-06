@@ -144,7 +144,13 @@ impl<B: Hooks> Workbench<B> {
         settle_in(self, window, cx, reply, |this, result, window, cx| {
             if let Ok(Some(text)) = result
                 && let Some(stored) = Layout::from_json(&text)
-                && this.editing.layout.tabs().is_empty()
+                // Nothing was opened before it arrived.
+                && this
+                    .editing
+                    .layout
+                    .tabs()
+                    .iter()
+                    .all(|(_, _, tab)| tab.page.is_none())
             {
                 this.editing.layout = stored;
                 let tabs: Vec<(PaneId, Tab)> = this
@@ -474,6 +480,9 @@ impl<B: Hooks> Workbench<B> {
             self.ensure_tab(focused, &tab, window, cx);
         }
         self.sync_editor(window, cx);
+        // Focus goes to what the pane shows now: the next document, or a new
+        // tab's first command.
+        self.focus_active(window, cx);
         self.layout_changed(cx);
     }
 
@@ -598,6 +607,8 @@ impl<B: Hooks> Workbench<B> {
         };
         let mode = tab.mode;
         let Some(open) = self.active_tab() else {
+            // A new tab: its first command.
+            window.focus(&self.empty_focus, cx);
             return;
         };
         match (mode, &open.rendered) {

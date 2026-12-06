@@ -156,11 +156,12 @@ pub struct Layout {
 }
 
 impl Default for Layout {
+    /// One pane with a new tab.
     fn default() -> Self {
         Self {
             root: Node::Pane(Pane {
                 id: PaneId(1),
-                tabs: Vec::new(),
+                tabs: vec![Tab::blank()],
                 active: 0,
             }),
             focused: PaneId(1),
@@ -381,6 +382,13 @@ impl Layout {
         if found.tabs.is_empty() {
             self.close_pane(pane);
         }
+        // The last pane keeps a tab: a new one, once its last closes.
+        if let Some(found) = self.pane_mut(pane)
+            && found.tabs.is_empty()
+        {
+            found.tabs.push(Tab::blank());
+            found.active = 0;
+        }
         Some(tab)
     }
 
@@ -529,6 +537,12 @@ impl Layout {
         let mut next = 1;
         let mut root = node_from_json(&value["root"], &mut next, 0)?;
         normalize(&mut root);
+        if let Node::Pane(pane) = &mut root
+            && pane.tabs.is_empty()
+        {
+            pane.tabs.push(Tab::blank());
+            pane.active = 0;
+        }
         let mut layout = Self {
             root,
             focused: PaneId(1),

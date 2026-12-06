@@ -871,3 +871,25 @@ fn the_new_tab_button_opens_an_empty_tab(cx: &mut TestAppContext) {
     });
     assert_eq!(panes(cx, &workbench), [["Alpha", "Beta"]]);
 }
+
+/// Closing the last tab leaves a new tab, as a browser's window does, whose
+/// first command, New document, has focus.
+#[gpui_kit::test]
+fn closing_the_last_tab_leaves_a_new_tab(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx)
+    });
+    assert_eq!(panes(cx, &workbench), [["Alpha"]]);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(Command::CloseTab, window, cx)
+    });
+    assert_eq!(panes(cx, &workbench), [[""]]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("empty-new-note").focused(), Some(true));
+    })
+    .unwrap();
+}

@@ -1078,7 +1078,11 @@ impl<B: Hooks> Workbench<B> {
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.place == Place::Nothing && self.editing.layout.active_tab().is_some() {
+        // The panes, with a new tab at least, once a workspace is chosen.
+        if self.place == Place::Nothing
+            && self.workspace.is_some()
+            && self.editing.layout.active_tab().is_some()
+        {
             let content = B::document_content(self, self.render_panes(cx), cx);
             return v_flex()
                 .size_full()

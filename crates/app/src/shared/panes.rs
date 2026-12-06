@@ -68,7 +68,7 @@ impl<B: Hooks> Workbench<B> {
             .child(self.render_view_header(id, tab.as_ref(), focused, cx))
             .child(match &tab {
                 Some(_) => self.render_pane_body(id, focused, cx),
-                None => self.render_empty_tab(cx),
+                None => self.render_empty_tab(focused, cx),
             })
             .into_any_element()
     }
@@ -518,36 +518,39 @@ impl<B: Hooks> Workbench<B> {
 
     /// A pane without a document: commands to create one or go to one, with
     /// their shortcuts.
-    fn render_empty_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    fn render_empty_tab(&self, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let keymap = &self.editing.keymap;
+        let empty_focus = self.empty_focus.clone();
+        // Buttons, reached with Tab and pressed with Enter or Space, drawn as
+        // pills with their shortcut; the first holds the focus an empty tab
+        // gives.
         let action = |id: &'static str,
                       icon: Icon,
                       label: SharedString,
                       command: Command,
+                      first: bool,
                       cx: &mut Context<Self>| {
             let shortcut = keymap
                 .shortcut(command)
                 .and_then(|shortcut| commands::keystroke(&shortcut));
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .test_support()
-                .flex()
-                .items_center()
-                .gap_2()
+            Button::new(id)
+                .outline()
+                .rounded(px(999.))
+                .accessibility_label(label.clone())
+                .when(first && focused, |this| this.track_focus(&empty_focus))
                 .min_w(rems(10.5))
                 .h(rems(2.375))
                 .px_3()
-                .rounded_full()
-                .border_1()
-                .border_color(theme.border)
-                .text_size(rems(0.875))
-                .hover(|this| this.bg(theme.secondary_hover))
-                .child(icon.small())
-                .child(div().flex_1().child(label))
-                .children(shortcut.map(Kbd::new))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .text_size(rems(0.875))
+                        .child(icon.small())
+                        .child(div().flex_1().child(label))
+                        .children(shortcut.map(Kbd::new)),
+                )
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.run_command(command, window, cx)),
                 )
@@ -571,6 +574,7 @@ impl<B: Hooks> Workbench<B> {
                             Icon::new(Lucide::FilePlus),
                             tr("workbench.new_document"),
                             Command::NewDocument,
+                            true,
                             cx,
                         ))
                     })
@@ -579,6 +583,7 @@ impl<B: Hooks> Workbench<B> {
                         Icon::new(IconName::Search),
                         tr("command.go_to_document"),
                         Command::GoToDocument,
+                        !editable,
                         cx,
                     )),
             )
@@ -667,7 +672,7 @@ impl<B: Hooks> Workbench<B> {
             .active_tab()
             .and_then(|tab| Some((tab, tab.document()?)))
         else {
-            return self.render_empty_tab(cx);
+            return self.render_empty_tab(self.editing.layout.focused == id, cx);
         };
         let Some(open) = self.editing.open.get(&(id, workspace, resource)) else {
             return div().into_any_element();
