@@ -572,8 +572,16 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
         let carets = wb.carets((WORKSPACE, BETA));
         assert_eq!(carets.len(), 1);
         assert_eq!(carets[0].name, "ana@example.com");
-        let ranges = wb.editor().unwrap().read(cx).presence_ranges(cx);
-        assert_eq!(ranges, [0..4, 4..5]);
+        // The selection is tinted; the caret is a bar at its end, where the
+        // text was laid out.
+        let editor = wb.editor().unwrap().read(cx);
+        assert_eq!(editor.presence_ranges(cx), vec![0..4_usize]);
+        let carets = editor.carets();
+        assert_eq!(carets.len(), 1);
+        assert_eq!(carets[0].at, 4);
+        let at = editor.body().read(cx).range_to_bounds(&(4..4)).unwrap();
+        assert_eq!(at.size.width, gpui_kit::px(0.));
+        assert!(at.size.height > gpui_kit::px(0.));
     });
 
     // Rendered editing draws it too; a caret not repeated disappears.

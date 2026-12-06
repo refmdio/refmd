@@ -46,6 +46,8 @@ pub struct DocumentEditor<B: Backend> {
     /// The marks drawn over the text: others' carets and selections, and
     /// plugins' decorations, each its own layer.
     presence_marks: Option<TextDecorationCollection>,
+    /// Others' carets, drawn as bars over the text.
+    carets: Vec<super::presence::CaretMark>,
     plugin_marks: Option<TextDecorationCollection>,
     /// The ranges threads comment on.
     comment_marks: Option<TextDecorationCollection>,
@@ -142,6 +144,7 @@ impl<B: Backend> DocumentEditor<B> {
             title,
             body,
             presence_marks: None,
+            carets: Vec::new(),
             plugin_marks: None,
             comment_marks: None,
             synced_text: text,
@@ -204,10 +207,24 @@ impl<B: Backend> DocumentEditor<B> {
         }
     }
 
-    /// Draws others' carets and selections over the text.
-    pub fn set_presence_marks(&mut self, marks: Vec<TextDecoration>, cx: &mut Context<Self>) {
+    /// Draws others' selections over the text, and their carets as bars.
+    pub fn set_presence_marks(
+        &mut self,
+        marks: Vec<TextDecoration>,
+        carets: Vec<super::presence::CaretMark>,
+        cx: &mut Context<Self>,
+    ) {
         let layer = self.presence_marks.take();
         self.presence_marks = Some(self.set_layer(layer, marks, cx));
+        if self.carets != carets {
+            self.carets = carets;
+            cx.notify();
+        }
+    }
+
+    /// Others' carets, as drawn over the text.
+    pub fn carets(&self) -> &[super::presence::CaretMark] {
+        &self.carets
     }
 
     /// Draws plugins' decorations over the text.
@@ -216,8 +233,8 @@ impl<B: Backend> DocumentEditor<B> {
         self.plugin_marks = Some(self.set_layer(layer, marks, cx));
     }
 
-    /// The ranges of others' carets and selections, and of plugins'
-    /// decorations, as drawn now.
+    /// The ranges of others' selections, and of plugins' decorations, as
+    /// drawn now.
     pub fn presence_ranges(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
         self.presence_marks
             .as_ref()
@@ -701,6 +718,11 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             .themed_text(&chain, cx)
                             .aria_label(tr("editor.text")),
                     )
+                    .relative()
+                    .child(super::presence::caret_layer(
+                        &self.body,
+                        self.carets.clone(),
+                    ))
                     // Before the text area takes them: Enter, Tab, and
                     // Shift+Tab in Markdown lists and quotes.
                     .capture_action(cx.listener(|this, action: &Enter, window, cx| {

@@ -818,10 +818,12 @@ impl CommentsView {
         let id = thread.thread;
         let active = self.active == Some(id);
         let can_comment = self.can_comment();
-        let scope = match (self.quote(thread), &thread.range) {
-            (Some(quote), _) => quote_line(quote.into(), &theme),
-            (None, Some(_)) => scope_line(tr("comments.text_deleted"), &theme),
-            (None, None) => scope_line(tr("comments.whole_document"), &theme),
+        // The text quoted, once the document's text is at hand.
+        let scope = match (&thread.range, self.quote(thread)) {
+            (None, _) => scope_line(tr("comments.whole_document"), &theme),
+            (Some(range), _) if range.is_empty() => scope_line(tr("comments.text_deleted"), &theme),
+            (Some(_), Some(quote)) => quote_line(quote.into(), &theme),
+            (Some(_), None) => quote_line("…".into(), &theme),
         };
         let resolve = Button::new(("resolve", index))
             .ghost()

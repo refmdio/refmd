@@ -6,7 +6,10 @@ use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::TextDecoration;
-use gpui_kit::{App, HighlightStyle, Hsla, UnderlineStyle, px};
+use gpui_kit::{
+    App, Bounds, ContentMask, Entity, HighlightStyle, Hsla, IntoElement, Styled as _, canvas, fill,
+    point, px, size,
+};
 
 #[cfg(test)]
 use super::model::Person;
@@ -127,8 +130,8 @@ pub fn char_offset(text: &str, bytes: usize) -> usize {
 }
 
 /// How an editor showing `text`, which starts at character `start` of the
-/// document, draws the carets: a selection as a tinted background, and a caret
-/// as an underline of the character after it.
+/// document, draws others' selections: as a tinted background. Their carets
+/// are drawn apart, as bars ([`caret_marks`], [`caret_layer`]).
 pub fn decorations(text: &str, start: usize, carets: &[Caret], cx: &App) -> Vec<TextDecoration> {
     let characters = text.chars().count();
     let mut decorations = Vec::new();
@@ -148,37 +151,66 @@ pub fn decorations(text: &str, start: usize, carets: &[Caret], cx: &App) -> Vec<
                 },
             ));
         }
-        if caret.head < start {
-            continue;
-        }
-        let head = caret.head - start;
-        if head > characters {
-            continue;
-        }
-        // The character after the caret, or the one before it at the end of
-        // a line or of the text.
-        let at = byte_offset(text, head);
-        let next = text[at..].chars().next().filter(|c| *c != '\n');
-        let range = match next {
-            Some(c) => at..at + c.len_utf8(),
-            None => match text[..at].chars().next_back().filter(|c| *c != '\n') {
-                Some(c) => at - c.len_utf8()..at,
-                None => continue,
-            },
-        };
-        decorations.push(TextDecoration::new(
-            range,
-            HighlightStyle {
-                underline: Some(UnderlineStyle {
-                    thickness: px(2.),
-                    color: Some(color),
-                    wavy: false,
-                }),
-                ..Default::default()
-            },
-        ));
     }
     decorations
+}
+
+/// Another person's caret in an editor's text: where it is, in bytes of
+/// the text, and their color.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaretMark {
+    pub at: usize,
+    pub color: Hsla,
+}
+
+/// The carets of others in an editor showing `text`, which starts at
+/// character `start` of the document.
+pub fn caret_marks(text: &str, start: usize, carets: &[Caret], cx: &App) -> Vec<CaretMark> {
+    let characters = text.chars().count();
+    carets
+        .iter()
+        .filter(|caret| caret.head >= start && caret.head - start <= characters)
+        .map(|caret| CaretMark {
+            at: byte_offset(text, caret.head - start),
+            color: color(caret.color, cx),
+        })
+        .collect()
+}
+
+/// Draws `marks` over the text of `input` as bars as tall as a line, like
+/// the reader's own caret but in each person's color: a layer to put over
+/// the input, which it covers. Each bar is placed where the input laid its
+/// text out in this frame, and clipped to the layer.
+pub fn caret_layer<M: gpui_kit::base::input::InputModeKind>(
+    input: &Entity<gpui_kit::base::input::InputBaseState<M>>,
+    marks: Vec<CaretMark>,
+) -> impl IntoElement {
+    let input = input.clone();
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let input = input.read(cx);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for mark in &marks {
+                    let Some(at) = input.range_to_bounds(&(mark.at..mark.at)) else {
+                        continue;
+                    };
+                    let width = px(2.);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(at.left() - width / 2., at.top()),
+                            size(width, at.size.height),
+                        ),
+                        mark.color,
+                    ));
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 #[cfg(test)]

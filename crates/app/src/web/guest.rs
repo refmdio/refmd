@@ -20,9 +20,11 @@ use super::bridge::Bridge;
 use super::guest_comments::GuestComments;
 use crate::i18n::{tr, tr_with};
 use crate::shared::ItemId;
+use crate::shared::backend::Backend as _;
 use crate::shared::comments::Mark;
 use crate::shared::comments_view::{CommentsEvent, CommentsView};
 use crate::shared::editor::{DocumentEditor, EditorEvent};
+use crate::shared::presence::{HEARTBEAT_SECONDS, Peers};
 use crate::shared::text::display_title;
 use crate::shared::workbench::{Hooks as _, segment, segmented};
 use crate::web_backend::{self, WebBackend};
@@ -70,6 +72,12 @@ pub struct GuestView {
     marks: Vec<Mark>,
     /// What a narrow window shows.
     pane: Pane,
+    /// Others' carets in the document being edited, the caret this guest
+    /// last sent, and a sending due shortly (requirement F-EDIT-5).
+    peers: Peers,
+    sent: Option<(usize, usize)>,
+    sending: Option<Task<()>>,
+    _heartbeat: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,6 +118,19 @@ impl GuestView {
             comments: None,
             marks: Vec::new(),
             pane: Pane::Document,
+            peers: Peers::default(),
+            sent: None,
+            sending: None,
+            _heartbeat: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(HEARTBEAT_SECONDS))
+                        .await;
+                    if this.update(cx, |this, cx| this.heartbeat(cx)).is_err() {
+                        break;
+                    }
+                }
+            }),
             _subscriptions: subscriptions,
         };
         view.refresh(window, cx);
@@ -149,6 +170,11 @@ impl GuestView {
                     }
                 }
                 self.refresh(window, cx);
+            }
+            WorkerMessage::Presence { .. } => {
+                if let Some(update) = web_backend::presence(&message) {
+                    self.presence_arrived(update, cx);
+                }
             }
             WorkerMessage::Rejected { reason } => {
                 window.push_notification(tr_with("guest.rejected", &[("reason", &reason)]), cx)
@@ -213,6 +239,7 @@ impl GuestView {
     }
 
     fn open_document(&mut self, document: &Document, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_presence(cx);
         let source = Rc::new(GuestComments {
             bridge: self.bridge.clone(),
             resource: document.id.clone(),
@@ -266,6 +293,18 @@ impl GuestView {
                     }
                 });
             self._subscriptions.push(subscription);
+            // The guest's caret goes to the others editing, as it moves; the
+            // comments quote the text as it is.
+            let body = editor.read(cx).body().clone();
+            let moved = cx.observe(&body, |this, body, cx| {
+                this.selection_moved(cx);
+                let text = body.read(cx).value();
+                if let Some((comments, _)) = &this.comments {
+                    comments.update(cx, |comments, cx| comments.set_text(text, cx));
+                }
+            });
+            self._subscriptions.push(moved);
+            self.backend.open_presence(workspace, resource);
             self.open = Open::Editor {
                 resource: document.id.clone(),
                 editor,
@@ -586,6 +625,92 @@ impl GuestView {
 }
 
 impl GuestView {
+    /// The workspace and document being edited, if one is.
+    fn edited(&self, cx: &App) -> Option<(ItemId, ItemId)> {
+        let Open::Editor { editor, .. } = &self.open else {
+            return None;
+        };
+        let editor = editor.read(cx);
+        Some((editor.workspace(), editor.resource()))
+    }
+
+    /// Leaves the presence of the document being edited.
+    fn close_presence(&mut self, cx: &App) {
+        if let Some((workspace, resource)) = self.edited(cx) {
+            self.backend.close_presence(workspace, resource);
+            self.peers.forget((workspace, resource));
+        }
+        self.sent = None;
+    }
+
+    fn presence_arrived(
+        &mut self,
+        update: crate::shared::model::PresenceUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        if self.edited(cx) != Some((update.workspace, update.resource)) {
+            return;
+        }
+        self.peers.update(update);
+        self.show_carets(cx);
+    }
+
+    /// Draws others' carets and selections in the editor.
+    fn show_carets(&mut self, cx: &mut Context<Self>) {
+        let (Open::Editor { editor, .. }, Some(document)) = (&self.open, self.edited(cx)) else {
+            return;
+        };
+        let carets = self.peers.of(document);
+        let text = editor.read(cx).body().read(cx).value().to_string();
+        let selections = crate::shared::presence::decorations(&text, 0, &carets, cx);
+        let marks = crate::shared::presence::caret_marks(&text, 0, &carets, cx);
+        editor.update(cx, |editor, cx| {
+            editor.set_presence_marks(selections, marks, cx)
+        });
+    }
+
+    /// Sends the guest's caret shortly after it moves, at most once in that
+    /// while.
+    fn selection_moved(&mut self, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        self.sending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            this.update(cx, |this, cx| {
+                this.sending = None;
+                this.send_presence(cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn send_presence(&mut self, cx: &mut Context<Self>) {
+        let (Open::Editor { editor, .. }, Some((workspace, resource))) =
+            (&self.open, self.edited(cx))
+        else {
+            return;
+        };
+        let selection = editor.read(cx).selection(cx);
+        if self.sent == Some(selection) {
+            return;
+        }
+        self.sent = Some(selection);
+        self.backend
+            .send_presence(workspace, resource, selection.0, selection.1);
+    }
+
+    /// Drops carets no longer repeated, and repeats this guest's.
+    fn heartbeat(&mut self, cx: &mut Context<Self>) {
+        if self.peers.tick() {
+            self.show_carets(cx);
+        }
+        self.sent = None;
+        self.send_presence(cx);
+    }
+
     fn comments_event(
         &mut self,
         event: &CommentsEvent,

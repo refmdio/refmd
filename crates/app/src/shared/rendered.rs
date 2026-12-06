@@ -56,6 +56,8 @@ pub struct RenderedEditor<B: Hooks> {
     /// plugins' decorations of the block being edited.
     marks: Vec<super::comments::Mark>,
     plugin_marks: Vec<gpui_kit::component::input::TextDecoration>,
+    /// Others' carets in the block being edited, drawn as bars.
+    caret_marks: Vec<presence::CaretMark>,
     /// The text of each rendered block as its Markdown view holds it, so
     /// that comments are marked in it.
     block_texts: HashMap<usize, BlockText>,
@@ -133,6 +135,7 @@ impl<B: Hooks> RenderedEditor<B> {
             drag_block: None,
             marks: Vec::new(),
             plugin_marks: Vec::new(),
+            caret_marks: Vec::new(),
             block_texts: HashMap::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -406,6 +409,7 @@ impl<B: Hooks> RenderedEditor<B> {
             Some(active) => {
                 let source = self.input.read(cx).value().to_string();
                 let start = presence::char_offset(&self.text, active.start);
+                self.caret_marks = presence::caret_marks(&source, start, &self.carets, cx);
                 let mut decorations = presence::decorations(&source, start, &self.carets, cx);
                 decorations.extend(self.plugin_marks.iter().cloned());
                 let length = source.chars().count();
@@ -422,7 +426,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
                 decorations
             }
-            None => Vec::new(),
+            None => {
+                self.caret_marks.clear();
+                Vec::new()
+            }
         };
         self.input
             .update(cx, |input, cx| input.set_decorations(decorations, cx));
@@ -786,11 +793,16 @@ impl<B: Hooks> RenderedEditor<B> {
             .border_l_2()
             .border_color(cx.theme().ring)
             .child(
-                Textarea::new(&self.input)
-                    .accessibility_id("rendered-source")
-                    .readonly(!self.editor.read(cx).editable())
-                    .appearance(false)
-                    .aria_label(tr("rendered.block_source")),
+                div()
+                    .relative()
+                    .child(
+                        Textarea::new(&self.input)
+                            .accessibility_id("rendered-source")
+                            .readonly(!self.editor.read(cx).editable())
+                            .appearance(false)
+                            .aria_label(tr("rendered.block_source")),
+                    )
+                    .child(presence::caret_layer(&self.input, self.caret_marks.clone())),
             )
             // Before the text field takes them: Enter, Tab, and Shift+Tab in
             // Markdown lists and quotes, as in the source.
