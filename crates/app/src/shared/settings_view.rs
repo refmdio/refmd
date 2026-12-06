@@ -194,14 +194,15 @@ impl Render for PagedView {
                 let next = (this.selected as isize + step).clamp(0, count as isize - 1);
                 this.show(next as usize, cx);
             }))
+            // On the dialog's own background, set off from the page by a
+            // line.
             .w(rems(NAV))
             .flex_none()
             .h_full()
             .p_3()
             .gap_0p5()
-            .bg(theme.sidebar)
             .border_r_1()
-            .border_color(theme.sidebar_border)
+            .border_color(theme.border)
             .when_some(self.group.clone(), |this, group| {
                 this.child(
                     div()
@@ -226,14 +227,13 @@ impl Render for PagedView {
                     .gap_2()
                     .h(rems(1.6875))
                     .px_2()
-                    .rounded(rems(0.375))
+                    .rounded(rems(0.5))
                     .text_size(rems(0.875))
-                    .when(on, |this| {
-                        this.bg(theme.sidebar_accent)
-                            .text_color(theme.sidebar_accent_foreground)
-                    })
+                    // The shown page and the one under the pointer are
+                    // tinted with the text's color.
+                    .when(on, |this| this.bg(theme.foreground.opacity(0.067)))
                     .when(!on, |this| {
-                        this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.6)))
+                        this.hover(|this| this.bg(theme.foreground.opacity(0.067)))
                     })
                     .child(page.icon.clone().small().text_color(theme.muted_foreground))
                     .child(page.label.clone())
