@@ -1337,6 +1337,23 @@ where
     move |dialog, window, cx| build(dialog, window, cx).themed(&chain(&["window", "dialog"]), cx)
 }
 
+/// Wraps the builder of a dialog the same way, then hands the themed
+/// dialog to `finish`, which may read what the theme set, such as its
+/// padding.
+pub fn dialog_part_then<F, G>(
+    build: F,
+    finish: G,
+) -> impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static
+where
+    F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+    G: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+{
+    move |dialog, window, cx| {
+        let dialog = build(dialog, window, cx).themed(&chain(&["window", "dialog"]), cx);
+        finish(dialog, window, cx)
+    }
+}
+
 /// Wraps the builder of a confirmation the same way.
 pub fn alert_part<F>(
     build: F,
@@ -2009,9 +2026,14 @@ mod tests {
                         continue;
                     };
                     let builder = rest.trim_start();
-                    let wrapped = ["dialog_part(", "alert_part(", "protected_"]
-                        .iter()
-                        .any(|wrapper| builder.starts_with(wrapper));
+                    let wrapped = [
+                        "dialog_part(",
+                        "dialog_part_then(",
+                        "alert_part(",
+                        "protected_",
+                    ]
+                    .iter()
+                    .any(|wrapper| builder.starts_with(wrapper));
                     if !wrapped {
                         let line = text[..at].matches('\n').count() + 1;
                         unwrapped.push(format!("{}:{line}", file.display()));

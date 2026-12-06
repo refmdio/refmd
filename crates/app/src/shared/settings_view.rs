@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::theme_parts::{
-    dialog_part, protect_controls, protected_surface, release_protected_page,
+    dialog_part_then, protect_controls, protected_surface, release_protected_page,
 };
 use super::workbench::{Hooks, Workbench};
 use crate::i18n::{tr, tr_with};
@@ -194,11 +194,13 @@ impl Render for PagedView {
                 this.show(next as usize, cx);
             }))
             // On the dialog's own background, set off from the page by a
-            // line.
+            // line, with the pages inset as far from the dialog's side as
+            // from the line, and their icons under the dialog's title.
             .w(rems(NAV))
             .flex_none()
             .h_full()
-            .p_3()
+            .px_2()
+            .py_3()
             .gap_0p5()
             .border_r_1()
             .border_color(theme.border)
@@ -368,16 +370,26 @@ pub fn open_paged_dialog(
     let width = cx.theme().font_size * 56.25;
     window.open_dialog(
         cx,
-        dialog_part(move |dialog, window, _| {
-            let width = width.min(window.viewport_size().width - px(48.));
-            // In the middle of the window, which a fixed offset from its top
-            // left only in windows of the dialog's own height.
-            dialog
-                .title(title.clone())
-                .w(width)
-                .centered()
-                .child(shown.clone())
-        }),
+        dialog_part_then(
+            move |dialog, window, _| {
+                let width = width.min(window.viewport_size().width - px(48.));
+                // In the middle of the window, which a fixed offset from its
+                // top left only in windows of the dialog's own height.
+                dialog.title(title.clone()).w(width).centered()
+            },
+            // The list and the page reach the dialog's sides, past the
+            // padding its title keeps, so that each is inset evenly on both
+            // of its sides and the page scrolls at the dialog's edge.
+            move |mut dialog, window, _| {
+                let (base, rem) = (window.text_style().font_size, window.rem_size());
+                let padding = &gpui_kit::Styled::style(&mut dialog).padding;
+                let side = |length: Option<DefiniteLength>| {
+                    length.map_or(px(16.), |length| length.to_pixels(base, rem))
+                };
+                let (left, right) = (side(padding.left), side(padding.right));
+                dialog.child(div().ml(-left).mr(-right).child(shown.clone()))
+            },
+        ),
     );
     let focus = view.read(cx).focus.clone();
     window.defer(cx, move |window, cx| window.focus(&focus, cx));
