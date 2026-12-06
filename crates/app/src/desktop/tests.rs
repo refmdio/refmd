@@ -3856,3 +3856,57 @@ fn enter_in_a_settings_field_keeps_the_dialog_open(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// The pane's header says which folders the document is in; its title is
+/// the tab's alone.
+#[gpui_kit::test]
+fn the_title_is_in_the_tab_and_the_folders_in_the_header(cx: &mut TestAppContext) {
+    use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = {
+        let mut engine = engine.lock().unwrap();
+        let folder = engine
+            .create_document(workspace, "Projects", KIND_FOLDER, None, 3)
+            .unwrap();
+        engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, Some(folder), 3)
+            .unwrap()
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::TestQueryExt as _;
+        window.render_frame(cx);
+        let pane = workbench.read(cx).layout().panes()[0].id;
+        let location = window.find(gpui_kit::ElementId::NamedInteger(
+            "location".into(),
+            u64::from(pane.0),
+        ));
+        assert_eq!(location.label(), Some("Projects"));
+        // "Plan" is named by its tab, and by the document's title field.
+        let named: Vec<_> = window
+            .find_all_by_label("Plan")
+            .into_iter()
+            .filter(|element| element.role() == Some(gpui_kit::Role::Tab))
+            .collect();
+        assert_eq!(named.len(), 1);
+    })
+    .unwrap();
+}

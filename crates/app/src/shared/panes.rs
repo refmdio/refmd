@@ -588,30 +588,20 @@ impl<B: Hooks> Workbench<B> {
                     this.go_forward(window, cx)
                 })),
             );
-        // Where the document is: its folders, then its title.
-        let (folders, title) = match tab {
-            Some(tab) => (self.folders_of(tab), self.tab_title(tab)),
-            None => (Vec::new(), tr("tabs.new_tab").to_string()),
-        };
-        let mut location = h_flex()
+        // Where the document is: its folders. Its title is the tab's, above.
+        let folders = tab.map(|tab| self.folders_of(tab)).unwrap_or_default();
+        let location = h_flex()
             .id(ElementId::NamedInteger("location".into(), u64::from(id.0)))
             .test_support()
             .flex_1()
             .min_w_0()
-            .gap_1()
             .text_size(rems(0.8125))
-            .overflow_x_hidden();
-        for folder in folders {
-            location = location
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(theme.muted_foreground)
-                        .child(folder),
-                )
-                .child(div().text_color(theme.muted_foreground).child("/"));
-        }
-        location = location.child(div().truncate().child(title));
+            .text_color(theme.muted_foreground)
+            .when(!folders.is_empty(), |this| {
+                let path = folders.join(" / ");
+                this.aria_label(SharedString::from(path.clone()))
+                    .child(div().truncate().child(path))
+            });
         let mode = tab.map(|tab| tab.mode);
         let typed = tab
             .and_then(Tab::document)
