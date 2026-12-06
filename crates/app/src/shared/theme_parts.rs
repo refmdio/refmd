@@ -153,6 +153,12 @@ pub fn invalidate(cx: &mut App) {
     cx.set_global(StyleCache::default());
 }
 
+/// Calls `changed` whenever the computed styles are forgotten: after the
+/// theme, its settings, its rules, or the appearance changed.
+pub fn observe_rules(changed: fn(&mut App), cx: &mut App) {
+    cx.observe_global::<StyleCache>(changed).detach();
+}
+
 /// A plugin's part: its name and attributes, such as `variant`.
 pub type PluginPart = (SharedString, Vec<(SharedString, SharedString)>);
 
@@ -267,30 +273,7 @@ pub fn style_of(chain: &[PartName], cx: &App) -> Rc<PartStyle> {
     {
         return style.clone();
     }
-    let parts: Vec<Part> = chain
-        .iter()
-        .map(|part| Part {
-            name: part.name,
-            states: part.states,
-            attributes: &[],
-        })
-        .collect();
-    // Attributes borrow from the chain.
-    let attributes: Vec<Vec<(&str, &str)>> = chain
-        .iter()
-        .map(|part| {
-            part.attributes
-                .iter()
-                .map(|(name, value)| (*name, value.as_ref()))
-                .collect()
-        })
-        .collect();
-    let parts: Vec<Part> = parts
-        .into_iter()
-        .zip(&attributes)
-        .map(|(part, attributes)| part.attributes(attributes))
-        .collect();
-    let mut style = stylesheet.style(&parts, dark, &Appearance::variables(cx));
+    let mut style = rules_for(&stylesheet, chain, dark, cx);
     let protected = chain.iter().any(|part| part.protected);
     if protected {
         strip_for_protected(&mut style);
@@ -321,6 +304,97 @@ pub fn style_of(chain: &[PartName], cx: &App) -> Rc<PartStyle> {
         cache.styles.borrow_mut().insert(key, style.clone());
     }
     style
+}
+
+/// What the rules of `stylesheet` give the last part of `chain`, unchecked.
+fn rules_for(stylesheet: &Stylesheet, chain: &[PartName], dark: bool, cx: &App) -> PartStyle {
+    // Attributes borrow from the chain.
+    let attributes: Vec<Vec<(&str, &str)>> = chain
+        .iter()
+        .map(|part| {
+            part.attributes
+                .iter()
+                .map(|(name, value)| (*name, value.as_ref()))
+                .collect()
+        })
+        .collect();
+    let parts: Vec<Part> = chain
+        .iter()
+        .zip(&attributes)
+        .map(|(part, attributes)| {
+            Part {
+                name: part.name,
+                states: part.states,
+                attributes: &[],
+            }
+            .attributes(attributes)
+        })
+        .collect();
+    stylesheet.style(&parts, dark, &Appearance::variables(cx))
+}
+
+/// What the theme's rules give the last part of `chain`, with its colors
+/// unchecked, for parts measured where they are drawn, as highlighted code
+/// is (themes section 8); empty without a theme stylesheet.
+pub fn unchecked_style_of(chain: &[PartName], cx: &App) -> PartStyle {
+    match Appearance::stylesheet(cx) {
+        Some(stylesheet) if !stylesheet.is_empty() => {
+            rules_for(&stylesheet, chain, cx.theme_mode_is_dark(), cx)
+        }
+        _ => PartStyle::default(),
+    }
+}
+
+/// The backgrounds highlighted code is drawn on (themes section 8): code
+/// blocks in the view and in rendered editing, in the `muted` token or as
+/// rules set `code-block`, and the text of plain Markdown.
+pub fn code_backgrounds(cx: &App) -> Vec<Hsla> {
+    let theme = Theme::global(cx);
+    let mut backgrounds = Vec::new();
+    for mode in ["preview", "rendered"] {
+        let chain = within(&content_chain(mode), PartName::new("code-block"));
+        let around = surroundings(&chain, cx);
+        let over = |color: Hsla| {
+            if color.a >= 1. {
+                color
+            } else {
+                around[0].blend(color)
+            }
+        };
+        match &style_of(&chain, cx).background {
+            Some(Background::Color(color)) => backgrounds.push(over(*color)),
+            Some(Background::Gradient { from, to, .. }) => {
+                backgrounds.extend([over(from.0), over(to.0)])
+            }
+            Some(Background::Image { .. }) | None => backgrounds.push(over(theme.muted)),
+        }
+    }
+    // Plain Markdown's text is drawn on what surrounds it.
+    backgrounds.extend(surroundings(
+        &within(&editor_chain("source"), PartName::new("line-number")),
+        cx,
+    ));
+    backgrounds.dedup();
+    backgrounds
+}
+
+/// How rules draw the line numbers of plain Markdown (`line-number`): their
+/// color, measured against the text's background, family, and size in
+/// pixels at the user's zoom.
+pub fn line_numbers(cx: &App) -> (Option<Hsla>, Option<SharedString>, Option<Pixels>) {
+    let style = style_of(
+        &within(&editor_chain("source"), PartName::new("line-number")),
+        cx,
+    );
+    let zoom = f32::from(Theme::global(cx).font_size) / 16.;
+    (
+        style.color,
+        style
+            .font_family
+            .as_ref()
+            .and_then(|families| family(families, cx)),
+        style.font_size.map(|size| px(size * zoom)),
+    )
 }
 
 trait ThemeModeExt {
@@ -950,6 +1024,10 @@ pub fn text_view(
     cx: &App,
 ) -> gpui_kit::component::text::TextView {
     use gpui_kit::component::text::TextViewStyle;
+    // A code block's language is not written over it: its label would take
+    // a row of space above the code, and the highlighting shows the
+    // language. Actions in the label's corner, here none, replace it.
+    let view = view.code_block_actions(|_, _, _| gpui_kit::Empty);
     if Appearance::stylesheet(cx).is_none_or(|stylesheet| stylesheet.is_empty()) {
         return view;
     }
@@ -1567,6 +1645,77 @@ mod tests {
             .await
             .unwrap();
         cx.run_until_parked();
+    }
+
+    /// The color and style highlighted code of `kind` is drawn in now.
+    fn code_style(kind: &str, cx: &mut TestAppContext) -> gpui_kit::HighlightStyle {
+        cx.read(|cx| {
+            Theme::global(cx)
+                .highlight_theme
+                .style(kind)
+                .unwrap_or_default()
+        })
+    }
+
+    /// Rules on `syntax[kind]` color code over the theme's tokens, with the
+    /// tokens as variables, by appearance; colors short of 4.5:1 against
+    /// the code blocks, as rules draw them, and the page are reported, and
+    /// raised when the user asks.
+    #[gpui_kit::test]
+    async fn rules_color_highlighted_code(cx: &mut TestAppContext) {
+        with_style(
+            r#"syntax[kind="keyword"] { color: #ff0000; font-style: italic }
+               syntax[kind="string"] { color: var(--syntax-function) }
+               syntax[kind="title"] { font-weight: 300 }
+               @media (prefers-color-scheme: dark) {
+                 syntax[kind="comment"] { color: #00ff00 }
+               }
+               code-block { background: #d0d0d0 }"#,
+            cx,
+        )
+        .await;
+        cx.update(super::super::code_colors::keep);
+        cx.run_until_parked();
+        let own = super::super::code_colors::own(false, false);
+        let keyword = code_style("keyword", cx);
+        assert_eq!(keyword.color, Some(gpui_kit::rgb(0xff0000).into()));
+        assert_eq!(keyword.font_style, Some(gpui_kit::FontStyle::Italic));
+        assert_eq!(
+            code_style("string", cx).color,
+            super::super::code_colors::color_of(&own, "function")
+        );
+        assert_eq!(code_style("title", cx).font_weight, Some(FontWeight::LIGHT));
+        // Not in light mode.
+        assert_eq!(
+            code_style("comment", cx).color,
+            super::super::code_colors::color_of(&own, "comment")
+        );
+        // Red on the grey code blocks and the light page falls short;
+        // reported, as the theme is not the client's own, and kept.
+        let reported = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                super::super::contrast::ContrastReport::adjustments(cx)
+                    .iter()
+                    .filter(|adjustment| adjustment.token() == "syntax.keyword")
+                    .map(|adjustment| adjustment.applied())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(reported(cx), [false]);
+        cx.update(|cx| Appearance::set_enforce_contrast(true, None, cx));
+        cx.run_until_parked();
+        assert_eq!(reported(cx), [true]);
+        let raised = code_style("keyword", cx).color.unwrap();
+        cx.read(|cx| {
+            let theme = Theme::global(cx);
+            for background in [gpui_kit::rgb(0xd0d0d0).into(), theme.background] {
+                assert!(contrast_ratio(raised, background) >= TEXT - 0.01);
+            }
+        });
+        cx.update(|cx| Appearance::choose_mode(Mode::Dark, None, cx));
+        cx.run_until_parked();
+        let comment = code_style("comment", cx).color.unwrap();
+        assert!((comment.h - gpui_kit::Hsla::from(gpui_kit::rgb(0x00ff00)).h).abs() < 0.01);
     }
 
     fn tree_item(selected: bool) -> Chain {

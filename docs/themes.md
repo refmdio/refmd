@@ -12,7 +12,7 @@ A theme is data. It contains no code, so it needs no capabilities and runs
 nothing. A theme can:
 
 1. set the design tokens of the interface: colors, fonts, radii, shadows,
-   and syntax highlighting (section 3);
+   and the colors of highlighted code (section 3);
 2. style and lay out named parts of the interface and of documents with
    stylesheet rules (sections 4 and 5);
 3. declare settings that users adjust, such as an accent color (section 6);
@@ -83,6 +83,49 @@ Tokens cover everything that GPUI Kit draws, including the inside of its
 components, such as buttons, inputs, menus, and lists. Stylesheet rules do
 not reach inside components (section 4).
 
+### 3.1 Code
+
+Code is highlighted in one set of colors wherever it shows: in the code
+blocks of the view and of rendered editing, and in plain Markdown, whose
+headings, emphasis, links, lists, and code are kinds of code too. A
+code block is highlighted by the language its opening fence names, by name
+or file extension, such as `bash`, `sh`, `python`, `py`, `rust`, or `rs`; a
+block of a language the client does not know, or of none, is not. A code
+block shows no label for its language: its colors show it.
+
+The colors are the `syntax` entries of the `highlight` tokens, by kind, each
+with a `color` and, if wanted, a `font_style` (`italic`) and a
+`font_weight` (`100` to `900`):
+
+```json
+"highlight": {
+  "syntax": {
+    "keyword": { "color": "#cf222e" },
+    "comment": { "color": "#616a75", "font_style": "italic" },
+    "title": { "color": "#0550ae", "font_weight": 700 }
+  }
+}
+```
+
+| Kind | Code |
+| --- | --- |
+| `comment`, `comment.doc` | Comments, and documentation comments |
+| `keyword`, `operator`, `preproc` | Keywords, operators, and imports and directives |
+| `string`, `string.escape`, `string.regex` | Strings, their escapes, and regular expressions |
+| `number`, `boolean`, `constant` | Numbers, `true` and `false`, and other constants |
+| `variable`, `variable.special`, `property` | Variables, `self` and `this`, and properties and keys |
+| `function`, `type`, `label` | Functions, types, and labels |
+| `tag`, `attribute` | Tags of markup and their attributes |
+| `punctuation`, `punctuation.bracket`, `punctuation.delimiter` | Punctuation, brackets, and separators |
+| `title`, `emphasis`, `emphasis.strong`, `link_uri`, `text.literal`, `punctuation.list_marker` | Markdown's headings, emphasis, strong emphasis, link addresses, code, and list items, whose markers are `punctuation` |
+
+A kind left out is drawn in the color of the text around it. Other names of
+the token format are accepted and not used. A configuration without
+`highlight` takes the code colors of the client's default theme for its
+mode. Code blocks are drawn on the `muted` token, and plain Markdown on the
+page; its line numbers take `muted.foreground`, and `foreground` on the
+caret's line. Stylesheet rules can set all of these (sections 4.3 and 5).
+
 ## 4. Stylesheet
 
 ### 4.1 Selectors
@@ -130,8 +173,11 @@ is kept:
 each color key of the token format as `--` followed by the key with dots
 replaced by hyphens, such as `var(--primary-background)`, `var(--border)`,
 or `var(--muted-foreground)`, and `--font-family`, `--mono-font-family`,
-`--font-size`, `--radius`, and `--radius-lg`. Rules that use them follow
-whichever theme is in use. The stylesheet's own custom properties can
+`--font-size`, `--radius`, and `--radius-lg`, and the code colors of section
+3.1 as the tokens give them, as `--syntax-` and the kind with dots and
+underscores replaced by hyphens, such as `var(--syntax-keyword)` or
+`var(--syntax-comment-doc)`. Rules that use them follow whichever theme is
+in use. The stylesheet's own custom properties can
 override them for the parts they apply to. A declaration whose variables cannot be resolved,
 as with an undefined variable without a fallback or a variable that refers to
 itself, has no effect, as does one whose substitution exceeds its budget:
@@ -183,6 +229,7 @@ Version 1:
 | `tab-bar`, `tab` | The tabs of a pane |
 | `pane`, `pane-header` | A pane and its header with the mode buttons |
 | `editor` | The editor of a document, with `[mode]` |
+| `line-number` | The line numbers of plain Markdown, which take `color`, `font-family`, and `font-size` |
 | `status-bar` | The status bar |
 | `command-palette` | The command palette |
 | `dialog` | Dialogs: the settings and a workspace's dialog of pages, a document's history, notifications, and confirmations |
@@ -202,6 +249,7 @@ preview:
 | `paragraph`, `list`, `list-item`, `task` | Paragraphs, lists, items, and task items (`:checked`) |
 | `blockquote` | A block quote |
 | `code-block`, `code` | Code blocks and inline code |
+| `syntax` | A kind of highlighted code, with `[kind]` as section 3.1 names it |
 | `table`, `table-header`, `table-cell` | Tables |
 | `link` | Links |
 | `rule` | Horizontal rules |
@@ -222,9 +270,14 @@ in each person's color, which tells people apart; themes choose those colors
 with the tokens `chart.1` to `chart.5`. The theme's details list rules for
 these parts as not applied yet.
 
-Syntax highlighting inside code blocks follows the `highlight` tokens
-(section 3). Source mode shows the Markdown text and is styled through
-`editor[mode="source"]` and the tokens.
+`syntax` takes `color`, `font-weight`, and `font-style`, over the code
+colors of the tokens, as in `syntax[kind="keyword"] { color: var(--accent) }`
+with a setting's accent (section 6). Its colors are the same wherever code is
+highlighted, so its rules match it on its own: a selector that puts it inside
+another part does not match. `code-block` sets the look of code blocks,
+background and font included, in the view and in rendered editing. Plain
+Markdown shows the Markdown text and is styled through `editor[mode="source"]`,
+`line-number`, and `syntax`.
 
 ## 6. Settings
 
@@ -325,14 +378,19 @@ limited only where a theme could otherwise harm the user:
 The client measures the contrast of every theme's colors and of the colors
 its rules set, against the backgrounds they are drawn on (4.5:1 for text,
 3:1 for large text, borders of controls, and focus indicators), and lists
-the shortfalls in the theme's details. Text on buttons is measured on the
+the shortfalls in the theme's details. Highlighted code is measured against
+the code blocks, as the tokens and the rules draw them, and against plain
+Markdown's background: one set of colors serves both, so a theme that draws
+code blocks dark on a light page, or the reverse, falls short on one of them.
+Text on buttons is measured on the
 fills the buttons are painted with, at rest, hovered, and pressed, as they
 appear over the window: the soft fills of danger, warning, success, and info
 buttons, and the tints of outline buttons, included. With the appearance setting
 "Enforce minimum contrast", off by default, it raises them for any theme.
 Apart from the protected parts and the focus ring, a theme's colors are used
 as the theme gives them.
-The default and high-contrast themes meet these ratios. The themes GPUI
+The default and high-contrast themes meet these ratios, and the
+high-contrast theme's code colors reach 7:1. The themes GPUI
 Kit publishes keep their colors as published, and their shortfalls are
 listed in their details as an installed theme's are.
 

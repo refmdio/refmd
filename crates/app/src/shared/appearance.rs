@@ -891,7 +891,7 @@ fn read_record(host: &dyn AppearanceHost) -> Record {
 fn configurations(theme: &ThemeChoice, cx: &App) -> (Rc<ThemeConfig>, Rc<ThemeConfig>) {
     let registry = ThemeRegistry::global(cx);
     let default = (
-        registry.default_light_theme().clone(),
+        Rc::new(theme_builtin::default_light(registry.default_light_theme())),
         Rc::new(theme_builtin::default_dark(registry.default_dark_theme())),
     );
     match theme {

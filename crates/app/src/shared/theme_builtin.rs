@@ -370,19 +370,33 @@ const HIGH_CONTRAST: &str = r##"{
   ]
 }"##;
 
-/// The high-contrast theme, light and dark.
 /// GPUI Kit's default dark theme with the window's frame — the sidebars,
 /// the tabs, and the status bar — a shade lighter than the document, as its
 /// tab bar and status bar are, rather than the document's own color, so
-/// that the frame and the document are told apart as in the light theme.
+/// that the frame and the document are told apart as in the light theme,
+/// and with the client's code colors.
 pub fn default_dark(base: &ThemeConfig) -> ThemeConfig {
     let mut theme = base.clone();
     theme.colors.sidebar = base.colors.tab_bar.clone();
+    theme.highlight = Some(super::code_colors::own(true, false));
     theme
 }
 
+/// GPUI Kit's default light theme, with the client's code colors.
+pub fn default_light(base: &ThemeConfig) -> ThemeConfig {
+    let mut theme = base.clone();
+    theme.highlight = Some(super::code_colors::own(false, false));
+    theme
+}
+
+/// The high-contrast theme, light and dark, with code colors of 7:1 or more.
 pub fn high_contrast() -> ThemeSet {
-    serde_json::from_str(HIGH_CONTRAST).expect("the high-contrast theme is valid")
+    let mut set: ThemeSet =
+        serde_json::from_str(HIGH_CONTRAST).expect("the high-contrast theme is valid");
+    for theme in &mut set.themes {
+        theme.highlight = Some(super::code_colors::own(theme.mode.is_dark(), true));
+    }
+    set
 }
 
 #[cfg(test)]

@@ -607,7 +607,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     .min_h_0()
                     .child(
                         Editor::new(&self.body)
-                            .gutter_style(GutterStyle::default().with_gap(rems(GUTTER_GAP)))
+                            .gutter_style(line_numbers(cx))
                             .readonly(!self.editable)
                             .h_full()
                             .appearance(false)
@@ -665,23 +665,21 @@ pub fn title_field(title: &Entity<InputState>, editable: bool) -> Input {
 /// The space between plain Markdown's line numbers and its text, in rem.
 pub const GUTTER_GAP: f32 = 1.75;
 
-/// Keeps the gutter of plain Markdown's line numbers on the document's
-/// background, which its text is drawn on, rather than a code editor's, in
-/// every theme and whenever the theme changes.
-pub fn keep_gutter(cx: &mut App) {
-    fn follow(cx: &mut App) {
-        let theme = gpui_kit::component::Theme::global(cx);
-        let background = Some(theme.background);
-        if theme.highlight_theme.style.editor_gutter_background == background {
-            return;
-        }
-        let mut highlight = (*theme.highlight_theme).clone();
-        highlight.style.editor_gutter_background = background;
-        gpui_kit::component::Theme::global_mut(cx).highlight_theme = std::sync::Arc::new(highlight);
+/// How plain Markdown's line numbers are drawn: in the `muted.foreground`
+/// token, or as rules on `line-number` say (themes section 3.1).
+fn line_numbers(cx: &App) -> GutterStyle {
+    let (color, family, size) = super::theme_parts::line_numbers(cx);
+    let mut style = GutterStyle::default().with_gap(rems(GUTTER_GAP));
+    if let Some(color) = color {
+        style = style.with_line_number_color(color);
     }
-    follow(cx);
-    cx.observe_global::<gpui_kit::component::Theme>(follow)
-        .detach();
+    if let Some(family) = family {
+        style = style.with_line_number_font_family(family);
+    }
+    if let Some(size) = size {
+        style = style.with_line_number_font_size(size);
+    }
+    style
 }
 
 #[cfg(test)]

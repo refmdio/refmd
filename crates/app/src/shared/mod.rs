@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod audit;
 pub mod backend;
 pub mod blocks;
+pub mod code_colors;
 pub mod commands;
 pub mod comments;
 pub mod contrast;

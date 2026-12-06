@@ -30,6 +30,9 @@ product does and the qualities it must have.
 - **F-EDIT-6** Mermaid diagrams and mathematical formulas are rendered in
   rendered-editing and preview modes. Rendering is provided by official plugins
   that are installed and enabled by default.
+- **F-EDIT-7** Code blocks are highlighted by the language their opening fence
+  names, and plain Markdown by its Markdown, in the colors of the theme in
+  use, the same in both clients.
 
 ### 1.2 Organization
 

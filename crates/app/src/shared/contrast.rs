@@ -71,6 +71,47 @@ impl ContrastReport {
     pub fn clear(cx: &mut App) {
         cx.set_global(Self::default());
     }
+
+    /// Records what the colors of highlighted code fall short by, in place
+    /// of what they fell short by before, without notifying observers when
+    /// nothing changed.
+    pub fn set_code(adjustments: Vec<Adjustment>, cx: &mut App) {
+        let is_code = |adjustment: &Adjustment| adjustment.token.starts_with("syntax.");
+        let current: Vec<&Adjustment> = Self::adjustments(cx)
+            .iter()
+            .filter(|adjustment| is_code(adjustment))
+            .collect();
+        if current.len() == adjustments.len()
+            && current
+                .iter()
+                .zip(&adjustments)
+                .all(|(a, b)| a.token == b.token && a.after == b.after && a.applied == b.applied)
+        {
+            return;
+        }
+        let report = cx.default_global::<Self>();
+        report.adjustments.retain(|adjustment| !is_code(adjustment));
+        report.adjustments.extend(adjustments);
+    }
+}
+
+/// Measures the color of a kind of highlighted code, by its token, such as
+/// `syntax.keyword`, against the backgrounds code is drawn on: what it falls
+/// short of 4.5:1 by, raised there with `apply`.
+pub fn code_adjustment(
+    token: &'static str,
+    color: Hsla,
+    backgrounds: &[Hsla],
+    apply: bool,
+) -> Option<Adjustment> {
+    let after = with_contrast(color, backgrounds, TEXT);
+    (after != color).then_some(Adjustment {
+        token,
+        before: color,
+        after,
+        ratio: TEXT,
+        applied: apply,
+    })
 }
 
 /// A fill a color is drawn on, composited over the window's background.

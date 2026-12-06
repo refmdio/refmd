@@ -9,7 +9,7 @@ desktop = []
 web = []
 
 [dependencies]
-gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "syntect"] }
 # The interface shared by both clients (src/shared).
 futures = "0.3.34"
 refmd-web-api = { path = "../web-api" }

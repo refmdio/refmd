@@ -398,13 +398,36 @@ fn contrast_failures(cx: &gpui_kit::App) -> Vec<String> {
         ),
         ("focus ring on background", theme.ring, theme.background, 3.),
     ];
-    pairs
+    let mut failures: Vec<String> = pairs
         .into_iter()
         .filter_map(|(name, foreground, background, needed)| {
             let ratio = contrast(foreground, background);
             (ratio < needed).then(|| format!("{name}: {ratio:.2} < {needed}"))
         })
-        .collect()
+        .collect();
+    // Highlighted code, in code blocks and in plain Markdown, by design
+    // rather than raised.
+    for kind in crate::shared::code_colors::KINDS {
+        let Some(color) = theme
+            .highlight_theme
+            .style(kind)
+            .and_then(|style| style.color)
+        else {
+            continue;
+        };
+        for (place, background) in [("code block", theme.muted), ("page", theme.background)] {
+            let ratio = contrast(color, background);
+            if ratio < 4.5 {
+                failures.push(format!("{kind} on {place}: {ratio:.2} < 4.5"));
+            }
+        }
+    }
+    for adjustment in crate::shared::contrast::ContrastReport::adjustments(cx) {
+        if adjustment.token().starts_with("syntax.") {
+            failures.push(format!("{} raised", adjustment.token()));
+        }
+    }
+    failures
 }
 
 #[gpui_kit::test]

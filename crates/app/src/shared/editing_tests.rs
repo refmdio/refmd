@@ -1232,12 +1232,12 @@ fn the_open_mode_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     );
 }
 
-/// Plain Markdown shows line numbers in a gutter before the text, on the
-/// document's background in every theme.
+/// Plain Markdown shows line numbers in a gutter before the text, which
+/// shows the text's background in every theme.
 #[gpui_kit::test]
 fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
     init(cx);
-    cx.update(super::editor::keep_gutter);
+    cx.update(super::code_colors::keep);
     for mode in [
         gpui_kit::component::ThemeMode::Light,
         gpui_kit::component::ThemeMode::Dark,
@@ -1246,10 +1246,8 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.read(|cx| {
             let theme = gpui_kit::component::Theme::global(cx);
-            assert_eq!(
-                theme.highlight_theme.style.editor_gutter_background,
-                Some(theme.background)
-            );
+            let gutter = theme.highlight_theme.style.editor_gutter_background;
+            assert_eq!(gutter.map(|color| color.a), Some(0.));
         });
     }
     let (backend, _senders) = Memory::new();

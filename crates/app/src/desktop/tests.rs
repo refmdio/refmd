@@ -3370,3 +3370,55 @@ fn a_split_view_scrolls_in_step(cx: &mut TestAppContext) {
     assert!(view < 0.02, "{view}");
     assert!(plain < 0.02, "{plain}");
 }
+
+/// A fenced code block that names its language takes no more room than
+/// one that does not, with no label over it, and code is highlighted.
+#[gpui_kit::test]
+fn code_blocks_are_highlighted_without_a_label_above(cx: &mut TestAppContext) {
+    use crate::shared::layout::OpenMode;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    cx.read(|cx| {
+        assert!(gpui_kit::base::TextViewDefaults::global(cx).has_code_block_highlighter())
+    });
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let [named, plain] = ["```bash\necho hi\n```\n", "```\necho hi\n```\n"].map(|text| {
+        let mut engine = engine.lock().unwrap();
+        let document = engine
+            .create_document(workspace, "Code", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, document, text, 3)
+            .unwrap();
+        document
+    });
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let height = |cx: &mut TestAppContext, document| {
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.set_open_mode(OpenMode::View, cx);
+                workbench.open_document(document, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("preview-content").bounds().size.height
+        })
+        .unwrap()
+    };
+    let (named, plain) = (height(cx, named.into()), height(cx, plain.into()));
+    assert!(plain > gpui_kit::px(20.), "{plain:?}");
+    assert_eq!(named, plain);
+}

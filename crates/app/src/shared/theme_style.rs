@@ -180,6 +180,8 @@ const NAMES_1: &[&str] = &[
     "diagram",
     "formula",
     "plugin-view",
+    "syntax",
+    "line-number",
 ];
 
 /// The part that holds a plugin's view (themes section 10).
@@ -756,6 +758,9 @@ fn token_variables(theme: &Theme) -> HashMap<String, String> {
         "--radius-lg".into(),
         format!("{}px", f32::from(theme.radius_lg)),
     );
+    for (name, color) in super::code_colors::variables(theme) {
+        tokens.insert(name, css_hex(color));
+    }
     tokens
 }
 
