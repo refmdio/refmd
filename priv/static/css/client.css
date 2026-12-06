@@ -12,6 +12,39 @@ body {
   overflow: hidden;
 }
 
+/* Until the client has drawn its window, which then removes it: the icon
+   and a line in the middle, in the colors of the default theme. The build
+   tool's own startup text, shown during development, gives way to it. */
+#app-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: #ffffff;
+  color: #737373;
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+}
+
+#app-loading p {
+  margin: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  #app-loading {
+    background: #0a0a0a;
+    color: #a3a3a3;
+  }
+}
+
+#rekindle-status {
+  display: none;
+}
+
 body > canvas {
   display: block;
   width: 100%;

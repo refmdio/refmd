@@ -247,6 +247,11 @@ pub fn open(cx: &mut App) {
     #[cfg(target_arch = "wasm32")]
     open_window(options, cx, |window, cx| {
         web::appearance::init(window, cx);
+        // The page's loading screen gives way once the first frame is drawn.
+        window.on_next_frame(|window, _| {
+            window.on_next_frame(|_, _| web::remove_loading_screen());
+            window.refresh();
+        });
         cx.new(|cx| web::WebShell::new(window, cx))
     })
     .expect("failed to open the application window");

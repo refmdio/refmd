@@ -21,7 +21,7 @@ msgstr ""
 msgid "Confirm password"
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:78
+#: lib/refmd_web/controllers/login_controller.ex:82
 #: lib/refmd_web/controllers/login_html/register.html.heex:41
 #, elixir-autogen, elixir-format
 msgid "Create account"
@@ -39,7 +39,7 @@ msgstr ""
 msgid "Email"
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:112
+#: lib/refmd_web/controllers/login_controller.ex:116
 #, elixir-autogen, elixir-format
 msgid "If the address can sign in, a code is on its way."
 msgstr ""
@@ -55,13 +55,13 @@ msgstr ""
 msgid "Password"
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:182
-#: lib/refmd_web/controllers/login_controller.ex:199
+#: lib/refmd_web/controllers/login_controller.ex:186
+#: lib/refmd_web/controllers/login_controller.ex:203
 #, elixir-autogen, elixir-format
 msgid "Registration failed."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:104
+#: lib/refmd_web/controllers/login_controller.ex:108
 #, elixir-autogen, elixir-format
 msgid "Registration with a password is not available."
 msgstr ""
@@ -94,12 +94,12 @@ msgstr ""
 msgid "Sign-in with your organization failed."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:130
+#: lib/refmd_web/controllers/login_controller.ex:134
 #, elixir-autogen, elixir-format
 msgid "The code is not correct or has expired."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:64
+#: lib/refmd_web/controllers/login_controller.ex:65
 #, elixir-autogen, elixir-format
 msgid "The email address or password is not correct."
 msgstr ""
@@ -134,7 +134,7 @@ msgstr ""
 msgid "Confirm your email address first."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:100
+#: lib/refmd_web/controllers/login_controller.ex:104
 #, elixir-autogen, elixir-format
 msgid "Enter the code we sent to confirm your email address."
 msgstr ""
@@ -194,22 +194,22 @@ msgstr ""
 msgid "The identity key of your RefMD account was replaced."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:195
+#: lib/refmd_web/controllers/login_controller.ex:199
 #, elixir-autogen, elixir-format
 msgid "Registration on this server needs an invitation."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:188
+#: lib/refmd_web/controllers/login_controller.ex:192
 #, elixir-autogen, elixir-format
 msgid "The password needs at least 12 characters."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:191
+#: lib/refmd_web/controllers/login_controller.ex:195
 #, elixir-autogen, elixir-format
 msgid "The two passwords do not match."
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:196
+#: lib/refmd_web/controllers/login_controller.ex:200
 #, elixir-autogen, elixir-format
 msgid "This email address cannot be registered."
 msgstr ""
@@ -299,7 +299,7 @@ msgstr ""
 msgid "Create your RefMD account"
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:81
+#: lib/refmd_web/controllers/login_controller.ex:85
 #, elixir-autogen, elixir-format
 msgid "Creating an account is not available on this server."
 msgstr ""
@@ -315,7 +315,7 @@ msgstr ""
 msgid "Enter your password"
 msgstr ""
 
-#: lib/refmd_web/controllers/login_controller.ex:117
+#: lib/refmd_web/controllers/login_controller.ex:121
 #: lib/refmd_web/controllers/login_html/code.html.heex:3
 #, elixir-autogen, elixir-format
 msgid "Enter your sign-in code"
@@ -359,4 +359,9 @@ msgstr ""
 #: lib/refmd_web/plugs/locale.ex:85
 #, elixir-autogen, elixir-format
 msgid "System"
+msgstr ""
+
+#: lib/refmd_web/components/layouts/root.html.heex:29
+#, elixir-autogen, elixir-format
+msgid "Loading RefMD…"
 msgstr ""

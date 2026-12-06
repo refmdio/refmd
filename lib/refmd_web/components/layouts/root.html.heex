@@ -22,6 +22,12 @@
     <meta name="apple-mobile-web-app-title" content="RefMD" />
   </head>
   <body>
+    <%!-- Shown until the client draws the window, which replaces it
+         (client.css). --%>
+    <div id="app-loading" role="status">
+      <img src={~p"/images/icon-192.png"} alt="" width="56" height="56" />
+      <p>{gettext("Loading RefMD…")}</p>
+    </div>
     <script type="module" src={Rekindle.Phoenix.web_entry_path(RefmdWeb.Endpoint)}>
     </script>
   </body>

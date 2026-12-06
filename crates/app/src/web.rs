@@ -624,6 +624,17 @@ fn chosen_language() -> Option<Language> {
         .and_then(|tag| Language::from_tag(&tag))
 }
 
+/// Removes the page's loading screen (`#app-loading`), which covers the
+/// window until it has drawn.
+pub fn remove_loading_screen() {
+    if let Some(screen) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("app-loading"))
+    {
+        screen.remove();
+    }
+}
+
 /// Applies the language the user chose, or the browser's.
 pub fn apply_language() {
     let system = web_sys::window().and_then(|window| window.navigator().language());
