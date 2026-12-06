@@ -561,23 +561,27 @@ impl<B: Hooks> Workbench<B> {
             .min_h_0()
             .items_center()
             .justify_center()
-            .gap_2()
-            .when(editable, |this| {
-                this.child(action(
-                    "empty-new-note",
-                    Icon::new(Lucide::FilePlus),
-                    tr("workbench.new_document"),
-                    Command::NewDocument,
-                    cx,
-                ))
-            })
-            .child(action(
-                "empty-go-to",
-                Icon::new(IconName::Search),
-                tr("command.go_to_document"),
-                Command::GoToDocument,
-                cx,
-            ))
+            // One column, each command as wide as the widest.
+            .child(
+                v_flex()
+                    .gap_2()
+                    .when(editable, |this| {
+                        this.child(action(
+                            "empty-new-note",
+                            Icon::new(Lucide::FilePlus),
+                            tr("workbench.new_document"),
+                            Command::NewDocument,
+                            cx,
+                        ))
+                    })
+                    .child(action(
+                        "empty-go-to",
+                        Icon::new(IconName::Search),
+                        tr("command.go_to_document"),
+                        Command::GoToDocument,
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 
