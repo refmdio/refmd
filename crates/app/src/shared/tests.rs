@@ -753,3 +753,63 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// A document opened in rendered editing before its text was read shows the
+/// text rendered once it arrives, rather than an empty block being edited
+/// in place of its first one; an empty document is edited at once.
+#[gpui_kit::test]
+fn rendered_editing_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (backend, _events) = Fake::new();
+    let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
+    backend
+        .state
+        .borrow_mut()
+        .pending
+        .insert((workspace, document));
+    let (handle, (editor, rendered)) = cx.update(|cx| {
+        let backend = backend.clone();
+        let mut made = None;
+        let (handle, _) = gpui_kit::open_window(window_options(), cx, |window, cx| {
+            let editor = cx.new(|cx| {
+                super::editor::DocumentEditor::new(
+                    backend.clone(),
+                    workspace,
+                    document,
+                    "Plan",
+                    window,
+                    cx,
+                )
+            });
+            let rendered = cx.new(|cx| {
+                super::rendered::RenderedEditor::new(backend, editor.clone(), window, cx)
+            });
+            made = Some((editor, rendered.clone()));
+            rendered
+        })
+        .expect("open test window");
+        (handle, made.unwrap())
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(rendered.read(cx).active_range(), Some(0..0)));
+    {
+        let mut state = backend.state.borrow_mut();
+        state.pending.clear();
+        state
+            .texts
+            .insert((workspace, document), "# Plan\n\nGoals".to_owned());
+    }
+    cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |editor, cx| editor.refresh(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let rendered = rendered.read(cx);
+        assert_eq!(rendered.active_range(), None);
+        assert_eq!(rendered.blocks().len(), 2);
+    });
+}

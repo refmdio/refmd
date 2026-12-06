@@ -299,6 +299,15 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         }
         self.remote_waiting = false;
+        // An empty document is edited at once; when its text arrives before
+        // anything was typed, as for a document opened before its text was
+        // read, the text is shown rendered instead.
+        if self.text.trim().is_empty()
+            && !current.trim().is_empty()
+            && self.input.read(cx).value().is_empty()
+        {
+            self.active = None;
+        }
         if let Some(active) = self.active.clone() {
             let start = boundary(&current, map_offset(&self.text, &current, active.start));
             let end = boundary(&current, map_offset(&self.text, &current, active.end)).max(start);
