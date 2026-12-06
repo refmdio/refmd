@@ -655,9 +655,17 @@ impl<B: Hooks> Workbench<B> {
                 },
             )
             .when(editable_tree, |tree| {
-                let this = cx.entity().downgrade();
+                let (moving, importing) = (cx.entity().downgrade(), cx.entity().downgrade());
                 tree.on_move(move |resource, into, window, cx| {
-                    this.update(cx, |this, cx| this.move_by_drag(resource, into, window, cx))
+                    moving
+                        .update(cx, |this, cx| this.move_by_drag(resource, into, window, cx))
+                        .ok();
+                })
+                .on_import(move |paths, into, window, cx| {
+                    importing
+                        .update(cx, |this, cx| {
+                            B::import_dropped(this, into, paths, window, cx)
+                        })
                         .ok();
                 })
             })

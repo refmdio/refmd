@@ -3108,3 +3108,105 @@ fn documents_dragged_in_the_tree_move_and_open(cx: &mut TestAppContext) {
         .and_then(|document| document.parent);
     assert_eq!(parent, Some(folder));
 }
+
+/// Files dropped from the system on a folder of the tree are imported into
+/// it, and on the text of the open document attached where they land.
+#[gpui_kit::test]
+fn files_dropped_from_the_system_are_imported_and_attached(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt as _;
+    use gpui_kit::{ExternalPaths, FileDropEvent, PlatformInput};
+    use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (folder, plan) = {
+        let mut engine = engine.lock().unwrap();
+        let folder = engine
+            .create_document(workspace, "Projects", KIND_FOLDER, None, 3)
+            .unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "Ship it.", 3)
+            .unwrap();
+        (folder, plan)
+    };
+    backend.changed();
+    let files = tempfile::tempdir().unwrap();
+    let notes = files.path().join("Ideas.md");
+    std::fs::write(&notes, "# Ideas\n").unwrap();
+    let picture = files.path().join("sketch.txt");
+    std::fs::write(&picture, "a sketch").unwrap();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx);
+            workbench.set_mode(crate::shared::layout::Mode::Source, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Drops `path` at `point`, as the system does.
+    let drop_file =
+        |cx: &mut TestAppContext,
+         path: &std::path::Path,
+         point: &dyn Fn(&mut gpui_kit::Window) -> gpui_kit::Point<gpui_kit::Pixels>| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let position = point(window);
+                let paths = ExternalPaths(vec![path.to_path_buf()].into());
+                for event in [
+                    FileDropEvent::Entered { position, paths },
+                    FileDropEvent::Pending { position },
+                    FileDropEvent::Pending { position },
+                    FileDropEvent::Submit { position },
+                ] {
+                    window.dispatch_event(PlatformInput::FileDrop(event), cx);
+                    window.render_frame(cx);
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+
+    drop_file(cx, &notes, &|window| {
+        window
+            .find_all_by_role(gpui_kit::Role::TreeItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Projects"))
+            .expect("the folder")
+            .bounds()
+            .center()
+    });
+    let imported = engine
+        .lock()
+        .unwrap()
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|document| document.title == "Ideas")
+        .map(|document| document.parent);
+    assert_eq!(imported, Some(Some(folder)));
+
+    drop_file(cx, &picture, &|window| {
+        let text = window
+            .find_by_label(&crate::i18n::tr("editor.text"))
+            .bounds();
+        gpui_kit::point(text.center().x, text.top() + gpui_kit::px(8.))
+    });
+    let text = engine
+        .lock()
+        .unwrap()
+        .document_text(workspace, plan)
+        .unwrap();
+    assert!(text.contains("sketch.txt"), "{text}");
+}

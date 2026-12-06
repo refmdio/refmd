@@ -274,6 +274,37 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let shown = self.editing.layout.pane(pane).and_then(|found| {
+            found
+                .active_tab()
+                .and_then(Tab::document)
+                .map(|(_, shown)| shown)
+        });
+        if shown == Some(resource) {
+            return;
+        }
+        self.caret_at_drop(pane, window, cx);
+        self.insert_document_link(resource, 0, window, cx);
+    }
+
+    /// Attaches files dropped from the system where they were dropped in the
+    /// text a pane edits.
+    pub(crate) fn drop_files(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(DropTarget::Text { pane }) = self.shell.drop.take() else {
+            return;
+        };
+        self.caret_at_drop(pane, window, cx);
+        B::attach_dropped(self, paths.paths().to_vec(), window, cx);
+    }
+
+    /// Gives a pane focus and puts the caret of the text it edits where the
+    /// pointer is, in the source or a rendered block.
+    fn caret_at_drop(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.layout.focused != pane {
             self.focus_pane(pane, window, cx);
         }
@@ -282,18 +313,14 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         let (editor, rendered) = (open.editor.clone(), open.rendered.clone());
-        if editor.read(cx).resource() == resource {
-            return;
-        }
-        let placed = match (self.mode(), rendered) {
-            (Some(super::layout::Mode::Rendered), Some(rendered)) => rendered
-                .update(cx, |rendered, cx| {
+        match (self.mode(), rendered) {
+            (Some(super::layout::Mode::Rendered), Some(rendered)) => {
+                rendered.update(cx, |rendered, cx| {
                     rendered.place_caret_for_drop(point, window, cx)
-                }),
+                });
+            }
             _ => editor.update(cx, |editor, cx| editor.place_caret_at(point, cx)),
-        };
-        let _ = placed;
-        self.insert_document_link(resource, 0, window, cx);
+        }
     }
 
     /// Moves a tab of `from` to `position` among the tabs of `to`, counted

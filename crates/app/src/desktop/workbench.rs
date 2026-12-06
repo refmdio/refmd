@@ -391,6 +391,27 @@ impl Hooks for Backend {
         ]
     }
 
+    fn attach_dropped(
+        workbench: &mut Workbench,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        for path in paths.iter().filter(|path| path.is_file()) {
+            workbench.attach_path(path, window, cx);
+        }
+    }
+
+    fn import_dropped(
+        workbench: &mut Workbench,
+        parent: Option<ItemId>,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        crate::shared::transfer::import_dropped(workbench, parent, paths, window, cx);
+    }
+
     fn sharing_view(
         workbench: &mut Workbench,
         document: (ItemId, ItemId),

@@ -56,6 +56,7 @@ pub struct TreeRow {
 
 type Open = Rc<dyn Fn(ItemId, &mut Window, &mut App)>;
 type MoveInto = Rc<dyn Fn(ItemId, Option<ItemId>, &mut Window, &mut App)>;
+type Import = Rc<dyn Fn(Vec<std::path::PathBuf>, Option<ItemId>, &mut Window, &mut App)>;
 type Menu = Rc<dyn Fn(ItemId, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// A tree of documents and folders, as in a file explorer.
@@ -75,6 +76,9 @@ pub struct KeyboardTree {
     /// Moves a dragged row into a folder, or to the top level, where it is
     /// dropped.
     on_move: Option<MoveInto>,
+    /// Imports files or folders dropped from the system into a folder, or
+    /// the top level, where they are dropped.
+    on_import: Option<Import>,
 }
 
 impl KeyboardTree {
@@ -97,7 +101,19 @@ impl KeyboardTree {
             renaming: None,
             cancel: None,
             on_move: None,
+            on_import: None,
         }
+    }
+
+    /// Imports files or folders dropped from the system on a folder into
+    /// it, on a row into that row's folder, and on the tree's free space at
+    /// the top level.
+    pub fn on_import(
+        mut self,
+        on_import: impl Fn(Vec<std::path::PathBuf>, Option<ItemId>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_import = Some(Rc::new(on_import));
+        self
     }
 
     /// Moves a row dropped on a folder into it, on a row into that row's
@@ -483,6 +499,20 @@ impl RenderOnce for KeyboardTree {
                                     },
                                 )
                             })
+                            .when_some(self.on_import.clone(), |this, on_import| {
+                                let into = if row.folder { Some(id) } else { row.parent };
+                                let accent = theme.sidebar_accent;
+                                let folder = row.folder;
+                                this.drag_over::<ExternalPaths>(move |style, _, _, _| {
+                                    if folder { style.bg(accent) } else { style }
+                                })
+                                .on_drop(
+                                    move |paths: &ExternalPaths, window, cx| {
+                                        cx.stop_propagation();
+                                        on_import(paths.paths().to_vec(), into, window, cx);
+                                    },
+                                )
+                            })
                             .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                                 pointed.update(cx, |state, cx| {
                                     state.cursor = Some(id);
@@ -504,10 +534,17 @@ impl RenderOnce for KeyboardTree {
                             .child(row_element)
                     }),
             );
-        // Dropped on the tree's free space, a row moves to the top level.
+        // Dropped on the tree's free space, a row moves to the top level,
+        // and files from the system are imported there.
         let tree = match self.on_move.clone() {
             Some(on_move) => tree.on_drop(move |dragged: &DraggedItem, window, cx| {
                 on_move(dragged.resource, None, window, cx);
+            }),
+            None => tree,
+        };
+        let tree = match self.on_import.clone() {
+            Some(on_import) => tree.on_drop(move |paths: &ExternalPaths, window, cx| {
+                on_import(paths.paths().to_vec(), None, window, cx);
             }),
             None => tree,
         };

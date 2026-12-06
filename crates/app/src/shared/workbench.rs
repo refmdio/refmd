@@ -141,6 +141,27 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
         Vec::new()
     }
 
+    /// Attaches files dropped from the system on the text of the open
+    /// document, at its caret; a client that is given no paths does nothing.
+    fn attach_dropped(
+        _: &mut Workbench<Self>,
+        _: Vec<std::path::PathBuf>,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+
+    /// Imports files or folders dropped from the system on the file tree
+    /// into the folder `parent`, or the top level.
+    fn import_dropped(
+        _: &mut Workbench<Self>,
+        _: Option<ItemId>,
+        _: Vec<std::path::PathBuf>,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
+
     /// The client's panel for sharing a document or folder, shown in the
     /// popover under its share button.
     fn sharing_view(

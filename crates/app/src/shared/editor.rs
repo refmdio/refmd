@@ -190,19 +190,17 @@ impl<B: Backend> DocumentEditor<B> {
         }
     }
 
-    /// Places the caret at `point` of the text, where a document dragged over
-    /// it was dropped; whether the point was over the text.
-    pub fn place_caret_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let Some(gpui_kit::component::input::InputHit {
+    /// Places the caret at `point` of the text, where something dragged over
+    /// it was dropped; elsewhere the caret stays.
+    pub fn place_caret_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(gpui_kit::component::input::InputHit {
             area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
             ..
         }) = self.body.read(cx).hit_test(point)
-        else {
-            return false;
-        };
-        self.body
-            .update(cx, |body, cx| body.set_selected_range(offset..offset, cx));
-        true
+        {
+            self.body
+                .update(cx, |body, cx| body.set_selected_range(offset..offset, cx));
+        }
     }
 
     /// Inserts text at the caret, as a change of the document.

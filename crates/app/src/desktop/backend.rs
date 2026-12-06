@@ -668,7 +668,6 @@ impl crate::shared::transfer::Transfer for Backend {
         _window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::App,
     ) -> crate::shared::Reply<Option<crate::shared::transfer::ImportReport>> {
-        use refmd_engine::transfer::disk::DirectorySource;
         let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: true,
@@ -679,6 +678,18 @@ impl crate::shared::transfer::Transfer for Backend {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return Ok(None);
             };
+            self.import_paths(workspace, parent, paths).await
+        })
+    }
+
+    fn import_paths(
+        self: std::rc::Rc<Self>,
+        workspace: crate::shared::ItemId,
+        parent: Option<crate::shared::ItemId>,
+        paths: Vec<std::path::PathBuf>,
+    ) -> crate::shared::Reply<Option<crate::shared::transfer::ImportReport>> {
+        use refmd_engine::transfer::disk::DirectorySource;
+        Box::pin(async move {
             let mut report = crate::shared::transfer::ImportReport::default();
             for path in paths {
                 // A picked file that is not Markdown is for plugins' import

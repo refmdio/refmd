@@ -173,13 +173,13 @@ impl<B: Hooks> RenderedEditor<B> {
 
     /// Places the caret where a document dragged over the editor was
     /// dropped, at `point`: in the edited block's text, or at the end of the
-    /// block it was over, which is then edited. Whether it found a place.
+    /// block it was over, which is then edited; otherwise the caret stays.
     pub fn place_caret_for_drop(
         &mut self,
         point: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let edited = self
             .active
             .as_ref()
@@ -195,13 +195,9 @@ impl<B: Hooks> RenderedEditor<B> {
                     self.input
                         .update(cx, |input, cx| input.set_selected_range(offset..offset, cx));
                 }
-                true
             }
-            Some(index) => {
-                self.edit_block(index, true, window, cx);
-                true
-            }
-            None => self.active.is_some(),
+            Some(index) => self.edit_block(index, true, window, cx),
+            None => {}
         }
     }
 

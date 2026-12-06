@@ -98,6 +98,17 @@ impl<B: Hooks> Workbench<B> {
                     .on_drop(cx.listener(|this, dragged: &DraggedItem, window, cx| {
                         this.drop_item(dragged, window, cx)
                     }))
+                    // Files from the system are attached in the text.
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                            let inside = event.bounds.contains(&event.event.position)
+                                && this.edits_text(id, cx);
+                            this.drag_over(DropTarget::Text { pane: id }, inside, cx)
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.drop_files(paths, window, cx)
+                    }))
                     .children(self.drop_tint(id, cx)),
             )
             .into_any_element()

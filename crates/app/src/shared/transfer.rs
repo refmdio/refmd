@@ -66,6 +66,18 @@ pub trait Transfer: Backend {
         cx: &mut App,
     ) -> Reply<Option<ImportReport>>;
 
+    /// Imports files or folders dropped from the system, as [`Transfer::import`]
+    /// does those the user picks. A client that is given no paths, as in a
+    /// browser, imports nothing.
+    fn import_paths(
+        self: std::rc::Rc<Self>,
+        _workspace: ItemId,
+        _parent: Option<ItemId>,
+        _paths: Vec<std::path::PathBuf>,
+    ) -> Reply<Option<ImportReport>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Exports a folder, a document, or with `root` `None` the whole
     /// workspace, to where the user chooses; `None` when the user cancels.
     fn export(
@@ -165,6 +177,37 @@ pub fn start_import<B: Hooks + Transfer>(
         .backend
         .clone()
         .import(workspace, parent, window, cx);
+    finish_import(workbench, workspace, parent, reply, window, cx);
+}
+
+/// Imports files or folders dropped from the system into the folder
+/// `parent`, or the workspace's top level.
+pub fn import_dropped<B: Hooks + Transfer>(
+    workbench: &mut Workbench<B>,
+    parent: Option<ItemId>,
+    paths: Vec<std::path::PathBuf>,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    let Some(workspace) = workbench.workspace else {
+        return;
+    };
+    let reply = workbench
+        .backend
+        .clone()
+        .import_paths(workspace, parent, paths);
+    finish_import(workbench, workspace, parent, reply, window, cx);
+}
+
+/// Reports an import, after importing what plugins' formats read.
+fn finish_import<B: Hooks + Transfer>(
+    workbench: &mut Workbench<B>,
+    workspace: ItemId,
+    parent: Option<ItemId>,
+    reply: Reply<Option<ImportReport>>,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
     super::backend::settle_in(
         workbench,
         window,
