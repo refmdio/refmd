@@ -10,6 +10,10 @@ use super::model::ItemId;
 /// The name of the device setting that holds the layout.
 pub const SETTING: &str = "layout";
 
+/// The version of the stored layout; a layout of another version is not
+/// read, and the window starts with an empty pane.
+const VERSION: u64 = 2;
+
 /// How a tab shows its document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -490,13 +494,13 @@ impl Layout {
             .iter()
             .position(|pane| pane.id == self.focused)
             .unwrap_or(0);
-        json!({ "version": 1, "focused": focused, "root": node_json(&self.root) }).to_string()
+        json!({ "version": VERSION, "focused": focused, "root": node_json(&self.root) }).to_string()
     }
 
     /// A stored layout, or `None` if it cannot be read.
     pub fn from_json(text: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(text).ok()?;
-        if value["version"].as_u64() != Some(1) {
+        if value["version"].as_u64() != Some(VERSION) {
             return None;
         }
         let mut next = 1;
