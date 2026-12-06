@@ -45,6 +45,8 @@ impl<T: Transport> Default for WebPanels<T> {
     }
 }
 
+use crate::shared::settings_view::SettingsPage;
+
 type Bench<T> = Workbench<WebBackend<T>>;
 
 /// Opens the members sheet of the selected workspace.
@@ -137,38 +139,35 @@ pub fn open_sharing<T: Transport>(
     focus_sheet(&sheet_focus, window, cx);
 }
 
-/// Opens the devices sheet of the account.
+/// The account panel, made once: devices and adding a device.
+fn devices_entity<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) -> Entity<AccountPanel<WebBackend<T>>> {
+    if this.extra.devices.is_none() {
+        let backend = this.backend.clone();
+        let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
+        let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
+            let AccountEvent::SignedOutEverywhere = event;
+            window.close_dialog(cx);
+            cx.emit(crate::shared::workbench::WorkbenchEvent::SignInAgain);
+        });
+        this.subscriptions.push(subscription);
+        this.extra.devices = Some(panel);
+    }
+    let panel = this.extra.devices.clone().expect("made above");
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+    panel
+}
+
+/// Opens the account in the settings.
 pub fn open_devices<T: Transport>(
     this: &mut Bench<T>,
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) {
-    let backend = this.backend.clone();
-    let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
-    let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-        let AccountEvent::SignedOutEverywhere = event;
-        window.close_sheet(cx);
-        cx.emit(crate::shared::workbench::WorkbenchEvent::SignInAgain);
-    });
-    this.subscriptions.push(subscription);
-    this.extra.devices = Some(panel.clone());
-    let host = crate::shared::workbench::server_host(&this.backend.label_text());
-    let title = tr_with("account.sheet_title", &[("server", &host)]);
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        protected_sheet(move |sheet, _, _| {
-            dialog_sheet(
-                sheet,
-                title.clone(),
-                px(420.),
-                &content_focus,
-                panel.clone(),
-            )
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
+    this.open_settings(Some("account"), window, cx);
 }
 
 /// Shows the trash of the selected workspace.
@@ -429,79 +428,72 @@ impl RenderOnce for LanguageChoice {
     }
 }
 
-/// The web client's commands in the account menu: its account and devices,
-/// and the interface's language.
-pub fn account_menu<T: Transport>(
-    this: &WeakEntity<Bench<T>>,
-    menu: PopupMenu,
-    cx: &App,
-) -> PopupMenu {
-    let (account, plugins) = (this.clone(), this.clone());
-    let store = this
-        .upgrade()
-        .and_then(|bench| bench.read(cx).backend.language.get());
-    let has_plugins = this
-        .upgrade()
-        .is_some_and(|bench| bench.read(cx).backend.plugin_admin().is_some());
-    menu.item(
-        PopupMenuItem::new(tr("account.menu")).on_click(move |_, window, cx| {
-            account
-                .update(cx, |this, cx| open_devices(this, window, cx))
-                .ok();
-        }),
-    )
-    .when_some(store, |menu, store| {
-        menu.item(
-            PopupMenuItem::new(tr("language.menu"))
-                .on_click(move |_, window, cx| open_language(store, window, cx)),
-        )
-    })
-    .when(has_plugins, |menu| {
-        menu.item(
-            PopupMenuItem::new(tr("plugins.menu")).on_click(move |_, window, cx| {
-                plugins
-                    .update(cx, |this, cx| open_plugins(this, window, cx))
-                    .ok();
-            }),
-        )
-    })
-}
-
-/// Opens the sheet of the interface's language and appearance.
-pub fn open_language(store: super::LanguageStore, window: &mut Window, cx: &mut App) {
+/// The web client's pages of the settings: the account, the language and
+/// appearance, and the plugins, where the browser runs them.
+pub fn settings_pages<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) -> Vec<SettingsPage> {
+    use gpui_kit::assets::IconName as Lucide;
+    use gpui_kit::component::Icon;
+    let account = devices_entity(this, window, cx);
+    let mut pages = vec![SettingsPage::view(
+        "account",
+        Icon::new(Lucide::CircleUser),
+        tr("account.title"),
+        account,
+    )];
     let appearance = cx.new(crate::shared::appearance_view::AppearancePanel::new);
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        sheet_part(move |sheet, _, _| {
-            dialog_sheet(
-                sheet,
-                tr("language.label"),
-                px(360.),
-                &content_focus,
-                v_flex()
-                    .gap_3()
-                    .child(language_choice(store))
-                    .child(appearance.clone()),
-            )
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
+    let store = this.backend.language.get();
+    pages.push(SettingsPage::new(
+        "appearance",
+        Icon::new(Lucide::Palette),
+        tr("settings.appearance"),
+        move |_, cx| {
+            v_flex()
+                .gap_4()
+                .when_some(store, |this, store| {
+                    this.child(crate::shared::settings_view::setting_row(
+                        tr("language.label"),
+                        Some(tr("settings.language_hint")),
+                        language_choice(store),
+                        cx,
+                    ))
+                })
+                .child(appearance.clone())
+                .into_any_element()
+        },
+    ));
+    if let Some(plugins) = plugins_entity(this, window, cx) {
+        pages.push(SettingsPage::view(
+            "plugins",
+            Icon::new(Lucide::Puzzle),
+            tr("plugins.title"),
+            plugins,
+        ));
+    }
+    pages
 }
 
-/// Opens the plugins sheet: the installed plugins, what each may do, and
-/// installing plugins from files and addresses.
-pub fn open_plugins<T: Transport>(
+/// Opens the language and appearance in the settings.
+pub fn open_language<T: Transport>(
     this: &mut Bench<T>,
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) {
+    this.open_settings(Some("appearance"), window, cx);
+}
+
+/// The plugins panel, made once, where the browser runs plugins.
+fn plugins_entity<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) -> Option<Entity<crate::shared::plugins::panel::PluginsPanel>> {
     use crate::shared::plugins::panel::{PluginsEvent, PluginsPanel};
     if this.extra.plugins.is_none() {
-        let Some(admin) = this.backend.plugin_admin() else {
-            return;
-        };
+        let admin = this.backend.plugin_admin()?;
         let panel = cx.new(|cx| PluginsPanel::new(admin, window, cx));
         let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
             let PluginsEvent::RunCommand { plugin, command } = event;
@@ -510,25 +502,19 @@ pub fn open_plugins<T: Transport>(
         this.subscriptions.push(subscription);
         this.extra.plugins = Some(panel);
     }
-    let Some(panel) = this.extra.plugins.clone() else {
-        return;
-    };
+    let panel = this.extra.plugins.clone()?;
     panel.update(cx, |panel, cx| panel.refresh(window, cx));
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        protected_sheet(move |sheet, _, _| {
-            dialog_sheet(
-                sheet,
-                tr("plugins.title"),
-                px(480.),
-                &content_focus,
-                panel.clone(),
-            )
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
+    Some(panel)
+}
+
+/// Opens the plugins in the settings: the installed plugins, what each may
+/// do, and installing plugins from files and addresses.
+pub fn open_plugins<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    this.open_settings(Some("plugins"), window, cx);
 }
 
 /// The trash, while it is shown.

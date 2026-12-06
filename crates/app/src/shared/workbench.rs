@@ -136,15 +136,14 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
         Vec::new()
     }
 
-    /// More commands in the account menu of the status bar, before
-    /// Keyboard shortcuts and Sign out.
-    fn account_menu(
-        _: &WeakEntity<Workbench<Self>>,
-        menu: PopupMenu,
+    /// The client's pages of the settings, such as its account and
+    /// plugins; the keyboard shortcuts follow them.
+    fn settings_pages(
+        _: &mut Workbench<Self>,
         _: &mut Window,
-        _: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        menu
+        _: &mut Context<Workbench<Self>>,
+    ) -> Vec<super::settings_view::SettingsPage> {
+        Vec::new()
     }
 
     /// More actions the workbench handles.

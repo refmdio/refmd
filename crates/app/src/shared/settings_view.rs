@@ -1,0 +1,308 @@
+//! The settings: one large dialog with its pages listed on the left, such
+//! as the account, the appearance, the keyboard shortcuts, and the plugins,
+//! and the chosen page beside them. The clients add their pages; the
+//! keyboard shortcuts are shared.
+
+use std::rc::Rc;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::theme_parts::protected_dialog;
+use super::workbench::{Hooks, Workbench};
+use crate::i18n::{tr, tr_with};
+use gpui_kit::component::button::Button;
+
+type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// A page of the settings.
+#[derive(Clone)]
+pub struct SettingsPage {
+    pub id: &'static str,
+    pub icon: Icon,
+    pub label: SharedString,
+    content: Content,
+}
+
+impl SettingsPage {
+    pub fn new(
+        id: &'static str,
+        icon: impl Into<Icon>,
+        label: impl Into<SharedString>,
+        content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self {
+            id,
+            icon: icon.into(),
+            label: label.into(),
+            content: Rc::new(content),
+        }
+    }
+
+    /// A page that shows one view.
+    pub fn view(
+        id: &'static str,
+        icon: impl Into<Icon>,
+        label: impl Into<SharedString>,
+        view: impl Into<AnyView>,
+    ) -> Self {
+        let view: AnyView = view.into();
+        Self::new(id, icon, label, move |_, _| view.clone().into_any_element())
+    }
+}
+
+/// A setting: its name and what it does at the start, its control at the
+/// end.
+pub fn setting_row(
+    name: impl Into<SharedString>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .gap_4()
+        .items_center()
+        .justify_between()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_sm().child(name.into()))
+                .when_some(description, |this, description| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(description),
+                    )
+                }),
+        )
+        .child(div().flex_none().child(control))
+        .into_any_element()
+}
+
+/// The pages and the one shown.
+pub struct SettingsView {
+    pages: Vec<SettingsPage>,
+    selected: usize,
+    focus: FocusHandle,
+}
+
+impl SettingsView {
+    pub fn new(pages: Vec<SettingsPage>, selected: usize, cx: &mut Context<Self>) -> Self {
+        Self {
+            selected: selected.min(pages.len().saturating_sub(1)),
+            pages,
+            focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    /// The page shown, by its id.
+    pub fn selected(&self) -> Option<&'static str> {
+        self.pages.get(self.selected).map(|page| page.id)
+    }
+
+    /// Shows a page, by its id.
+    pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self.pages.iter().position(|page| page.id == id) {
+            self.selected = index;
+            cx.notify();
+        }
+    }
+}
+
+/// The width of the list of pages, in rem.
+const NAV: f32 = 14.0625;
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let count = self.pages.len();
+        let selected = self.selected;
+        let page = self.pages.get(selected).cloned();
+        let height = (window.viewport_size().height - px(200.)).clamp(px(320.), px(720.));
+        let nav = v_flex()
+            .id("settings-pages")
+            .role(Role::TabList)
+            .aria_label(tr("shell.settings"))
+            .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let step: isize = match event.keystroke.key.as_str() {
+                    "down" => 1,
+                    "up" => -1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                let next = (this.selected as isize + step).clamp(0, count as isize - 1);
+                this.selected = next as usize;
+                cx.notify();
+            }))
+            .w(rems(NAV))
+            .flex_none()
+            .h_full()
+            .p_3()
+            .gap_0p5()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(tr("settings.options")),
+            )
+            .children(self.pages.iter().enumerate().map(|(index, page)| {
+                let on = index == selected;
+                div()
+                    .id(("settings-page", index))
+                    .role(Role::Tab)
+                    .aria_label(page.label.clone())
+                    .aria_selected(on)
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(rems(1.6875))
+                    .px_2()
+                    .rounded(rems(0.375))
+                    .text_size(rems(0.875))
+                    .when(on, |this| {
+                        this.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
+                    })
+                    .when(!on, |this| {
+                        this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.6)))
+                    })
+                    .child(page.icon.clone().small().text_color(theme.muted_foreground))
+                    .child(page.label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = index;
+                        cx.notify();
+                    }))
+            }));
+        let content = page.map(|page| {
+            v_flex()
+                .id("settings-content")
+                .role(Role::TabPanel)
+                .aria_label(page.label.clone())
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_y_scroll()
+                .px_8()
+                .py_6()
+                .gap_4()
+                .child(
+                    div()
+                        .id("settings-heading")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(page.label.clone()),
+                )
+                .child((page.content)(window, cx))
+        });
+        h_flex()
+            .id("settings")
+            .w_full()
+            .h(height)
+            .child(nav)
+            .children(content)
+    }
+}
+
+impl<B: Hooks> Workbench<B> {
+    /// Opens the settings, at a page when it is given.
+    pub fn open_settings(
+        &mut self,
+        page: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsView> {
+        let mut pages = B::settings_pages(self, window, cx);
+        // The account says where it is signed in, and signs out at its end.
+        let host = super::workbench::server_host(&self.backend.label());
+        let sign_out = cx.entity().downgrade();
+        for page in pages.iter_mut().filter(|page| page.id == "account") {
+            let inner = page.content.clone();
+            let (host, sign_out) = (host.clone(), sign_out.clone());
+            page.content = Rc::new(move |window, cx| {
+                let sign_out = sign_out.clone();
+                v_flex()
+                    .gap_4()
+                    .child({
+                        let text = tr_with("workbench.signed_in_to", &[("server", &host)]);
+                        div()
+                            .id("signed-in-to")
+                            .aria_label(text.clone())
+                            .test_support()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text)
+                    })
+                    .child(inner(window, cx))
+                    .child(
+                        h_flex()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .justify_between()
+                            .items_center()
+                            .child(tr("workbench.sign_out"))
+                            .child(
+                                Button::new("sign-out")
+                                    .label(tr("workbench.sign_out_ellipsis"))
+                                    .on_click(move |_, window, cx| {
+                                        sign_out
+                                            .update(cx, |this, cx| {
+                                                this.confirm_sign_out(window, cx)
+                                            })
+                                            .ok();
+                                    }),
+                            ),
+                    )
+                    .into_any_element()
+            });
+        }
+        let this = cx.entity().downgrade();
+        let keymap = self.editing.keymap.clone();
+        let shortcuts = cx.new(|cx| super::shortcuts::ShortcutsView::new(this, keymap, cx));
+        self.editing.shortcuts = Some(shortcuts.downgrade());
+        pages.push(SettingsPage::view(
+            "hotkeys",
+            Icon::new(gpui_kit::assets::IconName::Keyboard),
+            tr("command.keyboard_shortcuts"),
+            shortcuts,
+        ));
+        let selected = page
+            .and_then(|page| pages.iter().position(|candidate| candidate.id == page))
+            .unwrap_or(0);
+        let view = cx.new(|cx| SettingsView::new(pages, selected, cx));
+        let shown = view.clone();
+        let width = cx.theme().font_size * 56.25;
+        window.open_dialog(
+            cx,
+            protected_dialog(move |dialog, window, _| {
+                let width = width.min(window.viewport_size().width - px(48.));
+                dialog
+                    .title(tr("shell.settings"))
+                    .w(width)
+                    .margin_top(px(60.))
+                    .child(shown.clone())
+            }),
+        );
+        let focus = view.read(cx).focus.clone();
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        view
+    }
+}

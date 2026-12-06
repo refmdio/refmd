@@ -1466,12 +1466,7 @@ fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "account-menu",
-            &crate::i18n::tr("account.menu"),
-            cx,
-        );
+        crate::shared::open_settings_page(window, &crate::i18n::tr("account.title"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2028,19 +2023,15 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "account-menu",
-            &crate::i18n::tr("plugins.menu"),
-            cx,
-        );
+        crate::shared::open_settings_page(window, &crate::i18n::tr("plugins.title"), cx);
     })
     .unwrap();
     cx.run_until_parked();
     let click = |cx: &mut TestAppContext, id: String| {
         cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click(gpui_kit::SharedString::from(id), cx);
+            let id = gpui_kit::SharedString::from(id);
+            crate::shared::reveal_in_settings(window, id.clone(), cx);
+            window.click(id, cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2183,12 +2174,7 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "account-menu",
-            &crate::i18n::tr("account.menu"),
-            cx,
-        );
+        crate::shared::open_settings_page(window, &crate::i18n::tr("account.title"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2242,7 +2228,7 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     let device = bot.lock().unwrap().devices().unwrap()[0].device;
     let click = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
         cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
+            crate::shared::reveal_in_settings(window, id.clone(), cx);
             window.click(id, cx);
         })
         .unwrap();
@@ -2451,12 +2437,7 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "account-menu",
-            &crate::i18n::tr("plugins.menu"),
-            cx,
-        );
+        crate::shared::open_settings_page(window, &crate::i18n::tr("plugins.title"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2796,7 +2777,7 @@ fn the_account_sheet_tells_of_skipped_objects(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let open = |cx: &mut TestAppContext| {
         cx.update_window(handle, |_, window, cx| {
-            gpui_kit::component::WindowExt::close_sheet(window, cx);
+            gpui_kit::component::WindowExt::close_dialog(window, cx);
             workbench.update(cx, |workbench, cx| workbench.open_account(window, cx));
         })
         .unwrap();

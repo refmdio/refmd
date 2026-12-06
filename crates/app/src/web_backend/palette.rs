@@ -69,11 +69,8 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
         ]);
     }
     commands.push(command(tr("account.menu"), panels::open_devices));
-    if let Some(store) = workbench.backend.language.get() {
-        commands.push(command(
-            tr("language.menu"),
-            move |_: &mut Bench<T>, window, cx| panels::open_language(store, window, cx),
-        ));
+    if workbench.backend.language.get().is_some() {
+        commands.push(command(tr("language.menu"), panels::open_language));
     }
     if workbench.backend.plugin_admin().is_some() {
         commands.push(command(tr("plugins.menu"), panels::open_plugins));

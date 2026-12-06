@@ -802,8 +802,17 @@ impl<B: Hooks> Workbench<B> {
                 for workspace in workspaces {
                     let id = workspace.workspace;
                     let this = this.clone();
+                    // A workspace the server has not stored yet says so.
+                    let label = match workspace.pending {
+                        true => format!(
+                            "{} ({})",
+                            workspace_name(&workspace),
+                            tr("workbench.not_synced")
+                        ),
+                        false => workspace_name(&workspace).to_string(),
+                    };
                     popup = popup.item(
-                        PopupMenuItem::new(workspace_name(&workspace))
+                        PopupMenuItem::new(label)
                             .checked(selected == Some(id))
                             .on_click(move |_, _, cx| {
                                 this.update(cx, |this, cx| this.select_workspace(id, cx))
@@ -838,20 +847,15 @@ impl<B: Hooks> Workbench<B> {
                 }
                 popup
             });
-        let settings = {
-            let this = cx.entity().downgrade();
-            let server = self.backend.label();
-            let host = super::workbench::server_host(&server);
-            Button::new("account-menu")
-                .ghost()
-                .small()
-                .icon(Icon::new(Lucide::Settings))
-                .tooltip(tr("shell.settings"))
-                .accessibility_label(tr_with("workbench.account_menu", &[("server", &server)]))
-                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, window, cx| {
-                    Workbench::<B>::settings_menu(&this, &host, popup, window, cx)
-                })
-        };
+        let settings = Button::new("open-settings")
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::Settings))
+            .tooltip(tr("shell.settings"))
+            .accessibility_label(tr("shell.settings"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings(None, window, cx);
+            }));
         h_flex()
             .id("workspace-profile")
             .flex_none()
@@ -866,39 +870,6 @@ impl<B: Hooks> Workbench<B> {
             .children(B::status_actions(self, cx))
             .child(settings)
             .into_any_element()
-    }
-
-    /// The settings menu: the account's server, the client's account
-    /// commands, the keyboard shortcuts, and signing out.
-    fn settings_menu(
-        this: &WeakEntity<Self>,
-        host: &SharedString,
-        popup: PopupMenu,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        let (shortcuts, sign_out) = (this.clone(), this.clone());
-        let popup = popup.label(tr_with("workbench.signed_in_to", &[("server", host)]));
-        B::account_menu(this, popup, window, cx)
-            .item(
-                PopupMenuItem::new(tr("workbench.keyboard_shortcuts")).on_click(
-                    move |_, window, cx| {
-                        shortcuts
-                            .update(cx, |this, cx| this.show_shortcuts(window, cx))
-                            .ok();
-                    },
-                ),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new(tr("workbench.sign_out_ellipsis")).on_click(
-                    move |_, window, cx| {
-                        sign_out
-                            .update(cx, |this, cx| this.confirm_sign_out(window, cx))
-                            .ok();
-                    },
-                ),
-            )
     }
 
     /// The right sidebar in place of the document, in a narrow window.

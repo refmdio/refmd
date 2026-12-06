@@ -897,16 +897,11 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // The status bar offers the choice of language.
+    // The settings offer the choice of language.
     cx.update_window(handle, |_, window, cx| {
         window.close_sheet(cx);
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "account-menu",
-            &crate::i18n::tr("language.menu"),
-            cx,
-        );
+        crate::shared::open_settings_page(window, &crate::i18n::tr("settings.appearance"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -922,7 +917,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
 
     // The trash lists what is in it, and restores.
     cx.update_window(handle, |_, window, cx| {
-        window.close_sheet(cx);
+        window.close_dialog(cx);
         window.render_frame(cx);
         crate::shared::choose_menu_item(
             window,
@@ -1547,7 +1542,8 @@ fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // The account sheet, named by its server.
+    // The settings, at the account, where they say the server; the list
+    // of pages has focus, and Down shows the next page.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
             super::panels::open_devices(workbench, window, cx)
@@ -1557,14 +1553,22 @@ fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let sheet = window.find("sheet-dialog");
-        assert_eq!(sheet.role(), Some(gpui_kit::Role::Dialog));
-        assert!(
-            sheet
-                .label()
-                .is_some_and(|label| label.contains("refmd.example"))
+        window.render_frame(cx);
+        let pages = window.find("settings-pages");
+        assert_eq!(pages.role(), Some(gpui_kit::Role::TabList));
+        assert_eq!(pages.focused(), Some(true));
+        let content = window.find("settings-content");
+        assert_eq!(content.label(), Some(&*crate::i18n::tr("account.title")));
+        assert_eq!(
+            window.find("signed-in-to").label(),
+            Some("Signed in to refmd.example")
         );
-        assert_eq!(sheet.focused(), Some(true));
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("settings-content").label(),
+            Some(&*crate::i18n::tr("settings.appearance"))
+        );
     })
     .unwrap();
 }
@@ -1636,12 +1640,7 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
         );
         window.close_sheet(cx);
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "account-menu",
-            &crate::i18n::tr("account.menu"),
-            cx,
-        );
+        crate::shared::open_settings_page(window, &crate::i18n::tr("account.title"), cx);
     })
     .unwrap();
     cx.run_until_parked();

@@ -32,6 +32,7 @@ pub mod presence;
 pub mod preview;
 pub mod publish;
 pub mod rendered;
+pub mod settings_view;
 pub mod shell;
 pub mod shortcuts;
 pub mod sidebar_tree;
@@ -73,6 +74,54 @@ pub(crate) fn choose_menu_item(
     window.click(trigger, cx);
     window.render_frame(cx);
     let center = window.find_by_label(label).bounds().center();
+    window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+    window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+}
+
+/// Scrolls the page of the settings until the control `id` is in view, as a
+/// person would before using it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn reveal_in_settings(
+    window: &mut gpui_kit::Window,
+    id: impl Into<gpui_kit::ElementId>,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let id = id.into();
+    for _ in 0..40 {
+        window.render_frame(cx);
+        if window.try_find("settings-content").is_none()
+            || window
+                .try_find(id.clone())
+                .is_none_or(|element| element.visible())
+        {
+            return;
+        }
+        window.scroll(
+            "settings-content",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
+            cx,
+        );
+    }
+}
+
+/// Opens the settings from their button and shows the page labelled
+/// `label`, as a person would with the pointer.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn open_settings_page(
+    window: &mut gpui_kit::Window,
+    label: &str,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    window.click("open-settings", cx);
+    window.render_frame(cx);
+    let page = window
+        .find_all_by_role(gpui_kit::Role::Tab)
+        .into_iter()
+        .find(|tab| tab.label() == Some(label))
+        .unwrap_or_else(|| panic!("no settings page {label}"));
+    let center = page.bounds().center();
     window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
     window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
 }

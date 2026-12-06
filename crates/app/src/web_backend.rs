@@ -1109,13 +1109,6 @@ impl<T: Transport> Manage for WebBackend<T> {
     }
 }
 
-impl<T: Transport> WebBackend<T> {
-    /// The server's origin, for titles.
-    pub fn label_text(&self) -> String {
-        self.label.to_string()
-    }
-}
-
 impl<T: Transport> Hooks for WebBackend<T> {
     /// The preview, with the blocks the renderer plugins draw.
     fn markdown_view(
@@ -1270,13 +1263,12 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::workspace_menu(this, menu)
     }
 
-    fn account_menu(
-        this: &gpui_kit::WeakEntity<Workbench<Self>>,
-        menu: gpui_kit::component::menu::PopupMenu,
-        _: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
-    ) -> gpui_kit::component::menu::PopupMenu {
-        panels::account_menu(this, menu, cx)
+    fn settings_pages(
+        workbench: &mut Workbench<Self>,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        panels::settings_pages(workbench, window, cx)
     }
 
     fn changed(

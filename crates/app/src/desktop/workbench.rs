@@ -41,6 +41,8 @@ pub struct Panels {
     pub recommendations:
         Option<Entity<crate::shared::plugins::recommend::RecommendationsPanel<Backend>>>,
     pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
+    /// The preferences of the settings last opened.
+    pub preferences: Option<Entity<super::preferences::PreferencesPanel>>,
     /// When the unread notifications were last counted, and how many.
     pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
     pub folder_name: Entity<InputState>,
@@ -151,6 +153,7 @@ impl Hooks for Backend {
             trash: None,
             recommendations: None,
             plugins: None,
+            preferences: None,
             unread: Default::default(),
             folder_name,
             _plugin_tasks: plugin_tasks,
@@ -418,34 +421,37 @@ impl Hooks for Backend {
         ]
     }
 
-    fn account_menu(
-        this: &WeakEntity<Workbench>,
-        menu: PopupMenu,
-        _: &mut Window,
-        _: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        let (account, preferences, plugins) = (this.clone(), this.clone(), this.clone());
-        menu.item(
-            PopupMenuItem::new(tr("account.menu")).on_click(move |_, window, cx| {
-                account
-                    .update(cx, |this, cx| this.open_account(window, cx))
-                    .ok();
-            }),
-        )
-        .item(
-            PopupMenuItem::new(tr("preferences.menu")).on_click(move |_, window, cx| {
-                preferences
-                    .update(cx, |this, cx| this.open_preferences(window, cx))
-                    .ok();
-            }),
-        )
-        .item(
-            PopupMenuItem::new(tr("plugins.menu")).on_click(move |_, window, cx| {
-                plugins
-                    .update(cx, |this, cx| this.open_plugins(window, cx))
-                    .ok();
-            }),
-        )
+    fn settings_pages(
+        workbench: &mut Workbench,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        use crate::shared::settings_view::SettingsPage;
+        use gpui_kit::assets::IconName as Lucide;
+        let account = workbench.account_entity(window, cx);
+        let preferences = cx.new(super::preferences::PreferencesPanel::new);
+        workbench.extra.preferences = Some(preferences.clone());
+        let plugins = workbench.plugins_entity(window, cx);
+        vec![
+            SettingsPage::view(
+                "account",
+                gpui_kit::component::Icon::new(Lucide::CircleUser),
+                tr("account.title"),
+                account,
+            ),
+            SettingsPage::view(
+                "appearance",
+                gpui_kit::component::Icon::new(Lucide::Palette),
+                tr("settings.appearance"),
+                preferences,
+            ),
+            SettingsPage::view(
+                "plugins",
+                gpui_kit::component::Icon::new(Lucide::Puzzle),
+                tr("plugins.title"),
+                plugins,
+            ),
+        ]
     }
 
     fn actions(element: Stateful<Div>, cx: &mut Context<Workbench>) -> Stateful<Div> {
@@ -542,25 +548,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<super::preferences::PreferencesPanel> {
-        let panel = cx.new(super::preferences::PreferencesPanel::new);
-        let shown = panel.clone();
-        // The sheet is a dialog named by its title, and takes focus.
-        let sheet_focus = cx.focus_handle();
-        let content_focus = sheet_focus.clone();
-        window.open_sheet(
-            cx,
-            sheet_part(move |sheet, _, _| {
-                dialog_sheet(
-                    sheet,
-                    tr("preferences.title"),
-                    px(400.),
-                    &content_focus,
-                    shown.clone(),
-                )
-            }),
-        );
-        focus_sheet(&sheet_focus, window, cx);
-        panel
+        self.open_settings(Some("appearance"), window, cx);
+        self.extra
+            .preferences
+            .clone()
+            .expect("the settings made the preferences")
     }
 
     /// The plugins sheet, once opened.
@@ -568,8 +560,12 @@ impl Workbench {
         self.extra.plugins.as_ref()
     }
 
-    /// Opens the plugins sheet.
-    pub fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The plugins panel, made once.
+    fn plugins_entity(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::shared::plugins::panel::PluginsPanel> {
         if self.extra.plugins.is_none() {
             let admin = std::rc::Rc::new(super::plugins::DesktopAdmin {
                 backend: self.backend.clone(),
@@ -585,26 +581,14 @@ impl Workbench {
             self.subscriptions.push(subscription);
             self.extra.plugins = Some(panel);
         }
-        let Some(panel) = self.extra.plugins.clone() else {
-            return;
-        };
+        let panel = self.extra.plugins.clone().expect("made above");
         panel.update(cx, |panel, cx| panel.refresh(window, cx));
-        // The sheet is a dialog named by its title, and takes focus.
-        let sheet_focus = cx.focus_handle();
-        let content_focus = sheet_focus.clone();
-        window.open_sheet(
-            cx,
-            protected_sheet(move |sheet, _, _| {
-                dialog_sheet(
-                    sheet,
-                    tr("plugins.title"),
-                    px(480.),
-                    &content_focus,
-                    panel.clone(),
-                )
-            }),
-        );
-        focus_sheet(&sheet_focus, window, cx);
+        panel
+    }
+
+    /// Opens the plugins in the settings.
+    pub fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Some("plugins"), window, cx);
     }
 
     /// The selected workspace, as the engine names it.
@@ -685,41 +669,31 @@ impl Workbench {
         self.extra.account.as_ref()
     }
 
-    /// Opens the account sheet: devices and adding a device.
-    pub fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let backend = self.backend.clone();
+    /// The account panel, made once.
+    fn account_entity(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AccountPanel<Backend>> {
         if self.extra.account.is_none() {
+            let backend = self.backend.clone();
             let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
             let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
                 let AccountEvent::SignedOutEverywhere = event;
-                window.close_sheet(cx);
+                window.close_dialog(cx);
                 cx.emit(WorkbenchEvent::SignInAgain);
             });
             self.subscriptions.push(subscription);
             self.extra.account = Some(panel);
         }
-        let Some(panel) = self.extra.account.clone() else {
-            return;
-        };
+        let panel = self.extra.account.clone().expect("made above");
         panel.update(cx, |panel, cx| panel.refresh(cx));
-        let host = crate::shared::workbench::server_host(self.backend.label());
-        let title = tr_with("account.sheet_title", &[("server", &host)]);
-        // The sheet is a dialog named by its title, and takes focus.
-        let sheet_focus = cx.focus_handle();
-        let content_focus = sheet_focus.clone();
-        window.open_sheet(
-            cx,
-            protected_sheet(move |sheet, _, _| {
-                dialog_sheet(
-                    sheet,
-                    title.clone(),
-                    px(420.),
-                    &content_focus,
-                    panel.clone(),
-                )
-            }),
-        );
-        focus_sheet(&sheet_focus, window, cx);
+        panel
+    }
+
+    /// Opens the account in the settings: devices and adding a device.
+    pub fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Some("account"), window, cx);
     }
 
     /// The preview of the open document, while it is shown.
