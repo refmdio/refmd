@@ -1,9 +1,8 @@
 //! Dialogs of pages: one large dialog with its pages listed on the left
 //! and the chosen page beside them. The settings are one, with the account,
 //! the appearance, the plugins, and the keyboard shortcuts; a workspace's
-//! members, audit log, trash, and transfers are another, and a document's
-//! sharing, history, and links a third, so that what belongs together is
-//! shown alike. The clients add their pages.
+//! members, audit log, trash, and transfers are another, so that what
+//! belongs together is shown alike. The clients add their pages.
 
 use std::rc::Rc;
 
@@ -410,34 +409,5 @@ impl<B: Hooks> Workbench<B> {
             return None;
         }
         Some(open_paged_dialog(name, None, pages, page, window, cx))
-    }
-
-    /// Opens the dialog of a document or folder, at a page when it is
-    /// given: sharing it, its history, and its tags and links.
-    pub fn open_document_dialog(
-        &mut self,
-        document: (super::model::ItemId, super::model::ItemId),
-        page: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<PagedView>> {
-        let title = self
-            .documents
-            .iter()
-            .find(|item| item.resource == document.1)
-            .map(|item| super::text::display_title(&item.title))
-            .unwrap_or_default();
-        let pages = B::document_pages(self, document, window, cx);
-        if pages.is_empty() {
-            return None;
-        }
-        Some(open_paged_dialog(
-            title.into(),
-            None,
-            pages,
-            page,
-            window,
-            cx,
-        ))
     }
 }

@@ -947,7 +947,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::reveal_in_settings(window, "verify-identity", cx);
+        crate::shared::reveal(window, "verify-identity", cx);
         window.click("verify-identity", cx);
     })
     .unwrap();
@@ -1527,11 +1527,11 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     // Beyond the server's limit of 365 days of trash.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::reveal_in_settings(window, "trash-days", cx);
+        crate::shared::reveal(window, "trash-days", cx);
         window.click("trash-days", cx);
         window.press("ctrl-a", cx);
         window.input("400", cx);
-        crate::shared::reveal_in_settings(window, "save-settings", cx);
+        crate::shared::reveal(window, "save-settings", cx);
         window.click("save-settings", cx);
     })
     .unwrap();
@@ -1545,15 +1545,15 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     }));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::reveal_in_settings(window, "trash-days", cx);
+        crate::shared::reveal(window, "trash-days", cx);
         window.click("trash-days", cx);
         window.press("ctrl-a", cx);
         window.input("60", cx);
-        crate::shared::reveal_in_settings(window, "workspace-name", cx);
+        crate::shared::reveal(window, "workspace-name", cx);
         window.click("workspace-name", cx);
         window.press("ctrl-a", cx);
         window.input("Team notes", cx);
-        crate::shared::reveal_in_settings(window, "save-settings", cx);
+        crate::shared::reveal(window, "save-settings", cx);
         window.click("save-settings", cx);
     })
     .unwrap();
@@ -2025,7 +2025,7 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     let click = |cx: &mut TestAppContext, id: String| {
         cx.update_window(handle, |_, window, cx| {
             let id = gpui_kit::SharedString::from(id);
-            crate::shared::reveal_in_settings(window, id.clone(), cx);
+            crate::shared::reveal(window, id.clone(), cx);
             window.click(id, cx);
         })
         .unwrap();
@@ -2223,7 +2223,7 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
     let device = bot.lock().unwrap().devices().unwrap()[0].device;
     let click = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
         cx.update_window(handle, |_, window, cx| {
-            crate::shared::reveal_in_settings(window, id.clone(), cx);
+            crate::shared::reveal(window, id.clone(), cx);
             window.click(id, cx);
         })
         .unwrap();
@@ -2520,7 +2520,7 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::reveal_in_settings(window, "recommend-address", cx);
+        crate::shared::reveal(window, "recommend-address", cx);
         window.click("recommend-address", cx);
         window.input(&address, cx);
         window.press("enter", cx);

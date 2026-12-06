@@ -141,15 +141,14 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
         Vec::new()
     }
 
-    /// The client's pages of a document's or folder's dialog: sharing it,
-    /// its history, and its tags and links.
-    fn document_pages(
+    /// The client's panel for sharing a document or folder, shown in the
+    /// popover under its share button.
+    fn sharing_view(
         _: &mut Workbench<Self>,
         _: (ItemId, ItemId),
-        _: &mut Window,
         _: &mut Context<Workbench<Self>>,
-    ) -> Vec<super::settings_view::SettingsPage> {
-        Vec::new()
+    ) -> Option<AnyView> {
+        None
     }
 
     /// The client's pages of the settings, such as its account and
@@ -1205,6 +1204,7 @@ impl<B: Hooks> Render for Workbench<B> {
         }
         // The theme's own colors again, once no protected surface is shown.
         super::theme_parts::release_protected_controls(window, cx);
+        self.share_around_dialogs(window, cx);
         let element = v_flex()
             .id("workbench")
             .track_focus(&self.focus)

@@ -185,7 +185,7 @@ Version 1:
 | `editor` | The editor of a document, with `[mode]` |
 | `status-bar` | The status bar |
 | `command-palette` | The command palette |
-| `dialog` | Dialogs: the settings, a workspace's and a document's dialogs of pages, notifications, and confirmations |
+| `dialog` | Dialogs: the settings and a workspace's dialog of pages, a document's history, notifications, and confirmations |
 | `panel` | Panels such as members, sharing, history, and comments |
 | `notification`, `banner` | Notifications and banners |
 | `comment`, `presence-caret`, `presence-selection` | Comments and other editors' carets and selections |

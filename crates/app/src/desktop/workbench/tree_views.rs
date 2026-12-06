@@ -6,6 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_engine::Id;
 
@@ -103,14 +104,16 @@ impl Workbench {
         panel
     }
 
-    /// Opens the dialog of the open document or shown folder at sharing it.
+    /// Opens sharing the open document or shown folder, in the popover under
+    /// its share button.
     pub fn share_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(workspace), Some(target)) =
             (self.workspace, crate::shared::moving::target(self, cx))
         else {
             return;
         };
-        self.open_document_dialog((workspace, target), Some("share"), window, cx);
+        let _ = window;
+        self.open_share((workspace, target), cx);
     }
 
     /// The share panel, once opened.
@@ -143,18 +146,26 @@ impl Workbench {
             .is_some_and(|workspace| self.backend.engine().can_share(Id::from(workspace)));
         let comments = self.extra.comments.is_some();
         let mut commands = Vec::new();
-        if can_share {
+        let document = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(crate::shared::layout::Tab::document);
+        if can_share && let Some(document) = document {
             commands.push(
-                Button::new("share-document")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::component::Icon::new(
-                        gpui_kit::assets::IconName::Share2,
-                    ))
-                    .tooltip(tr("tree.share"))
-                    .accessibility_label(tr("tree.share"))
-                    .on_click(cx.listener(|this, _, window, cx| this.share_target(window, cx)))
-                    .into_any_element(),
+                self.share_popover(
+                    document,
+                    Button::new("share-document")
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::component::Icon::new(
+                            gpui_kit::assets::IconName::Share2,
+                        ))
+                        .tooltip(tr("tree.share"))
+                        .accessibility_label(tr("tree.share")),
+                    Anchor::TopRight,
+                    cx,
+                ),
             );
         }
         commands.push(
@@ -264,12 +275,18 @@ impl Workbench {
                                 cx.listener(|this, _, window, cx| this.new_document(window, cx)),
                             ),
                     )
-                    .child(
-                        Button::new("share-document")
-                            .label(tr("tree.share"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.share_target(window, cx)),
-                            ),
+                    .when_some(
+                        self.workspace.filter(|workspace| {
+                            self.backend.engine().can_share(Id::from(*workspace))
+                        }),
+                        |this, workspace| {
+                            this.child(self.share_popover(
+                                (workspace, folder),
+                                Button::new("share-document").label(tr("tree.share")),
+                                Anchor::TopLeft,
+                                cx,
+                            ))
+                        },
                     )
                     .child(
                         Button::new("move-document")

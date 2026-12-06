@@ -391,38 +391,12 @@ impl Hooks for Backend {
         ]
     }
 
-    fn document_pages(
+    fn sharing_view(
         workbench: &mut Workbench,
         document: (ItemId, ItemId),
-        window: &mut Window,
         cx: &mut Context<Workbench>,
-    ) -> Vec<crate::shared::settings_view::SettingsPage> {
-        use crate::shared::settings_view::SettingsPage;
-        use gpui_kit::assets::IconName as Lucide;
-        let folder = workbench
-            .documents
-            .iter()
-            .any(|item| item.resource == document.1 && item.is_folder());
-        let mut pages = Vec::new();
-        if workbench.backend.engine().can_share(Id::from(document.0)) {
-            let sharing = workbench.sharing_entity(document, cx);
-            pages.push(SettingsPage::view(
-                "share",
-                gpui_kit::component::Icon::new(Lucide::Share2),
-                tr("sharing.page"),
-                sharing,
-            ));
-        }
-        if !folder {
-            let history = workbench.history_entity(document, window, cx);
-            pages.push(SettingsPage::view(
-                "history",
-                gpui_kit::component::Icon::new(Lucide::Clock),
-                tr("history.title"),
-                history,
-            ));
-        }
-        pages
+    ) -> Option<AnyView> {
+        Some(workbench.sharing_entity(document, cx).into())
     }
 
     fn ribbon_actions(_: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
@@ -880,7 +854,7 @@ impl Workbench {
         panel
     }
 
-    /// Opens the open document's dialog at its history.
+    /// Opens the open document's history in a dialog of its own.
     pub fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
             return;
@@ -889,7 +863,19 @@ impl Workbench {
             let editor = editor.read(cx);
             (editor.workspace(), editor.resource())
         };
-        self.open_document_dialog(document, Some("history"), window, cx);
+        let title = self
+            .documents
+            .iter()
+            .find(|item| item.resource == document.1)
+            .map(|item| crate::shared::text::display_title(&item.title))
+            .unwrap_or_default();
+        let panel = self.history_entity(document, window, cx);
+        crate::shared::theme_parts::open_panel_dialog(
+            tr_with("history.of", &[("title", &title)]),
+            panel.into(),
+            window,
+            cx,
+        );
     }
 
     /// Switches the open document between its text and its preview.

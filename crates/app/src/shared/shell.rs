@@ -67,6 +67,13 @@ pub struct Shell {
     /// The links and tags of the active document, by its workspace and
     /// resource, when the client has them.
     pub details: Option<((ItemId, ItemId), AnyView)>,
+    /// The sharing panel of a document or folder, and whether its popover
+    /// is open.
+    pub sharing: Option<((ItemId, ItemId), AnyView)>,
+    pub share_open: bool,
+    /// Whether the share popover stepped aside for a dialog, such as the
+    /// confirmation to revoke a link, and comes back when it closes.
+    pub share_aside: bool,
 }
 
 impl Default for Shell {
@@ -78,6 +85,9 @@ impl Default for Shell {
             right: RightView::Outline,
             sort: SortOrder::NameAscending,
             details: None,
+            sharing: None,
+            share_open: false,
+            share_aside: false,
         }
     }
 }

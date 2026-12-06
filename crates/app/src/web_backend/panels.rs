@@ -113,36 +113,8 @@ pub fn workspace_pages<T: Transport>(
     ]
 }
 
-/// The web client's pages of a document's dialog: sharing it and its
-/// history.
-pub fn document_pages<T: Transport>(
-    this: &mut Bench<T>,
-    document: (crate::shared::ItemId, crate::shared::ItemId),
-    window: &mut Window,
-    cx: &mut Context<Bench<T>>,
-) -> Vec<SettingsPage> {
-    use gpui_kit::assets::IconName as Lucide;
-    use gpui_kit::component::Icon;
-    let sharing = sharing_entity(this, document, cx);
-    let history = history_entity(this, document, window, cx);
-    vec![
-        SettingsPage::view(
-            "share",
-            Icon::new(Lucide::Share2),
-            tr("sharing.page"),
-            sharing,
-        ),
-        SettingsPage::view(
-            "history",
-            Icon::new(Lucide::Clock),
-            tr("history.title"),
-            history,
-        ),
-    ]
-}
-
 /// The sharing panel of a document.
-fn sharing_entity<T: Transport>(
+pub fn sharing_entity<T: Transport>(
     this: &mut Bench<T>,
     (workspace, resource): (crate::shared::ItemId, crate::shared::ItemId),
     cx: &mut Context<Bench<T>>,
@@ -156,16 +128,12 @@ fn sharing_entity<T: Transport>(
     panel
 }
 
-/// Opens the open document's dialog at sharing it.
-pub fn open_sharing<T: Transport>(
-    this: &mut Bench<T>,
-    window: &mut Window,
-    cx: &mut Context<Bench<T>>,
-) {
+/// Opens sharing the open document, in the popover under its share button.
+pub fn open_sharing<T: Transport>(this: &mut Bench<T>, _: &mut Window, cx: &mut Context<Bench<T>>) {
     let Some(document) = open_document(this, cx) else {
         return;
     };
-    this.open_document_dialog(document, Some("share"), window, cx);
+    this.open_share(document, cx);
 }
 
 /// The workspace and resource of the open document.
@@ -244,17 +212,23 @@ pub fn document_commands<T: Transport>(
         return Vec::new();
     }
     let comments = this.extra.comments.is_some();
+    let Some(document) = open_document(this, cx) else {
+        return Vec::new();
+    };
     vec![
-        Button::new("share-document")
-            .small()
-            .ghost()
-            .icon(gpui_kit::component::Icon::new(
-                gpui_kit::assets::IconName::Share2,
-            ))
-            .tooltip(tr("tree.share"))
-            .accessibility_label(tr("tree.share"))
-            .on_click(cx.listener(|this, _, window, cx| open_sharing(this, window, cx)))
-            .into_any_element(),
+        this.share_popover(
+            document,
+            Button::new("share-document")
+                .small()
+                .ghost()
+                .icon(gpui_kit::component::Icon::new(
+                    gpui_kit::assets::IconName::Share2,
+                ))
+                .tooltip(tr("tree.share"))
+                .accessibility_label(tr("tree.share")),
+            Anchor::TopRight,
+            cx,
+        ),
         Button::new("toggle-comments")
             .small()
             .ghost()
@@ -390,7 +364,7 @@ fn history_entity<T: Transport>(
     panel
 }
 
-/// Opens the open document's dialog at its history.
+/// Opens the open document's history in a dialog of its own.
 pub fn open_history<T: Transport>(
     this: &mut Bench<T>,
     window: &mut Window,
@@ -399,7 +373,19 @@ pub fn open_history<T: Transport>(
     let Some(document) = open_document(this, cx) else {
         return;
     };
-    this.open_document_dialog(document, Some("history"), window, cx);
+    let title = this
+        .documents
+        .iter()
+        .find(|item| item.resource == document.1)
+        .map(|item| crate::shared::text::display_title(&item.title))
+        .unwrap_or_default();
+    let panel = history_entity(this, document, window, cx);
+    crate::shared::theme_parts::open_panel_dialog(
+        crate::i18n::tr_with("history.of", &[("title", &title)]),
+        panel.into(),
+        window,
+        cx,
+    );
 }
 
 /// The choice of the interface's language: the browser's, or one of the

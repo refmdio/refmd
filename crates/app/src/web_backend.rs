@@ -1276,13 +1276,12 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::workspace_pages(workbench, workspace, window, cx)
     }
 
-    fn document_pages(
+    fn sharing_view(
         workbench: &mut Workbench<Self>,
         document: (ItemId, ItemId),
-        window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
-    ) -> Vec<crate::shared::settings_view::SettingsPage> {
-        panels::document_pages(workbench, document, window, cx)
+    ) -> Option<gpui_kit::AnyView> {
+        Some(panels::sharing_entity(workbench, document, cx).into())
     }
 
     fn settings_pages(

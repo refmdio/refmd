@@ -33,6 +33,7 @@ pub mod preview;
 pub mod publish;
 pub mod rendered;
 pub mod settings_view;
+pub mod share_popover;
 pub mod shell;
 pub mod shortcuts;
 pub mod sidebar_tree;
@@ -92,10 +93,11 @@ pub(crate) fn choose_menu_item(
     window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
 }
 
-/// Scrolls the page of the settings until the control `id` is in view, as a
-/// person would before using it.
+/// Scrolls the page of a dialog or popover that holds the control `id`
+/// until the whole control is in view, where a click at its middle reaches
+/// it.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) fn reveal_in_settings(
+pub(crate) fn reveal(
     window: &mut gpui_kit::Window,
     id: impl Into<gpui_kit::ElementId>,
     cx: &mut gpui_kit::App,
@@ -104,22 +106,21 @@ pub(crate) fn reveal_in_settings(
     let id = id.into();
     for _ in 0..40 {
         window.render_frame(cx);
-        // Done when the whole control is within the page's view, where a
-        // click at its middle reaches it.
-        let Some(page) = window
-            .try_find("settings-content")
-            .map(|page| page.bounds())
+        let Some(control) = window.try_find(id.clone()) else {
+            return;
+        };
+        let Some(page) = ["settings-content", "share-content"]
+            .into_iter()
+            .find(|page| control.path().contains(&gpui_kit::ElementId::from(*page)))
         else {
             return;
         };
-        let Some(control) = window.try_find(id.clone()).map(|control| control.bounds()) else {
-            return;
-        };
-        if control.top() >= page.top() && control.bottom() <= page.bottom() {
+        let (view, control) = (window.find(page).bounds(), control.bounds());
+        if control.top() >= view.top() && control.bottom() <= view.bottom() {
             return;
         }
         window.scroll(
-            "settings-content",
+            page,
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
             cx,
         );

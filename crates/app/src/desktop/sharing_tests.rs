@@ -34,15 +34,25 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
             workbench.open_document(plan.into(), window, cx)
         });
         window.render_frame(cx);
-        crate::shared::reveal_in_settings(window, "share-document", cx);
+        crate::shared::reveal(window, "share-document", cx);
         window.click("share-document", cx);
     })
     .unwrap();
     cx.run_until_parked();
+    // Sharing opens in a popover under the button, not in a dialog.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+        let button = window.find("share-document").bounds();
+        assert!(window.find("share-content").bounds().top() > button.bottom());
+    })
+    .unwrap();
     let type_into = |cx: &mut TestAppContext, field: &str, text: &str| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            crate::shared::reveal_in_settings(window, field.to_owned(), cx);
+            crate::shared::reveal(window, field.to_owned(), cx);
             window.click(field.to_owned(), cx);
             window.press("ctrl-a", cx);
             window.input(text, cx);
@@ -54,14 +64,14 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
     // A link that opens for seven days, for at most three guests.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::reveal_in_settings(window, ("share-expiry-option", 2usize), cx);
+        crate::shared::reveal(window, ("share-expiry-option", 2usize), cx);
         window.click(("share-expiry-option", 2usize), cx);
     })
     .unwrap();
     type_into(cx, "share-guest-limit", "3");
     let before = crate::shared::text::now_millis();
     cx.update_window(handle, |_, window, cx| {
-        crate::shared::reveal_in_settings(window, "create-link", cx);
+        crate::shared::reveal(window, "create-link", cx);
         window.click("create-link", cx)
     })
     .unwrap();
@@ -70,7 +80,7 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
     // A limit of none is refused with a message.
     type_into(cx, "share-guest-limit", "0");
     cx.update_window(handle, |_, window, cx| {
-        crate::shared::reveal_in_settings(window, "create-link", cx);
+        crate::shared::reveal(window, "create-link", cx);
         window.click("create-link", cx)
     })
     .unwrap();
@@ -85,7 +95,7 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
     );
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::reveal_in_settings(window, "share-guest-limit", cx);
+        crate::shared::reveal(window, "share-guest-limit", cx);
         window.click("share-guest-limit", cx);
         window.press("ctrl-a", cx);
         window.press("backspace", cx);
@@ -94,7 +104,7 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
 
     // An invitation for one named guest.
     cx.update_window(handle, |_, window, cx| {
-        crate::shared::reveal_in_settings(window, ("share-expiry-option", 0usize), cx);
+        crate::shared::reveal(window, ("share-expiry-option", 0usize), cx);
         window.click(("share-expiry-option", 0usize), cx);
     })
     .unwrap();
@@ -103,9 +113,9 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
         window.render_frame(cx);
         // The guest limit gives way to the invitation's single guest.
         assert!(window.try_find("share-guest-limit").is_none());
-        crate::shared::reveal_in_settings(window, ("share-level-option", 1usize), cx);
+        crate::shared::reveal(window, ("share-level-option", 1usize), cx);
         window.click(("share-level-option", 1usize), cx);
-        crate::shared::reveal_in_settings(window, "create-link", cx);
+        crate::shared::reveal(window, "create-link", cx);
         window.click("create-link", cx);
     })
     .unwrap();
