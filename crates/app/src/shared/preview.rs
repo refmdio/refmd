@@ -284,7 +284,15 @@ pub struct Preview {
     inline: bool,
     seen: u64,
     _poll: Option<Task<()>>,
+    /// The page's scrolling, which a split view keeps in step with the
+    /// plain Markdown beside it.
+    scroll: ScrollHandle,
 }
+
+/// The view was scrolled by the user.
+pub struct Scrolled;
+
+impl EventEmitter<Scrolled> for Preview {}
 
 impl Preview {
     pub fn new(
@@ -299,6 +307,7 @@ impl Preview {
             images: None,
             files: None,
             inline: false,
+            scroll: ScrollHandle::new(),
             seen,
             _poll: None,
         }
@@ -361,6 +370,23 @@ impl Preview {
         &self.text
     }
 
+    /// How far down the page is scrolled, from 0 at the top to 1 at the
+    /// end; `None` when it fits without scrolling.
+    pub fn scroll_fraction(&self) -> Option<f32> {
+        scroll_fraction(-self.scroll.offset().y, self.scroll.max_offset().y)
+    }
+
+    /// Scrolls the page to `fraction` of the way down.
+    pub fn set_scroll_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        let range = self.scroll.max_offset().y;
+        if range > px(0.) {
+            let x = self.scroll.offset().x;
+            self.scroll
+                .set_offset(point(x, -(range * fraction.clamp(0., 1.))));
+            cx.notify();
+        }
+    }
+
     /// Draws again whenever a rendering or an image finishes, until none is
     /// under way.
     fn poll(&mut self, cx: &mut Context<Self>) {
@@ -393,6 +419,12 @@ impl Preview {
             }
         }));
     }
+}
+
+/// How far `offset` is through a scrolling `range`, from 0 to 1; `None` when
+/// there is nothing to scroll.
+pub fn scroll_fraction(offset: Pixels, range: Pixels) -> Option<f32> {
+    (range > px(1.)).then(|| (offset / range).clamp(0., 1.))
 }
 
 impl Render for Preview {
@@ -597,8 +629,14 @@ impl Render for Preview {
         // pane, which scrolls at its edge.
         let element = div()
             .id("preview")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            // Once the page has moved, after the event, it says so.
+            .on_scroll(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |_, _, cx| cx.emit(Scrolled));
+            }))
             .flex()
             .flex_col()
             .items_center()

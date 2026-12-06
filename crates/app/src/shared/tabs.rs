@@ -76,6 +76,10 @@ pub struct Editing<B: Hooks> {
     pub(crate) new_tab: bool,
     /// How documents open, as this device's setting says.
     pub open_mode: OpenMode,
+    /// How far each pane of a split view was last scrolled to keep it in
+    /// step with the other, so that following it is not taken for the user
+    /// scrolling it.
+    pub(crate) scrolled: BTreeMap<PaneId, f32>,
 }
 
 /// The width of a plugin's panes beside a document, and the narrowest a
@@ -102,6 +106,7 @@ impl<B: Hooks> Default for Editing<B> {
             pane_widths: Default::default(),
             new_tab: false,
             open_mode: OpenMode::default(),
+            scrolled: BTreeMap::new(),
         }
     }
 }
@@ -356,6 +361,7 @@ impl<B: Hooks> Workbench<B> {
                 cx.observe(&body, move |this, _, cx| {
                     this.selection_moved(cx);
                     this.share_text(key, cx);
+                    this.plain_scrolled(key, cx);
                 }),
                 // The text arrives after the tab opens, and changes from
                 // others are merged in later; a preview shown meanwhile
@@ -412,8 +418,21 @@ impl<B: Hooks> Workbench<B> {
                     Some(view) => B::update_markdown_view(&view, text, cx),
                     None => {
                         let view = B::markdown_view(&self.backend, text, key.1, window, cx);
+                        // Scrolled in a split view, the plain Markdown follows.
+                        let scrolled = view
+                            .clone()
+                            .and_then(|view| view.downcast::<super::preview::Preview>().ok())
+                            .map(|preview| {
+                                cx.subscribe(
+                                    &preview,
+                                    move |this, _, _: &super::preview::Scrolled, cx| {
+                                        this.view_scrolled(key, cx)
+                                    },
+                                )
+                            });
                         if let Some(open) = self.editing.open.get_mut(&key) {
                             open.preview = view;
+                            open._subscriptions.extend(scrolled);
                         }
                     }
                 }
@@ -521,6 +540,96 @@ impl<B: Hooks> Workbench<B> {
         if changed {
             self.forget_hidden_tabs(cx);
         }
+    }
+
+    /// The view of a split view, and its preview, that follows the pane of
+    /// `key` and shows the same document.
+    fn view_of(&self, key: TabKey) -> Option<(PaneId, Entity<super::preview::Preview>)> {
+        let view = self.editing.layout.follower_of(key.0)?;
+        let shown = self.editing.layout.pane(view)?.active_tab()?;
+        if shown.mode != Mode::Preview || shown.document() != Some((key.1, key.2)) {
+            return None;
+        }
+        let preview = self
+            .editing
+            .open
+            .get(&(view, key.1, key.2))?
+            .preview
+            .clone()?;
+        Some((view, preview.downcast::<super::preview::Preview>().ok()?))
+    }
+
+    /// Whether a split view's pane `pane` was just scrolled to `fraction` to
+    /// follow the other, rather than by the user; and notes `fraction` as
+    /// its position.
+    fn follows_scroll(&mut self, pane: PaneId, fraction: f32) -> bool {
+        let followed = self
+            .editing
+            .scrolled
+            .get(&pane)
+            .is_some_and(|last| (last - fraction).abs() < 0.002);
+        self.editing.scrolled.insert(pane, fraction);
+        followed
+    }
+
+    /// Scrolls a split view's view as far through its page as its plain
+    /// Markdown is through the text, after the plain Markdown moved.
+    fn plain_scrolled(&mut self, key: TabKey, cx: &mut Context<Self>) {
+        let Some((view, preview)) = self.view_of(key) else {
+            return;
+        };
+        let Some(body) = self
+            .editing
+            .open
+            .get(&key)
+            .map(|open| open.editor.read(cx).body().clone())
+        else {
+            return;
+        };
+        let Some(fraction) = plain_fraction(body.read(cx)) else {
+            return;
+        };
+        if self.follows_scroll(key.0, fraction) {
+            return;
+        }
+        self.editing.scrolled.insert(view, fraction);
+        preview.update(cx, |preview, cx| preview.set_scroll_fraction(fraction, cx));
+    }
+
+    /// Scrolls a split view's plain Markdown as far through the text as its
+    /// view is through the page, after the user scrolled the view.
+    fn view_scrolled(&mut self, key: TabKey, cx: &mut Context<Self>) {
+        let Some(leader) = self.editing.layout.leader_of(key.0) else {
+            return;
+        };
+        let leading = (leader, key.1, key.2);
+        let Some((_, preview)) = self.view_of(leading).filter(|(view, _)| *view == key.0) else {
+            return;
+        };
+        let Some(fraction) = preview.read(cx).scroll_fraction() else {
+            return;
+        };
+        if self.follows_scroll(key.0, fraction) {
+            return;
+        }
+        let Some(body) = self
+            .editing
+            .open
+            .get(&leading)
+            .map(|open| open.editor.read(cx).body().clone())
+        else {
+            return;
+        };
+        self.editing.scrolled.insert(leader, fraction);
+        // At once, so that it reads as scrolled there when it says it moved.
+        body.update(cx, |body, cx| {
+            let range =
+                body.content_height_f64() - f64::from(f32::from(body.input_bounds().size.height));
+            if range > 1.0 {
+                let target = -(range * f64::from(fraction));
+                body.scroll_by_y_f64(target - body.scroll_y_f64(), cx);
+            }
+        });
     }
 
     /// Shows the text of a document's editor, as it is typed, in the views
@@ -1867,4 +1976,12 @@ fn contains(node: &Node, pane: PaneId) -> bool {
         Node::Pane(child) => child.id == pane,
         Node::Split { children, .. } => children.iter().any(|child| contains(child, pane)),
     }
+}
+
+/// How far plain Markdown is scrolled through its text, from 0 to 1; `None`
+/// before it is laid out or when it fits without scrolling.
+fn plain_fraction(body: &gpui_kit::component::input::EditorState) -> Option<f32> {
+    let view = body.input_bounds().size.height;
+    let range = body.content_height_f64() - f64::from(f32::from(view));
+    super::preview::scroll_fraction(px(-body.scroll_y_f64() as f32), px(range as f32))
 }

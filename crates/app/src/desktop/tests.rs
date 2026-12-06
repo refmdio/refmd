@@ -3259,3 +3259,114 @@ fn a_split_view_shows_the_text_as_it_is_typed(cx: &mut TestAppContext) {
     });
     assert_eq!(text, "# Typed");
 }
+
+/// In a split view, scrolling the plain Markdown scrolls the view as far
+/// through the page, and scrolling the view scrolls the plain Markdown.
+#[gpui_kit::test]
+fn a_split_view_scrolls_in_step(cx: &mut TestAppContext) {
+    use crate::shared::layout::OpenMode;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let text: String = (1..=120)
+        .map(|line| format!("Line {line} of a long document.\n\n"))
+        .collect();
+    let plan = {
+        let mut engine = engine.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine.set_document_text(workspace, plan, &text, 3).unwrap();
+        plan
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_open_mode(OpenMode::Split, cx);
+            workbench.open_document(plan.into(), window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let parts = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let workbench = workbench.read(cx);
+            let panes = workbench.layout().panes();
+            let (plain, view) = (panes[0].id, panes[1].id);
+            let document = (workspace.into(), plan.into());
+            let body = workbench.editing.open[&(plain, document.0, document.1)]
+                .editor
+                .read(cx)
+                .body()
+                .clone();
+            let preview = workbench.editing.open[&(view, document.0, document.1)]
+                .preview
+                .clone()
+                .unwrap()
+                .downcast::<crate::shared::preview::Preview>()
+                .unwrap();
+            (body, preview)
+        })
+    };
+    let (body, preview) = parts(cx);
+    let fractions = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.read(|cx| {
+            let body = body.read(cx);
+            let range =
+                body.content_height_f64() - f64::from(f32::from(body.input_bounds().size.height));
+            (
+                (-body.scroll_y_f64() / range) as f32,
+                preview.read(cx).scroll_fraction().unwrap(),
+            )
+        })
+    };
+
+    // Halfway down the plain Markdown.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        body.update(cx, |body, cx| {
+            let range =
+                body.content_height_f64() - f64::from(f32::from(body.input_bounds().size.height));
+            body.set_scroll_y_f64(-range / 2., cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (plain, view) = fractions(cx);
+    assert!((plain - 0.5).abs() < 0.02, "{plain}");
+    assert!((view - plain).abs() < 0.02, "{plain} {view}");
+
+    // The view, back near the top, as by the wheel.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "preview",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::px(0.),
+                gpui_kit::px(100_000.),
+            )),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (plain, view) = fractions(cx);
+    assert!(view < 0.02, "{view}");
+    assert!(plain < 0.02, "{plain}");
+}
