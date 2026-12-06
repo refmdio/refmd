@@ -1540,6 +1540,12 @@ impl<B: Hooks> Workbench<B> {
         };
         // The tabs, and beside them the modes and the document's commands,
         // which wrap under the tabs in a narrow pane (WCAG 1.4.10).
+        // The sidebars' toggles sit in the corners of the panes' headers.
+        let left_toggle = (!self.shell.left_open
+            && super::shell::top_left_pane(&self.editing.layout.root) == id)
+            .then(|| self.left_toggle(cx));
+        let right_toggle = (super::shell::top_right_pane(&self.editing.layout.root) == id)
+            .then(|| self.right_toggle(cx));
         let tab_bar = h_flex()
             .id(ElementId::NamedInteger(
                 "pane-header".into(),
@@ -1554,6 +1560,7 @@ impl<B: Hooks> Workbench<B> {
             .border_b_1()
             .border_color(cx.theme().border)
             .themed(&header_chain, cx)
+            .children(left_toggle.map(|toggle| div().px_1().py_1().child(toggle)))
             .child(div().flex_1().min_w(px(160.)).mb(px(-1.)).child(tab_bar))
             .child(
                 h_flex()
@@ -1599,7 +1606,8 @@ impl<B: Hooks> Workbench<B> {
                                 this.split(Axis::Row, window, cx);
                             },
                         )),
-                    ),
+                    )
+                    .children(right_toggle),
             );
         let carets = pane
             .active_tab()

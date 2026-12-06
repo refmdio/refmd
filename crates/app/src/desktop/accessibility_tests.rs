@@ -842,7 +842,7 @@ fn the_sidebar_trees_work_from_the_keyboard_and_focus_lands(cx: &mut TestAppCont
         .unwrap()
     };
 
-    // The trees are named, and focus landed on the documents.
+    // The tree is named, and focus landed on the documents.
     let trees: Vec<String> = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -853,18 +853,20 @@ fn the_sidebar_trees_work_from_the_keyboard_and_focus_lands(cx: &mut TestAppCont
                 .collect()
         })
         .unwrap();
-    assert!(trees.contains(&crate::i18n::tr("workbench.workspaces").to_string()));
-    assert!(trees.contains(&crate::i18n::tr("workbench.documents").to_string()));
+    assert_eq!(trees, [crate::i18n::tr("workbench.documents").to_string()]);
     assert!(
         now_focused(cx).contains("documents-tree"),
         "{}",
         now_focused(cx)
     );
 
-    // Projects, Plan inside it, then Other.
-    assert_eq!(rows(cx), ["Notes", "Projects", "Plan", "Other"]);
-    keys(cx, &["home", "left"]);
-    assert_eq!(rows(cx), ["Notes", "Projects", "Other"], "closed");
+    // Projects, closed at first, then Other; Right opens Projects, Left
+    // closes it again.
+    assert_eq!(rows(cx), ["Projects", "Other"]);
+    keys(cx, &["home", "right"]);
+    assert_eq!(rows(cx), ["Projects", "Plan", "Other"], "open");
+    keys(cx, &["left"]);
+    assert_eq!(rows(cx), ["Projects", "Other"], "closed");
     keys(cx, &["right", "right", "enter"]);
     let opened = |cx: &mut TestAppContext| {
         cx.read(|cx| {

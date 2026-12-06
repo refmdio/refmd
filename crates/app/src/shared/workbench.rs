@@ -12,8 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::sidebar::{Sidebar, SidebarGroup};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -24,7 +23,7 @@ use refmd_web_api::{KIND_FOLDER, KIND_MARKDOWN};
 use super::backend::{Backend, settle, settle_in};
 use super::editor::DocumentEditor;
 use super::model::{BackendEvent, DocumentItem, ItemId, SearchItem, Status, WorkspaceItem};
-use super::sidebar_tree::{KeyboardTree, TreeRow, TreeState};
+use super::sidebar_tree::{TreeRow, TreeState};
 use super::text::display_title;
 use super::theme_parts::{PartName, Themed as _, area_layer, chain, within};
 use super::theme_style::States;
@@ -288,10 +287,14 @@ pub struct Workbench<B: Hooks> {
     /// In a narrow window, whether the sidebar is shown in place of the
     /// document (WCAG 1.4.10).
     pub sidebar_open: bool,
-    /// Where the keyboard is in the sidebar's trees of workspaces and
-    /// documents.
-    pub workspace_tree: Entity<TreeState>,
+    /// The sidebars, their views, and the order of files.
+    pub shell: super::shell::Shell,
+    /// Where the keyboard is in the tree of documents, and which of its
+    /// folders are open.
     pub document_tree: Entity<TreeState>,
+    /// The action of the empty window, such as New workspace, where focus
+    /// lands when nothing else can take it.
+    pub(crate) empty_focus: FocusHandle,
     /// Whether focus waits to land on a control once the lists arrive, as
     /// when the workbench opens after signing in (WCAG 2.4.3).
     land_pending: bool,
@@ -378,8 +381,9 @@ impl<B: Hooks> Workbench<B> {
             plugins: Default::default(),
             language: None,
             sidebar_open: false,
-            workspace_tree: cx.new(|cx| TreeState::new(cx)),
+            shell: Default::default(),
             document_tree: cx.new(|cx| TreeState::new(cx)),
+            empty_focus: cx.focus_handle(),
             land_pending: true,
             lists_loaded: false,
             waiting_invitations: 0,
@@ -746,7 +750,12 @@ impl<B: Hooks> Workbench<B> {
         });
     }
 
-    fn open_hit(&mut self, hit: &SearchItem, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_hit(
+        &mut self,
+        hit: &SearchItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_workspace(hit.workspace, cx);
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
@@ -917,8 +926,7 @@ impl<B: Hooks> Workbench<B> {
                     // Focus goes to what was created, in its tree (WCAG
                     // 2.4.3), rather than to the window.
                     let tree = match creating {
-                        Creating::Workspace => this.workspace_tree.clone(),
-                        Creating::Folder => this.document_tree.clone(),
+                        Creating::Workspace | Creating::Folder => this.document_tree.clone(),
                     };
                     tree.update(cx, |tree, _| tree.cursor = Some(created));
                     let focus = tree.read(cx).focus.clone();
@@ -934,7 +942,7 @@ impl<B: Hooks> Workbench<B> {
         );
     }
 
-    fn confirm_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let server = self.backend.label();
         let this = cx.entity().downgrade();
         window.open_alert_dialog(
@@ -957,6 +965,8 @@ impl<B: Hooks> Workbench<B> {
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_left_view(super::shell::LeftView::Search, cx);
+        self.sidebar_open = true;
         self.search
             .update(cx, |search, cx| search.focus(window, cx));
     }
@@ -972,7 +982,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// The rows of the document tree beneath `parent`, each followed by
     /// the rows inside it: folders first, then documents.
-    fn tree(
+    pub(crate) fn tree(
         &self,
         parent: Option<ItemId>,
         selected: Option<ItemId>,
@@ -987,7 +997,18 @@ impl<B: Hooks> Workbench<B> {
             .iter()
             .filter(|document| document.parent == parent)
             .collect();
-        entries.sort_by_key(|document| !document.is_folder());
+        // Folders first, then by name in the chosen order.
+        let descending = self.shell.sort == super::shell::SortOrder::NameDescending;
+        entries.sort_by(|a, b| {
+            let by_name = display_title(&a.title)
+                .to_lowercase()
+                .cmp(&display_title(&b.title).to_lowercase());
+            (!a.is_folder()).cmp(&!b.is_folder()).then(if descending {
+                by_name.reverse()
+            } else {
+                by_name
+            })
+        });
         for document in entries {
             let folder = document.is_folder();
             let resource = document.resource;
@@ -1003,11 +1024,6 @@ impl<B: Hooks> Workbench<B> {
                 id: resource,
                 parent,
                 title: display_title(&document.title).into(),
-                icon: if folder {
-                    IconName::Folder
-                } else {
-                    IconName::FileText
-                },
                 folder,
                 selected: active,
                 theme: Some(within(&chain(&["window", "sidebar", "tree"]), part)),
@@ -1029,191 +1045,15 @@ impl<B: Hooks> Workbench<B> {
             let body = editor.read(cx).body().clone();
             body.update(cx, |body, cx| body.focus(window, cx));
         } else if !self.documents.is_empty() && self.workspace.is_some() {
+            self.shell.left = super::shell::LeftView::Files;
             window.focus(&self.document_tree.read(cx).focus.clone(), cx);
-        } else if !self.workspaces.is_empty() {
-            window.focus(&self.workspace_tree.read(cx).focus.clone(), cx);
         } else {
-            self.search
-                .update(cx, |search, cx| search.focus(window, cx));
-        }
-    }
-
-    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let selected_document = self
-            .editor
-            .as_ref()
-            .map(|editor| editor.read(cx).resource());
-        let workspace_rows: Vec<TreeRow> = self
-            .workspaces
-            .iter()
-            .map(|workspace| TreeRow {
-                id: workspace.workspace,
-                parent: None,
-                title: workspace_name(workspace),
-                icon: IconName::Inbox,
-                folder: false,
-                selected: self.workspace == Some(workspace.workspace),
-                theme: None,
-                detail: workspace.pending.then(|| tr("workbench.not_synced")),
-            })
-            .collect();
-        let mut tree = Vec::new();
-        self.tree(None, selected_document, 0, &mut tree);
-
-        let new_workspace = {
-            let this = this.clone();
-            move |_: &mut Window, _: &mut App| {
-                let this = this.clone();
-                Button::new("new-workspace")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .tooltip(tr("workbench.new_workspace"))
-                    .accessibility_label(tr("workbench.new_workspace"))
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.new_workspace(window, cx))
-                            .ok();
-                    })
-            }
-        };
-        // The frequent command stays visible; the others for the workspace
-        // are in its menu.
-        let editable = self
-            .workspace
-            .is_none_or(|workspace| self.can_edit_in(workspace));
-        let document_actions = {
-            let this = this.clone();
-            move |_: &mut Window, _: &mut App| {
-                let (menu, document) = (this.clone(), this.clone());
-                h_flex()
-                    .gap_1()
-                    // Where documents can't be changed, none are created.
-                    .when(editable, |this| {
-                        this.child(
-                            Button::new("new-document")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Plus)
-                                .tooltip_with_action(
-                                    tr("workbench.new_document"),
-                                    &NewDocument,
-                                    None,
-                                )
-                                .accessibility_label(tr("workbench.new_document"))
-                                .on_click(move |_, window, cx| {
-                                    document
-                                        .update(cx, |this, cx| this.new_document(window, cx))
-                                        .ok();
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new("workspace-menu")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Ellipsis)
-                            .tooltip(tr("workbench.workspace_menu"))
-                            .accessibility_label(tr("workbench.workspace_menu"))
-                            .dropdown_menu(move |popup, window, cx| {
-                                let folder = menu.clone();
-                                let popup = if editable {
-                                    popup.item(
-                                        PopupMenuItem::new(tr("workbench.new_folder")).on_click(
-                                            move |_, window, cx| {
-                                                folder
-                                                    .update(cx, |this, cx| {
-                                                        this.new_folder(window, cx)
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                    )
-                                } else {
-                                    popup
-                                };
-                                B::workspace_menu(&menu, popup, window, cx)
-                            }),
-                    )
-            }
-        };
-
-        let mut sidebar = Sidebar::new("sidebar")
-            // 16 rem, so that it grows with the text instead of cutting its
-            // headings short (WCAG 1.4.4).
-            .w(window.rem_size() * 16.)
-            .themed(&chain(&["window", "sidebar"]), cx)
-            .header(
-                div()
-                    .w_full()
-                    .themed(&chain(&["window", "sidebar", "sidebar-header"]), cx)
-                    .child(
-                        Input::new(&self.search)
-                            .id("search")
-                            .small()
-                            .cleanable(true)
-                            .prefix(Icon::new(IconName::Search).small())
-                            .aria_label(tr("workbench.search")),
-                    ),
-            )
-            .child(
-                SidebarGroup::new(tr("workbench.workspaces"))
-                    .suffix(new_workspace)
-                    .child({
-                        let this = this.clone();
-                        KeyboardTree::new(
-                            "workspaces-tree",
-                            tr("workbench.workspaces"),
-                            &self.workspace_tree,
-                            workspace_rows,
-                            chain(&["window", "sidebar", "workspace-switcher"]),
-                            move |id, _, cx| {
-                                this.update(cx, |this, cx| this.select_workspace(id, cx))
-                                    .ok();
-                            },
-                        )
-                    }),
-            );
-        if self.workspace.is_some() {
-            sidebar = sidebar.child(
-                SidebarGroup::new(tr("workbench.documents"))
-                    .suffix(document_actions)
-                    .child({
-                        let this = this.clone();
-                        KeyboardTree::new(
-                            "documents-tree",
-                            tr("workbench.documents"),
-                            &self.document_tree,
-                            tree,
-                            chain(&["window", "sidebar", "tree"]),
-                            move |resource, window, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.open_document(resource, window, cx)
-                                })
-                                .ok();
-                            },
-                        )
-                    }),
-            );
-        }
-        // A theme's image is drawn behind the sidebar (themes section 7).
-        match area_layer(&chain(&["window", "sidebar"]), window, cx) {
-            Some(layer) => div()
-                .relative()
-                .h_full()
-                .flex_none()
-                .child(layer)
-                .child(sidebar)
-                .into_any_element(),
-            None => sidebar.into_any_element(),
+            // The empty window's action: a new workspace or document.
+            window.focus(&self.empty_focus, cx);
         }
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.search.read(cx).value();
-        if !query.trim().is_empty() {
-            return self.render_results(cx);
-        }
         if self.place == Place::Nothing && self.editing.layout.active_tab().is_some() {
             let content = B::document_content(self, self.render_panes(cx), cx);
             return v_flex()
@@ -1275,6 +1115,7 @@ impl<B: Hooks> Workbench<B> {
             .when_some(button, |this_element, (label, workspace)| {
                 this_element.child(
                     Button::new("empty-action")
+                        .track_focus(&self.empty_focus)
                         .label(label)
                         .icon(IconName::Plus)
                         .on_click(move |_, window, cx| {
@@ -1290,154 +1131,6 @@ impl<B: Hooks> Workbench<B> {
                 )
             })
             .into_any_element()
-    }
-
-    fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let count = self.results.len();
-        v_flex()
-            .id("search-results")
-            .size_full()
-            .p_4()
-            .gap_1()
-            .overflow_y_scroll()
-            .child(
-                Label::new(match count {
-                    0 => tr("workbench.no_matches").to_string(),
-                    n => crate::i18n::count("count.documents", n),
-                })
-                .text_sm()
-                .text_color(cx.theme().muted_foreground),
-            )
-            .when(self.unindexed > 0, |results| {
-                let text = crate::i18n::count("search.indexing", self.unindexed as usize);
-                results.child(
-                    div()
-                        .id("search-indexing")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(text.clone()))
-                        .test_support()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text),
-                )
-            })
-            .children(
-                self.results
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (hit, workspace))| {
-                        let hit = hit.clone();
-                        let this = this.clone();
-                        let title = display_title(&hit.title);
-                        list_row(
-                            ("search-result", index),
-                            Some(IconName::FileText),
-                            title,
-                            Some(workspace.clone()),
-                            cx,
-                        )
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
-                                .ok();
-                        })
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (icon, text) = match &self.status {
-            Status::Connecting => (IconName::LoaderCircle, tr("status.connecting").to_string()),
-            Status::Online => (IconName::CircleCheck, tr("status.synced").to_string()),
-            Status::Offline(_) => (IconName::TriangleAlert, tr("status.offline").to_string()),
-            Status::SignedOut => (IconName::CircleAlert, tr("status.signed_out").to_string()),
-        };
-        h_flex()
-            .id("status-bar")
-            .flex_wrap()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .items_center()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            // The same size as the labels of the buttons beside it.
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .themed(&chain(&["window", "status-bar"]), cx)
-            .child(Icon::new(icon).small())
-            // The status is drawn by its live region, which announces its
-            // changes (WCAG 4.1.3) and is its one node, so that a reader
-            // moving through the window meets it once. The element around
-            // it has no role; it names the status for tests.
-            .child(
-                div()
-                    .id("sync-status")
-                    .aria_label(text.clone())
-                    .test_support()
-                    .flex_1()
-                    .min_w(px(120.))
-                    // A long state, such as offline, wraps rather than
-                    // hiding its end in a narrow window.
-                    .child(gpui_kit::component::live_region::LiveRegion::new(
-                        "sync-announcement",
-                        text,
-                    )),
-            )
-            .children(B::status_actions(self, cx))
-            .child(self.render_account_menu(cx))
-            .child(
-                Button::new("show-commands")
-                    .ghost()
-                    .small()
-                    .icon(IconName::SquareTerminal)
-                    .tooltip(tr("workbench.all_commands"))
-                    .accessibility_label(tr("workbench.all_commands"))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))),
-            )
-    }
-}
-
-impl<B: Hooks> Workbench<B> {
-    /// The menu of the signed-in account, named by its server: the client's
-    /// account commands, the keyboard shortcuts, and signing out.
-    fn render_account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        let server = self.backend.label();
-        let host = server_host(&server);
-        Button::new("account-menu")
-            .ghost()
-            .small()
-            .icon(IconName::CircleUser)
-            .label(tr("account.title"))
-            .tooltip(server.clone())
-            .accessibility_label(tr_with("workbench.account_menu", &[("server", &server)]))
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |popup, window, cx| {
-                let (shortcuts, sign_out) = (this.clone(), this.clone());
-                // The server the account is on heads the menu.
-                let popup = popup.label(tr_with("workbench.signed_in_to", &[("server", &host)]));
-                B::account_menu(&this, popup, window, cx)
-                    .item(
-                        PopupMenuItem::new(tr("workbench.keyboard_shortcuts")).on_click(
-                            move |_, window, cx| {
-                                shortcuts
-                                    .update(cx, |this, cx| this.show_shortcuts(window, cx))
-                                    .ok();
-                            },
-                        ),
-                    )
-                    .separator()
-                    .item(
-                        PopupMenuItem::new(tr("workbench.sign_out_ellipsis")).on_click(
-                            move |_, window, cx| {
-                                sign_out
-                                    .update(cx, |this, cx| this.confirm_sign_out(window, cx))
-                                    .ok();
-                            },
-                        ),
-                    )
-            })
     }
 }
 
@@ -1503,12 +1196,11 @@ impl<B: Hooks> Render for Workbench<B> {
         // and the document take turns (WCAG 1.4.10, 1.4.4).
         let narrow = window.bounds().size.width < window.rem_size() * 48.;
         let main = v_flex()
-            .flex_1()
+            .size_full()
             .min_w_0()
-            .h_full()
             .child(announcer(cx))
             .child(div().flex_1().min_h_0().child(self.render_main(cx)))
-            .child(self.render_status(cx));
+            .into_any_element();
         let element = B::actions(element, cx)
             .size_full()
             .relative()
@@ -1521,19 +1213,16 @@ impl<B: Hooks> Render for Workbench<B> {
             // so that no other part can squeeze or cover it (themes section 8).
             .child(self.forks.clone());
         if !narrow {
-            return element.child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.render_sidebar(window, cx))
-                    .child(main),
-            );
+            return element.child(self.render_frame(main, window, cx));
         }
+        // In a narrow window the files take the document's place, and the
+        // status follows them.
         let open = self.sidebar_open;
         element.child(
             v_flex()
                 .w_full()
+                .flex_1()
+                .min_h_0()
                 .child(
                     h_flex()
                         .px_2()
@@ -1565,19 +1254,19 @@ impl<B: Hooks> Render for Workbench<B> {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(self.render_sidebar(window, cx))
+                        .child(self.render_narrow_sidebar(window, cx))
                         .into_any_element()
                 } else {
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .w_full()
                         .flex()
                         .child(main)
+                        .child(self.render_status(cx))
                         .into_any_element()
-                })
-                .flex_1()
-                .min_h_0(),
+                }),
         )
     }
 }

@@ -246,7 +246,7 @@ fn works_with_a_backend_that_answers_later(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("empty-action").visible());
-        window.click("new-workspace", cx);
+        window.click("empty-action", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -332,6 +332,8 @@ fn works_with_a_backend_that_answers_later(cx: &mut TestAppContext) {
 
     // Search finds the document once the backend answers.
     cx.update_window(handle, |_, window, cx| {
+        window.click("view-search", cx);
+        window.render_frame(cx);
         window.click("search", cx);
         window.input("Remote", cx);
     })
@@ -437,6 +439,8 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("view-search", cx);
         window.render_frame(cx);
         window.click("search", cx);
         window.input("Goals", cx);

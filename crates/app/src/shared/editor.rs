@@ -209,6 +209,15 @@ impl<B: Backend> DocumentEditor<B> {
         self.save_now(cx);
     }
 
+    /// Moves the caret to the start of a line and focuses the text, as the
+    /// outline does for a heading.
+    pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.body.update(cx, |body, cx| {
+            body.set_cursor_position(Position::new(line as u32, 0), window, cx);
+            body.focus(window, cx);
+        });
+    }
+
     /// Inserts the link of an attachment at the caret as a paragraph of its
     /// own, which previews and rendered editing draw as a block: an image as
     /// the image, another file as its card.

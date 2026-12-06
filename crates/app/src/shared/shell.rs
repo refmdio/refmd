@@ -1,0 +1,1108 @@
+//! The frame of the workbench, shared by both clients: a left sidebar with
+//! the workspace's files and search, the workspace switcher, help, and
+//! settings at its foot; the panes of open documents; a right sidebar with
+//! views of the active document, such as its outline; and a status bar in
+//! the window's bottom corner with the document's counts and the
+//! connection's state. Either sidebar can be closed.
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::model::{ItemId, Status};
+use super::sidebar_tree::KeyboardTree;
+use super::text::display_title;
+use super::theme_parts::{PartName, Themed as _, area_layer, chain, within};
+use super::workbench::{Hooks, Workbench, list_row, workspace_name};
+use crate::i18n::{tr, tr_with};
+use gpui_kit::assets::IconName as Lucide;
+
+/// The width of a sidebar, the height of the headers along the window's top
+/// edge, and of the row of a view's actions, in rem.
+pub const SIDEBAR: f32 = 18.75;
+pub const HEADER: f32 = 2.5;
+
+/// The views of the left sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LeftView {
+    #[default]
+    Files,
+    Search,
+}
+
+/// The views of the right sidebar, of the active document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RightView {
+    #[default]
+    Outline,
+    /// The client's view beside the document, such as its comments.
+    Client,
+}
+
+/// How the files are sorted, folders always first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortOrder {
+    #[default]
+    NameAscending,
+    NameDescending,
+}
+
+/// What the frame shows.
+pub struct Shell {
+    pub left_open: bool,
+    pub right_open: bool,
+    pub left: LeftView,
+    pub right: RightView,
+    pub sort: SortOrder,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self {
+            left_open: true,
+            right_open: false,
+            left: LeftView::Files,
+            right: RightView::Outline,
+            sort: SortOrder::NameAscending,
+        }
+    }
+}
+
+/// The pane at the top left of the panes, whose header holds the left
+/// sidebar's toggle while the sidebar is closed.
+pub fn top_left_pane(node: &super::layout::Node) -> super::layout::PaneId {
+    match node {
+        super::layout::Node::Pane(pane) => pane.id,
+        super::layout::Node::Split { children, .. } => children
+            .first()
+            .map(top_left_pane)
+            .unwrap_or(super::layout::PaneId(0)),
+    }
+}
+
+/// The pane at the top right of the panes, whose header holds the right
+/// sidebar's toggle.
+pub fn top_right_pane(node: &super::layout::Node) -> super::layout::PaneId {
+    match node {
+        super::layout::Node::Pane(pane) => pane.id,
+        super::layout::Node::Split { axis, children } => {
+            let child = match axis {
+                super::layout::Axis::Row => children.last(),
+                super::layout::Axis::Column => children.first(),
+            };
+            child
+                .map(top_right_pane)
+                .unwrap_or(super::layout::PaneId(0))
+        }
+    }
+}
+
+/// The words and characters of a text. Text without spaces between its
+/// words, such as Japanese, counts each of its letters as a word.
+pub fn counts(text: &str) -> (usize, usize) {
+    let mut words = 0;
+    let mut in_word = false;
+    for character in text.chars() {
+        if is_cjk(character) {
+            words += 1;
+            in_word = false;
+        } else if character.is_alphanumeric() || character == '\'' || character == '’' {
+            if !in_word {
+                words += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    let characters = text.chars().filter(|c| *c != '\n' && *c != '\r').count();
+    (words, characters)
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(character as u32,
+        0x3040..=0x30ff // hiragana, katakana
+        | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff // ideographs
+        | 0xac00..=0xd7af // hangul
+        | 0xff66..=0xff9f) // half-width katakana
+}
+
+/// A heading of a document's outline: its level, text, and line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub level: usize,
+    pub text: String,
+    pub line: usize,
+}
+
+/// The headings of a Markdown text, outside code blocks.
+pub fn outline(text: &str) -> Vec<Heading> {
+    let mut headings = Vec::new();
+    let mut fence: Option<&str> = None;
+    for (line, content) in text.lines().enumerate() {
+        let trimmed = content.trim_start();
+        for marker in ["```", "~~~"] {
+            if trimmed.starts_with(marker) {
+                fence = match fence {
+                    Some(open) if open == marker => None,
+                    None => Some(marker),
+                    other => other,
+                };
+            }
+        }
+        if fence.is_some() || content.starts_with("    ") {
+            continue;
+        }
+        let level = trimmed.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&level) {
+            let rest = &trimmed[level..];
+            if rest.is_empty() || rest.starts_with(' ') {
+                let text = rest.trim().trim_end_matches('#').trim().to_owned();
+                if !text.is_empty() {
+                    headings.push(Heading { level, text, line });
+                }
+            }
+        }
+    }
+    headings
+}
+
+impl<B: Hooks> Workbench<B> {
+    /// The window's frame in a wide window: the sidebars beside the panes,
+    /// and the status bar in the bottom corner.
+    pub(crate) fn render_frame(
+        &self,
+        main: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .when(self.shell.left_open, |this| {
+                this.child(self.render_left_sidebar(window, cx))
+            })
+            .child(div().flex_1().min_w_0().h_full().child(main))
+            .when(self.shell.right_open, |this| {
+                this.child(self.render_right_sidebar(window, cx))
+            })
+            .child(self.render_status(cx))
+            .into_any_element()
+    }
+
+    /// Opens or closes the left sidebar.
+    pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.shell.left_open = !self.shell.left_open;
+        cx.notify();
+    }
+
+    /// Opens or closes the right sidebar.
+    pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.shell.right_open = !self.shell.right_open;
+        cx.notify();
+    }
+
+    /// Shows a view of the left sidebar, opening it.
+    pub fn show_left_view(&mut self, view: LeftView, cx: &mut Context<Self>) {
+        self.shell.left = view;
+        self.shell.left_open = true;
+        cx.notify();
+    }
+
+    /// Shows a view of the right sidebar, opening it.
+    pub fn show_right_view(&mut self, view: RightView, cx: &mut Context<Self>) {
+        self.shell.right = view;
+        self.shell.right_open = true;
+        cx.notify();
+    }
+
+    /// The button that opens or closes the left sidebar, which sits at the
+    /// end of the sidebar's header, or at the start of the panes' headers
+    /// while the sidebar is closed.
+    pub(crate) fn left_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let label = if self.shell.left_open {
+            tr("shell.close_left")
+        } else {
+            tr("shell.open_left")
+        };
+        Button::new("toggle-left-sidebar")
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::PanelLeft))
+            .tooltip(label.clone())
+            .accessibility_label(label)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_left_sidebar(cx)))
+            .into_any_element()
+    }
+
+    /// The button that opens or closes the right sidebar, at the end of the
+    /// panes' headers.
+    pub(crate) fn right_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let label = if self.shell.right_open {
+            tr("shell.close_right")
+        } else {
+            tr("shell.open_right")
+        };
+        Button::new("toggle-right-sidebar")
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::PanelRight))
+            .tooltip(label.clone())
+            .accessibility_label(label)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_right_sidebar(cx)))
+            .into_any_element()
+    }
+
+    /// A sidebar's header: a button for each of its views, and the given
+    /// buttons after them.
+    fn sidebar_header(
+        &self,
+        id: &'static str,
+        views: Vec<(AnyElement, bool)>,
+        end: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        h_flex()
+            .h(rems(HEADER))
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .items_center()
+            .themed(&chain(&["window", "sidebar", "sidebar-header"]), cx)
+            .child(
+                h_flex()
+                    .id(id)
+                    .role(Role::TabList)
+                    .test_support()
+                    .gap_1()
+                    .flex_1()
+                    .children(views.into_iter().map(|(view, _)| view)),
+            )
+            .children(end)
+    }
+
+    /// A button of a sidebar's header that shows one of its views.
+    fn view_button(
+        id: &'static str,
+        icon: impl Into<Icon>,
+        label: SharedString,
+        selected: bool,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .selected(selected)
+            .tooltip(label.clone())
+            .accessibility_label(label)
+            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+            .into_any_element()
+    }
+
+    /// The left sidebar in place of the document, in a narrow window.
+    pub(crate) fn render_narrow_sidebar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.left_sidebar(true, window, cx)
+    }
+
+    fn render_left_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.left_sidebar(false, window, cx)
+    }
+
+    fn left_sidebar(&self, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let left = self.shell.left;
+        let views = vec![
+            (
+                Self::view_button(
+                    "view-files",
+                    Icon::new(Lucide::Files),
+                    tr("shell.files"),
+                    left == LeftView::Files,
+                    |this, _, cx| this.show_left_view(LeftView::Files, cx),
+                    cx,
+                ),
+                left == LeftView::Files,
+            ),
+            (
+                Self::view_button(
+                    "view-search",
+                    Icon::new(IconName::Search),
+                    tr("shell.search"),
+                    left == LeftView::Search,
+                    |this, window, cx| {
+                        this.show_left_view(LeftView::Search, cx);
+                        this.search
+                            .update(cx, |search, cx| search.focus(window, cx));
+                    },
+                    cx,
+                ),
+                left == LeftView::Search,
+            ),
+        ];
+        let header = self.sidebar_header(
+            "left-views",
+            views,
+            (!full).then(|| self.left_toggle(cx)),
+            cx,
+        );
+        let body = match left {
+            LeftView::Files => self.render_files(cx),
+            LeftView::Search => self.render_search(cx),
+        };
+        let sidebar = v_flex()
+            .id("left-sidebar")
+            .role(Role::Navigation)
+            .aria_label(tr("shell.left_sidebar"))
+            .when(full, |this| this.w_full())
+            .when(!full, |this| this.w(rems(SIDEBAR)).flex_none())
+            .h_full()
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
+            .themed(&chain(&["window", "sidebar"]), cx)
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+            .child(self.render_workspace_profile(cx));
+        // A theme's image is drawn behind the sidebar (themes section 7).
+        match area_layer(&chain(&["window", "sidebar"]), window, cx) {
+            Some(layer) => div()
+                .relative()
+                .h_full()
+                .flex_none()
+                .child(layer)
+                .child(sidebar)
+                .into_any_element(),
+            None => sidebar.into_any_element(),
+        }
+    }
+
+    /// The files of the selected workspace, with the commands for them.
+    fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let editable = self
+            .workspace
+            .is_some_and(|workspace| self.can_edit_in(workspace));
+        let action = |id: &'static str, icon: Icon, label: SharedString| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip(label.clone())
+                .accessibility_label(label)
+        };
+        let sort = {
+            let this = this.clone();
+            action(
+                "sort-files",
+                Icon::new(Lucide::ArrowUpDown),
+                tr("shell.sort"),
+            )
+            .dropdown_menu(move |popup, _, cx| {
+                let current = this
+                    .upgrade()
+                    .map(|workbench| workbench.read(cx).shell.sort)
+                    .unwrap_or_default();
+                let choice = |order: SortOrder, label: SharedString| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label)
+                        .checked(current == order)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.shell.sort = order;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                };
+                popup
+                    .item(choice(SortOrder::NameAscending, tr("shell.sort_ascending")))
+                    .item(choice(
+                        SortOrder::NameDescending,
+                        tr("shell.sort_descending"),
+                    ))
+            })
+        };
+        let any_open = !self.document_tree.read(cx).open.is_empty();
+        let folders: Vec<ItemId> = self
+            .documents
+            .iter()
+            .filter(|document| document.is_folder())
+            .map(|document| document.resource)
+            .collect();
+        let tree_state = self.document_tree.clone();
+        let fold = action(
+            "fold-files",
+            Icon::new(if any_open {
+                Lucide::ChevronsDownUp
+            } else {
+                Lucide::ChevronsUpDown
+            }),
+            if any_open {
+                tr("shell.collapse_all")
+            } else {
+                tr("shell.expand_all")
+            },
+        )
+        .on_click(move |_, _, cx| {
+            tree_state.update(cx, |state, cx| {
+                if state.open.is_empty() {
+                    state.open.extend(folders.iter().copied());
+                } else {
+                    state.open.clear();
+                }
+                cx.notify();
+            });
+        });
+        let actions = h_flex()
+            .id("file-actions")
+            .h(rems(HEADER))
+            .flex_none()
+            .p_2()
+            .gap_1()
+            .justify_center()
+            .items_center()
+            .when(editable, |this| {
+                this.child(
+                    action(
+                        "new-document",
+                        Icon::new(Lucide::FilePlus),
+                        tr("workbench.new_document"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
+                )
+                .child(
+                    action(
+                        "new-folder",
+                        Icon::new(Lucide::FolderPlus),
+                        tr("workbench.new_folder"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
+                )
+            })
+            .child(sort)
+            .child(fold);
+        let selected = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).resource());
+        let mut rows = Vec::new();
+        self.tree(None, selected, 0, &mut rows);
+        let body = if self.workspace.is_none() {
+            div()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("shell.no_workspace"))
+                .into_any_element()
+        } else {
+            let open = this.clone();
+            let menu = this.clone();
+            KeyboardTree::new(
+                "documents-tree",
+                tr("workbench.documents"),
+                &self.document_tree,
+                rows,
+                chain(&["window", "sidebar", "tree"]),
+                move |resource, window, cx| {
+                    open.update(cx, |this, cx| {
+                        this.open_item_from_tree(resource, window, cx)
+                    })
+                    .ok();
+                },
+            )
+            .row_menu(move |resource, popup, window, cx| {
+                Workbench::<B>::tree_menu(&menu, resource, popup, window, cx)
+            })
+            .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(actions)
+            .child(
+                div()
+                    .id("files")
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pb_2()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// Opens a row of the tree: a document in the active tab, or a folder
+    /// open or closed, made the place for new documents.
+    fn open_item_from_tree(
+        &mut self,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self
+            .documents
+            .iter()
+            .any(|document| document.resource == resource && document.is_folder());
+        if folder {
+            self.document_tree.update(cx, |state, cx| {
+                if !state.open.remove(&resource) {
+                    state.open.insert(resource);
+                }
+                cx.notify();
+            });
+        }
+        self.open_document(resource, window, cx);
+    }
+
+    /// The menu of a row of the tree.
+    fn tree_menu(
+        this: &WeakEntity<Self>,
+        resource: ItemId,
+        popup: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(workbench) = this.upgrade() else {
+            return popup;
+        };
+        let (folder, editable) = {
+            let workbench = workbench.read(cx);
+            let folder = workbench
+                .documents
+                .iter()
+                .any(|document| document.resource == resource && document.is_folder());
+            let editable = workbench
+                .workspace
+                .is_some_and(|workspace| workbench.can_edit_in(workspace));
+            (folder, editable)
+        };
+        let run =
+            |label: SharedString,
+             icon: Option<Icon>,
+             action: fn(&mut Self, ItemId, &mut Window, &mut Context<Self>)| {
+                let this = this.clone();
+                let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| action(this, resource, window, cx))
+                        .ok();
+                });
+                match icon {
+                    Some(icon) => item.icon(icon),
+                    None => item,
+                }
+            };
+        let mut popup = popup;
+        if folder {
+            if editable {
+                popup = popup
+                    .item(run(
+                        tr("workbench.new_document"),
+                        Some(Icon::new(Lucide::FilePlus)),
+                        |this, folder, window, cx| {
+                            this.folder = Some(folder);
+                            this.new_document(window, cx)
+                        },
+                    ))
+                    .item(run(
+                        tr("workbench.new_folder"),
+                        Some(Icon::new(Lucide::FolderPlus)),
+                        |this, folder, window, cx| {
+                            this.folder = Some(folder);
+                            this.new_folder(window, cx)
+                        },
+                    ))
+                    .separator();
+            }
+            popup = popup.item(run(
+                tr("shell.folder_details"),
+                None,
+                |this, folder, window, cx| this.open_document(folder, window, cx),
+            ));
+        } else {
+            popup = popup
+                .item(run(
+                    tr("shell.open_in_new_tab"),
+                    None,
+                    |this, resource, window, cx| this.open_in_new_tab(resource, window, cx),
+                ))
+                .item(run(
+                    tr("shell.open_to_the_right"),
+                    None,
+                    |this, resource, window, cx| this.open_to_the_right(resource, window, cx),
+                ));
+        }
+        let _ = window;
+        popup
+    }
+
+    /// Opens a document in a new tab of the focused pane.
+    pub fn open_in_new_tab(
+        &mut self,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_document(resource, window, cx);
+    }
+
+    /// Opens a document in a new pane to the right of the focused one.
+    pub fn open_to_the_right(
+        &mut self,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.layout.active_tab().is_some() {
+            self.split(super::layout::Axis::Row, window, cx);
+        }
+        self.open_document(resource, window, cx);
+    }
+
+    /// Search across the workspace's documents, with its results.
+    fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let query = self.search.read(cx).value();
+        let count = self.results.len();
+        v_flex()
+            .size_full()
+            .child(
+                div().p_2().child(
+                    Input::new(&self.search)
+                        .id("search")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small())
+                        .aria_label(tr("workbench.search")),
+                ),
+            )
+            .child(
+                v_flex()
+                    .id("search-results")
+                    .flex_1()
+                    .min_h_0()
+                    .px_2()
+                    .gap_0p5()
+                    .overflow_y_scroll()
+                    .when(!query.trim().is_empty(), |results| {
+                        results.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(match count {
+                                    0 => tr("workbench.no_matches").to_string(),
+                                    n => crate::i18n::count("count.documents", n),
+                                }),
+                        )
+                    })
+                    .when(self.unindexed > 0, |results| {
+                        let text = crate::i18n::count("search.indexing", self.unindexed as usize);
+                        results.child(
+                            div()
+                                .id("search-indexing")
+                                .role(Role::Status)
+                                .aria_label(SharedString::from(text.clone()))
+                                .test_support()
+                                .px_2()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(text),
+                        )
+                    })
+                    .children(
+                        self.results
+                            .iter()
+                            .enumerate()
+                            .map(|(index, (hit, workspace))| {
+                                let hit = hit.clone();
+                                let this = this.clone();
+                                let title = display_title(&hit.title);
+                                list_row(
+                                    ("search-result", index),
+                                    None,
+                                    title,
+                                    Some(workspace.clone()),
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
+                                        .ok();
+                                })
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The foot of the left sidebar: the workspace switcher, with the
+    /// workspace's commands in its menu, and the settings.
+    fn render_workspace_profile(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let name = self
+            .workspace
+            .and_then(|workspace| {
+                self.workspaces
+                    .iter()
+                    .find(|item| item.workspace == workspace)
+                    .map(workspace_name)
+            })
+            .unwrap_or_else(|| tr("shell.choose_workspace"));
+        let editable = self
+            .workspace
+            .is_some_and(|workspace| self.can_edit_in(workspace));
+        let switcher = Button::new("workspace-menu")
+            .ghost()
+            .small()
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        Icon::new(Lucide::ChevronsUpDown)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(div().truncate().child(name.clone())),
+            )
+            .tooltip(tr("workbench.workspace_menu"))
+            .accessibility_label(tr_with("shell.workspace_named", &[("name", &name)]))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, window, cx| {
+                let Some(workbench) = this.upgrade() else {
+                    return popup;
+                };
+                let (workspaces, selected) = {
+                    let workbench = workbench.read(cx);
+                    (workbench.workspaces.clone(), workbench.workspace)
+                };
+                let mut popup = popup;
+                for workspace in workspaces {
+                    let id = workspace.workspace;
+                    let this = this.clone();
+                    popup = popup.item(
+                        PopupMenuItem::new(workspace_name(&workspace))
+                            .checked(selected == Some(id))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.select_workspace(id, cx))
+                                    .ok();
+                            }),
+                    );
+                }
+                let new_workspace = this.clone();
+                popup = popup.separator().item(
+                    PopupMenuItem::new(tr("workbench.new_workspace")).on_click(
+                        move |_, window, cx| {
+                            new_workspace
+                                .update(cx, |this, cx| this.new_workspace(window, cx))
+                                .ok();
+                        },
+                    ),
+                );
+                if selected.is_some() {
+                    popup = popup.separator();
+                    if editable {
+                        let folder = this.clone();
+                        popup =
+                            popup.item(PopupMenuItem::new(tr("workbench.new_folder")).on_click(
+                                move |_, window, cx| {
+                                    folder
+                                        .update(cx, |this, cx| this.new_folder(window, cx))
+                                        .ok();
+                                },
+                            ));
+                    }
+                    popup = B::workspace_menu(&this, popup, window, cx);
+                }
+                popup
+            });
+        let settings = {
+            let this = cx.entity().downgrade();
+            let server = self.backend.label();
+            let host = super::workbench::server_host(&server);
+            Button::new("account-menu")
+                .ghost()
+                .small()
+                .icon(Icon::new(Lucide::Settings))
+                .tooltip(tr("shell.settings"))
+                .accessibility_label(tr_with("workbench.account_menu", &[("server", &server)]))
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, window, cx| {
+                    Workbench::<B>::settings_menu(&this, &host, popup, window, cx)
+                })
+        };
+        h_flex()
+            .id("workspace-profile")
+            .flex_none()
+            .min_h(rems(2.625))
+            .p_2()
+            .gap_1()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().sidebar_border)
+            .themed(&chain(&["window", "sidebar", "workspace-switcher"]), cx)
+            .child(div().flex_1().min_w_0().child(switcher))
+            .children(B::status_actions(self, cx))
+            .child(settings)
+            .into_any_element()
+    }
+
+    /// The settings menu: the account's server, the client's account
+    /// commands, the keyboard shortcuts, and signing out.
+    fn settings_menu(
+        this: &WeakEntity<Self>,
+        host: &SharedString,
+        popup: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let (shortcuts, sign_out) = (this.clone(), this.clone());
+        let popup = popup.label(tr_with("workbench.signed_in_to", &[("server", host)]));
+        B::account_menu(this, popup, window, cx)
+            .item(
+                PopupMenuItem::new(tr("workbench.keyboard_shortcuts")).on_click(
+                    move |_, window, cx| {
+                        shortcuts
+                            .update(cx, |this, cx| this.show_shortcuts(window, cx))
+                            .ok();
+                    },
+                ),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(tr("workbench.sign_out_ellipsis")).on_click(
+                    move |_, window, cx| {
+                        sign_out
+                            .update(cx, |this, cx| this.confirm_sign_out(window, cx))
+                            .ok();
+                    },
+                ),
+            )
+    }
+
+    fn render_right_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let right = self.shell.right;
+        let client = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(|tab| B::pane_side(self, (tab.workspace, tab.resource), true, cx));
+        let mut views = vec![(
+            Self::view_button(
+                "view-outline",
+                Icon::new(Lucide::ListTree),
+                tr("shell.outline"),
+                right == RightView::Outline,
+                |this, _, cx| this.show_right_view(RightView::Outline, cx),
+                cx,
+            ),
+            right == RightView::Outline,
+        )];
+        if client.is_some() {
+            views.push((
+                Self::view_button(
+                    "view-client",
+                    Icon::new(Lucide::MessageSquare),
+                    tr("comments.title"),
+                    right == RightView::Client,
+                    |this, _, cx| this.show_right_view(RightView::Client, cx),
+                    cx,
+                ),
+                right == RightView::Client,
+            ));
+        }
+        let header = self.sidebar_header("right-views", views, None, cx);
+        let body = match (right, client) {
+            (RightView::Client, Some(client)) => client,
+            _ => self.render_outline(cx),
+        };
+        let _ = window;
+        v_flex()
+            .id("right-sidebar")
+            .role(Role::Complementary)
+            .aria_label(tr("shell.right_sidebar"))
+            .w(rems(SIDEBAR))
+            .flex_none()
+            .h_full()
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .border_l_1()
+            .border_color(cx.theme().sidebar_border)
+            .themed(
+                &within(
+                    &chain(&["window"]),
+                    PartName::new("sidebar").attribute("side", "right"),
+                ),
+                cx,
+            )
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// The headings of the active document, each moving its caret there.
+    fn render_outline(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(editor) = self.editor.clone() else {
+            return div()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("shell.no_headings"))
+                .into_any_element();
+        };
+        let text = editor.read(cx).body().read(cx).value();
+        let headings = outline(&text);
+        if headings.is_empty() {
+            return div()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("shell.no_headings"))
+                .into_any_element();
+        }
+        let lowest = headings
+            .iter()
+            .map(|heading| heading.level)
+            .min()
+            .unwrap_or(1);
+        v_flex()
+            .id("outline")
+            .role(Role::List)
+            .aria_label(tr("shell.outline"))
+            .size_full()
+            .px_3()
+            .py_2()
+            .overflow_y_scroll()
+            .children(headings.into_iter().enumerate().map(|(index, heading)| {
+                let editor = editor.clone();
+                let line = heading.line;
+                div()
+                    .id(("outline-heading", index))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(heading.text.clone()))
+                    .test_support()
+                    .h(rems(1.5625))
+                    .flex()
+                    .items_center()
+                    .pl(rems(0.5 + 1.0625 * (heading.level - lowest) as f32))
+                    .pr_2()
+                    .rounded(rems(0.5))
+                    .text_size(rems(0.8125))
+                    .hover(|this| this.bg(cx.theme().sidebar_accent))
+                    .child(div().truncate().child(heading.text))
+                    .on_click(move |_, window, cx| {
+                        editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+                    })
+            }))
+            .into_any_element()
+    }
+
+    /// The status bar in the window's bottom corner: the active document's
+    /// words and characters, and the connection's state.
+    pub(crate) fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (icon, text) = match &self.status {
+            Status::Connecting => (IconName::LoaderCircle, tr("status.connecting").to_string()),
+            Status::Online => (IconName::CircleCheck, tr("status.synced").to_string()),
+            Status::Offline(_) => (IconName::TriangleAlert, tr("status.offline").to_string()),
+            Status::SignedOut => (IconName::CircleAlert, tr("status.signed_out").to_string()),
+        };
+        let counts = self.editor.as_ref().map(|editor| {
+            let text = editor.read(cx).body().read(cx).value();
+            counts(&text)
+        });
+        h_flex()
+            .id("status-bar")
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .gap_2()
+            .pl_1()
+            .pr_2()
+            .py_1()
+            .items_center()
+            .rounded_tl(rems(0.5))
+            .border_t_1()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().status_bar)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .themed(&chain(&["window", "status-bar"]), cx)
+            .when_some(counts, |this, (words, characters)| {
+                this.child(div().id("document-counts").test_support().child(format!(
+                    "{} {}",
+                    crate::i18n::count("count.words", words),
+                    crate::i18n::count("count.characters", characters)
+                )))
+            })
+            .child(Icon::new(icon).xsmall())
+            // The status is drawn by its live region, which announces its
+            // changes (WCAG 4.1.3) and is its one node, so that a reader
+            // moving through the window meets it once. The element around
+            // it has no role; it names the status for tests.
+            .child(
+                div()
+                    .id("sync-status")
+                    .aria_label(text.clone())
+                    .test_support()
+                    .child(gpui_kit::component::live_region::LiveRegion::new(
+                        "sync-announcement",
+                        text,
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Heading, counts, outline};
+
+    #[test]
+    fn words_and_characters_are_counted_in_every_script() {
+        assert_eq!(counts("Hello, world"), (2, 12));
+        assert_eq!(counts("It's done.\n"), (2, 10));
+        // Each Japanese letter counts as a word, and Latin words in it as
+        // one each.
+        assert_eq!(counts("日本語のRefMD"), (5, 9));
+        assert_eq!(counts(""), (0, 0));
+    }
+
+    #[test]
+    fn the_outline_lists_headings_outside_code() {
+        let text = "# Title\n\nText\n\n## Part one ##\n```\n# not a heading\n```\n#tag\n### Deep\n";
+        assert_eq!(
+            outline(text),
+            vec![
+                Heading {
+                    level: 1,
+                    text: "Title".into(),
+                    line: 0
+                },
+                Heading {
+                    level: 2,
+                    text: "Part one".into(),
+                    line: 4
+                },
+                Heading {
+                    level: 3,
+                    text: "Deep".into(),
+                    line: 9
+                },
+            ]
+        );
+    }
+}

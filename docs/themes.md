@@ -172,8 +172,8 @@ Version 1:
 | Name | Part |
 | --- | --- |
 | `window` | The window's background |
-| `sidebar`, `sidebar-header`, `tree`, `tree-item` | The sidebar, its header, the document tree, and its items (`[kind="folder"]` or `[kind="document"]`) |
-| `workspace-switcher` | The workspace menu of the sidebar |
+| `sidebar`, `sidebar-header`, `tree`, `tree-item` | The left sidebar, or the right one (`[side="right"]`), a sidebar's header with its views, the document tree, and its items (`[kind="folder"]` or `[kind="document"]`) |
+| `workspace-switcher` | The foot of the left sidebar, with the workspace menu and the settings |
 | `tab-bar`, `tab` | The tabs of a pane |
 | `pane`, `pane-header` | A pane and its header with the mode buttons |
 | `editor` | The editor of a document, with `[mode]` |

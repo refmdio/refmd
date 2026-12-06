@@ -167,7 +167,7 @@ fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("sync-status").label(), Some("Connecting"));
         assert!(window.find("empty-action").visible());
-        window.click("new-workspace", cx);
+        window.click("empty-action", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -248,6 +248,8 @@ fn creates_a_workspace_and_writes_a_document(cx: &mut TestAppContext) {
 
     // Search finds the document by its text.
     cx.update_window(handle, |_, window, cx| {
+        window.click("view-search", cx);
+        window.render_frame(cx);
         window.click("search", cx);
         window.input("日本語", cx);
     })

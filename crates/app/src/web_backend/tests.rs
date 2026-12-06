@@ -341,7 +341,7 @@ fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
     // Enter both submits the field and confirms the dialog.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("new-workspace", cx);
+        window.click("empty-action", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -434,6 +434,8 @@ fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
 
     // Search goes to the worker.
     cx.update_window(handle, |_, window, cx| {
+        window.click("view-search", cx);
+        window.render_frame(cx);
         window.click("search", cx);
         window.input("Remote", cx);
     })
