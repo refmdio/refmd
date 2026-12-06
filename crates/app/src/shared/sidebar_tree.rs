@@ -270,7 +270,20 @@ impl RenderOnce for KeyboardTree {
             }
         };
         let theme = cx.theme().clone();
-        div()
+        // The menu of the row the keyboard's cursor is on, which a secondary
+        // click on a row moves to it first; Shift+F10 opens it while the
+        // tree has focus.
+        let tree_menu =
+            self.menu.clone().map(|menu| {
+                let state = self.state.clone();
+                move |popup: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+                    match state.read(cx).cursor.or(cursor) {
+                        Some(id) => menu(id, popup, window, cx),
+                        None => popup,
+                    }
+                }
+            });
+        let tree = div()
             .id(self.id.clone())
             .role(Role::Tree)
             .aria_label(self.label.clone())
@@ -296,11 +309,11 @@ impl RenderOnce for KeyboardTree {
                         let open_row = open.contains(&id);
                         // Every folder has its chevron, an empty one too.
                         let expandable = row.folder;
-                        let (state, activate, toggle_state, menu) = (
+                        let (state, activate, toggle_state, pointed) = (
                             self.state.clone(),
                             self.open.clone(),
                             self.state.clone(),
-                            self.menu.clone(),
+                            self.state.clone(),
                         );
                         let key = u64::from_be_bytes(id.0[..8].try_into().unwrap_or([0; 8]));
                         // The folders a row is in each draw a guide down the
@@ -421,6 +434,12 @@ impl RenderOnce for KeyboardTree {
                                         )
                                     }),
                             )
+                            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                pointed.update(cx, |state, cx| {
+                                    state.cursor = Some(id);
+                                    cx.notify();
+                                });
+                            })
                             .on_click(move |_, window, cx| {
                                 if editing {
                                     return;
@@ -428,12 +447,6 @@ impl RenderOnce for KeyboardTree {
                                 state.update(cx, |state, _| state.cursor = Some(id));
                                 activate(id, window, cx);
                             });
-                        let row_element = match menu {
-                            Some(menu) => row_element
-                                .context_menu(move |popup, window, cx| menu(id, popup, window, cx))
-                                .into_any_element(),
-                            None => row_element.into_any_element(),
-                        };
                         div()
                             .relative()
                             .w_full()
@@ -441,7 +454,11 @@ impl RenderOnce for KeyboardTree {
                             .children(guides)
                             .child(row_element)
                     }),
-            )
+            );
+        match tree_menu {
+            Some(menu) => tree.context_menu(menu).into_any_element(),
+            None => tree.into_any_element(),
+        }
     }
 }
 

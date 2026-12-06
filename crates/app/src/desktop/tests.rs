@@ -2990,6 +2990,28 @@ fn renames_and_trashes_from_the_trees_menu(cx: &mut TestAppContext) {
     })
     .unwrap();
 
+    // From the keyboard: the row the tree's cursor is on, with Shift+F10.
+    cx.update_window(handle, |_, window, cx| {
+        let focus = workbench.read(cx).document_tree.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+        window.press("shift-f10", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_all_by_label(&rename)
+                .iter()
+                .any(|item| item.role() == Some(gpui_kit::Role::MenuItem)),
+            "Shift+F10 opens the row's menu"
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+
     choose(cx, "Roadmap", &crate::i18n::tr("tree.move_to_trash"));
     assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
 }
