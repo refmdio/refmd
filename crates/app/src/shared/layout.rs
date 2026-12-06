@@ -54,13 +54,13 @@ pub struct Visit {
     pub title: String,
 }
 
-/// A document open in a pane.
+/// A tab of a pane: a document, or nothing yet in a new tab, which offers
+/// to create a document or go to one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
-    pub workspace: ItemId,
-    pub resource: ItemId,
-    /// The title shown until the document's current title is known.
-    pub title: String,
+    /// The document shown, with the title shown until its current title is
+    /// known; `None` in a new tab.
+    pub page: Option<Visit>,
     pub mode: Mode,
     /// The documents the tab showed before, the latest last, and those it
     /// went back from, while the application runs.
@@ -71,32 +71,40 @@ pub struct Tab {
 impl Tab {
     pub fn new(workspace: ItemId, resource: ItemId, title: impl Into<String>) -> Self {
         Self {
-            workspace,
-            resource,
-            title: title.into(),
+            page: Some(Visit {
+                workspace,
+                resource,
+                title: title.into(),
+            }),
             mode: Mode::default(),
             back: Vec::new(),
             forward: Vec::new(),
         }
     }
 
-    fn visit(&self) -> Visit {
-        Visit {
-            workspace: self.workspace,
-            resource: self.resource,
-            title: self.title.clone(),
+    /// A new tab, showing no document yet.
+    pub fn blank() -> Self {
+        Self {
+            page: None,
+            mode: Mode::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
         }
     }
 
-    /// Shows another document in the tab, as following a link does.
+    /// Shows another document in the tab, as following a link does; the
+    /// document shown before, if any, is the one to go back to.
     fn show(&mut self, visit: Visit) {
-        self.workspace = visit.workspace;
-        self.resource = visit.resource;
-        self.title = visit.title;
+        if let Some(current) = self.page.replace(visit) {
+            self.back.push(current);
+        }
     }
 
-    pub fn document(&self) -> (ItemId, ItemId) {
-        (self.workspace, self.resource)
+    /// The workspace and resource of the document shown, if any.
+    pub fn document(&self) -> Option<(ItemId, ItemId)> {
+        self.page
+            .as_ref()
+            .map(|page| (page.workspace, page.resource))
     }
 }
 
@@ -118,7 +126,9 @@ impl Pane {
     }
 
     fn position(&self, document: (ItemId, ItemId)) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.document() == document)
+        self.tabs
+            .iter()
+            .position(|tab| tab.document() == Some(document))
     }
 }
 
@@ -216,23 +226,33 @@ impl Layout {
             .collect()
     }
 
-    /// Opens a document in the focused pane, or shows its tab there if it is
-    /// open already.
+    /// Opens a document in a new tab of the focused pane, or in the shown
+    /// tab if it is a new one, or shows the document's tab if it is open
+    /// there already; a tab without a document opens a new tab.
     pub fn open(&mut self, tab: Tab) {
         let focused = self.focused;
         let pane = self.pane_mut(focused).expect("the focused pane exists");
-        match pane.position(tab.document()) {
-            Some(index) => pane.active = index,
-            None => {
-                let index = if pane.tabs.is_empty() {
-                    0
-                } else {
-                    pane.active + 1
-                };
-                pane.tabs.insert(index, tab);
+        if let Some(document) = tab.document() {
+            if let Some(index) = pane.position(document) {
                 pane.active = index;
+                return;
+            }
+            if let Some(blank) = pane
+                .tabs
+                .get_mut(pane.active)
+                .filter(|current| current.page.is_none())
+            {
+                *blank = tab;
+                return;
             }
         }
+        let index = if pane.tabs.is_empty() {
+            0
+        } else {
+            pane.active + 1
+        };
+        pane.tabs.insert(index, tab);
+        pane.active = index;
     }
 
     /// Shows a document in the focused pane's tab in place of the one it
@@ -241,7 +261,10 @@ impl Layout {
     pub fn navigate(&mut self, tab: Tab) {
         let focused = self.focused;
         let pane = self.pane_mut(focused).expect("the focused pane exists");
-        if let Some(index) = pane.position(tab.document()) {
+        let Some(visit) = tab.page.clone() else {
+            return;
+        };
+        if let Some(index) = pane.position((visit.workspace, visit.resource)) {
             pane.active = index;
             return;
         }
@@ -250,10 +273,9 @@ impl Layout {
             pane.active = 0;
             return;
         };
-        current.back.push(current.visit());
         current.forward.clear();
         current.mode = tab.mode;
-        current.show(tab.visit());
+        current.show(visit);
     }
 
     /// Shows the document the focused tab showed before; whether it had one.
@@ -289,7 +311,9 @@ impl Layout {
             return false;
         };
         let tab = &mut pane.tabs[active];
-        let current = tab.visit();
+        let Some(current) = tab.page.replace(target) else {
+            return false;
+        };
         if back {
             tab.back.pop();
             tab.forward.push(current);
@@ -297,7 +321,6 @@ impl Layout {
             tab.forward.pop();
             tab.back.push(current);
         }
-        tab.show(target);
         true
     }
 
@@ -458,9 +481,9 @@ impl Layout {
         fn visit(node: &mut Node, document: (ItemId, ItemId), title: &str) {
             match node {
                 Node::Pane(pane) => {
-                    for tab in &mut pane.tabs {
-                        if tab.document() == document && tab.title != title {
-                            title.clone_into(&mut tab.title);
+                    for page in pane.tabs.iter_mut().filter_map(|tab| tab.page.as_mut()) {
+                        if (page.workspace, page.resource) == document && page.title != title {
+                            title.clone_into(&mut page.title);
                         }
                     }
                 }
@@ -604,12 +627,16 @@ fn node_json(node: &Node) -> Value {
         Node::Pane(pane) => json!({
             "pane": {
                 "active": pane.active,
-                "tabs": pane.tabs.iter().map(|tab| json!({
-                    "workspace": tab.workspace.encode(),
-                    "resource": tab.resource.encode(),
-                    "title": tab.title,
-                    "mode": tab.mode.name(),
-                })).collect::<Vec<_>>(),
+                // A new tab is kept with its mode alone.
+                "tabs": pane.tabs.iter().map(|tab| match &tab.page {
+                    Some(page) => json!({
+                        "workspace": page.workspace.encode(),
+                        "resource": page.resource.encode(),
+                        "title": page.title,
+                        "mode": tab.mode.name(),
+                    }),
+                    None => json!({ "mode": tab.mode.name() }),
+                }).collect::<Vec<_>>(),
             }
         }),
         Node::Split { axis, children } => json!({
@@ -630,10 +657,16 @@ fn node_from_json(value: &Value, next: &mut u32, depth: usize) -> Option<Node> {
             .as_array()?
             .iter()
             .filter_map(|tab| {
+                let page = match (tab.get("workspace"), tab.get("resource")) {
+                    (None, None) => None,
+                    (workspace, resource) => Some(Visit {
+                        workspace: ItemId::decode(workspace?.as_str()?)?,
+                        resource: ItemId::decode(resource?.as_str()?)?,
+                        title: tab["title"].as_str().unwrap_or_default().to_owned(),
+                    }),
+                };
                 Some(Tab {
-                    workspace: ItemId::decode(tab["workspace"].as_str()?)?,
-                    resource: ItemId::decode(tab["resource"].as_str()?)?,
-                    title: tab["title"].as_str().unwrap_or_default().to_owned(),
+                    page,
                     mode: tab["mode"]
                         .as_str()
                         .and_then(Mode::from_name)
@@ -680,7 +713,12 @@ mod tests {
     #[test]
     fn a_tab_goes_back_and_forward_through_what_it_showed() {
         let mut layout = Layout::default();
-        let resource = |layout: &Layout| layout.active_tab().map(|tab| tab.resource.0[0]);
+        let resource = |layout: &Layout| {
+            layout
+                .active_tab()
+                .and_then(Tab::document)
+                .map(|(_, resource)| resource.0[0])
+        };
         assert!(!layout.go_back());
         layout.navigate(tab(2));
         layout.navigate(tab(3));
@@ -690,7 +728,10 @@ mod tests {
         assert!(layout.go_back());
         assert!(layout.go_back());
         assert_eq!(resource(&layout), Some(2));
-        assert_eq!(layout.active_tab().unwrap().title, "Doc 2");
+        assert_eq!(
+            layout.active_tab().unwrap().page.as_ref().unwrap().title,
+            "Doc 2"
+        );
         assert!(!layout.go_back());
         assert!(layout.go_forward());
         assert_eq!(resource(&layout), Some(3));
@@ -704,6 +745,29 @@ mod tests {
         layout.navigate(tab(3));
         assert_eq!(layout.focused_pane().tabs.len(), 2);
         assert_eq!(resource(&layout), Some(3));
+    }
+
+    /// A new tab shows no document until one is opened, which shows in it,
+    /// whether it is opened in place or in a new tab; the layout keeps it.
+    #[test]
+    fn a_new_tab_takes_the_next_document() {
+        let mut layout = Layout::default();
+        layout.open(tab(2));
+        layout.open(Tab::blank());
+        assert_eq!(layout.focused_pane().tabs.len(), 2);
+        assert_eq!(layout.active_tab().unwrap().document(), None);
+        let restored = Layout::from_json(&layout.to_json()).unwrap();
+        assert_eq!(restored.focused_pane().tabs[1].page, None);
+        layout.navigate(tab(3));
+        assert_eq!(layout.focused_pane().tabs.len(), 2);
+        assert_eq!(
+            layout.active_tab().unwrap().document(),
+            Some((ItemId([1; 16]), ItemId([3; 16])))
+        );
+        assert!(!layout.go_back(), "nothing before the new tab's document");
+        layout.open(Tab::blank());
+        layout.open(tab(4));
+        assert_eq!(layout.focused_pane().tabs.len(), 3);
     }
 
     #[test]
@@ -721,7 +785,7 @@ mod tests {
             .focused_pane()
             .tabs
             .iter()
-            .map(|t| t.title.as_str())
+            .map(|t| t.page.as_ref().unwrap().title.as_str())
             .collect();
         assert_eq!(titles, ["Doc 2", "Doc 4", "Doc 3"]);
     }
@@ -799,7 +863,7 @@ mod tests {
         layout.open(tab(2));
         layout.split(Axis::Row);
         layout.open(tab(3));
-        layout.retain(|tab| tab.resource != ItemId([2; 16]));
+        layout.retain(|tab| tab.document().map(|(_, resource)| resource) != Some(ItemId([2; 16])));
         assert_eq!(layout.panes().len(), 1);
         assert_eq!(layout.focused_pane().tabs, [tab(3)]);
     }

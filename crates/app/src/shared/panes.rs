@@ -51,7 +51,8 @@ impl<B: Hooks> Workbench<B> {
             PartName::new("window"),
             PartName::new("pane").state(States::FOCUS, focused),
         ];
-        let tab = pane.active_tab().cloned();
+        // The shown tab's document; a new tab shows none.
+        let tab = pane.active_tab().filter(|tab| tab.page.is_some()).cloned();
         v_flex()
             .id(ElementId::NamedInteger("pane".into(), u64::from(id.0)))
             .test_support()
@@ -341,7 +342,8 @@ impl<B: Hooks> Workbench<B> {
         location = location.child(div().truncate().child(title));
         let mode = tab.map(|tab| tab.mode);
         let typed = tab
-            .and_then(|tab| self.editing.open.get(&(id, tab.workspace, tab.resource)))
+            .and_then(Tab::document)
+            .and_then(|(workspace, resource)| self.editing.open.get(&(id, workspace, resource)))
             .is_some_and(|open| open.kind.is_some());
         let commands = if focused && tab.is_some() {
             B::document_commands(self, cx)
@@ -389,7 +391,8 @@ impl<B: Hooks> Workbench<B> {
                 })
         });
         let carets = tab
-            .map(|tab| self.editing.peers.of(tab.document()))
+            .and_then(Tab::document)
+            .map(|document| self.editing.peers.of(document))
             .unwrap_or_default();
         h_flex()
             .id(ElementId::NamedInteger(
@@ -484,14 +487,17 @@ impl<B: Hooks> Workbench<B> {
 
     /// The titles of the folders a tab's document is in, outermost first.
     fn folders_of(&self, tab: &Tab) -> Vec<String> {
-        if Some(tab.workspace) != self.workspace {
+        let Some((workspace, resource)) = tab.document() else {
+            return Vec::new();
+        };
+        if Some(workspace) != self.workspace {
             return Vec::new();
         }
         let mut folders = Vec::new();
         let mut parent = self
             .documents
             .iter()
-            .find(|document| document.resource == tab.resource)
+            .find(|document| document.resource == resource)
             .and_then(|document| document.parent);
         while let Some(folder) = parent {
             let Some(document) = self
@@ -575,10 +581,15 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
-    /// A new tab: the quick switcher, whose choice opens in a new tab.
+    /// Opens a new tab after the shown one, which offers to create a
+    /// document or go to one; the document opened next shows in it.
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let in_new_tab = self.editing.layout.active_tab().is_some();
-        self.choose_document(in_new_tab, window, cx);
+        self.save_editor(cx);
+        self.editing.layout.open(Tab::blank());
+        self.place = super::workbench::Place::Nothing;
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+        window.focus(&self.focus, cx);
     }
 
     /// The document of a pane, with what plugins show beside it.
@@ -648,10 +659,13 @@ impl<B: Hooks> Workbench<B> {
         let Some(pane) = self.editing.layout.pane(id) else {
             return div().into_any_element();
         };
-        let Some(tab) = pane.active_tab() else {
+        let Some((tab, (workspace, resource))) = pane
+            .active_tab()
+            .and_then(|tab| Some((tab, tab.document()?)))
+        else {
             return self.render_empty_tab(cx);
         };
-        let Some(open) = self.editing.open.get(&(id, tab.workspace, tab.resource)) else {
+        let Some(open) = self.editing.open.get(&(id, workspace, resource)) else {
             return div().into_any_element();
         };
         if let Some(kind) = &open.kind {

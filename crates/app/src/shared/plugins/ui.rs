@@ -697,7 +697,7 @@ impl<B: Hooks> Workbench<B> {
             .layout
             .tabs()
             .into_iter()
-            .map(|(_, _, tab)| tab.document())
+            .filter_map(|(_, _, tab)| tab.document())
             .collect();
         documents.sort();
         documents.dedup();

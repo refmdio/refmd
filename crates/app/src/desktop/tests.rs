@@ -1193,7 +1193,10 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
             .layout
             .tabs()
             .iter()
-            .all(|(_, _, tab)| tab.resource != crate::shared::ItemId::from(plan))
+            .all(|(_, _, tab)| {
+                tab.document().map(|(_, resource)| resource)
+                    != Some(crate::shared::ItemId::from(plan))
+            })
     }));
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| workbench.show_trash(cx));

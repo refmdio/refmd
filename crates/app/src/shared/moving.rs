@@ -190,7 +190,7 @@ fn close_tabs_of<B: Backend + Hooks>(
         .layout
         .tabs()
         .into_iter()
-        .filter(|(_, _, tab)| (tab.workspace, tab.resource) == (workspace, resource))
+        .filter(|(_, _, tab)| tab.document() == Some((workspace, resource)))
         .map(|(pane, index, _)| (pane, index))
         .collect();
     tabs.reverse();

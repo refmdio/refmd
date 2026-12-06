@@ -991,7 +991,8 @@ impl<B: Hooks> Workbench<B> {
             .editing
             .layout
             .active_tab()
-            .and_then(|tab| B::pane_side(self, (tab.workspace, tab.resource), true, cx));
+            .and_then(|tab| tab.document())
+            .and_then(|document| B::pane_side(self, document, true, cx));
         let mut views = vec![(
             Self::view_button(
                 "view-outline",

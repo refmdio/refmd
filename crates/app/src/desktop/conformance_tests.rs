@@ -252,7 +252,7 @@ fn tabs_of_a_lost_workspace_close(cx: &mut TestAppContext) {
                 .layout()
                 .tabs()
                 .iter()
-                .map(|(_, _, tab)| tab.workspace)
+                .filter_map(|(_, _, tab)| tab.document().map(|(workspace, _)| workspace))
                 .collect()
         })
     };

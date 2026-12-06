@@ -198,16 +198,20 @@ impl<B: Hooks> Workbench<B> {
     /// The editors of the tab shown in the focused pane.
     pub fn active_tab(&self) -> Option<&OpenTab<B>> {
         let pane = self.editing.layout.focused_pane();
-        let tab = pane.active_tab()?;
-        self.editing
-            .open
-            .get(&(pane.id, tab.workspace, tab.resource))
+        let (workspace, resource) = pane.active_tab()?.document()?;
+        self.editing.open.get(&(pane.id, workspace, resource))
     }
 
     /// The editors of a tab.
     pub fn open_tab_at(&self, pane: PaneId, index: usize) -> Option<&OpenTab<B>> {
-        let tab = self.editing.layout.pane(pane)?.tabs.get(index)?;
-        self.editing.open.get(&(pane, tab.workspace, tab.resource))
+        let (workspace, resource) = self
+            .editing
+            .layout
+            .pane(pane)?
+            .tabs
+            .get(index)?
+            .document()?;
+        self.editing.open.get(&(pane, workspace, resource))
     }
 
     /// Opens a document in the focused pane: in place of its tab's
@@ -255,16 +259,20 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Creates the editors of a tab that has none yet.
+    /// Creates the editors of a tab that has none yet; a new tab has none.
     fn ensure_tab(&mut self, pane: PaneId, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
-        let key = (pane, tab.workspace, tab.resource);
+        let Some(page) = &tab.page else {
+            return;
+        };
+        let (workspace, resource) = (page.workspace, page.resource);
+        let document = (workspace, resource);
+        let key = (pane, workspace, resource);
         if !self.editing.open.contains_key(&key) {
-            if !self.is_open_elsewhere(tab.document(), None) {
-                self.backend.open_presence(tab.workspace, tab.resource);
+            if !self.is_open_elsewhere(document, None) {
+                self.backend.open_presence(workspace, resource);
             }
             let backend = self.backend.clone();
-            let (workspace, resource) = tab.document();
-            let title = tab.title.clone();
+            let title = page.title.clone();
             let editable = self.can_edit_in(workspace);
             let editor = cx.new(|cx| {
                 let mut editor =
@@ -274,11 +282,11 @@ impl<B: Hooks> Workbench<B> {
             });
             let body = editor.read(cx).body().clone();
             let kind = self
-                .kind_of_tab(tab.document())
+                .kind_of_tab(document)
                 .filter(|kind| super::plugins::parse_kind(kind).is_some());
             let view = kind
                 .clone()
-                .and_then(|kind| self.type_view(tab.document(), &kind, cx));
+                .and_then(|kind| self.type_view(document, &kind, cx));
             let subscriptions = vec![
                 cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
                     match event {
@@ -320,7 +328,7 @@ impl<B: Hooks> Workbench<B> {
                     _subscriptions: subscriptions,
                 },
             );
-            self.show_carets(tab.document(), cx);
+            self.show_carets(document, cx);
         }
         self.prepare_mode(key, tab.mode, window, cx);
     }
@@ -394,8 +402,10 @@ impl<B: Hooks> Workbench<B> {
             active.as_ref().map(Entity::entity_id) != self.editor.as_ref().map(Entity::entity_id);
         self.editor = active;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
-            if self.workspace != Some(tab.workspace) {
-                self.workspace = Some(tab.workspace);
+            if let Some((workspace, _)) = tab.document()
+                && self.workspace != Some(workspace)
+            {
+                self.workspace = Some(workspace);
                 self.refresh_lists(cx);
             }
             if changed {
@@ -449,13 +459,14 @@ impl<B: Hooks> Workbench<B> {
         let Some(tab) = self.editing.layout.close(pane, index) else {
             return;
         };
-        let key = (pane, tab.workspace, tab.resource);
-        if let Some(open) = self.editing.open.remove(&key) {
-            open.editor.update(cx, |editor, cx| editor.save_now(cx));
-        }
-        if !self.is_open_elsewhere(tab.document(), None) {
-            self.backend.close_presence(tab.workspace, tab.resource);
-            self.editing.peers.forget(tab.document());
+        if let Some((workspace, resource)) = tab.document() {
+            if let Some(open) = self.editing.open.remove(&(pane, workspace, resource)) {
+                open.editor.update(cx, |editor, cx| editor.save_now(cx));
+            }
+            if !self.is_open_elsewhere((workspace, resource), None) {
+                self.backend.close_presence(workspace, resource);
+                self.editing.peers.forget((workspace, resource));
+            }
         }
         self.forget_closed_panes();
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
@@ -474,7 +485,10 @@ impl<B: Hooks> Workbench<B> {
             .layout
             .tabs()
             .iter()
-            .map(|(pane, _, tab)| (*pane, tab.workspace, tab.resource))
+            .filter_map(|(pane, _, tab)| {
+                let (workspace, resource) = tab.document()?;
+                Some((*pane, workspace, resource))
+            })
             .collect();
         let hidden: Vec<TabKey> = self
             .editing
@@ -531,7 +545,10 @@ impl<B: Hooks> Workbench<B> {
             .layout
             .tabs()
             .iter()
-            .map(|(pane, _, tab)| (*pane, tab.workspace, tab.resource))
+            .filter_map(|(pane, _, tab)| {
+                let (workspace, resource) = tab.document()?;
+                Some((*pane, workspace, resource))
+            })
             .collect();
         self.editing
             .open
@@ -545,11 +562,14 @@ impl<B: Hooks> Workbench<B> {
         let Some(tab) = pane.active_tab().cloned() else {
             return;
         };
+        let Some((workspace, resource)) = tab.document() else {
+            return;
+        };
         if tab.mode == Mode::Source {
             self.save_editor(cx);
         }
         self.editing.layout.set_mode(id, index, mode);
-        self.prepare_mode((id, tab.workspace, tab.resource), mode, window, cx);
+        self.prepare_mode((id, workspace, resource), mode, window, cx);
         self.focus_active(window, cx);
         self.send_presence(cx);
         self.layout_changed(cx);
@@ -620,17 +640,19 @@ impl<B: Hooks> Workbench<B> {
         let Some(tab) = pane.active_tab().cloned() else {
             return;
         };
-        let from = (pane.id, tab.workspace, tab.resource);
+        let document = tab.document();
+        let from = (pane.id, document);
         self.save_editor(cx);
         self.editing.layout.move_to_next_pane();
         let to = self.editing.layout.focused;
         // The tab keeps its editors in its new pane.
-        if let Some(open) = self.editing.open.remove(&from)
-            && to != from.0
+        if let (pane, Some((workspace, resource))) = from
+            && to != pane
+            && let Some(open) = self.editing.open.remove(&(pane, workspace, resource))
         {
             self.editing
                 .open
-                .entry((to, tab.workspace, tab.resource))
+                .entry((to, workspace, resource))
                 .or_insert(open);
         }
         self.forget_closed_panes();
@@ -1081,17 +1103,6 @@ impl<B: Hooks> Workbench<B> {
     /// Opens a document or folder of the selected workspace by typing part
     /// of its name.
     pub fn go_to_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_document(false, window, cx);
-    }
-
-    /// Opens a document chosen by typing part of its name, in a new tab or
-    /// in place of the focused tab's.
-    pub(crate) fn choose_document(
-        &mut self,
-        in_new_tab: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let titles: std::collections::HashMap<ItemId, (String, Option<ItemId>)> = self
             .documents
             .iter()
@@ -1124,12 +1135,8 @@ impl<B: Hooks> Workbench<B> {
             tr("command.go_to_document"),
             tr("tabs.type_document"),
             entries,
-            Rc::new(move |this, resource, window, cx| {
-                if in_new_tab {
-                    this.open_in_new_tab(resource, window, cx);
-                } else {
-                    this.open_document(resource, window, cx);
-                }
+            Rc::new(|this, resource, window, cx| {
+                this.open_document(resource, window, cx);
                 // The text of the document it opened, ready for typing.
                 if let Some(editor) = this.editor().cloned() {
                     editor.update(cx, |editor, cx| {
@@ -1183,7 +1190,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Saves the layout after a short pause.
-    fn layout_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn layout_changed(&mut self, cx: &mut Context<Self>) {
         if !self.editing.layout_loaded {
             return;
         }
@@ -1234,7 +1241,9 @@ impl<B: Hooks> Workbench<B> {
                 .layout
                 .pane(key.0)
                 .and_then(|pane| pane.active_tab())
-                .is_some_and(|tab| tab.document() == (key.1, key.2) && tab.mode == Mode::Preview)
+                .is_some_and(|tab| {
+                    tab.document() == Some((key.1, key.2)) && tab.mode == Mode::Preview
+                })
             {
                 self.prepare_mode(key, Mode::Preview, window, cx);
             }
@@ -1248,7 +1257,7 @@ impl<B: Hooks> Workbench<B> {
             .layout
             .tabs()
             .iter()
-            .map(|(_, _, tab)| tab.workspace)
+            .filter_map(|(_, _, tab)| tab.document().map(|(workspace, _)| workspace))
             .collect();
         for workspace in workspaces {
             let reply = self.backend.documents(workspace);
@@ -1276,11 +1285,10 @@ impl<B: Hooks> Workbench<B> {
             .iter()
             .copied()
             .filter(|workspace| {
-                self.editing
-                    .layout
-                    .tabs()
-                    .iter()
-                    .any(|(_, _, tab)| tab.workspace == *workspace)
+                self.editing.layout.tabs().iter().any(|(_, _, tab)| {
+                    tab.document()
+                        .is_some_and(|(tab_workspace, _)| tab_workspace == *workspace)
+                })
             })
             .collect();
         if changed.is_empty() {
@@ -1297,10 +1305,12 @@ impl<B: Hooks> Workbench<B> {
                 .tabs()
                 .into_iter()
                 .filter(|(_, _, tab)| {
-                    changed.contains(&tab.workspace)
-                        && !workspaces
-                            .iter()
-                            .any(|workspace| workspace.workspace == tab.workspace)
+                    tab.document().is_some_and(|(tab_workspace, _)| {
+                        changed.contains(&tab_workspace)
+                            && !workspaces
+                                .iter()
+                                .any(|workspace| workspace.workspace == tab_workspace)
+                    })
                 })
                 .map(|(pane, index, _)| (pane, index))
                 .collect();
@@ -1327,7 +1337,9 @@ impl<B: Hooks> Workbench<B> {
         // The window names the open document by its current title (WCAG
         // 2.4.2), also after it was renamed.
         if let Some(tab) = self.editing.layout.active_tab().cloned()
-            && tab.workspace == workspace
+            && tab
+                .document()
+                .is_some_and(|(tab_workspace, _)| tab_workspace == workspace)
         {
             window.set_window_title(&format!("{} — RefMD", self.tab_title(&tab)));
         }
@@ -1337,10 +1349,12 @@ impl<B: Hooks> Workbench<B> {
             .tabs()
             .into_iter()
             .filter(|(_, _, tab)| {
-                tab.workspace == workspace
-                    && !documents
-                        .iter()
-                        .any(|d| d.resource == tab.resource && d.trashed.is_none())
+                tab.document().is_some_and(|(tab_workspace, resource)| {
+                    tab_workspace == workspace
+                        && !documents
+                            .iter()
+                            .any(|d| d.resource == resource && d.trashed.is_none())
+                })
             })
             .map(|(pane, index, _)| (pane, index))
             .collect();
@@ -1483,13 +1497,16 @@ impl<B: Hooks> Workbench<B> {
         let Some(selection) = selection else {
             return;
         };
-        let current = (tab.document(), selection);
+        let Some((workspace, resource)) = tab.document() else {
+            return;
+        };
+        let current = ((workspace, resource), selection);
         if self.editing.sent == Some(current) {
             return;
         }
         self.editing.sent = Some(current);
         self.backend
-            .send_presence(tab.workspace, tab.resource, selection.0, selection.1);
+            .send_presence(workspace, resource, selection.0, selection.1);
     }
 
     /// The panes and their tabs.
@@ -1531,13 +1548,18 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    /// The title of a tab: its document's current title, the one it was
+    /// opened with until that is known, or New tab.
     pub(crate) fn tab_title(&self, tab: &Tab) -> String {
-        if Some(tab.workspace) == self.workspace
-            && let Some(document) = self.documents.iter().find(|d| d.resource == tab.resource)
+        let Some(page) = &tab.page else {
+            return tr("tabs.new_tab").to_string();
+        };
+        if Some(page.workspace) == self.workspace
+            && let Some(document) = self.documents.iter().find(|d| d.resource == page.resource)
         {
             return display_title(&document.title);
         }
-        display_title(&tab.title)
+        display_title(&page.title)
     }
 }
 

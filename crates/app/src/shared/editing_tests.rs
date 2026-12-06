@@ -257,7 +257,17 @@ fn panes(cx: &TestAppContext, workbench: &Entity<Workbench<Memory>>) -> Vec<Vec<
             .layout()
             .panes()
             .iter()
-            .map(|pane| pane.tabs.iter().map(|tab| tab.title.clone()).collect())
+            .map(|pane| {
+                pane.tabs
+                    .iter()
+                    .map(|tab| {
+                        tab.page
+                            .as_ref()
+                            .map(|page| page.title.clone())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
             .collect()
     })
 }
@@ -276,7 +286,10 @@ fn tabs_split_move_close_and_return_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(panes(cx, &workbench), [["Alpha", "Beta"]]);
     cx.read(|cx| {
         let wb = workbench.read(cx);
-        assert_eq!(wb.layout().active_tab().unwrap().resource, ALPHA);
+        assert_eq!(
+            wb.layout().active_tab().unwrap().document(),
+            Some((WORKSPACE, ALPHA))
+        );
         // The workbench's open document is the focused tab's.
         assert_eq!(wb.editor().unwrap().read(cx).resource(), ALPHA);
     });
@@ -832,4 +845,29 @@ fn only_a_typed_pair_of_brackets_opens_the_picker() {
     assert!(!typed_wiki_open("see [[[", 7..7));
     assert!(!typed_wiki_open("see [[x", 7..7));
     assert!(!typed_wiki_open("see [[", 4..6), "a selection");
+}
+
+/// The new tab button opens an empty tab that offers to create a document
+/// or go to one; the document opened next shows in it.
+#[gpui_kit::test]
+fn the_new_tab_button_opens_an_empty_tab(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("new-tab", 1u64), cx);
+        window.render_frame(cx);
+        assert!(window.find("empty-go-to").visible());
+        assert!(window.try_find("document-editor").is_none());
+    })
+    .unwrap();
+    assert_eq!(panes(cx, &workbench), [["Alpha", ""]]);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(BETA, window, cx)
+    });
+    assert_eq!(panes(cx, &workbench), [["Alpha", "Beta"]]);
 }
