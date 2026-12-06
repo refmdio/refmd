@@ -15,8 +15,12 @@ product does and the qualities it must have.
 
 - **F-EDIT-1** Members edit Markdown documents together in real time. Concurrent
   edits merge without conflicts.
-- **F-EDIT-2** A document can be shown in source, rendered-editing (WYSIWYG),
-  or preview mode. The mode is chosen per tab.
+- **F-EDIT-2** A document can be shown as plain Markdown, as the view (the
+  rendered document, read-only), or in rendered editing (WYSIWYG); the mode
+  is chosen per tab. A split view shows plain Markdown with the view in a
+  pane beside it, which shows the text as it is typed and follows the
+  documents the plain pane shows. How documents open, in one of these or as
+  a split view, is a setting of the device.
 - **F-EDIT-3** Documents open in tabs, and the window can be split into
   multiple panes. The layout is restored when the application restarts.
 - **F-EDIT-4** A command palette lists every command. Users can change keyboard

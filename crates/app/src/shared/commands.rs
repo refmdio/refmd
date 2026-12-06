@@ -34,6 +34,7 @@ pub enum Command {
     EditRendered,
     ShowPreview,
     TogglePreview,
+    SplitView,
     SplitRight,
     SplitDown,
     CloseTab,
@@ -55,7 +56,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 33] = [
+    pub const ALL: [Command; 34] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -74,6 +75,7 @@ impl Command {
         Command::EditRendered,
         Command::ShowPreview,
         Command::TogglePreview,
+        Command::SplitView,
         Command::SplitRight,
         Command::SplitDown,
         Command::CloseTab,
@@ -112,6 +114,7 @@ impl Command {
             Command::EditRendered => "edit_rendered",
             Command::ShowPreview => "show_preview",
             Command::TogglePreview => "toggle_preview",
+            Command::SplitView => "split_view",
             Command::SplitRight => "split_right",
             Command::SplitDown => "split_down",
             Command::CloseTab => "close_tab",
@@ -149,6 +152,7 @@ impl Command {
                 | Command::EditRendered
                 | Command::ShowPreview
                 | Command::TogglePreview
+                | Command::SplitView
                 | Command::SplitRight
                 | Command::SplitDown
                 | Command::CloseTab

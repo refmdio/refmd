@@ -3210,3 +3210,52 @@ fn files_dropped_from_the_system_are_imported_and_attached(cx: &mut TestAppConte
         .unwrap();
     assert!(text.contains("sketch.txt"), "{text}");
 }
+
+/// In a split view, the view shows the plain Markdown as it is typed,
+/// before it is saved.
+#[gpui_kit::test]
+fn a_split_view_shows_the_text_as_it_is_typed(cx: &mut TestAppContext) {
+    use crate::shared::layout::OpenMode;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_open_mode(OpenMode::Split, cx);
+            workbench.open_document(plan.into(), window, cx);
+        });
+        window.render_frame(cx);
+        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
+        body.update(cx, |body, cx| body.set_value("# Typed", window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let text = cx.read(|cx| {
+        let workbench = workbench.read(cx);
+        let view = workbench.layout().panes()[1].id;
+        let preview = workbench.editing.open[&(view, workspace.into(), plan.into())]
+            .preview
+            .clone()
+            .unwrap()
+            .downcast::<crate::shared::preview::Preview>()
+            .unwrap();
+        preview.read(cx).text().to_owned()
+    });
+    assert_eq!(text, "# Typed");
+}

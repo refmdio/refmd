@@ -284,6 +284,72 @@ impl Render for PagedView {
     }
 }
 
+/// The settings of the editor: how documents open.
+fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
+    SettingsPage::new(
+        "editor",
+        Icon::new(gpui_kit::assets::IconName::FileText),
+        tr("settings.editor"),
+        move |_, cx| {
+            let current = workbench
+                .upgrade()
+                .map(|workbench| workbench.read(cx).editing.open_mode)
+                .unwrap_or_default();
+            let workbench = workbench.clone();
+            setting_row(
+                tr("editor.open_mode"),
+                Some(tr("editor.open_mode_hint")),
+                open_mode_menu(current, move |mode, cx| {
+                    workbench
+                        .update(cx, |this, cx| this.set_open_mode(mode, cx))
+                        .ok();
+                }),
+                cx,
+            )
+        },
+    )
+}
+
+/// The name of an open mode, as the settings list it.
+fn open_mode_name(mode: super::layout::OpenMode) -> SharedString {
+    use super::layout::OpenMode;
+    tr(match mode {
+        OpenMode::Plain => "tabs.mode_source",
+        OpenMode::View => "tabs.mode_preview",
+        OpenMode::Split => "tabs.split_view",
+        OpenMode::Rendered => "tabs.mode_rendered",
+    })
+}
+
+/// A menu of the open modes, the current one checked.
+fn open_mode_menu(
+    current: super::layout::OpenMode,
+    choose: impl Fn(super::layout::OpenMode, &mut App) + 'static,
+) -> impl IntoElement {
+    use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+    let choose = Rc::new(choose);
+    Button::new("open-mode")
+        .small()
+        .outline()
+        .label(open_mode_name(current))
+        .dropdown_caret(true)
+        .accessibility_label(tr_with(
+            "editor.open_mode_named",
+            &[("name", &open_mode_name(current))],
+        ))
+        .dropdown_menu(move |mut menu, _, _| {
+            for mode in super::layout::OpenMode::ALL {
+                let choose = choose.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(open_mode_name(mode))
+                        .checked(mode == current)
+                        .on_click(move |_, _, cx| choose(mode, cx)),
+                );
+            }
+            menu
+        })
+}
+
 /// Opens a dialog of pages titled `title`, at the page `page` when it is
 /// one of them, and gives its list of pages focus.
 pub fn open_paged_dialog(
@@ -369,6 +435,7 @@ impl<B: Hooks> Workbench<B> {
                     .into_any_element()
             });
         }
+        pages.push(editor_page(cx.entity().downgrade()));
         let this = cx.entity().downgrade();
         let keymap = self.editing.keymap.clone();
         let shortcuts = cx.new(|cx| super::shortcuts::ShortcutsView::new(this, keymap, cx));

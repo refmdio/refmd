@@ -721,22 +721,29 @@ impl<B: Hooks> Workbench<B> {
                 None => item,
             }
         };
+        // How the document shows: plain Markdown, the view, rendered
+        // editing, or plain Markdown with the view beside it.
         let mut menu = menu;
         if !typed {
             menu = menu
                 .item(run(
-                    tr("tabs.reading_view"),
-                    Some(mode == Some(Mode::Preview)),
-                    |this, window, cx| this.toggle_preview_mode(window, cx),
+                    tr("tabs.mode_source"),
+                    Some(mode == Some(Mode::Source)),
+                    |this, window, cx| this.set_mode(Mode::Source, window, cx),
                 ))
                 .item(run(
-                    tr("tabs.source_mode"),
-                    Some(mode == Some(Mode::Source)),
-                    |this, window, cx| match this.mode() {
-                        Some(Mode::Source) => this.set_mode(Mode::Rendered, window, cx),
-                        _ => this.set_mode(Mode::Source, window, cx),
-                    },
+                    tr("tabs.mode_preview"),
+                    Some(mode == Some(Mode::Preview)),
+                    |this, window, cx| this.set_mode(Mode::Preview, window, cx),
                 ))
+                .item(run(
+                    tr("tabs.mode_rendered"),
+                    Some(mode == Some(Mode::Rendered)),
+                    |this, window, cx| this.set_mode(Mode::Rendered, window, cx),
+                ))
+                .item(run(tr("tabs.split_view"), None, |this, window, cx| {
+                    this.split_view(window, cx)
+                }))
                 .separator();
         }
         menu.item(run(tr("command.split_right"), None, |this, window, cx| {

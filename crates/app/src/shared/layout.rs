@@ -17,13 +17,13 @@ const VERSION: u64 = 2;
 /// How a tab shows its document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// The Markdown text.
-    Source,
-    /// The rendered document, with the text of the block under the caret:
-    /// how a document is edited unless the user asks for its source.
+    /// Plain Markdown: the text, edited as it is.
     #[default]
+    Source,
+    /// Rendered editing: the rendered document, with the text of the block
+    /// under the caret.
     Rendered,
-    /// The rendered document, read-only.
+    /// The view: the rendered document, read-only.
     Preview,
 }
 
@@ -109,6 +109,54 @@ impl Tab {
 }
 
 /// Identifies a pane while the application runs.
+/// How a document opens: as plain Markdown, as the view, as both side by
+/// side in two panes, or for rendered editing. The user chooses it in the
+/// settings, for this device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenMode {
+    #[default]
+    Plain,
+    View,
+    /// Plain Markdown in the pane, and the view in a pane to its right that
+    /// follows it.
+    Split,
+    Rendered,
+}
+
+/// The device setting that keeps the open mode.
+pub const OPEN_MODE_SETTING: &str = "open_mode";
+
+impl OpenMode {
+    pub const ALL: [OpenMode; 4] = [
+        OpenMode::Plain,
+        OpenMode::View,
+        OpenMode::Split,
+        OpenMode::Rendered,
+    ];
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            OpenMode::Plain => "plain",
+            OpenMode::View => "view",
+            OpenMode::Split => "split",
+            OpenMode::Rendered => "rendered",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.tag() == tag)
+    }
+
+    /// The mode of the pane a document opens in.
+    pub fn mode(self) -> Mode {
+        match self {
+            OpenMode::Plain | OpenMode::Split => Mode::Source,
+            OpenMode::View => Mode::Preview,
+            OpenMode::Rendered => Mode::Rendered,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PaneId(pub u32);
 
@@ -118,6 +166,8 @@ pub struct Pane {
     pub tabs: Vec<Tab>,
     /// The index of the shown tab; zero when the pane is empty.
     pub active: usize,
+    /// The pane whose document this one shows as the view, in a split view.
+    pub follows: Option<PaneId>,
 }
 
 impl Pane {
@@ -186,6 +236,7 @@ impl Default for Layout {
                 id: PaneId(1),
                 tabs: vec![Tab::blank()],
                 active: 0,
+                follows: None,
             }),
             focused: PaneId(1),
             next: 2,
@@ -300,6 +351,58 @@ impl Layout {
         current.forward.clear();
         current.mode = tab.mode;
         current.show(visit);
+    }
+
+    /// Shows a document in a pane as [`Layout::navigate`] does in the focused
+    /// one, leaving focus where it is.
+    pub fn navigate_in(&mut self, pane: PaneId, tab: Tab) {
+        if self.pane(pane).is_none() {
+            return;
+        }
+        let focused = self.focused;
+        self.focused = pane;
+        self.navigate(tab);
+        self.focused = focused;
+    }
+
+    /// The pane that shows `leader`'s document as the view, in a split view.
+    pub fn follower_of(&self, leader: PaneId) -> Option<PaneId> {
+        self.panes()
+            .into_iter()
+            .find(|pane| pane.follows == Some(leader))
+            .map(|pane| pane.id)
+    }
+
+    /// The pane whose document `pane` shows as the view, if it does.
+    pub fn leader_of(&self, pane: PaneId) -> Option<PaneId> {
+        self.pane(pane).and_then(|found| found.follows)
+    }
+
+    /// Makes `pane` show `leader`'s document as the view, or stop with none.
+    pub fn set_follows(&mut self, pane: PaneId, leader: Option<PaneId>) {
+        if let Some(found) = self.pane_mut(pane) {
+            found.follows = leader.filter(|leader| *leader != pane);
+        }
+    }
+
+    /// Each view that follows a pane, with the pane.
+    pub fn pairs(&self) -> Vec<(PaneId, PaneId)> {
+        self.panes()
+            .into_iter()
+            .filter_map(|pane| Some((pane.id, pane.follows?)))
+            .collect()
+    }
+
+    /// Stops views following panes that are gone, or that follow views.
+    pub fn unlink_missing(&mut self) {
+        let ids: Vec<PaneId> = self.panes().iter().map(|pane| pane.id).collect();
+        let leaders: Vec<(PaneId, PaneId)> = self.pairs();
+        for (pane, leader) in leaders {
+            let leader_follows = self.leader_of(leader).is_some();
+            if !ids.contains(&leader) || leader_follows {
+                self.set_follows(pane, None);
+            }
+        }
     }
 
     /// Shows the document the focused tab showed before; whether it had one.
@@ -449,6 +552,7 @@ impl Layout {
             id,
             tabs,
             active: 0,
+            follows: None,
         });
         insert_beside(&mut self.root, focused, axis, false, new);
         normalize(&mut self.root);
@@ -506,6 +610,7 @@ impl Layout {
             id,
             tabs: vec![tab],
             active: 0,
+            follows: None,
         });
         insert_beside(&mut self.root, target, side.axis(), side.before(), new);
         normalize(&mut self.root);
@@ -622,7 +727,9 @@ impl Layout {
             .iter()
             .position(|pane| pane.id == self.focused)
             .unwrap_or(0);
-        json!({ "version": VERSION, "focused": focused, "root": node_json(&self.root) }).to_string()
+        let ids: Vec<PaneId> = self.panes().iter().map(|pane| pane.id).collect();
+        json!({ "version": VERSION, "focused": focused, "root": node_json(&self.root, &ids) })
+            .to_string()
     }
 
     /// A stored layout, or `None` if it cannot be read.
@@ -645,6 +752,7 @@ impl Layout {
             focused: PaneId(1),
             next,
         };
+        layout.unlink_missing();
         let ids: Vec<PaneId> = layout.panes().iter().map(|pane| pane.id).collect();
         let focused = value["focused"].as_u64().unwrap_or(0) as usize;
         layout.focused = ids.get(focused).copied().unwrap_or(ids[0]);
@@ -738,11 +846,14 @@ fn normalize(node: &mut Node) {
     }
 }
 
-fn node_json(node: &Node) -> Value {
+/// A node as stored; `ids` are the panes in reading order, by which a pane
+/// names the one it follows.
+fn node_json(node: &Node, ids: &[PaneId]) -> Value {
     match node {
         Node::Pane(pane) => json!({
             "pane": {
                 "active": pane.active,
+                "follows": pane.follows.and_then(|leader| ids.iter().position(|id| *id == leader)),
                 // A new tab is kept with its mode alone.
                 "tabs": pane.tabs.iter().map(|tab| match &tab.page {
                     Some(page) => json!({
@@ -758,7 +869,7 @@ fn node_json(node: &Node) -> Value {
         Node::Split { axis, children } => json!({
             "split": {
                 "axis": match axis { Axis::Row => "row", Axis::Column => "column" },
-                "children": children.iter().map(node_json).collect::<Vec<_>>(),
+                "children": children.iter().map(|child| node_json(child, ids)).collect::<Vec<_>>(),
             }
         }),
     }
@@ -796,7 +907,18 @@ fn node_from_json(value: &Value, next: &mut u32, depth: usize) -> Option<Node> {
             (pane["active"].as_u64().unwrap_or(0) as usize).min(tabs.len().saturating_sub(1));
         let id = PaneId(*next);
         *next += 1;
-        return Some(Node::Pane(Pane { id, tabs, active }));
+        // The pane it follows, by its place among the panes, which their
+        // ids follow as they are read.
+        let follows = pane["follows"]
+            .as_u64()
+            .and_then(|index| u32::try_from(index + 1).ok())
+            .map(PaneId);
+        return Some(Node::Pane(Pane {
+            id,
+            tabs,
+            active,
+            follows,
+        }));
     }
     let split = value.get("split")?;
     let axis = match split["axis"].as_str()? {

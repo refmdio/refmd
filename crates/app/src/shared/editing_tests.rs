@@ -416,11 +416,11 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     init(cx);
     let (backend, senders) = Memory::new();
     let (handle, workbench) = open(cx, &backend);
-    // A document opens in rendered editing.
+    // A document opens in rendered editing, as the settings say.
     act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
         wb.open_document(ALPHA, window, cx);
         window.focus(&wb.focus, cx);
-        wb.set_mode(Mode::Rendered, window, cx);
     });
     let rendered = cx.read(|cx| {
         let wb = workbench.read(cx);
@@ -1101,4 +1101,134 @@ fn a_document_dropped_in_the_text_is_linked_there(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let text = backend.text(ALPHA);
     assert!(text.contains("First paragraph[Beta]("), "{text}");
+}
+
+/// With documents opening as a split view, a document shows as plain
+/// Markdown with the view in a pane to its right, which follows the
+/// documents the plain pane shows; a document
+/// chosen in the view opens in the plain pane. Shown otherwise, the view
+/// stops following, and the next document opened gets a new view.
+#[gpui_kit::test]
+fn a_split_view_shows_plain_markdown_and_the_view_that_follows_it(cx: &mut TestAppContext) {
+    use super::layout::OpenMode;
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(OpenMode::Split, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    assert_eq!(
+        backend
+            .settings
+            .borrow()
+            .get("open_mode")
+            .map(String::as_str),
+        Some("split")
+    );
+    let modes = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let wb = workbench.read(cx);
+            wb.layout()
+                .panes()
+                .iter()
+                .map(|pane| pane.active_tab().map(|tab| (tab.mode, tab.document())))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        modes(cx),
+        [
+            Some((Mode::Source, Some((WORKSPACE, ALPHA)))),
+            Some((Mode::Preview, Some((WORKSPACE, ALPHA)))),
+        ]
+    );
+    // Focus stays on the plain Markdown.
+    cx.read(|cx| assert_eq!(workbench.read(cx).mode(), Some(Mode::Source)));
+
+    // Another document shows in both; chosen in the view, it opens in the
+    // plain pane.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(BETA, window, cx);
+    });
+    assert_eq!(
+        modes(cx),
+        [
+            Some((Mode::Source, Some((WORKSPACE, BETA)))),
+            Some((Mode::Preview, Some((WORKSPACE, BETA)))),
+        ]
+    );
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(Command::FocusNextPane, window, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    assert_eq!(
+        modes(cx),
+        [
+            Some((Mode::Source, Some((WORKSPACE, ALPHA)))),
+            Some((Mode::Preview, Some((WORKSPACE, ALPHA)))),
+        ]
+    );
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.layout().focused, wb.layout().panes()[0].id);
+    });
+
+    // The pairing is kept with the layout.
+    let restored = cx.read(|cx| {
+        super::layout::Layout::from_json(&workbench.read(cx).layout().to_json()).unwrap()
+    });
+    assert_eq!(restored.pairs().len(), 1);
+
+    // The view shown as plain Markdown no longer follows.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(Command::FocusNextPane, window, cx);
+        wb.set_mode(Mode::Source, window, cx);
+        wb.run_command(Command::FocusPreviousPane, window, cx);
+        wb.open_document(BETA, window, cx);
+    });
+    // The next document shows with a new view beside its pane, and the old
+    // view keeps its document.
+    assert_eq!(
+        modes(cx),
+        [
+            Some((Mode::Source, Some((WORKSPACE, BETA)))),
+            Some((Mode::Preview, Some((WORKSPACE, BETA)))),
+            Some((Mode::Source, Some((WORKSPACE, ALPHA)))),
+        ]
+    );
+}
+
+/// How documents open is chosen in the settings' Editor page, and kept.
+#[gpui_kit::test]
+fn the_open_mode_is_chosen_in_the_settings(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::open_settings_page(window, &crate::i18n::tr("settings.editor"), cx);
+        crate::shared::choose_menu_item(
+            window,
+            "open-mode",
+            &crate::i18n::tr("tabs.split_view"),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            workbench.read(cx).editing.open_mode,
+            super::layout::OpenMode::Split
+        )
+    });
+    assert_eq!(
+        backend
+            .settings
+            .borrow()
+            .get("open_mode")
+            .map(String::as_str),
+        Some("split")
+    );
 }

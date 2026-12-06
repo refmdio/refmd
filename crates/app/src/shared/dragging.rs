@@ -336,6 +336,11 @@ impl<B: Hooks> Workbench<B> {
     ) {
         self.save_editor(cx);
         let document = self.tab_document(from, index);
+        // Views of split views whose tabs are moved by hand stop following.
+        if from != to {
+            self.editing.layout.set_follows(from, None);
+            self.editing.layout.set_follows(to, None);
+        }
         self.editing.layout.place_tab(from, index, to, position);
         self.carry_editors(from, to, document);
         self.settle_panes(window, cx);

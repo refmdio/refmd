@@ -19,7 +19,7 @@ use gpui_kit::*;
 use super::backend::settle_in;
 use super::commands::{self, Command, Keymap};
 use super::editor::{DocumentEditor, EditorEvent};
-use super::layout::{self, Axis, Layout, Mode, Node, PaneId, Tab};
+use super::layout::{self, Axis, Layout, Mode, Node, OpenMode, PaneId, Tab};
 use super::model::{ItemId, PresenceUpdate};
 use super::presence::{self, HEARTBEAT_SECONDS, Peers};
 use super::rendered::RenderedEditor;
@@ -74,6 +74,8 @@ pub struct Editing<B: Hooks> {
     /// Whether the next document opened goes to a new tab rather than in
     /// place of the focused tab's.
     pub(crate) new_tab: bool,
+    /// How documents open, as this device's setting says.
+    pub open_mode: OpenMode,
 }
 
 /// The width of a plugin's panes beside a document, and the narrowest a
@@ -99,6 +101,7 @@ impl<B: Hooks> Default for Editing<B> {
             tasks: Vec::new(),
             pane_widths: Default::default(),
             new_tab: false,
+            open_mode: OpenMode::default(),
         }
     }
 }
@@ -129,6 +132,14 @@ impl<B: Hooks> Workbench<B> {
             {
                 apply_zoom(size, cx);
                 cx.refresh_windows();
+            }
+        });
+        let reply = self.backend.setting(layout::OPEN_MODE_SETTING);
+        settle_in(self, window, cx, reply, |this, result, _, _| {
+            if let Ok(Some(tag)) = result
+                && let Some(mode) = OpenMode::from_tag(&tag)
+            {
+                this.editing.open_mode = mode;
             }
         });
         let reply = self.backend.setting(commands::SETTING);
@@ -232,11 +243,30 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) {
         self.save_editor(cx);
-        let tab = Tab::new(workspace, resource, title);
+        // A document chosen in a view of a split view opens in its pane of
+        // plain Markdown, which the view follows.
+        let focused = self.editing.layout.focused;
+        if let Some(leader) = self.editing.layout.leader_of(focused) {
+            self.editing.layout.focus(leader);
+        }
+        // A narrow window has no room for a split view.
+        let open_mode = match self.editing.open_mode {
+            OpenMode::Split if self.shell.narrow => OpenMode::Plain,
+            mode => mode,
+        };
+        let mut tab = Tab::new(workspace, resource, title);
+        tab.mode = open_mode.mode();
         if std::mem::take(&mut self.editing.new_tab) {
             self.editing.layout.open(tab);
         } else {
             self.editing.layout.navigate(tab);
+        }
+        // A document open already shows as documents open, too.
+        let pane = self.editing.layout.focused_pane();
+        let (id, index) = (pane.id, pane.active);
+        self.editing.layout.set_mode(id, index, open_mode.mode());
+        if open_mode == OpenMode::Split {
+            self.ensure_view_pane();
         }
         self.forget_hidden_tabs(cx);
         self.place = Place::Nothing;
@@ -321,8 +351,12 @@ impl<B: Hooks> Workbench<B> {
                         }
                     }
                 }),
-                // The caret moves without an event.
-                cx.observe(&body, |this, _, cx| this.selection_moved(cx)),
+                // The caret moves without an event; the text shows in the
+                // document's views in other panes as it is typed.
+                cx.observe(&body, move |this, _, cx| {
+                    this.selection_moved(cx);
+                    this.share_text(key, cx);
+                }),
                 // The text arrives after the tab opens, and changes from
                 // others are merged in later; a preview shown meanwhile
                 // follows them.
@@ -407,8 +441,114 @@ impl<B: Hooks> Workbench<B> {
             .any(|key| (key.1, key.2) == document && Some(*key) != except)
     }
 
+    /// Gives the focused pane a view that follows it on its right, unless it
+    /// has one, as a split view does.
+    fn ensure_view_pane(&mut self) {
+        let leader = self.editing.layout.focused;
+        if self.editing.layout.follower_of(leader).is_some() {
+            return;
+        }
+        let view = self
+            .editing
+            .layout
+            .split_with(leader, super::layout::Side::Right, Tab::blank());
+        self.editing.layout.set_follows(view, Some(leader));
+        self.editing.layout.focus(leader);
+    }
+
+    /// Shows the focused pane's document as plain Markdown, with the view
+    /// in a pane to its right that follows it.
+    pub fn split_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(Tab::document)
+            .is_none()
+        {
+            return;
+        }
+        if let Some(leader) = self.editing.layout.leader_of(self.editing.layout.focused) {
+            self.editing.layout.focus(leader);
+        }
+        if self.mode() != Some(Mode::Source) {
+            self.set_mode(Mode::Source, window, cx);
+        }
+        self.ensure_view_pane();
+        self.sync_editor(window, cx);
+        self.focus_active(window, cx);
+        self.layout_changed(cx);
+    }
+
+    /// Shows in each view of a split view the document of the pane it
+    /// follows, as the view; a view whose pane is gone stops following.
+    fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing.layout.unlink_missing();
+        let mut changed = false;
+        for (view, leader) in self.editing.layout.pairs() {
+            let Some(page) = self
+                .editing
+                .layout
+                .pane(leader)
+                .and_then(|pane| pane.active_tab())
+                .and_then(|tab| tab.page.clone())
+            else {
+                continue;
+            };
+            let shown = self
+                .editing
+                .layout
+                .pane(view)
+                .and_then(|pane| pane.active_tab())
+                .and_then(Tab::document);
+            if shown == Some((page.workspace, page.resource)) {
+                continue;
+            }
+            let mut tab = Tab::new(page.workspace, page.resource, page.title);
+            tab.mode = Mode::Preview;
+            self.editing.layout.navigate_in(view, tab);
+            if let Some(tab) = self
+                .editing
+                .layout
+                .pane(view)
+                .and_then(|pane| pane.active_tab())
+                .cloned()
+            {
+                self.ensure_tab(view, &tab, window, cx);
+            }
+            changed = true;
+        }
+        if changed {
+            self.forget_hidden_tabs(cx);
+        }
+    }
+
+    /// Shows the text of a document's editor, as it is typed, in the views
+    /// of the document in other panes.
+    fn share_text(&mut self, from: TabKey, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .editing
+            .open
+            .get(&from)
+            .map(|open| open.editor.read(cx).body().read(cx).value())
+        else {
+            return;
+        };
+        let views: Vec<AnyView> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(key, _)| (key.1, key.2) == (from.1, from.2) && **key != from)
+            .filter_map(|(_, open)| open.preview.clone())
+            .collect();
+        for view in views {
+            B::update_markdown_view(&view, text.clone(), cx);
+        }
+    }
+
     /// Makes the focused pane's tab the open document of the workbench.
     pub(crate) fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_views(window, cx);
         let active = self.active_tab().map(|open| open.editor.clone());
         let changed =
             active.as_ref().map(Entity::entity_id) != self.editor.as_ref().map(Entity::entity_id);
@@ -441,6 +581,23 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) {
         self.save_editor(cx);
+        // A view of a split view that shows another of its tabs stops
+        // following its pane.
+        if let Some(leader) = self.editing.layout.leader_of(pane) {
+            let shown = |pane: Option<&super::layout::Pane>, index: usize| {
+                pane.and_then(|pane| pane.tabs.get(index))
+                    .and_then(Tab::document)
+            };
+            let leading = self
+                .editing
+                .layout
+                .pane(leader)
+                .and_then(|pane| pane.active_tab())
+                .and_then(Tab::document);
+            if shown(self.editing.layout.pane(pane), index) != leading {
+                self.editing.layout.set_follows(pane, None);
+            }
+        }
         self.editing.layout.activate(pane, index);
         self.place = Place::Nothing;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
@@ -583,6 +740,10 @@ impl<B: Hooks> Workbench<B> {
         if tab.mode == Mode::Source {
             self.save_editor(cx);
         }
+        // A view of a split view shown otherwise stops following its pane.
+        if mode != Mode::Preview {
+            self.editing.layout.set_follows(id, None);
+        }
         self.editing.layout.set_mode(id, index, mode);
         self.prepare_mode((id, workspace, resource), mode, window, cx);
         self.focus_active(window, cx);
@@ -597,12 +758,28 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Switches the focused tab between reading and editing.
+    /// Switches the focused pane between the view and editing, as plain
+    /// Markdown or, when documents open so, rendered editing.
     pub fn toggle_preview_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = match self.editing.open_mode {
+            OpenMode::Rendered => Mode::Rendered,
+            _ => Mode::Source,
+        };
         match self.mode() {
-            Some(Mode::Preview) => self.set_mode(Mode::Rendered, window, cx),
+            Some(Mode::Preview) => self.set_mode(editing, window, cx),
             Some(_) => self.set_mode(Mode::Preview, window, cx),
             None => {}
         }
+    }
+
+    /// Sets how documents open on this device, and keeps it.
+    pub fn set_open_mode(&mut self, mode: OpenMode, cx: &mut Context<Self>) {
+        self.editing.open_mode = mode;
+        let reply = self
+            .backend
+            .set_setting(layout::OPEN_MODE_SETTING, mode.tag().to_owned());
+        super::backend::settle(self, cx, reply, |_, _, _| {});
+        cx.notify();
     }
 
     /// Moves keyboard focus into the focused tab's editor.
@@ -751,6 +928,7 @@ impl<B: Hooks> Workbench<B> {
             },
             Command::ShowPreview => self.set_mode(Mode::Preview, window, cx),
             Command::TogglePreview => self.toggle_preview_mode(window, cx),
+            Command::SplitView => self.split_view(window, cx),
             Command::SplitRight => self.split(Axis::Row, window, cx),
             Command::SplitDown => self.split(Axis::Column, window, cx),
             Command::CloseTab => self.close_active_tab(window, cx),
