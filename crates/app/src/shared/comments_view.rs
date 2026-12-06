@@ -11,10 +11,12 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Editor, EditorState, Enter, Escape, Input, InputEvent, InputState,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
@@ -46,7 +48,7 @@ pub enum CommentsEvent {
 /// A thread being started.
 struct Composer {
     range: Option<Range<usize>>,
-    input: Entity<TextareaState>,
+    input: Entity<EditorState>,
 }
 
 pub struct CommentsView {
@@ -60,14 +62,16 @@ pub struct CommentsView {
     active: Option<ItemId>,
     composer: Option<Composer>,
     /// The replies being written, by thread.
-    replies: BTreeMap<ItemId, Entity<TextareaState>>,
+    replies: BTreeMap<ItemId, Entity<EditorState>>,
     /// The comment being edited.
-    editing: Option<(ItemId, Entity<TextareaState>)>,
+    editing: Option<(ItemId, Entity<EditorState>)>,
     search: Entity<InputState>,
     show_resolved: bool,
     error: Option<SharedString>,
     /// A refresh due shortly, after the document changed.
     refresh_due: Option<Task<()>>,
+    /// The people a comment may mention, as suggested after `@`.
+    people: Rc<std::cell::RefCell<Vec<crate::shared::suggestions::Suggestion>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -94,6 +98,7 @@ impl CommentsView {
             show_resolved: false,
             error: None,
             refresh_due: None,
+            people: Rc::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -126,6 +131,7 @@ impl CommentsView {
             return;
         }
         self.key = key;
+        let people = source.people();
         self.source = Some(source);
         self.threads.clear();
         self.active = None;
@@ -133,6 +139,15 @@ impl CommentsView {
         self.replies.clear();
         self.editing = None;
         self.error = None;
+        self.people.borrow_mut().clear();
+        let known = self.people.clone();
+        settle(self, cx, people, move |_, result, _| {
+            *known.borrow_mut() = result
+                .unwrap_or_default()
+                .iter()
+                .map(crate::shared::comments::Person::suggestion)
+                .collect();
+        });
         self.refresh(cx);
     }
 
@@ -143,6 +158,14 @@ impl CommentsView {
 
     pub fn threads(&self) -> &[CommentThread] {
         &self.threads
+    }
+
+    /// The range of the thread being started, while one is: none for the
+    /// whole document.
+    pub fn composing(&self) -> Option<Option<Range<usize>>> {
+        self.composer
+            .as_ref()
+            .map(|composer| composer.range.clone())
     }
 
     pub fn active(&self) -> Option<ItemId> {
@@ -237,18 +260,36 @@ impl CommentsView {
         self.abilities().comment
     }
 
+    /// A box to write a comment in, which suggests the people to mention
+    /// after `@`.
     fn textarea(
         &mut self,
         placeholder: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<TextareaState> {
-        cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 12)
+    ) -> Entity<EditorState> {
+        let input = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(false)
+                .folding(false)
+                .auto_close(false)
                 .soft_wrap(true)
                 .placeholder(placeholder)
-        })
+        });
+        let people = self.people.clone();
+        crate::shared::suggestions::Suggestions::install(
+            vec![crate::shared::suggestions::Trigger {
+                prefix: "@",
+                word_start: true,
+                spaces: false,
+                source: Rc::new(move |query, _| {
+                    crate::shared::suggestions::narrow(people.borrow().clone(), query)
+                }),
+            }],
+            &input,
+            cx,
+        );
+        input
     }
 
     fn emit_marks(&self, cx: &mut Context<Self>) {
@@ -505,32 +546,60 @@ impl CommentsView {
     fn writing_box(
         &self,
         id: impl Into<ElementId>,
-        input: &Entity<TextareaState>,
+        input: &Entity<EditorState>,
         (label, send_label): (SharedString, SharedString),
-        send: Action,
-        cancel: Action,
+        (send, cancel): (Action, Action),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id: ElementId = id.into();
         let muted = cx.theme().muted_foreground;
         let (on_enter, on_escape) = (send.clone(), cancel.clone());
+        let theme = cx.theme().clone();
+        let (focused, height) = {
+            let state = input.read(cx);
+            (
+                state.focus_handle(cx).is_focused(window),
+                state.content_height_f64() as f32,
+            )
+        };
+        // As tall as its text, from three lines to fourteen.
+        let height = px(height + 12.).clamp(
+            rems(4.5).to_pixels(window.rem_size()),
+            rems(14.).to_pixels(window.rem_size()),
+        );
+        let suggesting = input.clone();
         v_flex()
             .gap_1()
             .child(
+                // One border, in the focus ring's color while it has focus,
+                // as GPUI Kit's inputs have.
                 div()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(if focused { theme.ring } else { theme.input })
                     .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
                         if action.secondary {
                             cx.stop_propagation();
                             on_enter(this, window, cx);
                         }
                     }))
-                    .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
+                    // Escape closes the suggestions first, as the box's own
+                    // action, which reaches this before the box.
+                    .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                        if !suggesting.read(cx).completion_menu_state().open {
                             cx.stop_propagation();
                             on_escape(this, window, cx);
                         }
                     }))
-                    .child(Textarea::new(input).aria_label(label)),
+                    .child(
+                        Editor::new(input)
+                            .bordered(false)
+                            .font_family(theme.font_family.clone())
+                            .text_size(theme.font_size)
+                            .h(height)
+                            .aria_label(label),
+                    ),
             )
             .child(
                 h_flex()
@@ -566,7 +635,7 @@ impl CommentsView {
             .into_any_element()
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let composer = self.composer.as_ref()?;
         let theme = cx.theme().clone();
         let scope = match &composer.range {
@@ -599,11 +668,14 @@ impl CommentsView {
                     "new-comment",
                     &input,
                     (tr("comments.new"), tr("comments.comment")),
-                    Rc::new(|this, _, cx| this.post(cx)),
-                    Rc::new(|this, _, cx| {
-                        this.composer = None;
-                        cx.notify();
-                    }),
+                    (
+                        Rc::new(|this, _, cx| this.post(cx)),
+                        Rc::new(|this, _, cx| {
+                            this.composer = None;
+                            cx.notify();
+                        }),
+                    ),
+                    window,
                     cx,
                 ))
                 .into_any_element(),
@@ -617,6 +689,7 @@ impl CommentsView {
         comment: &Comment,
         position: (usize, usize),
         now: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -679,11 +752,14 @@ impl CommentsView {
                 ("edit-comment", index),
                 &input,
                 (tr("comments.edit"), tr("comments.save")),
-                Rc::new(|this, _, cx| this.save_edit(cx)),
-                Rc::new(|this, _, cx| {
-                    this.editing = None;
-                    cx.notify();
-                }),
+                (
+                    Rc::new(|this, _, cx| this.save_edit(cx)),
+                    Rc::new(|this, _, cx| {
+                        this.editing = None;
+                        cx.notify();
+                    }),
+                ),
+                window,
                 cx,
             ),
             (None, true) => Label::new(tr("comments.deleted"))
@@ -735,6 +811,7 @@ impl CommentsView {
         thread: &CommentThread,
         index: usize,
         now: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -820,7 +897,9 @@ impl CommentsView {
             .comments
             .iter()
             .enumerate()
-            .map(|(position, comment)| self.render_comment(comment, (index, position), now, cx))
+            .map(|(position, comment)| {
+                self.render_comment(comment, (index, position), now, window, cx)
+            })
             .collect();
         let reply = self.replies.get(&id).cloned();
         card.children(comments)
@@ -829,11 +908,14 @@ impl CommentsView {
                     ("reply", index),
                     &input,
                     (tr("comments.reply"), tr("comments.reply")),
-                    Rc::new(move |this, _, cx| this.send_reply(id, cx)),
-                    Rc::new(move |this, _, cx| {
-                        this.replies.remove(&id);
-                        cx.notify();
-                    }),
+                    (
+                        Rc::new(move |this, _, cx| this.send_reply(id, cx)),
+                        Rc::new(move |this, _, cx| {
+                            this.replies.remove(&id);
+                            cx.notify();
+                        }),
+                    ),
+                    window,
                     cx,
                 )),
                 None => this.child(
@@ -858,7 +940,7 @@ impl CommentsView {
 }
 
 impl Render for CommentsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let now = crate::shared::text::now_millis();
         let query = self.search.read(cx).value().trim().to_owned();
@@ -889,22 +971,22 @@ impl Render for CommentsView {
         let empty = open.is_empty() && deleted.is_empty() && self.composer.is_none();
         let open: Vec<AnyElement> = open
             .iter()
-            .map(|(index, thread)| self.render_thread(thread, *index, now, cx))
+            .map(|(index, thread)| self.render_thread(thread, *index, now, window, cx))
             .collect();
         let deleted: Vec<AnyElement> = deleted
             .iter()
-            .map(|(index, thread)| self.render_thread(thread, *index, now, cx))
+            .map(|(index, thread)| self.render_thread(thread, *index, now, window, cx))
             .collect();
         let resolved_count = resolved.len();
         let resolved: Vec<AnyElement> = if self.show_resolved {
             resolved
                 .iter()
-                .map(|(index, thread)| self.render_thread(thread, *index, now, cx))
+                .map(|(index, thread)| self.render_thread(thread, *index, now, window, cx))
                 .collect()
         } else {
             Vec::new()
         };
-        let composer = self.render_composer(cx);
+        let composer = self.render_composer(window, cx);
         let section = |label: SharedString| {
             div()
                 .pt_2()
@@ -932,16 +1014,20 @@ impl Render for CommentsView {
                         ),
                     )
                     .when(can_comment, |this| {
+                        // Pressed, it keeps the text selected in the view,
+                        // which the comment is then on.
                         this.child(
-                            Button::new("add-comment")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(Lucide::MessageSquarePlus))
-                                .tooltip(tr("comments.add"))
-                                .accessibility_label(tr("comments.add"))
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(CommentsEvent::Compose)),
-                                ),
+                            div().keep_text_selection("add-comment-keeps").child(
+                                Button::new("add-comment")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(Lucide::MessageSquarePlus))
+                                    .tooltip(tr("comments.add"))
+                                    .accessibility_label(tr("comments.add"))
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(CommentsEvent::Compose)),
+                                    ),
+                            ),
                         )
                     }),
             )

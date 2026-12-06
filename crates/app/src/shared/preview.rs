@@ -410,6 +410,14 @@ impl Preview {
         &self.marks
     }
 
+    /// Selects all of the text, for tests.
+    #[cfg(test)]
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, state)) = &self.state {
+            state.update(cx, |state, cx| state.select_all(cx));
+        }
+    }
+
     /// The characters selected in the text, if any.
     pub fn selection(&self, cx: &App) -> Option<std::ops::Range<usize>> {
         let (_, state) = self.state.as_ref()?;

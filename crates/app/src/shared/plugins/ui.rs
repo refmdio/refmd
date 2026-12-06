@@ -472,17 +472,14 @@ impl<B: Hooks> Workbench<B> {
         let styled = decorations::text_decorations(&found, cx);
         editor.update(cx, |editor, cx| editor.set_plugin_marks(styled, cx));
         if let Some(rendered) = self.active_tab().and_then(|open| open.rendered.clone()) {
-            let (input, range) = {
-                let rendered = rendered.read(cx);
-                (rendered.input().clone(), rendered.active_range())
-            };
+            let range = rendered.read(cx).active_range();
             let styled = match range {
                 Some(range) => {
                     decorations::text_decorations(&decorations::within(&found, range), cx)
                 }
                 None => Vec::new(),
             };
-            input.update(cx, |input, cx| input.set_decorations(styled, cx));
+            rendered.update(cx, |rendered, cx| rendered.set_plugin_marks(styled, cx));
         }
     }
 

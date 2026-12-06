@@ -3566,6 +3566,26 @@ fn comments_start_from_the_keyboard_and_mark_the_view(cx: &mut TestAppContext) {
     assert_eq!(threads.len(), 2);
     assert_eq!(threads[1].range, Some(15..21));
 
+    // Pressing the sidebar's button keeps the text selected in the view,
+    // which the thread is then on.
+    cx.update_window(handle, |_, window, cx| {
+        let view = workbench.read(cx).layout().panes()[1].id;
+        let preview = workbench.read(cx).editing.open[&(view, workspace.into(), plan.into())]
+            .preview
+            .clone()
+            .unwrap()
+            .downcast::<crate::shared::preview::Preview>()
+            .unwrap();
+        workbench.update(cx, |workbench, cx| workbench.focus_pane(view, window, cx));
+        preview.update(cx, |preview, cx| preview.select_all(cx));
+        window.render_frame(cx);
+        window.click("add-comment", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let comments = cx.read(|cx| workbench.read(cx).comments_view().unwrap().clone());
+    cx.read(|cx| assert_eq!(comments.read(cx).composing(), Some(Some(0..22))));
+
     // So does the context menu's item, by its action.
     cx.update_window(handle, |_, window, cx| {
         editor.update(cx, |editor, cx| {
@@ -3581,4 +3601,187 @@ fn comments_start_from_the_keyboard_and_mark_the_view(cx: &mut TestAppContext) {
         assert!(window.try_find("comment-composer").is_some());
     })
     .unwrap();
+}
+
+/// Typing `@` in a comment suggests the members by name and address; the
+/// chosen one's mention goes in.
+#[gpui_kit::test]
+fn a_comment_suggests_members_to_mention(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let shared = Shared::new();
+    let alice = shared.engine();
+    alice.lock().unwrap().create_account(1).unwrap();
+    shared.sync(&alice);
+    let bob = shared.engine();
+    let b = bob.lock().unwrap().create_account(1).unwrap().account;
+    shared.sync(&bob);
+    learn(&alice, &bob);
+    let workspace = {
+        let mut engine = alice.lock().unwrap();
+        engine.remember_member_email(b, "bob@example.com").unwrap();
+        engine.create_workspace("Team", 2).unwrap()
+    };
+    shared.sync(&alice);
+    let plan = {
+        let mut engine = alice.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "Ship the client", 3)
+            .unwrap();
+        let editor = engine
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        let log = engine.account_log(&b).unwrap().clone();
+        engine.add_member(workspace, &log, editor, 3).unwrap();
+        plan
+    };
+    shared.sync(&alice);
+
+    let backend = Rc::new(shared.backend(&alice));
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.select_workspace(workspace.into(), cx);
+            workbench.open_document(plan.into(), window, cx);
+            workbench.add_comment(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Can @bo", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("check?", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let threads = alice.lock().unwrap().comments(workspace, plan).unwrap();
+    // Escape closes the suggestions, then the box.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| workbench.add_comment(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("@", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let comments = cx.read(|cx| workbench.read(cx).comments_view().unwrap().clone());
+    for open in [true, false] {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(comments.read(cx).composing().is_some(), open));
+    }
+
+    // The address after `@`, which tells them (engine notifications tests;
+    // the test server's clock would refuse a notice of this clock's time).
+    assert_eq!(threads[0].comments[0].text, "Can @bob@example.com check?");
+}
+
+/// In rendered editing, the text a comment is on is marked, and a thread is
+/// started on the text selected in the block being edited.
+#[gpui_kit::test]
+fn comments_work_in_rendered_editing(cx: &mut TestAppContext) {
+    use crate::shared::layout::Mode;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = {
+        let mut engine = engine.lock().unwrap();
+        let plan = engine
+            .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, plan, "Goals\n\nShip the client", 3)
+            .unwrap();
+        engine
+            .post_comment(workspace, plan, None, Some(7..11), "Which release?", 4)
+            .unwrap();
+        plan
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx);
+            workbench.set_mode(Mode::Rendered, window, cx);
+            workbench.show_comments(window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+    cx.read(|cx| {
+        let marks = rendered.read(cx).marks();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].range, 7..11);
+    });
+    // "client" selected in the second block, edited.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |rendered, cx| rendered.edit_block(1, true, window, cx));
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_selected_range(9..15, cx));
+        workbench.update(cx, |workbench, cx| workbench.add_comment(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Desktop or web?", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let threads = engine.lock().unwrap().comments(workspace, plan).unwrap();
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[1].range, Some(16..22));
 }

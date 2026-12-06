@@ -427,6 +427,7 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "allsorts",
+ "anyhow",
  "base64ct",
  "crc32fast",
  "cssparser",
@@ -437,6 +438,7 @@ dependencies = [
  "icu_locale_core",
  "icu_plurals",
  "js-sys",
+ "lsp-types",
  "markdown",
  "miniz_oxide 0.9.1",
  "refmd-engine",

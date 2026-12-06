@@ -105,7 +105,8 @@ impl<B: Hooks> Workbench<B> {
                 .ok()?
                 .read(cx)
                 .selection(cx),
-            _ => open.editor.read(cx).selected_chars(cx),
+            Mode::Rendered => open.rendered.as_ref()?.read(cx).selected_chars(cx),
+            Mode::Source => open.editor.read(cx).selected_chars(cx),
         }
     }
 
@@ -246,10 +247,20 @@ impl<B: Hooks> Workbench<B> {
             .open
             .iter()
             .filter(|(key, _)| (key.1, key.2) == document)
-            .map(|(_, open)| (open.editor.clone(), open.preview.clone()))
+            .map(|(_, open)| {
+                (
+                    open.editor.clone(),
+                    open.preview.clone(),
+                    open.rendered.clone(),
+                )
+            })
             .collect();
-        for (editor, preview) in open {
+        for (editor, preview, rendered) in open {
             editor.update(cx, |editor, cx| editor.set_comment_marks(&marks, cx));
+            if let Some(rendered) = rendered {
+                let marks = marks.clone();
+                rendered.update(cx, |rendered, cx| rendered.set_marks(marks, cx));
+            }
             if let Some(preview) =
                 preview.and_then(|view| view.downcast::<super::preview::Preview>().ok())
             {

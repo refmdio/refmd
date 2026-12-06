@@ -592,8 +592,8 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     let (handle, workbench) = open(cx, &backend);
     let link = format!("[Beta]({})", super::links::document_link(WORKSPACE, BETA));
 
-    // Typing `[[` in the source offers the documents; the chosen one's link
-    // replaces the brackets.
+    // Typing `[[` in plain Markdown suggests the documents, narrowed by what
+    // follows; the chosen one's link replaces the brackets and the query.
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
         wb.set_mode(Mode::Source, window, cx);
@@ -607,10 +607,35 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.input(" see [[", cx))
         .unwrap();
     cx.run_until_parked();
+    // Escape closes the suggestions, and leaves the text only after; typing
+    // on shows them again.
+    let body = cx.read(|cx| workbench.read(cx).editor().unwrap().read(cx).body().clone());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(body.read(cx).completion_menu_state().open);
+        window.press("escape", cx);
+        assert!(!body.read(cx).completion_menu_state().open);
+        assert!(gpui_kit::Focusable::focus_handle(body.read(cx), cx).is_focused(window));
+    })
+    .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input("Bet", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
+        let items: Vec<String> = body
+            .read(cx)
+            .completion_menu_state()
+            .items
+            .iter()
+            .map(|item| item.label.clone())
+            .collect();
+        // Not the document itself.
+        assert_eq!(items, ["Beta"]);
         window.press("enter", cx);
     })
     .unwrap();

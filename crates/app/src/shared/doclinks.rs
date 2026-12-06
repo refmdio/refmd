@@ -1,8 +1,8 @@
-//! Linking to another document while writing (requirement F-ORG-3): the
-//! Link to Document command, and typing `[[`, open a picker of the
-//! workspace's documents, and a Markdown link to the chosen one,
-//! `[Title](refmd://items/{workspace}/{item})`, goes in at the caret, in
-//! source and in rendered editing.
+//! Linking to another document while writing (requirement F-ORG-3): typing
+//! `[[` in plain Markdown suggests the workspace's documents at the caret,
+//! narrowed by what follows, and the Link to Document command, and `[[` in
+//! rendered editing, open a picker of them; a Markdown link to the chosen
+//! one, `[Title](refmd://items/{workspace}/{item})`, goes in place.
 
 use std::rc::Rc;
 
@@ -54,7 +54,61 @@ pub fn watch<B: Hooks, T: super::text_input::TextInput>(
     })
 }
 
+/// The trigger that suggests documents to link to after `[[`, from
+/// `documents`.
+pub fn link_trigger(
+    documents: impl Fn(&str, &App) -> Vec<super::suggestions::Suggestion> + 'static,
+) -> super::suggestions::Trigger {
+    super::suggestions::Trigger {
+        prefix: WIKI_OPEN,
+        word_start: false,
+        spaces: true,
+        source: Rc::new(documents),
+    }
+}
+
+/// The documents of `documents` to suggest for a link, narrowed by `query`:
+/// every document but `except` and folders, as Markdown links.
+pub fn link_suggestions<'a>(
+    documents: impl IntoIterator<Item = (ItemId, &'a str, bool)>,
+    workspace: ItemId,
+    except: ItemId,
+    query: &str,
+) -> Vec<super::suggestions::Suggestion> {
+    let items = documents
+        .into_iter()
+        .filter(|(resource, _, folder)| *resource != except && !folder)
+        .map(|(resource, title, _)| super::suggestions::Suggestion {
+            label: display_title(title),
+            detail: None,
+            insert: markdown_link(title, workspace, resource),
+        })
+        .collect();
+    super::suggestions::narrow(items, query)
+}
+
 impl<B: Hooks> Workbench<B> {
+    /// The documents to suggest for a link typed in `resource` of
+    /// `workspace`.
+    pub fn link_suggestions(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        query: &str,
+    ) -> Vec<super::suggestions::Suggestion> {
+        if self.workspace != Some(workspace) {
+            return Vec::new();
+        }
+        link_suggestions(
+            self.documents
+                .iter()
+                .map(|item| (item.resource, item.title.as_str(), item.is_folder())),
+            workspace,
+            resource,
+            query,
+        )
+    }
+
     /// Asks for a document of the workspace and puts a link to it at the
     /// caret of the open document, in place of the `replace_back` bytes
     /// before the caret, such as a typed `[[`.

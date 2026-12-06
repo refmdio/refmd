@@ -40,7 +40,9 @@ product does and the qualities it must have.
   a tree of folders and documents.
 - **F-ORG-2** Documents can carry tags.
 - **F-ORG-3** Documents can link to each other, and each document lists the
-  documents that link to it.
+  documents that link to it. Typing `[[` in the Markdown source suggests the
+  workspace's documents, narrowed by what follows, and puts in a link to the
+  chosen one.
 - **F-ORG-4** Full-text search covers titles, bodies, and tags. Search indexes
   are built and queried on the client.
 - **F-ORG-5** Deleted documents and folders move to a trash, from which they can
@@ -76,7 +78,9 @@ product does and the qualities it must have.
   from a command, its shortcut, or the editor's menu, and written there;
   picking a thread shows its text; one's own comments are edited and
   deleted, threads resolved and reopened, and resolved threads, threads
-  whose text was deleted, and a search are kept apart.
+  whose text was deleted, and a search are kept apart. Typing `@` in a
+  comment suggests the workspace's members by name and address, and the
+  chosen member is mentioned (F-SHARE-5).
 - **F-SHARE-4** Members with the corresponding permission can publish a document
   as a public web page. Publication stores the document as plaintext and is an
   explicit action. Published pages show diagrams and formulas as images, and

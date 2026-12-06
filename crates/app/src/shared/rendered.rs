@@ -17,6 +17,7 @@ use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Position, Textarea, TextareaState,
 };
 use gpui_kit::component::label::Label;
+use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -51,8 +52,39 @@ pub struct RenderedEditor<B: Hooks> {
     last_block: usize,
     /// The block a document dragged over the editor is over.
     drag_block: Option<usize>,
+    /// The ranges comments are on, in characters of the document, and
+    /// plugins' decorations of the block being edited.
+    marks: Vec<super::comments::Mark>,
+    plugin_marks: Vec<gpui_kit::component::input::TextDecoration>,
+    /// The text of each rendered block as its Markdown view holds it, so
+    /// that comments are marked in it.
+    block_texts: HashMap<usize, BlockText>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A rendered block's text, as its Markdown view holds it.
+struct BlockText {
+    generation: u64,
+    source: String,
+    state: Entity<TextViewState>,
+    /// The comment marks placed on it, in characters of the block.
+    marked: Option<Vec<(Range<usize>, bool)>>,
+}
+
+/// How a range a comment is on is drawn in text being edited: a background
+/// and an underline in the `warning` token, stronger for the thread the
+/// reader is on.
+pub fn comment_mark(warning: Hsla, active: bool) -> gpui_kit::HighlightStyle {
+    gpui_kit::HighlightStyle {
+        background_color: Some(warning.opacity(if active { 0.4 } else { 0.18 })),
+        underline: Some(gpui_kit::UnderlineStyle {
+            thickness: px(1.),
+            color: Some(warning),
+            wavy: false,
+        }),
+        ..Default::default()
+    }
 }
 
 impl<B: Hooks> RenderedEditor<B> {
@@ -99,6 +131,9 @@ impl<B: Hooks> RenderedEditor<B> {
             language: None,
             last_block: 0,
             drag_block: None,
+            marks: Vec::new(),
+            plugin_marks: Vec::new(),
+            block_texts: HashMap::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -364,17 +399,146 @@ impl<B: Hooks> RenderedEditor<B> {
         cx.notify();
     }
 
+    /// Draws over the block being edited: others' carets, plugins'
+    /// decorations, and the ranges comments are on.
     fn decorate(&mut self, cx: &mut Context<Self>) {
         let decorations = match &self.active {
             Some(active) => {
                 let source = self.input.read(cx).value().to_string();
                 let start = presence::char_offset(&self.text, active.start);
-                presence::decorations(&source, start, &self.carets, cx)
+                let mut decorations = presence::decorations(&source, start, &self.carets, cx);
+                decorations.extend(self.plugin_marks.iter().cloned());
+                let length = source.chars().count();
+                let warning = cx.theme().warning;
+                for mark in &self.marks {
+                    let from = mark.range.start.saturating_sub(start).min(length);
+                    let to = mark.range.end.saturating_sub(start).min(length);
+                    if mark.range.end > start && from < to {
+                        decorations.push(gpui_kit::component::input::TextDecoration::new(
+                            super::comments::byte_range(&source, &(from..to)),
+                            comment_mark(warning, mark.active),
+                        ));
+                    }
+                }
+                decorations
             }
             None => Vec::new(),
         };
         self.input
             .update(cx, |input, cx| input.set_decorations(decorations, cx));
+    }
+
+    /// Marks the ranges comments are on, in characters of the document.
+    pub fn set_marks(&mut self, marks: Vec<super::comments::Mark>, cx: &mut Context<Self>) {
+        if self.marks != marks {
+            self.marks = marks;
+            self.decorate(cx);
+            cx.notify();
+        }
+    }
+
+    /// The comment marks, for tests.
+    pub fn marks(&self) -> &[super::comments::Mark] {
+        &self.marks
+    }
+
+    /// Draws plugins' decorations over the block being edited.
+    pub fn set_plugin_marks(
+        &mut self,
+        marks: Vec<gpui_kit::component::input::TextDecoration>,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_marks = marks;
+        self.decorate(cx);
+    }
+
+    /// The characters of the document selected in the block being edited,
+    /// if any.
+    pub fn selected_chars(&self, cx: &App) -> Option<Range<usize>> {
+        let active = self.active.as_ref()?;
+        let input = self.input.read(cx);
+        let selected = input.selected_range();
+        if selected.is_empty() {
+            return None;
+        }
+        let start = presence::char_offset(&self.text, active.start);
+        let local = super::comments::char_range(&input.value(), &selected);
+        Some(start + local.start..start + local.end)
+    }
+
+    /// The Markdown view's text of a rendered block, made anew when its
+    /// source changes or fonts are added, with the comments on it marked.
+    fn block_text(
+        &mut self,
+        index: usize,
+        source: &str,
+        range: &Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
+        let generation = super::late_fonts::generation(cx);
+        let fresh = self
+            .block_texts
+            .get(&index)
+            .is_some_and(|block| block.generation == generation);
+        if !fresh {
+            let state = cx.new(|cx| TextViewState::markdown(source, cx).selectable(true));
+            self.block_texts.insert(
+                index,
+                BlockText {
+                    generation,
+                    source: source.to_owned(),
+                    state,
+                    marked: None,
+                },
+            );
+        }
+        let start = presence::char_offset(&self.text, range.start);
+        let length = source.chars().count();
+        let marks: Vec<(Range<usize>, bool)> = self
+            .marks
+            .iter()
+            .filter_map(|mark| {
+                let from = mark.range.start.saturating_sub(start).min(length);
+                let to = mark.range.end.saturating_sub(start).min(length);
+                (mark.range.end > start && from < to).then_some((from..to, mark.active))
+            })
+            .collect();
+        let warning = cx.theme().warning;
+        let block = self.block_texts.get_mut(&index).expect("made above");
+        if block.source != source {
+            block.source = source.to_owned();
+            block
+                .state
+                .update(cx, |state, cx| state.set_text(source, cx));
+        }
+        let state = block.state.clone();
+        let rendered = state.read(cx).rendered_text();
+        let landed = rendered.source() == source;
+        if landed && block.marked.as_ref() != Some(&marks) {
+            block.marked = Some(marks.clone());
+            let highlights: Vec<RangeHighlight> = marks
+                .iter()
+                .filter_map(|(range, active)| {
+                    let bytes = super::comments::byte_range(source, range);
+                    Some(RangeHighlight::new(
+                        rendered.range_for_source(bytes)?,
+                        warning.opacity(if *active { 0.4 } else { 0.18 }),
+                    ))
+                })
+                .collect();
+            state.update(cx, |state, cx| {
+                if highlights.is_empty() {
+                    state.clear_range_highlights(cx);
+                } else {
+                    let _ = state.set_range_highlights(highlights, cx);
+                }
+            });
+        } else if !landed {
+            // Marked once the text's parse lands, which draws the editor
+            // again, as it read the text here.
+            block.marked = None;
+        }
+        state
     }
 
     fn render_block(
@@ -415,11 +579,12 @@ impl<B: Hooks> RenderedEditor<B> {
         let content = match view {
             Some(view) => view.into_any_element(),
             None => theme_parts::text_view(
-                super::links::guard(super::late_fonts::markdown(
-                    ElementId::NamedInteger("rendered-text".into(), index as u64),
-                    source.clone(),
+                super::links::guard(TextView::new(&self.block_text(
+                    index,
+                    &source,
+                    &block.range,
                     cx,
-                )),
+                ))),
                 &content_parts,
                 cx,
             )

@@ -123,6 +123,31 @@ pub trait CommentSource {
     fn resolve(&self, thread: ItemId, resolved: bool) -> Reply<()>;
     /// What the reader may do.
     fn abilities(&self) -> Abilities;
+    /// The people a comment may mention, who are told of it: the members of
+    /// the workspace whose addresses the reader knows. None for a guest,
+    /// who does not see members' names.
+    fn people(&self) -> Reply<Vec<Person>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+}
+
+/// Someone a comment may mention.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+impl Person {
+    /// The suggestion of this person after `@`, which puts in the mention
+    /// that tells them: their address after `@`.
+    pub fn suggestion(&self) -> super::suggestions::Suggestion {
+        super::suggestions::Suggestion {
+            label: self.name.clone().unwrap_or_else(|| self.email.clone()),
+            detail: self.name.is_some().then(|| self.email.clone()),
+            insert: format!("@{} ", self.email),
+        }
+    }
 }
 
 /// What the reader of comments may do.
@@ -138,13 +163,13 @@ pub struct Abilities {
 }
 
 /// A member's comments on a document.
-pub struct MemberComments<B: Comments> {
+pub struct MemberComments<B: Comments + super::manage::Manage> {
     pub backend: Rc<B>,
     pub workspace: ItemId,
     pub resource: ItemId,
 }
 
-impl<B: Comments> CommentSource for MemberComments<B> {
+impl<B: Comments + super::manage::Manage> CommentSource for MemberComments<B> {
     fn threads(&self) -> Reply<Vec<CommentThread>> {
         self.backend.comments(self.workspace, self.resource)
     }
@@ -178,6 +203,25 @@ impl<B: Comments> CommentSource for MemberComments<B> {
             delete_own: true,
             resolve: true,
         }
+    }
+
+    // The other members, whose addresses this device knows.
+    fn people(&self) -> Reply<Vec<Person>> {
+        let members = self.backend.members(self.workspace);
+        Box::pin(async move {
+            Ok(members
+                .await?
+                .members
+                .into_iter()
+                .filter(|member| !member.you)
+                .filter_map(|member| {
+                    Some(Person {
+                        email: member.email?,
+                        name: member.name,
+                    })
+                })
+                .collect())
+        })
     }
 }
 

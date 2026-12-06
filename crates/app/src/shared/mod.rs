@@ -42,6 +42,7 @@ pub mod share_popover;
 pub mod shell;
 pub mod shortcuts;
 pub mod sidebar_tree;
+pub mod suggestions;
 pub mod tabs;
 pub mod tags;
 pub mod text;

@@ -382,6 +382,10 @@ impl<B: Backend> DocumentEditor<B> {
     /// Continues, ends, indents, or outdents the Markdown list item or quote
     /// at the caret, for Enter, Tab, and Shift+Tab (`shared::lists`).
     fn list_key(&mut self, key: ListKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Enter and Tab choose a suggestion while the list of them shows.
+        if self.body.read(cx).completion_menu_state().open {
+            return false;
+        }
         if !self.editable {
             return false;
         }

@@ -373,8 +373,18 @@ impl<B: Hooks> Workbench<B> {
                 // others are merged in later; a preview shown meanwhile
                 // follows them.
                 cx.observe(&editor, move |this, _, cx| this.follow_preview(key, cx)),
-                super::doclinks::watch(&body, window, cx),
             ];
+            // Typed `[[`, the documents to link to are suggested.
+            let this = cx.entity().downgrade();
+            super::suggestions::Suggestions::install(
+                vec![super::doclinks::link_trigger(move |query, cx| {
+                    this.upgrade()
+                        .map(|this| this.read(cx).link_suggestions(workspace, resource, query))
+                        .unwrap_or_default()
+                })],
+                &body,
+                cx,
+            );
             self.editing.open.insert(
                 key,
                 OpenTab {
@@ -1110,14 +1120,18 @@ impl<B: Hooks> Workbench<B> {
         }
         let plain = keystroke.modifiers == Modifiers::default();
         // Escape leaves the document's text, where Tab indents, for the
-        // controls before it (WCAG 2.1.2).
+        // controls before it (WCAG 2.1.2); first it closes suggestions.
         if plain
             && keystroke.key == "escape"
             && let Some(open) = self.active_tab()
             && self.mode() == Some(Mode::Source)
         {
             let body = open.editor.read(cx).body().clone();
-            if body.focus_handle(cx).is_focused(window) && !body.read(cx).is_composing() {
+            let busy = {
+                let body = body.read(cx);
+                body.is_composing() || body.completion_menu_state().open
+            };
+            if body.focus_handle(cx).is_focused(window) && !busy {
                 window.focus_prev(cx);
                 return true;
             }

@@ -233,7 +233,8 @@ that the question before saving it is a dialog named by its title.
 Not checked with Orca: notifications as they arrive, the members, share,
 history, and plugin panels, the comments in the sidebar (their cards,
 the box a comment is written in, and the menu of one's own comment, whose
-names and roles the tests check), the command palette, the Japanese
+names and roles the tests check), the suggestions after `[[` and `@`
+(chosen with Enter and closed with Escape in the tests), the command palette, the Japanese
 interface, braille output, and Orca on Wayland.
 
 ## 5. Web Client
