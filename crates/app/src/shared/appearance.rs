@@ -808,10 +808,7 @@ fn register_fonts(package: &ThemePackage, cx: &mut App) -> Vec<String> {
         if cx.default_global::<RegisteredFonts>().0.contains(&hash) {
             continue;
         }
-        match cx
-            .text_system()
-            .add_fonts(vec![Cow::Owned(file.bytes.clone())])
-        {
+        match super::late_fonts::add(vec![Cow::Owned(file.bytes.clone())], cx) {
             Ok(()) => {
                 cx.default_global::<RegisteredFonts>().0.insert(hash);
             }

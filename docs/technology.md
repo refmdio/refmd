@@ -191,7 +191,9 @@ limit in requirements section 2.3). They are loaded on demand:
   font covers, fetches the subsets that cover them from the client's own
   origin, checks each against its hash, adds it to GPUI's text system, and
   lays the text out again. Until a subset arrives, the text is drawn with
-  missing glyphs.
+  missing glyphs. Markdown views, which keep the lines they laid out from
+  one frame to the next, are made anew once a font is added, so that their
+  text is laid out again too.
 - Fetched subsets stay in the browser's cache, keyed by hash, so that the
   next session loads them without the network.
 - Where one code point has different shapes by language, as Han characters

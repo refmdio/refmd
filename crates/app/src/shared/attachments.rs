@@ -20,7 +20,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -1009,9 +1008,10 @@ fn text_preview(
         .test_support()
         .gap_1()
         .child(
-            super::links::guard(TextView::markdown(
+            super::links::guard(super::late_fonts::markdown(
                 ElementId::NamedInteger("attachment-text-view".into(), key as u64),
                 markdown,
+                cx,
             ))
             .selectable(true),
         );

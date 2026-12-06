@@ -24,7 +24,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
 };
@@ -957,9 +956,10 @@ impl PluginView {
                     .map(|plugin| plugin.grants)
                     .unwrap_or_default();
                 crate::shared::links::guard_with(
-                    TextView::markdown(
+                    crate::shared::late_fonts::markdown(
                         SharedString::from(format!("plugin-markdown-{}", text("text").len())),
                         text("text"),
+                        cx,
                     ),
                     move |url| {
                         refmd_plugins::capability::Capability::network_for(url)

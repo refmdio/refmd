@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::label::Label;
-use gpui_kit::component::text::{MarkdownNode, TextView, markdown_ast};
+use gpui_kit::component::text::{MarkdownNode, markdown_ast};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use refmd_plugins::sanitize::sanitize_svg;
@@ -437,7 +437,11 @@ impl Render for Preview {
         // Blocks are drawn with the theme in use, and again when it changes.
         let theme: Arc<str> = crate::shared::plugins::view_theme(cx).to_string().into();
         let view = super::theme_parts::text_view(
-            crate::shared::links::guard(TextView::markdown("document-preview", self.text.clone())),
+            crate::shared::links::guard(super::late_fonts::markdown(
+                "document-preview",
+                self.text.clone(),
+                cx,
+            )),
             &content_chain("preview"),
             cx,
         )
@@ -543,12 +547,13 @@ impl Render for Preview {
                 .children(parts.iter().enumerate().map(|(index, part)| {
                     match part {
                         ParagraphPart::Text(text) => {
-                            crate::shared::links::guard(TextView::markdown(
+                            crate::shared::links::guard(super::late_fonts::markdown(
                                 ElementId::NamedInteger(
                                     "paragraph-text".into(),
                                     (key * 64 + index) as u64,
                                 ),
                                 text.clone(),
+                                cx,
                             ))
                             .selectable(true)
                             .into_any_element()

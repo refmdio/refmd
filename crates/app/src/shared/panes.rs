@@ -9,7 +9,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -980,9 +979,10 @@ impl<B: Hooks> Workbench<B> {
                             .flex_col()
                             .items_center()
                             .child(div().w_full().max_w(rems(READABLE)).px_8().pb_8().child(
-                                super::links::guard(TextView::markdown(
+                                super::links::guard(super::late_fonts::markdown(
                                     ElementId::NamedInteger("preview-text".into(), u64::from(id.0)),
                                     text,
+                                    cx,
                                 )),
                             ))
                             .into_any_element()

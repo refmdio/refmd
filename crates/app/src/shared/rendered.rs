@@ -17,7 +17,6 @@ use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Position, Textarea, TextareaState,
 };
 use gpui_kit::component::label::Label;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -416,9 +415,10 @@ impl<B: Hooks> RenderedEditor<B> {
         let content = match view {
             Some(view) => view.into_any_element(),
             None => theme_parts::text_view(
-                super::links::guard(TextView::markdown(
+                super::links::guard(super::late_fonts::markdown(
                     ElementId::NamedInteger("rendered-text".into(), index as u64),
                     source.clone(),
+                    cx,
                 )),
                 &content_parts,
                 cx,

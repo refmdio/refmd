@@ -237,8 +237,7 @@ fn load(state: Rc<State>, subset: usize, cx: &mut App) {
         let result = fetch_verified(&format!("{PATH}{file}"), &sha384).await;
         cx.update(|cx| {
             let added = result.and_then(|bytes| {
-                cx.text_system()
-                    .add_fonts(vec![Cow::Owned(bytes.clone())])
+                crate::shared::late_fonts::add(vec![Cow::Owned(bytes.clone())], cx)
                     .map(|()| bytes)
                     .map_err(|error| error.to_string())
             });
