@@ -51,7 +51,6 @@ pub enum Place {
     Nothing,
     /// The folder selected in the tree.
     Folder(ItemId),
-    Trash,
 }
 
 /// What a client adds to the shared workbench. Every hook has a default that
@@ -109,20 +108,9 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
         None
     }
 
-    /// The view of a folder or the trash, when the client has one.
+    /// The view of a folder, when the client has one.
     fn place_view(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Option<AnyElement> {
         None
-    }
-
-    /// More commands for the selected workspace, in the menu beside the
-    /// Documents group's New document button, after New folder.
-    fn workspace_menu(
-        _: &WeakEntity<Workbench<Self>>,
-        menu: PopupMenu,
-        _: &mut Window,
-        _: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        menu
     }
 
     /// The client's own commands, which the command palette lists beside
@@ -139,6 +127,28 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
 
     /// More commands in the status bar, before the account menu.
     fn status_actions(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    /// The client's pages of a workspace's dialog: its members and
+    /// settings, audit log, trash, and transfers.
+    fn workspace_pages(
+        _: &mut Workbench<Self>,
+        _: ItemId,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) -> Vec<super::settings_view::SettingsPage> {
+        Vec::new()
+    }
+
+    /// The client's pages of a document's or folder's dialog: sharing it,
+    /// its history, and its tags and links.
+    fn document_pages(
+        _: &mut Workbench<Self>,
+        _: (ItemId, ItemId),
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) -> Vec<super::settings_view::SettingsPage> {
         Vec::new()
     }
 

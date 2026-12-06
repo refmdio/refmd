@@ -782,12 +782,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     // Editor role: an account is added, an address without one is invited.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("members.menu"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -899,7 +894,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
 
     // The settings offer the choice of language.
     cx.update_window(handle, |_, window, cx| {
-        window.close_sheet(cx);
+        window.close_dialog(cx);
         window.render_frame(cx);
         crate::shared::open_settings_page(window, &crate::i18n::tr("settings.appearance"), cx);
     })
@@ -919,12 +914,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.close_dialog(cx);
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("tree.trash"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("tree.trash"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1479,11 +1469,11 @@ fn publications_carry_their_text_listing_and_language() {
     );
 }
 
-/// The web client's sheets are dialogs named by their titles, which take
+/// The web client's dialogs are named by their titles, and take
 /// focus when they open and give it back when they close (WCAG 4.1.2,
 /// 2.4.3), as the desktop's are.
 #[gpui_kit::test]
-fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
+fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
@@ -1513,31 +1503,29 @@ fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
         .update_window(handle, |_, window, cx| window.focused(cx))
         .unwrap();
 
-    // The members sheet, named by its workspace.
+    // The workspace's dialog, named by the workspace, at its members; the
+    // list of its pages has focus.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("members.menu"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let sheet = window.find("sheet-dialog");
-        assert_eq!(sheet.role(), Some(gpui_kit::Role::Dialog));
-        assert_eq!(sheet.label(), Some("Team"));
-        assert_eq!(sheet.focused(), Some(true));
+        assert!(
+            gpui_kit::test::TestQueryExt::find_all_by_role(window, gpui_kit::Role::Dialog)
+                .iter()
+                .any(|dialog| dialog.label() == Some("Team"))
+        );
+        assert_eq!(window.find("settings-pages").focused(), Some(true));
         window.press("escape", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("sheet-dialog").is_none());
+        assert!(window.try_find("settings-pages").is_none());
         assert_eq!(window.focused(cx), before, "focus came back");
     })
     .unwrap();
@@ -1622,12 +1610,7 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("members.menu"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1638,7 +1621,7 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
             row.as_deref(),
             Some("Ada Lovelace, ada@example.com · added by Alice · Editor")
         );
-        window.close_sheet(cx);
+        window.close_dialog(cx);
         window.render_frame(cx);
         crate::shared::open_settings_page(window, &crate::i18n::tr("account.title"), cx);
     })

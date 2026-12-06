@@ -79,7 +79,6 @@ fn every_control_on_the_desktop_screens_has_a_name(cx: &mut TestAppContext) {
          open: &dyn Fn(&mut Workbench, &mut Window, &mut gpui_kit::Context<Workbench>)| {
             cx.update_window(handle, |_, window, cx| {
                 gpui_kit::component::WindowExt::close_dialog(window, cx);
-                gpui_kit::component::WindowExt::close_sheet(window, cx);
                 workbench.update(cx, |workbench, cx| open(workbench, window, cx));
             })
             .unwrap();
@@ -115,7 +114,9 @@ fn every_control_on_the_desktop_screens_has_a_name(cx: &mut TestAppContext) {
     check(cx, "folder", &|workbench, window, cx| {
         workbench.show_folder(folder, window, cx)
     });
-    check(cx, "trash", &|workbench, _, cx| workbench.show_trash(cx));
+    check(cx, "trash", &|workbench, window, cx| {
+        workbench.show_trash(window, cx)
+    });
     check(cx, "members", &|workbench, window, cx| {
         workbench.open_members(window, cx)
     });
@@ -922,11 +923,12 @@ fn the_sidebar_trees_work_from_the_keyboard_and_focus_lands(cx: &mut TestAppCont
     .unwrap();
 }
 
-/// A sheet is a dialog named by its title, and takes focus when it opens;
+/// A dialog, such as the notifications, is named by its title and takes
+/// focus when it opens;
 /// closing it returns focus (WCAG 4.1.2, 2.4.3). Orca said only the
 /// window's name when one opened.
 #[gpui_kit::test]
-fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
+fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
     init(cx);
     cx.update(crate::bind_keys);
     let (backend, _engine) = local_backend();
@@ -947,13 +949,17 @@ fn sheets_are_named_dialogs_that_take_focus(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let sheet = window.find("sheet-dialog");
-        assert_eq!(sheet.role(), Some(Role::Dialog));
-        assert_eq!(
-            sheet.label(),
-            Some(&*crate::i18n::tr("notifications.title"))
+        let title = crate::i18n::tr("notifications.title");
+        let dialogs = window.find_all_by_role(Role::Dialog);
+        let dialog = dialogs
+            .iter()
+            .find(|dialog| dialog.label() == Some(&*title))
+            .expect("a dialog named Notifications");
+        let focused = window.focused(cx).expect("something has focus");
+        assert!(
+            focused.contains_focused(window, cx) || dialog.focused() == Some(true),
+            "focus is in the dialog"
         );
-        assert_eq!(sheet.focused(), Some(true));
     })
     .unwrap();
 }

@@ -122,7 +122,10 @@ fn the_trash_is_emptied_for_every_member(cx: &mut TestAppContext) {
         .expect("open test window")
     });
     cx.run_until_parked();
-    cx.update(|cx| workbench.update(cx, |workbench, cx| workbench.show_trash(cx)));
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| workbench.show_trash(window, cx))
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

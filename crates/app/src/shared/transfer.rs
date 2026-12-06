@@ -19,7 +19,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
 use super::backend::{Backend, Reply};
@@ -105,30 +104,48 @@ fn export_target<B: Hooks>(workbench: &Workbench<B>, cx: &App) -> (Option<ItemId
     (None, workspace.unwrap_or_default().to_string())
 }
 
-/// The workspace menu's Import command: imports into the folder shown, or
-/// the workspace's top level.
-pub fn import_menu_item<B: Hooks + Transfer>(
+/// Importing Markdown files and exporting the workspace, as a page of the
+/// workspace's dialog: import into the folder shown or the top level, and
+/// export the folder shown, the open document, or the workspace.
+pub fn transfer_page<B: Hooks + Transfer>(
     workbench: &WeakEntity<Workbench<B>>,
-) -> PopupMenuItem {
-    let importing = workbench.clone();
-    PopupMenuItem::new(tr("transfer.import_menu")).on_click(move |_, window, cx| {
-        importing
-            .update(cx, |this, cx| start_import(this, window, cx))
-            .ok();
-    })
-}
-
-/// The workspace menu's Export command: exports the folder shown, the open
-/// document, or the workspace, after naming it.
-pub fn export_menu_item<B: Hooks + Transfer>(
-    workbench: &WeakEntity<Workbench<B>>,
-) -> PopupMenuItem {
-    let exporting = workbench.clone();
-    PopupMenuItem::new(tr("transfer.export_menu")).on_click(move |_, window, cx| {
-        exporting
-            .update(cx, |this, cx| confirm_export(this, window, cx))
-            .ok();
-    })
+) -> super::settings_view::SettingsPage {
+    let workbench = workbench.clone();
+    super::settings_view::SettingsPage::new(
+        "transfer",
+        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ArrowUpDown),
+        tr("transfer.title"),
+        move |_, cx| {
+            let (importing, exporting) = (workbench.clone(), workbench.clone());
+            gpui_kit::component::v_flex()
+                .gap_4()
+                .child(super::settings_view::setting_row(
+                    tr("transfer.import"),
+                    Some(tr("transfer.import_hint")),
+                    Button::new("transfer-import")
+                        .label(tr("transfer.import_menu"))
+                        .on_click(move |_, window, cx| {
+                            importing
+                                .update(cx, |this, cx| start_import(this, window, cx))
+                                .ok();
+                        }),
+                    cx,
+                ))
+                .child(super::settings_view::setting_row(
+                    tr("transfer.export"),
+                    Some(tr("transfer.export_what")),
+                    Button::new("transfer-export")
+                        .label(tr("transfer.export_menu"))
+                        .on_click(move |_, window, cx| {
+                            exporting
+                                .update(cx, |this, cx| confirm_export(this, window, cx))
+                                .ok();
+                        }),
+                    cx,
+                ))
+                .into_any_element()
+        },
+    )
 }
 
 /// Imports into the folder shown, or the workspace's top level.

@@ -58,9 +58,7 @@ pub fn commands(workbench: &Workbench, cx: &App) -> Vec<ClientCommand<Backend>> 
                 this.open_members(window, cx)
             }),
             command(tr("audit.menu"), |this, window, cx| {
-                if let Some(workspace) = this.workspace {
-                    crate::shared::audit::open_audit(this.backend.clone(), workspace, window, cx);
-                }
+                this.open_workspace_dialog(Some("audit"), window, cx);
             }),
             command(
                 tr("transfer.import_menu"),
@@ -70,7 +68,12 @@ pub fn commands(workbench: &Workbench, cx: &App) -> Vec<ClientCommand<Backend>> 
                 tr("transfer.export_menu"),
                 crate::shared::transfer::confirm_export,
             ),
-            command(tr("tree.trash"), |this, _, cx| this.show_trash(cx)),
+            command(tr("tree.trash"), |this, window, cx| {
+                this.show_trash(window, cx)
+            }),
+            command(tr("workspace.settings"), |this, window, cx| {
+                this.open_workspace_dialog(None, window, cx);
+            }),
         ]);
     }
     commands.extend([

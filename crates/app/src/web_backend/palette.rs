@@ -51,9 +51,7 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
         commands.extend([
             command(tr("members.menu"), panels::open_members),
             command(tr("audit.menu"), |this: &mut Bench<T>, window, cx| {
-                if let Some(workspace) = this.workspace {
-                    crate::shared::audit::open_audit(this.backend.clone(), workspace, window, cx);
-                }
+                this.open_workspace_dialog(Some("audit"), window, cx);
             }),
             command(
                 tr("transfer.import_menu"),
@@ -63,9 +61,13 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
                 tr("transfer.export_menu"),
                 crate::shared::transfer::confirm_export,
             ),
-            command(tr("tree.trash"), |this: &mut Bench<T>, _, cx| {
-                panels::show_trash(this, cx)
-            }),
+            command(tr("tree.trash"), panels::show_trash),
+            command(
+                tr("workspace.settings"),
+                |this: &mut Bench<T>, window, cx| {
+                    this.open_workspace_dialog(None, window, cx);
+                },
+            ),
         ]);
     }
     commands.push(command(tr("account.menu"), panels::open_devices));

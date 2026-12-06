@@ -1,7 +1,9 @@
-//! The settings: one large dialog with its pages listed on the left, such
-//! as the account, the appearance, the keyboard shortcuts, and the plugins,
-//! and the chosen page beside them. The clients add their pages; the
-//! keyboard shortcuts are shared.
+//! Dialogs of pages: one large dialog with its pages listed on the left
+//! and the chosen page beside them. The settings are one, with the account,
+//! the appearance, the plugins, and the keyboard shortcuts; a workspace's
+//! members, audit log, trash, and transfers are another, and a document's
+//! sharing, history, and links a third, so that what belongs together is
+//! shown alike. The clients add their pages.
 
 use std::rc::Rc;
 
@@ -19,7 +21,7 @@ use gpui_kit::component::button::Button;
 
 type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
-/// A page of the settings.
+/// A page of a dialog of pages, such as the settings.
 #[derive(Clone)]
 pub struct SettingsPage {
     pub id: &'static str,
@@ -98,16 +100,27 @@ pub fn setting_row(
         .into_any_element()
 }
 
-/// The pages and the one shown.
-pub struct SettingsView {
+/// The pages of a dialog and the one shown.
+pub struct PagedView {
+    /// What the list of pages is named, and the heading above it, if any.
+    label: SharedString,
+    group: Option<SharedString>,
     pages: Vec<SettingsPage>,
     selected: usize,
     focus: FocusHandle,
 }
 
-impl SettingsView {
-    pub fn new(pages: Vec<SettingsPage>, selected: usize, cx: &mut Context<Self>) -> Self {
+impl PagedView {
+    pub fn new(
+        label: SharedString,
+        group: Option<SharedString>,
+        pages: Vec<SettingsPage>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let view = Self {
+            label,
+            group,
             selected: selected.min(pages.len().saturating_sub(1)),
             pages,
             focus: cx.focus_handle().tab_stop(true),
@@ -158,7 +171,7 @@ impl SettingsView {
 /// The width of the list of pages, in rem.
 const NAV: f32 = 14.0625;
 
-impl Render for SettingsView {
+impl Render for PagedView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let count = self.pages.len();
@@ -168,7 +181,7 @@ impl Render for SettingsView {
         let nav = v_flex()
             .id("settings-pages")
             .role(Role::TabList)
-            .aria_label(tr("shell.settings"))
+            .aria_label(self.label.clone())
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -189,15 +202,17 @@ impl Render for SettingsView {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(
-                div()
-                    .px_2()
-                    .pb_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child(tr("settings.options")),
-            )
+            .when_some(self.group.clone(), |this, group| {
+                this.child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(group),
+                )
+            })
             .children(self.pages.iter().enumerate().map(|(index, page)| {
                 let on = index == selected;
                 div()
@@ -263,6 +278,38 @@ impl Render for SettingsView {
     }
 }
 
+/// Opens a dialog of pages titled `title`, at the page `page` when it is
+/// one of them, and gives its list of pages focus.
+pub fn open_paged_dialog(
+    title: SharedString,
+    group: Option<SharedString>,
+    pages: Vec<SettingsPage>,
+    page: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<PagedView> {
+    let selected = page
+        .and_then(|page| pages.iter().position(|candidate| candidate.id == page))
+        .unwrap_or(0);
+    let view = cx.new(|cx| PagedView::new(title.clone(), group, pages, selected, cx));
+    let shown = view.clone();
+    let width = cx.theme().font_size * 56.25;
+    window.open_dialog(
+        cx,
+        dialog_part(move |dialog, window, _| {
+            let width = width.min(window.viewport_size().width - px(48.));
+            dialog
+                .title(title.clone())
+                .w(width)
+                .margin_top(px(60.))
+                .child(shown.clone())
+        }),
+    );
+    let focus = view.read(cx).focus.clone();
+    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+    view
+}
+
 impl<B: Hooks> Workbench<B> {
     /// Opens the settings, at a page when it is given.
     pub fn open_settings(
@@ -270,7 +317,7 @@ impl<B: Hooks> Workbench<B> {
         page: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<SettingsView> {
+    ) -> Entity<PagedView> {
         let mut pages = B::settings_pages(self, window, cx);
         // The account says where it is signed in, and signs out at its end.
         let host = super::workbench::server_host(&self.backend.label());
@@ -326,25 +373,64 @@ impl<B: Hooks> Workbench<B> {
             tr("command.keyboard_shortcuts"),
             shortcuts,
         ));
-        let selected = page
-            .and_then(|page| pages.iter().position(|candidate| candidate.id == page))
-            .unwrap_or(0);
-        let view = cx.new(|cx| SettingsView::new(pages, selected, cx));
-        let shown = view.clone();
-        let width = cx.theme().font_size * 56.25;
-        window.open_dialog(
+        open_paged_dialog(
+            tr("shell.settings"),
+            Some(tr("settings.options")),
+            pages,
+            page,
+            window,
             cx,
-            dialog_part(move |dialog, window, _| {
-                let width = width.min(window.viewport_size().width - px(48.));
-                dialog
-                    .title(tr("shell.settings"))
-                    .w(width)
-                    .margin_top(px(60.))
-                    .child(shown.clone())
-            }),
-        );
-        let focus = view.read(cx).focus.clone();
-        window.defer(cx, move |window, cx| window.focus(&focus, cx));
-        view
+        )
+    }
+
+    /// Opens the selected workspace's dialog, at a page when it is given:
+    /// its members and settings, audit log, trash, and transfers.
+    pub fn open_workspace_dialog(
+        &mut self,
+        page: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PagedView>> {
+        let workspace = self.workspace?;
+        let name = self
+            .workspaces
+            .iter()
+            .find(|summary| summary.workspace == workspace)
+            .map(super::workbench::workspace_name)
+            .unwrap_or_default();
+        let pages = B::workspace_pages(self, workspace, window, cx);
+        if pages.is_empty() {
+            return None;
+        }
+        Some(open_paged_dialog(name, None, pages, page, window, cx))
+    }
+
+    /// Opens the dialog of a document or folder, at a page when it is
+    /// given: sharing it, its history, and its tags and links.
+    pub fn open_document_dialog(
+        &mut self,
+        document: (super::model::ItemId, super::model::ItemId),
+        page: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PagedView>> {
+        let title = self
+            .documents
+            .iter()
+            .find(|item| item.resource == document.1)
+            .map(|item| super::text::display_title(&item.title))
+            .unwrap_or_default();
+        let pages = B::document_pages(self, document, window, cx);
+        if pages.is_empty() {
+            return None;
+        }
+        Some(open_paged_dialog(
+            title.into(),
+            None,
+            pages,
+            page,
+            window,
+            cx,
+        ))
     }
 }

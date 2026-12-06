@@ -346,7 +346,7 @@ fn token_background(chain: &[PartName], cx: &App) -> Hsla {
         let color = match part.name {
             "sidebar" | "sidebar-header" | "tree" | "tree-item" | "workspace-switcher"
             | "ribbon" | "status-bar" | "tab-bar" | "tab" => theme.sidebar,
-            "dialog" | "sheet" | "command-palette" | "notification" => theme.popover,
+            "dialog" | "command-palette" | "notification" => theme.popover,
             _ => continue,
         };
         return color;
@@ -879,14 +879,15 @@ pub const NOT_APPLIED_YET: [&str; 5] = [
     "presence-selection",
 ];
 
-/// The chain of a panel, such as members, sharing, or comments, in a sheet;
+/// The chain of a panel, such as members, sharing, or the audit log, in a
+/// dialog;
 /// `protected` for a panel that shows codes, safety numbers, or permission
 /// prompts (themes section 8).
 pub fn panel_chain(protected: bool) -> Chain {
     let panel = PartName::new("panel");
     vec![
         PartName::new("window"),
-        PartName::new("sheet"),
+        PartName::new("dialog"),
         if protected { panel.protected() } else { panel },
     ]
 }
@@ -1071,8 +1072,8 @@ pub fn protected_surface(overlay: bool, cx: &App) -> Div {
         .pinned_sans()
 }
 
-/// Whether a protected surface with controls is shown: a protected sheet,
-/// dialog, or confirmation, or the sign-in screen.
+/// Whether a protected surface with controls is shown: a protected dialog,
+/// page, or confirmation, or the sign-in screen.
 #[derive(Default)]
 pub struct ProtectedShown(bool);
 
@@ -1097,12 +1098,12 @@ pub fn protect_controls(cx: &mut App) {
     cx.defer(super::contrast::guard);
 }
 
-/// Restores the theme's colors once no protected sheet or dialog is open:
+/// Restores the theme's colors once no protected dialog is open:
 /// called when the workbench is drawn, after sign-in and after an overlay
 /// closes.
 pub fn release_protected_controls(window: &mut Window, cx: &mut App) {
     use gpui_kit::component::WindowExt as _;
-    if !ProtectedShown::active(cx) || window.has_active_sheet(cx) || window.has_active_dialog(cx) {
+    if !ProtectedShown::active(cx) || window.has_active_dialog(cx) {
         return;
     }
     release(cx);
@@ -1247,7 +1248,6 @@ pub fn safe_code(text: impl Into<SharedString>, cx: &App) -> gpui_kit::component
 
 type Dialog = gpui_kit::component::dialog::Dialog;
 type AlertDialog = gpui_kit::component::dialog::AlertDialog;
-type Sheet = gpui_kit::component::sheet::Sheet;
 
 /// Wraps the builder of a dialog so that the dialog takes the theme's rules
 /// for `dialog` (themes section 4.3): `window.open_dialog(cx,
@@ -1269,46 +1269,30 @@ where
     move |alert, window, cx| build(alert, window, cx).themed(&chain(&["window", "dialog"]), cx)
 }
 
-/// Wraps the builder of a sheet so that it takes the rules for `sheet`.
-pub fn sheet_part<F>(build: F) -> impl Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static
-where
-    F: Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static,
-{
-    move |sheet, window, cx| build(sheet, window, cx).themed(&chain(&["window", "sheet"]), cx)
-}
-
-/// The content of a sheet as assistive technology meets it: a dialog named
-/// by the sheet's title, which takes focus when the sheet opens (see
-/// [`focus_sheet`]). GPUI Kit's sheets have no role or name and keep focus
-/// on themselves, so that a screen reader said only the window's name
-/// (WCAG 4.1.2, 2.4.3). Sets the sheet's title and width too.
-pub fn dialog_sheet(
-    sheet: Sheet,
-    title: impl Into<SharedString>,
-    width: Pixels,
-    focus: &FocusHandle,
-    content: impl IntoElement,
-) -> Sheet {
-    let title: SharedString = title.into();
-    sheet.title(title.clone()).size(width).child(
-        div()
-            .id("sheet-dialog")
-            .role(Role::Dialog)
-            .aria_label(title)
-            .test_support()
-            .track_focus(focus)
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(content),
-    )
-}
-
-/// Moves focus into a sheet just opened with [`dialog_sheet`], after the
-/// sheet took it for itself; closing the sheet returns it as before.
-pub fn focus_sheet(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
-    let focus = focus.clone();
-    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+/// Opens a dialog titled `title` holding one view, such as the
+/// notifications: the same frame as the dialogs of pages, without their
+/// list. The dialog is named by its title and takes focus.
+pub fn open_panel_dialog(title: SharedString, content: AnyView, window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::WindowExt as _;
+    let width = Theme::global(cx).font_size * 36.;
+    window.open_dialog(
+        cx,
+        dialog_part(move |dialog, window, _| {
+            let width = width.min(window.viewport_size().width - px(48.));
+            let height = (window.viewport_size().height - px(200.)).clamp(px(240.), px(640.));
+            dialog
+                .title(title.clone())
+                .w(width)
+                .margin_top(px(60.))
+                .child(
+                    div()
+                        .id("panel-dialog")
+                        .max_h(height)
+                        .overflow_y_scroll()
+                        .child(content.clone()),
+                )
+        }),
+    );
 }
 
 /// The chain of a protected dialog: it takes no rule that could hide, move,
@@ -1357,28 +1341,6 @@ where
         protect_controls(cx);
         build(dialog, window, cx)
             .themed(&protected_dialog_chain(), cx)
-            .bg(Hsla {
-                a: 1.,
-                ..colors.popover
-            })
-            .text_color(colors.popover_foreground)
-            .pinned_sans()
-    }
-}
-
-/// Wraps the builder of a protected sheet, as [`protected_dialog`].
-pub fn protected_sheet<F>(build: F) -> impl Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static
-where
-    F: Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static,
-{
-    move |sheet, window, cx| {
-        let colors = safe_colors(cx);
-        protect_controls(cx);
-        build(sheet, window, cx)
-            .themed(
-                &[PartName::new("window"), PartName::new("sheet").protected()],
-                cx,
-            )
             .bg(Hsla {
                 a: 1.,
                 ..colors.popover
@@ -1868,7 +1830,7 @@ mod tests {
         assert_eq!(foreground(cx), faint);
     }
 
-    /// Every dialog, confirmation, and sheet the client opens takes the
+    /// Every dialog and confirmation the client opens takes the
     /// theme's rules, or is protected (themes sections 4.3 and 8): a new
     /// overlay opened without one of the wrappers fails this test.
     #[test]
@@ -1891,7 +1853,7 @@ mod tests {
         let mut unwrapped = Vec::new();
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
-            for opener in [".open_dialog(", ".open_alert_dialog(", ".open_sheet("] {
+            for opener in [".open_dialog(", ".open_alert_dialog("] {
                 for (at, _) in text.match_indices(opener) {
                     let line_start = text[..at].rfind('\n').map_or(0, |start| start + 1);
                     if text[line_start..at].trim_start().starts_with("//") {
@@ -1902,7 +1864,7 @@ mod tests {
                         continue;
                     };
                     let builder = rest.trim_start();
-                    let wrapped = ["dialog_part(", "alert_part(", "sheet_part(", "protected_"]
+                    let wrapped = ["dialog_part(", "alert_part(", "protected_"]
                         .iter()
                         .any(|wrapper| builder.starts_with(wrapper));
                     if !wrapped {

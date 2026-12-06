@@ -869,9 +869,6 @@ impl<B: Hooks> Workbench<B> {
                     .map(workspace_name)
             })
             .unwrap_or_else(|| tr("shell.choose_workspace"));
-        let editable = self
-            .workspace
-            .is_some_and(|workspace| self.can_edit_in(workspace));
         let switcher = Button::new("workspace-menu")
             .ghost()
             .small()
@@ -890,7 +887,7 @@ impl<B: Hooks> Workbench<B> {
             )
             .tooltip(tr("workbench.workspace_menu"))
             .accessibility_label(tr_with("shell.workspace_named", &[("name", &name)]))
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, window, cx| {
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, _, cx| {
                 let Some(workbench) = this.upgrade() else {
                     return popup;
                 };
@@ -920,7 +917,9 @@ impl<B: Hooks> Workbench<B> {
                             }),
                     );
                 }
-                let new_workspace = this.clone();
+                // The workspaces, then creating one and the selected one's
+                // dialog, as settings are kept in theirs.
+                let (new_workspace, manage) = (this.clone(), this.clone());
                 popup = popup.separator().item(
                     PopupMenuItem::new(tr("workbench.new_workspace")).on_click(
                         move |_, window, cx| {
@@ -931,19 +930,15 @@ impl<B: Hooks> Workbench<B> {
                     ),
                 );
                 if selected.is_some() {
-                    popup = popup.separator();
-                    if editable {
-                        let folder = this.clone();
-                        popup =
-                            popup.item(PopupMenuItem::new(tr("workbench.new_folder")).on_click(
-                                move |_, window, cx| {
-                                    folder
-                                        .update(cx, |this, cx| this.new_folder(window, cx))
-                                        .ok();
-                                },
-                            ));
-                    }
-                    popup = B::workspace_menu(&this, popup, window, cx);
+                    popup = popup.item(PopupMenuItem::new(tr("workspace.settings")).on_click(
+                        move |_, window, cx| {
+                            manage
+                                .update(cx, |this, cx| {
+                                    this.open_workspace_dialog(None, window, cx);
+                                })
+                                .ok();
+                        },
+                    ));
                 }
                 popup
             });

@@ -2,7 +2,6 @@
 //! (F-ORG-3), in a sheet opened from above the document. The sheet also
 //! copies a link to the document, to paste into another one.
 
-use crate::shared::theme_parts::{dialog_sheet, focus_sheet, sheet_part};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -10,9 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -350,51 +347,13 @@ impl<B: References> Render for DocumentDetails<B> {
     }
 }
 
-/// Opens the tags and backlinks of the open document in a sheet.
+/// Shows the open document's tags and links in the right sidebar.
 pub fn open_details<B: Hooks + References>(
     workbench: &mut Workbench<B>,
-    window: &mut Window,
+    _: &mut Window,
     cx: &mut Context<Workbench<B>>,
 ) {
-    let Some(editor) = workbench.editor.clone() else {
-        return;
-    };
-    let (workspace, resource) = {
-        let editor = editor.read(cx);
-        (editor.workspace(), editor.resource())
-    };
-    let title = workbench
-        .documents
-        .iter()
-        .find(|item| item.resource == resource)
-        .map(|item| item.title.clone())
-        .unwrap_or_default();
-    let backend = workbench.backend.clone();
-    let details =
-        cx.new(|cx| DocumentDetails::new(backend, workspace, resource, title.clone(), window, cx));
-    cx.subscribe_in(&details, window, |this, _, event, window, cx| {
-        let DetailsEvent::Open(resource) = event;
-        window.close_sheet(cx);
-        this.open_document(*resource, window, cx);
-    })
-    .detach();
-    let heading = tr_with("tags.sheet_title", &[("title", &display_title(&title))]);
-    // The sheet is a dialog named by its title, and takes focus.
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        sheet_part(move |sheet, _, _| {
-            dialog_sheet(
-                sheet,
-                heading.clone(),
-                px(380.),
-                &content_focus,
-                details.clone(),
-            )
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
+    workbench.show_right_view(super::shell::RightView::Links, cx);
 }
 
 /// Keeps the links and tags of the active document for the right sidebar.

@@ -72,11 +72,14 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
         .unwrap();
         cx.run_until_parked();
     };
-    let choose = |cx: &mut TestAppContext, label_key: &str| {
-        let label = crate::i18n::tr(label_key);
+    // The workspace's dialog at its transfers, and the button `id` there.
+    let choose = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            crate::shared::choose_menu_item(window, "workspace-menu", &label, cx);
+            gpui_kit::component::WindowExt::close_dialog(window, cx);
+            window.render_frame(cx);
+            crate::shared::open_workspace_page(window, &crate::i18n::tr("transfer.title"), cx);
+            window.click(id, cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -89,7 +92,7 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     std::fs::write(&csv, "First,one\nSecond,two\n").unwrap();
     let markdown = files.path().join("Plan.md");
     std::fs::write(&markdown, "# Plan\n").unwrap();
-    choose(cx, "transfer.import_menu");
+    choose(cx, "transfer-import");
     cx.simulate_path_prompt_response(move |_| Some(vec![csv, markdown]));
     let titles = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
         let mut titles: Vec<(String, String)> = engine
@@ -132,7 +135,7 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    choose(cx, "transfer.export_menu");
+    choose(cx, "transfer-export");
     click(cx, "export-format-0");
     settle(cx, "export the document", &|cx| {
         cx.did_prompt_for_new_path()
@@ -144,7 +147,7 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     assert!(std::fs::read_to_string(&saved).unwrap().starts_with("Plan"));
 
     // Or as Markdown files, into a new directory named after it.
-    choose(cx, "transfer.export_menu");
+    choose(cx, "transfer-export");
     click(cx, "export-markdown");
     let destination = tempfile::tempdir().unwrap();
     let chosen = destination.path().to_path_buf();

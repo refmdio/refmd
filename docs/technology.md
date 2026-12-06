@@ -243,7 +243,7 @@ evaluation against WCAG 2.2 of both clients and the server pages.
   which the platform adapters expose: AT-SPI on Linux, NSAccessibility on
   macOS, and UI Automation on Windows. GPUI Kit's components carry roles,
   names, states, and focus into it. A test renders every screen of the
-  desktop client, including each sheet and dialog, and fails if a control
+  desktop client, including each dialog, and fails if a control
   that assistive technology reaches has no name.
 - **Keyboard.** Every control is reached with Tab and Shift+Tab, and every
   command is in the command palette, with a shortcut the user can change.

@@ -1216,7 +1216,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
                 "ribbon-trash",
                 gpui_kit::assets::IconName::Trash,
                 crate::i18n::tr("tree.trash"),
-                cx.listener(|this, _, _, cx| panels::show_trash(this, cx)),
+                cx.listener(|this, _, window, cx| panels::show_trash(this, window, cx)),
             ),
         ]
     }
@@ -1238,13 +1238,6 @@ impl<T: Transport> Hooks for WebBackend<T> {
             .upgrade()
             .is_none_or(|workbench| workbench.read(cx).can_edit_open(cx));
         panels::document_menu(this, menu, editable)
-    }
-
-    fn place_view(
-        workbench: &Workbench<Self>,
-        cx: &mut gpui_kit::Context<Workbench<Self>>,
-    ) -> Option<gpui_kit::AnyElement> {
-        panels::place_view(workbench, cx)
     }
 
     fn prepare_side_views(
@@ -1274,13 +1267,22 @@ impl<T: Transport> Hooks for WebBackend<T> {
         workbench.extra.comments = None;
     }
 
-    fn workspace_menu(
-        this: &gpui_kit::WeakEntity<Workbench<Self>>,
-        menu: gpui_kit::component::menu::PopupMenu,
-        _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
-    ) -> gpui_kit::component::menu::PopupMenu {
-        panels::workspace_menu(this, menu)
+    fn workspace_pages(
+        workbench: &mut Workbench<Self>,
+        workspace: ItemId,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        panels::workspace_pages(workbench, workspace, window, cx)
+    }
+
+    fn document_pages(
+        workbench: &mut Workbench<Self>,
+        document: (ItemId, ItemId),
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        panels::document_pages(workbench, document, window, cx)
     }
 
     fn settings_pages(

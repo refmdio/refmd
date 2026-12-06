@@ -4,7 +4,6 @@
 //! that members' clients reported in encrypted entries.
 
 use crate::shared::theme_parts::{Themed as _, panel_chain};
-use crate::shared::theme_parts::{dialog_sheet, focus_sheet, sheet_part};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -154,51 +153,19 @@ impl<B: Audit> AuditPanel<B> {
     }
 }
 
-/// Opens the audit log of a workspace in a sheet.
-pub fn open_audit<B: Audit>(
+/// The audit log of a workspace, as a page of the workspace's dialog.
+pub fn audit_page<B: Audit>(
     backend: Rc<B>,
     workspace: ItemId,
     window: &mut Window,
     cx: &mut App,
-) -> Entity<AuditPanel<B>> {
-    use gpui_kit::component::WindowExt as _;
+) -> super::settings_view::SettingsPage {
     let panel = cx.new(|cx| AuditPanel::new(backend, workspace, window, cx));
-    let shown = panel.clone();
-    // The sheet is a dialog named by its title, and takes focus.
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        sheet_part(move |sheet, _, _| {
-            dialog_sheet(
-                sheet,
-                tr("audit.title"),
-                px(520.),
-                &content_focus,
-                shown.clone(),
-            )
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
-    panel
-}
-
-/// The workspace menu's command that opens the selected workspace's audit
-/// log.
-pub fn audit_menu_item<H: super::workbench::Hooks + Audit>(
-    workbench: &WeakEntity<super::workbench::Workbench<H>>,
-) -> gpui_kit::component::menu::PopupMenuItem {
-    let workbench = workbench.clone();
-    gpui_kit::component::menu::PopupMenuItem::new(tr("audit.menu")).on_click(
-        move |_, window, cx| {
-            workbench
-                .update(cx, |this, cx| {
-                    if let Some(workspace) = this.workspace {
-                        open_audit(this.backend.clone(), workspace, window, cx);
-                    }
-                })
-                .ok();
-        },
+    super::settings_view::SettingsPage::view(
+        "audit",
+        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ScrollText),
+        tr("audit.title"),
+        panel,
     )
 }
 

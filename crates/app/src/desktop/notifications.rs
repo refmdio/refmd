@@ -3,7 +3,6 @@
 //! to what it is about.
 
 use crate::shared::theme_parts::{Themed as _, panel_chain};
-use crate::shared::theme_parts::{dialog_sheet, focus_sheet, sheet_part};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -295,7 +294,7 @@ impl Workbench {
         let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
             let NotificationsEvent::Open(item) = event;
             this.extra.unread.set((None, 0));
-            window.close_sheet(cx);
+            window.close_dialog(cx);
             match (item.workspace, item.resource) {
                 (Some(workspace), Some(resource)) => {
                     this.select_workspace(ItemId::from(workspace), cx);
@@ -322,23 +321,13 @@ impl Workbench {
         });
         self.subscriptions.push(subscription);
         self.extra.unread.set((None, 0));
-        let sheet_panel = panel.clone();
-        // The sheet is a dialog named by its title, and takes focus.
-        let sheet_focus = cx.focus_handle();
-        let content_focus = sheet_focus.clone();
-        window.open_sheet(
+        // A dialog, as the settings and a workspace's are.
+        crate::shared::theme_parts::open_panel_dialog(
+            tr("notifications.title"),
+            panel.clone().into(),
+            window,
             cx,
-            sheet_part(move |sheet, _, _| {
-                dialog_sheet(
-                    sheet,
-                    tr("notifications.title"),
-                    px(420.),
-                    &content_focus,
-                    sheet_panel.clone(),
-                )
-            }),
         );
-        focus_sheet(&sheet_focus, window, cx);
         panel
     }
 }

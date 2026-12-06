@@ -155,7 +155,6 @@ const NAMES_1: &[&str] = &[
     "status-bar",
     "command-palette",
     "dialog",
-    "sheet",
     "panel",
     "notification",
     "banner",

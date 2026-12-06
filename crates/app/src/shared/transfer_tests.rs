@@ -6,8 +6,7 @@ use std::rc::Rc;
 use futures::stream::LocalBoxStream;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext as _, Bounds, SharedString, TestAppContext, WeakEntity, WindowBounds, WindowOptions,
-    px, size,
+    AppContext as _, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
 };
 
 use super::{ExportReport, ImportReport, Transfer, export_message, import_message};
@@ -76,14 +75,13 @@ impl Hooks for Fake {
 
     fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
 
-    fn workspace_menu(
-        this: &WeakEntity<Workbench<Self>>,
-        menu: gpui_kit::component::menu::PopupMenu,
+    fn workspace_pages(
+        _: &mut Workbench<Self>,
+        _: ItemId,
         _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
-    ) -> gpui_kit::component::menu::PopupMenu {
-        menu.item(super::import_menu_item(this))
-            .item(super::export_menu_item(this))
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        vec![super::transfer_page(&cx.entity().downgrade())]
     }
 }
 
@@ -178,14 +176,21 @@ fn imports_into_the_workspace_and_exports_it_after_confirming(cx: &mut TestAppCo
         Some(WORKSPACE)
     );
 
+    // From the workspace's dialog, opened from its menu.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         crate::shared::choose_menu_item(
             window,
             "workspace-menu",
-            &crate::i18n::tr("transfer.import_menu"),
+            &crate::i18n::tr("workspace.settings"),
             cx,
         );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("transfer-import", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -194,12 +199,7 @@ fn imports_into_the_workspace_and_exports_it_after_confirming(cx: &mut TestAppCo
     // Exporting asks first, naming what is exported.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("transfer.export_menu"),
-            cx,
-        );
+        window.click("transfer-export", cx);
     })
     .unwrap();
     cx.run_until_parked();

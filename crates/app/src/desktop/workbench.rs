@@ -2,10 +2,9 @@
 //! comments, history, attachments, the preview, the account, and the views of
 //! folders and the trash.
 
-use crate::shared::theme_parts::{dialog_sheet, focus_sheet, protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use refmd_engine::{Changes, Id};
@@ -356,39 +355,74 @@ impl Hooks for Backend {
             Place::Folder(folder) if workbench.documents.iter().any(|d| d.resource == folder) => {
                 Some(workbench.render_folder(folder, cx))
             }
-            Place::Trash => workbench
-                .extra
-                .trash
-                .clone()
-                .map(|view| view.into_any_element()),
             _ => None,
         }
     }
 
-    fn workspace_menu(
-        this: &WeakEntity<Workbench>,
-        menu: PopupMenu,
-        _: &mut Window,
-        _: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        let (members, trash) = (this.clone(), this.clone());
-        menu.item(
-            PopupMenuItem::new(tr("members.menu")).on_click(move |_, window, cx| {
-                members
-                    .update(cx, |this, cx| this.open_members(window, cx))
-                    .ok();
-            }),
-        )
-        .item(crate::shared::audit::audit_menu_item(this))
-        .separator()
-        .item(crate::shared::transfer::import_menu_item(this))
-        .item(crate::shared::transfer::export_menu_item(this))
-        .separator()
-        .item(
-            PopupMenuItem::new(tr("tree.trash")).on_click(move |_, _, cx| {
-                trash.update(cx, |this, cx| this.show_trash(cx)).ok();
-            }),
-        )
+    fn workspace_pages(
+        workbench: &mut Workbench,
+        workspace: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        use crate::shared::settings_view::SettingsPage;
+        use gpui_kit::assets::IconName as Lucide;
+        let members = workbench.members_entity(workspace, window, cx);
+        let trash = workbench.trash_entity(workspace, cx);
+        let this = cx.entity().downgrade();
+        vec![
+            // The members' safety numbers make the page a protected part
+            // (themes section 8).
+            SettingsPage::view(
+                "members",
+                gpui_kit::component::Icon::new(Lucide::Users),
+                tr("members.page"),
+                members,
+            )
+            .protected(),
+            crate::shared::audit::audit_page(workbench.backend.clone(), workspace, window, cx),
+            SettingsPage::view(
+                "trash",
+                gpui_kit::component::Icon::new(Lucide::Trash),
+                tr("tree.trash"),
+                trash,
+            ),
+            crate::shared::transfer::transfer_page(&this),
+        ]
+    }
+
+    fn document_pages(
+        workbench: &mut Workbench,
+        document: (ItemId, ItemId),
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        use crate::shared::settings_view::SettingsPage;
+        use gpui_kit::assets::IconName as Lucide;
+        let folder = workbench
+            .documents
+            .iter()
+            .any(|item| item.resource == document.1 && item.is_folder());
+        let mut pages = Vec::new();
+        if workbench.backend.engine().can_share(Id::from(document.0)) {
+            let sharing = workbench.sharing_entity(document, cx);
+            pages.push(SettingsPage::view(
+                "share",
+                gpui_kit::component::Icon::new(Lucide::Share2),
+                tr("sharing.page"),
+                sharing,
+            ));
+        }
+        if !folder {
+            let history = workbench.history_entity(document, window, cx);
+            pages.push(SettingsPage::view(
+                "history",
+                gpui_kit::component::Icon::new(Lucide::Clock),
+                tr("history.title"),
+                history,
+            ));
+        }
+        pages
     }
 
     fn ribbon_actions(_: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
@@ -403,7 +437,7 @@ impl Hooks for Backend {
                 "ribbon-trash",
                 gpui_kit::assets::IconName::Trash,
                 tr("tree.trash"),
-                cx.listener(|this, _, _, cx| this.show_trash(cx)),
+                cx.listener(|this, _, window, cx| this.show_trash(window, cx)),
             ),
         ]
     }
@@ -620,11 +654,13 @@ impl Workbench {
         self.extra.members.as_ref()
     }
 
-    /// Opens the members sheet of the selected workspace.
-    pub fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = self.workspace else {
-            return;
-        };
+    /// The members panel of a workspace, made once for it.
+    fn members_entity(
+        &mut self,
+        workspace: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<MembersPanel<Backend>> {
         let reuse = self
             .extra
             .members
@@ -655,7 +691,7 @@ impl Workbench {
                 panel.update(cx, |panel, cx| panel.set_extra(recommendations.into(), cx));
                 let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                     let MembersEvent::Left = event;
-                    window.close_sheet(cx);
+                    window.close_dialog(cx);
                     this.extra.members = None;
                     this.refresh_lists(cx);
                 });
@@ -665,22 +701,12 @@ impl Workbench {
             }
         };
         panel.update(cx, |panel, cx| panel.refresh(cx));
-        let name = self
-            .workspaces
-            .iter()
-            .find(|summary| summary.workspace == workspace)
-            .map(workspace_name)
-            .unwrap_or_default();
-        // The sheet is a dialog named by its title, and takes focus.
-        let sheet_focus = cx.focus_handle();
-        let content_focus = sheet_focus.clone();
-        window.open_sheet(
-            cx,
-            protected_sheet(move |sheet, _, _| {
-                dialog_sheet(sheet, name.clone(), px(440.), &content_focus, panel.clone())
-            }),
-        );
-        focus_sheet(&sheet_focus, window, cx);
+        panel
+    }
+
+    /// Opens the selected workspace's dialog at its members.
+    pub fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workspace_dialog(Some("members"), window, cx);
     }
 
     /// The account panel, once opened.
@@ -831,16 +857,14 @@ impl Workbench {
         self.extra.history.as_ref()
     }
 
-    /// Opens the history of the open document.
-    pub fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
-            return;
-        };
+    /// The history panel of a document.
+    fn history_entity(
+        &mut self,
+        (workspace, resource): (ItemId, ItemId),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::shared::history::HistoryPanel<Backend>> {
         self.save_editor(cx);
-        let (workspace, resource) = {
-            let editor = editor.read(cx);
-            (editor.workspace(), editor.resource())
-        };
         let backend = self.backend.clone();
         let panel = cx
             .new(|cx| crate::shared::history::HistoryPanel::new(backend, workspace, resource, cx));
@@ -849,26 +873,23 @@ impl Workbench {
             if let Some(editor) = &this.editor {
                 editor.update(cx, |editor, cx| editor.refresh(window, cx));
             }
-            window.close_sheet(cx);
+            window.close_dialog(cx);
         });
         self.subscriptions.push(subscription);
         self.extra.history = Some(panel.clone());
-        // The sheet is a dialog named by its title, and takes focus.
-        let sheet_focus = cx.focus_handle();
-        let content_focus = sheet_focus.clone();
-        window.open_sheet(
-            cx,
-            sheet_part(move |sheet, _, _| {
-                dialog_sheet(
-                    sheet,
-                    tr("history.title"),
-                    px(440.),
-                    &content_focus,
-                    panel.clone(),
-                )
-            }),
-        );
-        focus_sheet(&sheet_focus, window, cx);
+        panel
+    }
+
+    /// Opens the open document's dialog at its history.
+    pub fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let document = {
+            let editor = editor.read(cx);
+            (editor.workspace(), editor.resource())
+        };
+        self.open_document_dialog(document, Some("history"), window, cx);
     }
 
     /// Switches the open document between its text and its preview.

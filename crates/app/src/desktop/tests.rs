@@ -859,12 +859,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("members.menu"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -952,6 +947,7 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal_in_settings(window, "verify-identity", cx);
         window.click("verify-identity", cx);
     })
     .unwrap();
@@ -1153,12 +1149,7 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("tree.trash"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("tree.trash"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1172,6 +1163,7 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
 
     // Trash the document and delete it permanently after confirmation.
     cx.update_window(handle, |_, window, cx| {
+        gpui_kit::component::WindowExt::close_dialog(window, cx);
         workbench.update(cx, |workbench, cx| {
             workbench.open_document(crate::shared::ItemId::from(plan), window, cx)
         });
@@ -1199,7 +1191,7 @@ fn moves_trashes_restores_and_purges_documents(cx: &mut TestAppContext) {
             })
     }));
     cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |workbench, cx| workbench.show_trash(cx));
+        workbench.update(cx, |workbench, cx| workbench.show_trash(window, cx));
         window.render_frame(cx);
         window.click(("purge-document", 0usize), cx);
     })
@@ -1527,12 +1519,7 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("members.menu"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1540,9 +1527,11 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     // Beyond the server's limit of 365 days of trash.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal_in_settings(window, "trash-days", cx);
         window.click("trash-days", cx);
         window.press("ctrl-a", cx);
         window.input("400", cx);
+        crate::shared::reveal_in_settings(window, "save-settings", cx);
         window.click("save-settings", cx);
     })
     .unwrap();
@@ -1556,12 +1545,15 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     }));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal_in_settings(window, "trash-days", cx);
         window.click("trash-days", cx);
         window.press("ctrl-a", cx);
         window.input("60", cx);
+        crate::shared::reveal_in_settings(window, "workspace-name", cx);
         window.click("workspace-name", cx);
         window.press("ctrl-a", cx);
         window.input("Team notes", cx);
+        crate::shared::reveal_in_settings(window, "save-settings", cx);
         window.click("save-settings", cx);
     })
     .unwrap();
@@ -2512,12 +2504,7 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     // A member holding manage_workspace recommends the module at an address.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::choose_menu_item(
-            window,
-            "workspace-menu",
-            &crate::i18n::tr("members.menu"),
-            cx,
-        );
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2533,6 +2520,7 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal_in_settings(window, "recommend-address", cx);
         window.click("recommend-address", cx);
         window.input(&address, cx);
         window.press("enter", cx);
@@ -2549,7 +2537,7 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     // Members are offered it in the plugins sheet, checked against its hash.
     let workbench_backend = backend.clone();
     cx.update_window(handle, |_, window, cx| {
-        gpui_kit::component::WindowExt::close_sheet(window, cx);
+        gpui_kit::component::WindowExt::close_dialog(window, cx);
         workbench.update(cx, |workbench, cx| workbench.open_plugins(window, cx));
     })
     .unwrap();

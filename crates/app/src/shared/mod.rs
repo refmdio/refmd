@@ -104,11 +104,18 @@ pub(crate) fn reveal_in_settings(
     let id = id.into();
     for _ in 0..40 {
         window.render_frame(cx);
-        if window.try_find("settings-content").is_none()
-            || window
-                .try_find(id.clone())
-                .is_none_or(|element| element.visible())
-        {
+        // Done when the whole control is within the page's view, where a
+        // click at its middle reaches it.
+        let Some(page) = window
+            .try_find("settings-content")
+            .map(|page| page.bounds())
+        else {
+            return;
+        };
+        let Some(control) = window.try_find(id.clone()).map(|control| control.bounds()) else {
+            return;
+        };
+        if control.top() >= page.top() && control.bottom() <= page.bottom() {
             return;
         }
         window.scroll(
@@ -127,15 +134,42 @@ pub(crate) fn open_settings_page(
     label: &str,
     cx: &mut gpui_kit::App,
 ) {
-    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
     window.click("open-settings", cx);
     window.render_frame(cx);
+    choose_page(window, label, cx);
+}
+
+/// Opens the selected workspace's dialog from its menu and shows the page
+/// labelled `label`, as a person would with the pointer.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn open_workspace_page(
+    window: &mut gpui_kit::Window,
+    label: &str,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    choose_menu_item(
+        window,
+        "workspace-menu",
+        &crate::i18n::tr("workspace.settings"),
+        cx,
+    );
+    window.render_frame(cx);
+    choose_page(window, label, cx);
+}
+
+/// Shows the page labelled `label` of the dialog of pages open.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn choose_page(window: &mut gpui_kit::Window, label: &str, cx: &mut gpui_kit::App) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     let page = window
         .find_all_by_role(gpui_kit::Role::Tab)
         .into_iter()
         .find(|tab| tab.label() == Some(label))
-        .unwrap_or_else(|| panic!("no settings page {label}"));
+        .unwrap_or_else(|| panic!("no page {label}"));
     let center = page.bounds().center();
     window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
     window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+    window.render_frame(cx);
 }

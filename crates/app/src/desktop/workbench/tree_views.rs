@@ -1,14 +1,11 @@
 //! The views of the document tree beyond the editor: a selected folder, the
 //! trash, and choosing where to move a document or folder.
 
-use crate::shared::theme_parts::{dialog_sheet, focus_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use refmd_engine::Id;
 
@@ -21,7 +18,7 @@ fn display_title(title: &str) -> SharedString {
 }
 use crate::desktop::backend::Backend;
 use crate::desktop::backend::{describe, now};
-use crate::i18n::{tr, tr_with};
+use crate::i18n::tr;
 use crate::shared::panels::sharing::SharingPanel;
 use crate::shared::panels::trash::{TrashEvent, TrashView};
 
@@ -44,14 +41,12 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Shows the documents and folders in the trash.
-    pub fn show_trash(&mut self, cx: &mut Context<Self>) {
-        let Some(workspace) = self.workspace else {
-            return;
-        };
-        self.save_editor(cx);
-        self.editor = None;
-        self.place = Place::Trash;
+    /// The trash of a workspace: the documents and folders in it.
+    pub(super) fn trash_entity(
+        &mut self,
+        workspace: ItemId,
+        cx: &mut Context<Self>,
+    ) -> Entity<TrashView<Backend>> {
         let backend = self.backend.clone();
         let view = cx.new(|cx| TrashView::new(backend, workspace, cx));
         let subscription = cx.subscribe(&view, |this, _, event, cx| {
@@ -59,8 +54,13 @@ impl Workbench {
             this.refresh_lists(cx);
         });
         self.subscriptions.push(subscription);
-        self.extra.trash = Some(view);
-        self.refresh_lists(cx);
+        self.extra.trash = Some(view.clone());
+        view
+    }
+
+    /// Opens the selected workspace's dialog at its trash.
+    pub fn show_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workspace_dialog(Some("trash"), window, cx);
     }
 
     /// Renames the shown folder to the name in its field.
@@ -86,13 +86,12 @@ impl Workbench {
         self.finish(result, window, cx);
     }
 
-    /// Opens the share dialog of the open document or shown folder.
-    pub fn share_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(workspace), Some(target)) =
-            (self.workspace, crate::shared::moving::target(self, cx))
-        else {
-            return;
-        };
+    /// The sharing panel of a document or folder.
+    pub(super) fn sharing_entity(
+        &mut self,
+        (workspace, target): (ItemId, ItemId),
+        cx: &mut Context<Self>,
+    ) -> Entity<SharingPanel<Backend>> {
         let backend = self.backend.clone();
         // Publications carry the diagrams the plugins draw, as images.
         let panel = cx.new(|cx| {
@@ -101,29 +100,17 @@ impl Workbench {
             SharingPanel::new(backend, workspace, target, cx).with_renderer(Some(renderer))
         });
         self.extra.share = Some(panel.clone());
-        let name = self
-            .documents
-            .iter()
-            .find(|document| document.resource == target)
-            .map(|document| display_title(&document.title))
-            .unwrap_or_default();
-        // A sheet, as on the web: sharing has many fields and a list.
-        // The sheet is a dialog named by its title, and takes focus.
-        let sheet_focus = cx.focus_handle();
-        let content_focus = sheet_focus.clone();
-        window.open_sheet(
-            cx,
-            sheet_part(move |sheet, _, _| {
-                dialog_sheet(
-                    sheet,
-                    tr_with("tree.share_title", &[("name", &name)]),
-                    px(420.),
-                    &content_focus,
-                    panel.clone(),
-                )
-            }),
-        );
-        focus_sheet(&sheet_focus, window, cx);
+        panel
+    }
+
+    /// Opens the dialog of the open document or shown folder at sharing it.
+    pub fn share_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(target)) =
+            (self.workspace, crate::shared::moving::target(self, cx))
+        else {
+            return;
+        };
+        self.open_document_dialog((workspace, target), Some("share"), window, cx);
     }
 
     /// The share panel, once opened.

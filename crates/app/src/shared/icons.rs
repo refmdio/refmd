@@ -47,6 +47,7 @@ app_icons!(
     Presentation,
     Puzzle,
     Settings,
+    ScrollText,
     Share2,
     SquareTerminal,
     Tags,

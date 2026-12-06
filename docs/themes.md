@@ -185,7 +185,7 @@ Version 1:
 | `editor` | The editor of a document, with `[mode]` |
 | `status-bar` | The status bar |
 | `command-palette` | The command palette |
-| `dialog`, `sheet` | Dialogs and side sheets |
+| `dialog` | Dialogs: the settings, a workspace's and a document's dialogs of pages, notifications, and confirmations |
 | `panel` | Panels such as members, sharing, history, and comments |
 | `notification`, `banner` | Notifications and banners |
 | `comment`, `presence-caret`, `presence-selection` | Comments and other editors' carets and selections |
@@ -307,7 +307,7 @@ limited only where a theme could otherwise harm the user:
   value and per part (section 4.1).
 - **Hide or disguise what protects the user.** The warning that history has
   forked, verification codes and safety numbers, device enrollment codes, the
-  recovery key, plugins' permission and network prompts and the sheets that
+  recovery key, plugins' permission and network prompts and the pages that
   hold them, the warnings before a document is exported or published as
   plain text, sign-in, and the confirmations to replace or uninstall a theme
   are drawn in colors of their own: the theme's colors, raised to the
@@ -316,7 +316,7 @@ limited only where a theme could otherwise harm the user:
   change the text of these parts, nor of the window that holds the fork
   warning, which spans the window above everything else and is painted
   last. The fields, checkboxes, and switches of these parts draw from the
-  design tokens, so while a protected sheet, dialog, or confirmation, or the
+  design tokens, so while a protected dialog, page, or confirmation, or the
   sign-in screen, is shown, the theme's colors are raised to the minimum
   contrast, and they return when it closes; the focus ring is kept at 3:1 in
   every theme. Otherwise a

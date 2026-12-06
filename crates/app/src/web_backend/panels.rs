@@ -2,7 +2,6 @@
 //! and devices sheets, the trash, and the open document's comments, history,
 //! and attachments.
 
-use crate::shared::theme_parts::{dialog_sheet, focus_sheet, protected_sheet, sheet_part};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, v_flex};
@@ -10,14 +9,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Transport, WebBackend};
-use crate::i18n::{tr, tr_with};
+use crate::i18n::tr;
 use crate::shared::comments::CommentsPanel;
 use crate::shared::history::{HistoryEvent, HistoryPanel};
 use crate::shared::panels::devices::{AccountEvent, AccountPanel};
 use crate::shared::panels::members::{MembersEvent, MembersPanel};
 use crate::shared::panels::sharing::SharingPanel;
 use crate::shared::panels::trash::{TrashEvent, TrashView};
-use crate::shared::workbench::{Place, Workbench, workspace_name};
+use crate::shared::workbench::Workbench;
 
 /// The panels the web client keeps open.
 pub struct WebPanels<T: Transport> {
@@ -49,15 +48,13 @@ use crate::shared::settings_view::SettingsPage;
 
 type Bench<T> = Workbench<WebBackend<T>>;
 
-/// Opens the members sheet of the selected workspace.
-pub fn open_members<T: Transport>(
+/// The members panel of a workspace, with the plugins it recommends.
+fn members_entity<T: Transport>(
     this: &mut Bench<T>,
+    workspace: crate::shared::ItemId,
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
-) {
-    let Some(workspace) = this.workspace else {
-        return;
-    };
+) -> Entity<MembersPanel<WebBackend<T>>> {
     let backend = this.backend.clone();
     let panel = cx.new(|cx| MembersPanel::new(backend.clone(), workspace, window, cx));
     // The plugins the workspace recommends follow its settings.
@@ -70,73 +67,114 @@ pub fn open_members<T: Transport>(
     panel.update(cx, |panel, cx| panel.set_extra(recommendations.into(), cx));
     let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
         let MembersEvent::Left = event;
-        window.close_sheet(cx);
+        window.close_dialog(cx);
         this.extra.members = None;
         this.refresh_lists(cx);
     });
     this.subscriptions.push(subscription);
     this.extra.members = Some(panel.clone());
-    let name = this
-        .workspaces
-        .iter()
-        .find(|summary| summary.workspace == workspace)
-        .map(workspace_name)
-        .unwrap_or_default();
-    // The members sheet shows safety numbers: a protected part (themes
-    // section 8).
-    // Each sheet is a dialog named by its title, and takes focus.
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        protected_sheet(move |sheet, _, _| {
-            dialog_sheet(sheet, name.clone(), px(440.), &content_focus, panel.clone())
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
+    panel
 }
 
-/// Opens the sharing sheet of the open document.
-pub fn open_sharing<T: Transport>(
+/// Opens the selected workspace's dialog at its members.
+pub fn open_members<T: Transport>(
     this: &mut Bench<T>,
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) {
-    let Some(editor) = this.editor.clone() else {
-        return;
-    };
-    let (workspace, resource) = {
-        let editor = editor.read(cx);
-        (editor.workspace(), editor.resource())
-    };
-    let title = this
-        .documents
-        .iter()
-        .find(|document| document.resource == resource)
-        .map(|document| crate::shared::text::display_title(&document.title))
-        .unwrap_or_default();
+    this.open_workspace_dialog(Some("members"), window, cx);
+}
+
+/// The web client's pages of a workspace's dialog.
+pub fn workspace_pages<T: Transport>(
+    this: &mut Bench<T>,
+    workspace: crate::shared::ItemId,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) -> Vec<SettingsPage> {
+    use gpui_kit::assets::IconName as Lucide;
+    use gpui_kit::component::Icon;
+    let members = members_entity(this, workspace, window, cx);
+    let trash = trash_entity(this, workspace, cx);
+    let weak = cx.entity().downgrade();
+    vec![
+        // The members' safety numbers make the page a protected part
+        // (themes section 8).
+        SettingsPage::view(
+            "members",
+            Icon::new(Lucide::Users),
+            tr("members.page"),
+            members,
+        )
+        .protected(),
+        crate::shared::audit::audit_page(this.backend.clone(), workspace, window, cx),
+        SettingsPage::view("trash", Icon::new(Lucide::Trash), tr("tree.trash"), trash),
+        crate::shared::transfer::transfer_page(&weak),
+    ]
+}
+
+/// The web client's pages of a document's dialog: sharing it and its
+/// history.
+pub fn document_pages<T: Transport>(
+    this: &mut Bench<T>,
+    document: (crate::shared::ItemId, crate::shared::ItemId),
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) -> Vec<SettingsPage> {
+    use gpui_kit::assets::IconName as Lucide;
+    use gpui_kit::component::Icon;
+    let sharing = sharing_entity(this, document, cx);
+    let history = history_entity(this, document, window, cx);
+    vec![
+        SettingsPage::view(
+            "share",
+            Icon::new(Lucide::Share2),
+            tr("sharing.page"),
+            sharing,
+        ),
+        SettingsPage::view(
+            "history",
+            Icon::new(Lucide::Clock),
+            tr("history.title"),
+            history,
+        ),
+    ]
+}
+
+/// The sharing panel of a document.
+fn sharing_entity<T: Transport>(
+    this: &mut Bench<T>,
+    (workspace, resource): (crate::shared::ItemId, crate::shared::ItemId),
+    cx: &mut Context<Bench<T>>,
+) -> Entity<SharingPanel<WebBackend<T>>> {
     let backend = this.backend.clone();
     // Publications carry the diagrams the plugins draw, as images.
     let renderer = backend.renderer.borrow().clone();
     let panel =
         cx.new(|cx| SharingPanel::new(backend, workspace, resource, cx).with_renderer(renderer));
     this.extra.sharing = Some(panel.clone());
-    let title = tr_with("tree.share_title", &[("name", &title)]);
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        sheet_part(move |sheet, _, _| {
-            dialog_sheet(
-                sheet,
-                title.clone(),
-                px(420.),
-                &content_focus,
-                panel.clone(),
-            )
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
+    panel
+}
+
+/// Opens the open document's dialog at sharing it.
+pub fn open_sharing<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let Some(document) = open_document(this, cx) else {
+        return;
+    };
+    this.open_document_dialog(document, Some("share"), window, cx);
+}
+
+/// The workspace and resource of the open document.
+fn open_document<T: Transport>(
+    this: &Bench<T>,
+    cx: &App,
+) -> Option<(crate::shared::ItemId, crate::shared::ItemId)> {
+    let editor = this.editor.as_ref()?.read(cx);
+    Some((editor.workspace(), editor.resource()))
 }
 
 /// The account panel, made once: devices and adding a device.
@@ -170,14 +208,12 @@ pub fn open_devices<T: Transport>(
     this.open_settings(Some("account"), window, cx);
 }
 
-/// Shows the trash of the selected workspace.
-pub fn show_trash<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>) {
-    let Some(workspace) = this.workspace else {
-        return;
-    };
-    this.save_editor(cx);
-    this.editor = None;
-    this.place = Place::Trash;
+/// The trash of a workspace.
+fn trash_entity<T: Transport>(
+    this: &mut Bench<T>,
+    workspace: crate::shared::ItemId,
+    cx: &mut Context<Bench<T>>,
+) -> Entity<TrashView<WebBackend<T>>> {
     let backend = this.backend.clone();
     let view = cx.new(|cx| TrashView::new(backend, workspace, cx));
     let subscription = cx.subscribe(&view, |this, _, event, cx| {
@@ -185,31 +221,17 @@ pub fn show_trash<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>)
         this.refresh_lists(cx);
     });
     this.subscriptions.push(subscription);
-    this.extra.trash = Some(view);
-    this.refresh_lists(cx);
-    cx.notify();
+    this.extra.trash = Some(view.clone());
+    view
 }
 
-/// The web client's commands in the workspace menu.
-pub fn workspace_menu<T: Transport>(this: &WeakEntity<Bench<T>>, menu: PopupMenu) -> PopupMenu {
-    let (members, trash) = (this.clone(), this.clone());
-    menu.item(
-        PopupMenuItem::new(tr("members.menu")).on_click(move |_, window, cx| {
-            members
-                .update(cx, |this, cx| open_members(this, window, cx))
-                .ok();
-        }),
-    )
-    .item(crate::shared::audit::audit_menu_item(this))
-    .separator()
-    .item(crate::shared::transfer::import_menu_item(this))
-    .item(crate::shared::transfer::export_menu_item(this))
-    .separator()
-    .item(
-        PopupMenuItem::new(tr("tree.trash")).on_click(move |_, _, cx| {
-            trash.update(cx, |this, cx| show_trash(this, cx)).ok();
-        }),
-    )
+/// Opens the selected workspace's dialog at its trash.
+pub fn show_trash<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    this.open_workspace_dialog(Some("trash"), window, cx);
 }
 
 /// The Share and Comments commands for the open document, in its pane's
@@ -346,20 +368,14 @@ pub fn attach_file<T: Transport>(
     .detach();
 }
 
-/// Opens the history of the open document in a sheet.
-pub fn open_history<T: Transport>(
+/// The history panel of a document.
+fn history_entity<T: Transport>(
     this: &mut Bench<T>,
+    (workspace, resource): (crate::shared::ItemId, crate::shared::ItemId),
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
-) {
-    let Some(editor) = this.editor.clone() else {
-        return;
-    };
+) -> Entity<HistoryPanel<WebBackend<T>>> {
     this.save_editor(cx);
-    let (workspace, resource) = {
-        let editor = editor.read(cx);
-        (editor.workspace(), editor.resource())
-    };
     let backend = this.backend.clone();
     let panel = cx.new(|cx| HistoryPanel::new(backend, workspace, resource, cx));
     let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
@@ -367,25 +383,23 @@ pub fn open_history<T: Transport>(
         if let Some(editor) = &this.editor {
             editor.update(cx, |editor, cx| editor.refresh(window, cx));
         }
-        window.close_sheet(cx);
+        window.close_dialog(cx);
     });
     this.subscriptions.push(subscription);
     this.extra.history = Some(panel.clone());
-    let sheet_focus = cx.focus_handle();
-    let content_focus = sheet_focus.clone();
-    window.open_sheet(
-        cx,
-        sheet_part(move |sheet, _, _| {
-            dialog_sheet(
-                sheet,
-                tr("history.title"),
-                px(440.),
-                &content_focus,
-                panel.clone(),
-            )
-        }),
-    );
-    focus_sheet(&sheet_focus, window, cx);
+    panel
+}
+
+/// Opens the open document's dialog at its history.
+pub fn open_history<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    let Some(document) = open_document(this, cx) else {
+        return;
+    };
+    this.open_document_dialog(document, Some("history"), window, cx);
 }
 
 /// The choice of the interface's language: the browser's, or one of the
@@ -502,14 +516,6 @@ pub fn open_plugins<T: Transport>(
     cx: &mut Context<Bench<T>>,
 ) {
     this.open_settings(Some("plugins"), window, cx);
-}
-
-/// The trash, while it is shown.
-pub fn place_view<T: Transport>(this: &Bench<T>, _: &mut Context<Bench<T>>) -> Option<AnyElement> {
-    match this.place {
-        Place::Trash => this.extra.trash.clone().map(|view| view.into_any_element()),
-        _ => None,
-    }
 }
 
 /// Refreshes the open panels after a change.

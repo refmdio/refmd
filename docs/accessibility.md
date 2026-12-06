@@ -19,7 +19,7 @@ the window takes the place of a page.
   user interface tests, which observe the same accessibility properties that
   the platform adapters receive. They are part of the test suite
   (`crates/app/src/desktop/accessibility_tests.rs`):
-  - every control on every screen, sheet, and dialog has a name;
+  - every control on every screen and dialog has a name;
   - the workbench, documents, workspaces, the command palette, and dialogs
     can be used with the keyboard alone, and focus returns after a dialog;
   - text and controls have enough contrast in the light and dark themes;
@@ -87,12 +87,12 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 2.3.1 Three Flashes | Pass | Pass | Pass |
 | 2.4.1 Bypass Blocks | Pass: search, Go to Document, focus moves between panes | Fail (5) | Pass: `main` landmark |
 | 2.4.2 Page Titled | Pass: the window names the open document | Pass: the tab names the open document | Pass: each page names its purpose, such as "Sign in — RefMD" |
-| 2.4.3 Focus Order | Pass: focus moves to a control when a screen, step, sheet, or dialog changes, including a new device's request to join and the prompt for it (4.1) | Pass for the same interface | Pass |
+| 2.4.3 Focus Order | Pass: focus moves to a control when a screen, step, dialog, or page of a dialog changes, including a new device's request to join and the prompt for it (4.1) | Pass for the same interface | Pass |
 | 2.4.4 Link Purpose | Pass | Fail (5) | Pass |
 | 2.4.5 Multiple Ways | Pass: tree, search, Go to Document | Pass | N/A |
 | 2.4.6 Headings and Labels | Pass | Fail (5) | Pass (6) |
 | 2.4.7 Focus Visible | Pass: focus ring in the ring color | Pass (drawn) | Pass: 3-pixel outline |
-| 2.4.11 Focus Not Obscured | Pass: dialogs and sheets hold focus inside | Pass | Pass |
+| 2.4.11 Focus Not Obscured | Pass: dialogs hold focus inside | Pass | Pass |
 | 2.5.1 Pointer Gestures | Pass | Pass | Pass |
 | 2.5.2 Pointer Cancellation | Pass: actions on release | Pass | Pass |
 | 2.5.3 Label in Name | Pass: names are the visible labels | Fail (5) | Pass (6) |
