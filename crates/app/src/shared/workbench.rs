@@ -131,6 +131,12 @@ pub trait Hooks: Backend + super::manage::Manage + Sized {
         Vec::new()
     }
 
+    /// More commands of the ribbon, after going to a document and the
+    /// command palette.
+    fn ribbon_actions(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
     /// More commands in the status bar, before the account menu.
     fn status_actions(_: &Workbench<Self>, _: &mut Context<Workbench<Self>>) -> Vec<AnyElement> {
         Vec::new()

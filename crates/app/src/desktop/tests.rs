@@ -2836,3 +2836,43 @@ fn only_protected_settings_pages_raise_the_theme(cx: &mut TestAppContext) {
         "back on the appearance page"
     );
 }
+
+/// The ribbon shows at the window's left edge with the left sidebar's
+/// toggle at its top; hidden in the appearance settings, the toggle returns
+/// to the sidebar's header.
+#[gpui_kit::test]
+fn the_ribbon_holds_the_sidebar_toggle_until_hidden(cx: &mut TestAppContext) {
+    use crate::shared::appearance::Appearance;
+
+    init(cx);
+    let (backend, _engine) = local_backend();
+    let (handle, _workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let in_ribbon = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("ribbon").map(|_| {
+                window
+                    .find("toggle-left-sidebar")
+                    .path()
+                    .iter()
+                    .any(|id| *id == gpui_kit::ElementId::from("ribbon"))
+            })
+        })
+        .unwrap()
+    };
+    assert_eq!(in_ribbon(cx), Some(true), "shown, holding the toggle");
+    cx.update(|cx| Appearance::set_show_ribbon(false, cx));
+    cx.run_until_parked();
+    assert_eq!(in_ribbon(cx), None, "hidden");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("toggle-left-sidebar").visible());
+    })
+    .unwrap();
+}

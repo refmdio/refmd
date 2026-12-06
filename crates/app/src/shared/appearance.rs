@@ -209,6 +209,9 @@ pub struct Appearance {
     /// Whether every theme's colors are raised to the minimum contrast
     /// (themes section 8).
     enforce_contrast: bool,
+    /// Whether the ribbon, the bar of commands at the window's left edge,
+    /// is shown.
+    show_ribbon: bool,
     installed: Vec<InstalledTheme>,
     /// The package of the installed theme in use, once read.
     loaded: Option<Rc<ThemePackage>>,
@@ -234,6 +237,7 @@ impl Default for Appearance {
             theme: ThemeChoice::default(),
             safe: false,
             enforce_contrast: false,
+            show_ribbon: true,
             installed: Vec::new(),
             loaded: None,
             stylesheet: None,
@@ -255,6 +259,7 @@ impl Appearance {
             theme: record.theme,
             safe,
             enforce_contrast: record.enforce_contrast,
+            show_ribbon: record.show_ribbon,
             installed: record.installed,
             loaded: None,
             stylesheet: None,
@@ -297,7 +302,19 @@ impl Appearance {
         Self::apply(window, cx);
     }
 
-    /// Whether an installed theme is in use, rather than a built-in one.
+    /// Whether the ribbon is shown at the window's left edge.
+    pub fn show_ribbon(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_none_or(|appearance| appearance.show_ribbon)
+    }
+
+    /// Shows or hides the ribbon, and keeps the choice.
+    pub fn set_show_ribbon(show: bool, cx: &mut App) {
+        cx.default_global::<Self>().show_ribbon = show;
+        Self::save(cx);
+        cx.refresh_windows();
+    }
+
     /// Whether the theme in use is one of RefMD's own, the default or the
     /// high-contrast theme, which are kept conforming (requirement 2.5): also
     /// while an installed theme is not read yet, and after a start with the
@@ -525,6 +542,7 @@ impl Appearance {
             "mode": appearance.mode.tag(),
             "theme": appearance.theme.tag(),
             "enforce_contrast": appearance.enforce_contrast,
+            "show_ribbon": appearance.show_ribbon,
             "installed": appearance
                 .installed
                 .iter()
@@ -817,12 +835,24 @@ fn theme_image(file: &theme_package::PackageFile) -> Option<(String, Arc<Image>)
 }
 
 /// The record's contents.
-#[derive(Default)]
 struct Record {
     mode: Mode,
     theme: ThemeChoice,
     enforce_contrast: bool,
+    show_ribbon: bool,
     installed: Vec<InstalledTheme>,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            theme: ThemeChoice::default(),
+            enforce_contrast: false,
+            show_ribbon: true,
+            installed: Vec::new(),
+        }
+    }
 }
 
 /// The user's choices and the installed themes from the record, or the
@@ -853,6 +883,7 @@ fn read_record(host: &dyn AppearanceHost) -> Record {
             .map(ThemeChoice::from_tag)
             .unwrap_or_default(),
         enforce_contrast: record["enforce_contrast"].as_bool().unwrap_or(false),
+        show_ribbon: record["show_ribbon"].as_bool().unwrap_or(true),
         installed,
     }
 }

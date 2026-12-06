@@ -87,6 +87,7 @@ impl<B: Hooks> Workbench<B> {
         let bar_chain = within(&header_chain, PartName::new("tab-bar"));
         let theme = cx.theme().clone();
         let left_toggle = (!self.shell.left_open
+            && !super::shell::ribbon_shown(cx)
             && super::shell::top_left_pane(&self.editing.layout.root) == id)
             .then(|| self.left_toggle(cx));
         let right_toggle = (super::shell::top_right_pane(&self.editing.layout.root) == id)
@@ -207,6 +208,7 @@ impl<B: Hooks> Workbench<B> {
                 "pane-header".into(),
                 u64::from(id.0),
             ))
+            .relative()
             .h(rems(HEADER))
             .flex_none()
             .w_full()
@@ -215,9 +217,18 @@ impl<B: Hooks> Workbench<B> {
             // The tabs are on the window's frame, as the sidebars are; the
             // document under them has its own color.
             .bg(theme.sidebar)
-            .border_b_1()
-            .border_color(theme.border)
             .themed(&header_chain, cx)
+            // The line under the tabs, drawn before them so that the shown
+            // tab covers it and opens onto the document.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme.sidebar_border),
+            )
             .children(
                 left_toggle.map(|toggle| div().h_full().flex().items_center().pr_1().child(toggle)),
             )
@@ -229,8 +240,8 @@ impl<B: Hooks> Workbench<B> {
                     .test_support()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
                     .items_end()
-                    .mb(px(-1.))
                     .themed(&bar_chain, cx)
                     .children(tabs)
                     .child(

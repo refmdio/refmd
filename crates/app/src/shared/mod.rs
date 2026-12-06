@@ -73,7 +73,21 @@ pub(crate) fn choose_menu_item(
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     window.click(trigger, cx);
     window.render_frame(cx);
-    let center = window.find_by_label(label).bounds().center();
+    // The item of the menu just opened, not a control elsewhere with the
+    // same name, such as a command of the ribbon.
+    let menu = format!("popover:dropdown-menu:Name(\"{trigger}\")");
+    let items: Vec<_> = window
+        .find_all_by_label(label)
+        .into_iter()
+        .filter(|element| {
+            element
+                .path()
+                .iter()
+                .any(|id| matches!(id, gpui_kit::ElementId::Name(name) if *name == menu))
+        })
+        .collect();
+    assert_eq!(items.len(), 1, "one item {label} in the menu of {trigger}");
+    let center = items[0].bounds().center();
     window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
     window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
 }

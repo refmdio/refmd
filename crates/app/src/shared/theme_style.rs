@@ -146,6 +146,7 @@ const NAMES_1: &[&str] = &[
     "tree",
     "tree-item",
     "workspace-switcher",
+    "ribbon",
     "tab-bar",
     "tab",
     "pane",

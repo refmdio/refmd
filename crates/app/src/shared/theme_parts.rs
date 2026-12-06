@@ -345,7 +345,7 @@ fn token_background(chain: &[PartName], cx: &App) -> Hsla {
     for part in chain.iter().rev() {
         let color = match part.name {
             "sidebar" | "sidebar-header" | "tree" | "tree-item" | "workspace-switcher"
-            | "status-bar" | "tab-bar" | "tab" => theme.sidebar,
+            | "ribbon" | "status-bar" | "tab-bar" | "tab" => theme.sidebar,
             "dialog" | "sheet" | "command-palette" | "notification" => theme.popover,
             _ => continue,
         };

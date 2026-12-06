@@ -391,6 +391,23 @@ impl Hooks for Backend {
         )
     }
 
+    fn ribbon_actions(_: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
+        vec![
+            crate::shared::shell::ribbon_button(
+                "ribbon-members",
+                gpui_kit::assets::IconName::Users,
+                tr("members.menu"),
+                cx.listener(|this, _, window, cx| this.open_members(window, cx)),
+            ),
+            crate::shared::shell::ribbon_button(
+                "ribbon-trash",
+                gpui_kit::assets::IconName::Trash,
+                tr("tree.trash"),
+                cx.listener(|this, _, _, cx| this.show_trash(cx)),
+            ),
+        ]
+    }
+
     fn palette_commands(
         workbench: &Workbench,
         cx: &App,

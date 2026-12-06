@@ -27,6 +27,7 @@ app_icons!(
     File,
     FileArchive,
     FileCode,
+    FileSearch,
     FileImage,
     FileMusic,
     FilePlus,
@@ -50,6 +51,8 @@ app_icons!(
     SquareTerminal,
     Tags,
     TextSearch,
+    Trash,
+    Users,
 );
 
 /// The desktop client's icons: the application's, then GPUI Kit's own set.

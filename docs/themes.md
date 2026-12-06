@@ -179,6 +179,7 @@ Version 1:
 | `window` | The window's background |
 | `sidebar`, `sidebar-header`, `tree`, `tree-item` | The left sidebar, or the right one (`[side="right"]`), a sidebar's header with its views, the document tree, and its items (`[kind="folder"]` or `[kind="document"]`) |
 | `workspace-switcher` | The foot of the left sidebar, with the workspace menu and the settings |
+| `ribbon` | The bar of commands at the window's left edge |
 | `tab-bar`, `tab` | The tabs of a pane |
 | `pane`, `pane-header` | A pane and its header with the mode buttons |
 | `editor` | The editor of a document, with `[mode]` |

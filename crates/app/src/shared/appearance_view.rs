@@ -859,6 +859,15 @@ impl Render for AppearancePanel {
             .gap_3()
             .child(section_heading("heading-appearance", tr("appearance.label")).text_sm())
             .child(mode_choice(mode, cx))
+            .child(super::settings_view::setting_row(
+                tr("appearance.show_ribbon"),
+                Some(tr("appearance.show_ribbon_hint")),
+                Switch::new("show-ribbon")
+                    .checked(Appearance::show_ribbon(cx))
+                    .accessibility_label(tr("appearance.show_ribbon"))
+                    .on_click(|checked, _, cx| Appearance::set_show_ribbon(*checked, cx)),
+                cx,
+            ))
             .child(section_heading("heading-theme", tr("theme.label")).text_sm())
             .child(
                 v_flex()

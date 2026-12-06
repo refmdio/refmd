@@ -1201,6 +1201,26 @@ impl<T: Transport> Hooks for WebBackend<T> {
         palette::commands(workbench, cx)
     }
 
+    fn ribbon_actions(
+        _: &Workbench<Self>,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Vec<gpui_kit::AnyElement> {
+        vec![
+            crate::shared::shell::ribbon_button(
+                "ribbon-members",
+                gpui_kit::assets::IconName::Users,
+                crate::i18n::tr("members.menu"),
+                cx.listener(|this, _, window, cx| panels::open_members(this, window, cx)),
+            ),
+            crate::shared::shell::ribbon_button(
+                "ribbon-trash",
+                gpui_kit::assets::IconName::Trash,
+                crate::i18n::tr("tree.trash"),
+                cx.listener(|this, _, _, cx| panels::show_trash(this, cx)),
+            ),
+        ]
+    }
+
     fn document_commands(
         workbench: &Workbench<Self>,
         cx: &mut gpui_kit::Context<Workbench<Self>>,

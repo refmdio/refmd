@@ -8,13 +8,15 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::appearance::Appearance;
+use super::commands::Command;
 use super::model::{ItemId, Status};
 use super::sidebar_tree::KeyboardTree;
 use super::text::display_title;
@@ -78,6 +80,31 @@ impl Default for Shell {
             details: None,
         }
     }
+}
+
+/// The width of the ribbon, in rem.
+pub const RIBBON: f32 = 2.75;
+
+/// A command of the ribbon: an icon, named by its label.
+pub fn ribbon_button(
+    id: &'static str,
+    icon: Lucide,
+    label: SharedString,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(Icon::new(icon))
+        .tooltip(label.clone())
+        .accessibility_label(label)
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// Whether the ribbon is shown.
+pub fn ribbon_shown(cx: &App) -> bool {
+    super::appearance::Appearance::show_ribbon(cx)
 }
 
 /// The pane at the top left of the panes, whose header holds the left
@@ -193,6 +220,7 @@ impl<B: Hooks> Workbench<B> {
             .flex_1()
             .min_h_0()
             .w_full()
+            .when(ribbon_shown(cx), |this| this.child(self.render_ribbon(cx)))
             .when(self.shell.left_open, |this| {
                 this.child(self.render_left_sidebar(window, cx))
             })
@@ -201,6 +229,74 @@ impl<B: Hooks> Workbench<B> {
                 this.child(self.render_right_sidebar(window, cx))
             })
             .child(self.render_status(cx))
+            .into_any_element()
+    }
+
+    /// The ribbon: a narrow bar at the window's left edge with the left
+    /// sidebar's toggle at its top and commands under it, which the
+    /// appearance settings, or its own menu, hide.
+    fn render_ribbon(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let action = |id: &'static str, icon: Lucide, command: Command, cx: &mut Context<Self>| {
+            ribbon_button(
+                id,
+                icon,
+                command.title().into(),
+                cx.listener(move |this, _, window, cx| this.run_command(command, window, cx)),
+            )
+        };
+        let mut actions = vec![
+            action(
+                "ribbon-go-to",
+                Lucide::FileSearch,
+                Command::GoToDocument,
+                cx,
+            ),
+            action(
+                "ribbon-commands",
+                Lucide::SquareTerminal,
+                Command::ShowCommands,
+                cx,
+            ),
+        ];
+        actions.extend(B::ribbon_actions(self, cx));
+        v_flex()
+            .id("ribbon")
+            .role(Role::Toolbar)
+            .aria_label(tr("shell.ribbon"))
+            .test_support()
+            .w(rems(RIBBON))
+            .flex_none()
+            .h_full()
+            .bg(theme.sidebar)
+            .themed(&chain(&["window", "ribbon"]), cx)
+            .context_menu(|menu, _, _| {
+                menu.item(
+                    PopupMenuItem::new(tr("shell.hide_ribbon"))
+                        .on_click(|_, _, cx| Appearance::set_show_ribbon(false, cx)),
+                )
+            })
+            // The header row runs on above the ribbon.
+            .child(
+                h_flex()
+                    .h(rems(HEADER))
+                    .flex_none()
+                    .justify_center()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.sidebar_border)
+                    .child(self.left_toggle(cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .items_center()
+                    .pt_2()
+                    .gap(px(6.))
+                    .border_r_1()
+                    .border_color(theme.sidebar_border)
+                    .children(actions),
+            )
             .into_any_element()
     }
 
@@ -231,8 +327,9 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The button that opens or closes the left sidebar, which sits at the
-    /// end of the sidebar's header, or at the start of the panes' headers
-    /// while the sidebar is closed.
+    /// top of the ribbon, or, with the ribbon hidden, at the end of the
+    /// sidebar's header, or at the start of the panes' headers while the
+    /// sidebar is closed.
     pub(crate) fn left_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
         let label = if self.shell.left_open {
             tr("shell.close_left")
@@ -364,7 +461,7 @@ impl<B: Hooks> Workbench<B> {
         let header = self.sidebar_header(
             "left-views",
             views,
-            (!full).then(|| self.left_toggle(cx)),
+            (!full && !ribbon_shown(cx)).then(|| self.left_toggle(cx)),
             cx,
         );
         let body = match left {
