@@ -438,7 +438,8 @@ impl Hooks for Backend {
                 gpui_kit::component::Icon::new(Lucide::CircleUser),
                 tr("account.title"),
                 account,
-            ),
+            )
+            .protected(),
             SettingsPage::view(
                 "appearance",
                 gpui_kit::component::Icon::new(Lucide::Palette),
@@ -450,7 +451,8 @@ impl Hooks for Backend {
                 gpui_kit::component::Icon::new(Lucide::Puzzle),
                 tr("plugins.title"),
                 plugins,
-            ),
+            )
+            .protected(),
         ]
     }
 

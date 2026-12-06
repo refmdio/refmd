@@ -438,12 +438,15 @@ pub fn settings_pages<T: Transport>(
     use gpui_kit::assets::IconName as Lucide;
     use gpui_kit::component::Icon;
     let account = devices_entity(this, window, cx);
-    let mut pages = vec![SettingsPage::view(
-        "account",
-        Icon::new(Lucide::CircleUser),
-        tr("account.title"),
-        account,
-    )];
+    let mut pages = vec![
+        SettingsPage::view(
+            "account",
+            Icon::new(Lucide::CircleUser),
+            tr("account.title"),
+            account,
+        )
+        .protected(),
+    ];
     let appearance = cx.new(crate::shared::appearance_view::AppearancePanel::new);
     let store = this.backend.language.get();
     pages.push(SettingsPage::new(
@@ -466,12 +469,15 @@ pub fn settings_pages<T: Transport>(
         },
     ));
     if let Some(plugins) = plugins_entity(this, window, cx) {
-        pages.push(SettingsPage::view(
-            "plugins",
-            Icon::new(Lucide::Puzzle),
-            tr("plugins.title"),
-            plugins,
-        ));
+        pages.push(
+            SettingsPage::view(
+                "plugins",
+                Icon::new(Lucide::Puzzle),
+                tr("plugins.title"),
+                plugins,
+            )
+            .protected(),
+        );
     }
     pages
 }

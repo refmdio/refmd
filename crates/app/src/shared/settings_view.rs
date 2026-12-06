@@ -10,7 +10,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::theme_parts::protected_dialog;
+use super::theme_parts::{
+    dialog_part, protect_controls, protected_surface, release_protected_page,
+};
 use super::workbench::{Hooks, Workbench};
 use crate::i18n::{tr, tr_with};
 use gpui_kit::component::button::Button;
@@ -23,6 +25,9 @@ pub struct SettingsPage {
     pub id: &'static str,
     pub icon: Icon,
     pub label: SharedString,
+    /// Whether the page is drawn as a protected surface (themes section 8),
+    /// as the account's and the plugins' permissions are.
+    protected: bool,
     content: Content,
 }
 
@@ -37,8 +42,16 @@ impl SettingsPage {
             id,
             icon: icon.into(),
             label: label.into(),
+            protected: false,
             content: Rc::new(content),
         }
+    }
+
+    /// Draws the page as a protected surface, in the theme's colors raised
+    /// to the minimum contrast while it is shown.
+    pub fn protected(mut self) -> Self {
+        self.protected = true;
+        self
     }
 
     /// A page that shows one view.
@@ -94,11 +107,39 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(pages: Vec<SettingsPage>, selected: usize, cx: &mut Context<Self>) -> Self {
-        Self {
+        let view = Self {
             selected: selected.min(pages.len().saturating_sub(1)),
             pages,
             focus: cx.focus_handle().tab_stop(true),
+        };
+        if view
+            .pages
+            .get(view.selected)
+            .is_some_and(|page| page.protected)
+        {
+            protect_controls(cx);
         }
+        view
+    }
+
+    /// Shows the page at `index`, raising the theme's colors while a
+    /// protected page is shown and restoring them when it gives way.
+    fn show(&mut self, index: usize, cx: &mut Context<Self>) {
+        let was = self
+            .pages
+            .get(self.selected)
+            .is_some_and(|page| page.protected);
+        self.selected = index.min(self.pages.len().saturating_sub(1));
+        let is = self
+            .pages
+            .get(self.selected)
+            .is_some_and(|page| page.protected);
+        if is {
+            protect_controls(cx);
+        } else if was {
+            release_protected_page(cx);
+        }
+        cx.notify();
     }
 
     /// The page shown, by its id.
@@ -109,8 +150,7 @@ impl SettingsView {
     /// Shows a page, by its id.
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(index) = self.pages.iter().position(|page| page.id == id) {
-            self.selected = index;
-            cx.notify();
+            self.show(index, cx);
         }
     }
 }
@@ -139,8 +179,7 @@ impl Render for SettingsView {
                 };
                 cx.stop_propagation();
                 let next = (this.selected as isize + step).clamp(0, count as isize - 1);
-                this.selected = next as usize;
-                cx.notify();
+                this.show(next as usize, cx);
             }))
             .w(rems(NAV))
             .flex_none()
@@ -183,12 +222,15 @@ impl Render for SettingsView {
                     })
                     .child(page.icon.clone().small().text_color(theme.muted_foreground))
                     .child(page.label.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = index;
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(index, cx)))
             }));
         let content = page.map(|page| {
+            let body = (page.content)(window, cx);
+            let body = if page.protected {
+                protected_surface(true, cx).child(body).into_any_element()
+            } else {
+                body
+            };
             v_flex()
                 .id("settings-content")
                 .role(Role::TabPanel)
@@ -210,7 +252,7 @@ impl Render for SettingsView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(page.label.clone()),
                 )
-                .child((page.content)(window, cx))
+                .child(body)
         });
         h_flex()
             .id("settings")
@@ -292,7 +334,7 @@ impl<B: Hooks> Workbench<B> {
         let width = cx.theme().font_size * 56.25;
         window.open_dialog(
             cx,
-            protected_dialog(move |dialog, window, _| {
+            dialog_part(move |dialog, window, _| {
                 let width = width.min(window.viewport_size().width - px(48.));
                 dialog
                     .title(tr("shell.settings"))

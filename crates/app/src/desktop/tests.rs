@@ -2800,3 +2800,39 @@ fn the_account_sheet_tells_of_skipped_objects(cx: &mut TestAppContext) {
     let notice = open(cx).expect("a notice");
     assert!(notice.contains("3 items"), "{notice}");
 }
+
+/// The settings raise the theme's colors only while a protected page, such
+/// as the account's, is shown, so that the appearance page shows a theme as
+/// it is.
+#[gpui_kit::test]
+fn only_protected_settings_pages_raise_the_theme(cx: &mut TestAppContext) {
+    use crate::shared::theme_parts::ProtectedShown;
+
+    init(cx);
+    let (backend, _engine) = local_backend();
+    let (handle, workbench) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let settings = cx
+        .update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.open_settings(Some("appearance"), window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(ProtectedShown::active), "the appearance page");
+    cx.update(|cx| settings.update(cx, |settings, cx| settings.select("account", cx)));
+    cx.run_until_parked();
+    assert!(cx.read(ProtectedShown::active), "the account page");
+    cx.update(|cx| settings.update(cx, |settings, cx| settings.select("appearance", cx)));
+    cx.run_until_parked();
+    assert!(
+        !cx.read(ProtectedShown::active),
+        "back on the appearance page"
+    );
+}

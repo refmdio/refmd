@@ -1108,6 +1108,15 @@ pub fn release_protected_controls(window: &mut Window, cx: &mut App) {
     release(cx);
 }
 
+/// Restores the theme's colors when a protected page of an overlay that
+/// stays open, such as the account page of the settings, gives way to
+/// another page.
+pub fn release_protected_page(cx: &mut App) {
+    if ProtectedShown::active(cx) {
+        release(cx);
+    }
+}
+
 /// Restores the theme's colors.
 fn release(cx: &mut App) {
     cx.set_global(ProtectedShown(false));
