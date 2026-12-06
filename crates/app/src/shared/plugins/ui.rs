@@ -470,7 +470,7 @@ impl<B: Hooks> Workbench<B> {
             _ => Vec::new(),
         };
         let styled = decorations::text_decorations(&found, cx);
-        body.update(cx, |body, cx| body.set_decorations(styled, cx));
+        editor.update(cx, |editor, cx| editor.set_plugin_marks(styled, cx));
         if let Some(rendered) = self.active_tab().and_then(|open| open.rendered.clone()) {
             let (input, range) = {
                 let rendered = rendered.read(cx);

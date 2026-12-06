@@ -5,7 +5,6 @@
 
 use std::ops::Range;
 
-use gpui_kit::component::input::TextareaState;
 use gpui_kit::{App, Entity, Window};
 
 /// The keys that act on Markdown lists and quotes.
@@ -20,7 +19,12 @@ pub enum Key {
 /// edit, which one undo takes back; `false` where the key does what it does
 /// elsewhere: outside lists, with text selected, or while an input method
 /// composes text.
-pub fn apply(input: &Entity<TextareaState>, key: Key, window: &mut Window, cx: &mut App) -> bool {
+pub fn apply<T: super::text_input::TextInput>(
+    input: &Entity<T>,
+    key: Key,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let state = input.read(cx);
     let selection = state.selected_range();
     if state.is_composing() || !selection.is_empty() {
@@ -45,7 +49,7 @@ pub fn apply(input: &Entity<TextareaState>, key: Key, window: &mut Window, cx: &
     }
     input.update(cx, |input, cx| {
         input.set_selected_range(edit.range.clone(), cx);
-        input.replace(edit.text.clone(), window, cx);
+        input.replace(edit.text.clone().into(), window, cx);
         input.set_selected_range(edit.caret..edit.caret, cx);
     });
     true

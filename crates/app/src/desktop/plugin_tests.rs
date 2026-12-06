@@ -132,16 +132,11 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
     }
 
     // Decorations are drawn over the text: the heading and the TODO.
+    let editor = cx.read(|cx| workbench.read(cx).editor().unwrap().clone());
     settle(cx, "decorate", &|cx| {
-        cx.read(|cx| body.read(cx).decorations().len() == 2)
+        cx.read(|cx| editor.read(cx).plugin_ranges(cx).len() == 2)
     });
-    let ranges: Vec<_> = cx.read(|cx| {
-        body.read(cx)
-            .decorations()
-            .iter()
-            .map(|decoration| decoration.range.clone())
-            .collect()
-    });
+    let ranges = cx.read(|cx| editor.read(cx).plugin_ranges(cx));
     assert!(
         ranges.contains(&(0..6)) && ranges.contains(&(7..11)),
         "{ranges:?}"

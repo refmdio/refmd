@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::*;
 
 use super::layout::Mode;
@@ -31,8 +31,8 @@ pub fn typed_wiki_open(text: &str, selection: std::ops::Range<usize>) -> bool {
 
 /// Watches an input of a document's text and offers a document to link to
 /// when `[[` is typed in it.
-pub fn watch<B: Hooks>(
-    input: &Entity<TextareaState>,
+pub fn watch<B: Hooks, T: super::text_input::TextInput>(
+    input: &Entity<T>,
     window: &mut Window,
     cx: &mut Context<Workbench<B>>,
 ) -> Subscription {
@@ -44,7 +44,7 @@ pub fn watch<B: Hooks>(
             let state = input.read(cx);
             // Changes from others also arrive as changes; only typing in
             // the focused input counts.
-            state.focus_handle(cx).is_focused(window)
+            state.focus_handle_of(cx).is_focused(window)
                 && !state.is_composing()
                 && typed_wiki_open(&state.value(), state.selected_range())
         };
@@ -120,21 +120,16 @@ impl<B: Hooks> Workbench<B> {
                 .clone()
                 .filter(|rendered| rendering && rendered.read(cx).active_range().is_some()),
         );
-        let input = match &rendered {
-            Some(rendered) => rendered.read(cx).input().clone(),
-            None => editor.read(cx).body().clone(),
-        };
-        input.update(cx, |input, cx| {
-            let cursor = input.cursor();
-            let value = input.value();
-            let mut start = cursor.saturating_sub(replace_back);
-            while !value.is_char_boundary(start) {
-                start -= 1;
+        match &rendered {
+            Some(rendered) => {
+                let input = rendered.read(cx).input().clone();
+                put_link(&input, &link, replace_back, window, cx);
             }
-            input.set_selected_range(start..cursor, cx);
-            input.replace(link.clone(), window, cx);
-            input.focus(window, cx);
-        });
+            None => {
+                let input = editor.read(cx).body().clone();
+                put_link(&input, &link, replace_back, window, cx);
+            }
+        }
         // The text changed without typing: it is saved, through the rendered
         // block when one is edited.
         match rendered {
@@ -144,4 +139,27 @@ impl<B: Hooks> Workbench<B> {
             None => editor.update(cx, |editor, cx| editor.save_now(cx)),
         }
     }
+}
+
+/// Puts `link` at the caret of `input`, in place of the `replace_back` bytes
+/// before it, and gives the input focus.
+fn put_link<T: super::text_input::TextInput>(
+    input: &Entity<T>,
+    link: &str,
+    replace_back: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let link = SharedString::from(link.to_owned());
+    input.update(cx, |input, cx| {
+        let cursor = input.cursor();
+        let value = input.value();
+        let mut start = cursor.saturating_sub(replace_back);
+        while !value.is_char_boundary(start) {
+            start -= 1;
+        }
+        input.set_selected_range(start..cursor, cx);
+        input.replace(link, window, cx);
+        input.focus(window, cx);
+    });
 }

@@ -41,6 +41,7 @@ pub mod sidebar_tree;
 pub mod tabs;
 pub mod tags;
 pub mod text;
+pub mod text_input;
 pub mod theme_builtin;
 pub mod theme_fonts;
 pub mod theme_package;

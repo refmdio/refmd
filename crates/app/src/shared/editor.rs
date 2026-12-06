@@ -10,8 +10,8 @@ use std::time::Duration;
 use futures::FutureExt as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Enter, IndentInline, Input, InputEvent, InputState, OutdentInline, Position, Textarea,
-    TextareaState,
+    Editor, EditorState, Enter, GutterStyle, IndentInline, Input, InputEvent, InputState,
+    OutdentInline, Position, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -42,7 +42,11 @@ pub struct DocumentEditor<B: Backend> {
     workspace: ItemId,
     resource: ItemId,
     title: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<EditorState>,
+    /// The marks drawn over the text: others' carets and selections, and
+    /// plugins' decorations, each its own layer.
+    presence_marks: Option<TextDecorationCollection>,
+    plugin_marks: Option<TextDecorationCollection>,
     /// The language the placeholders were last given in.
     language: Option<crate::i18n::Language>,
     /// The text and title last read from or written to the backend.
@@ -102,7 +106,12 @@ impl<B: Backend> DocumentEditor<B> {
         });
         let body_value = text.clone();
         let body = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            // Plain Markdown, with line numbers, highlighted as Markdown;
+            // typed brackets stay as typed, as in prose.
+            EditorState::new(window, cx)
+                .language("markdown")
+                .folding(false)
+                .auto_close(false)
                 .soft_wrap(true)
                 .placeholder(tr("editor.placeholder"))
                 .default_value(body_value)
@@ -130,6 +139,8 @@ impl<B: Backend> DocumentEditor<B> {
             resource,
             title,
             body,
+            presence_marks: None,
+            plugin_marks: None,
             synced_text: text,
             synced_title: title_value,
             save: None,
@@ -173,7 +184,7 @@ impl<B: Backend> DocumentEditor<B> {
         &self.title
     }
 
-    pub fn body(&self) -> &Entity<TextareaState> {
+    pub fn body(&self) -> &Entity<EditorState> {
         &self.body
     }
 
@@ -187,6 +198,51 @@ impl<B: Backend> DocumentEditor<B> {
                 .update(cx, |body, cx| body.set_value(text.clone(), window, cx));
             self.synced_text = text;
             cx.notify();
+        }
+    }
+
+    /// Draws others' carets and selections over the text.
+    pub fn set_presence_marks(&mut self, marks: Vec<TextDecoration>, cx: &mut Context<Self>) {
+        let layer = self.presence_marks.take();
+        self.presence_marks = Some(self.set_layer(layer, marks, cx));
+    }
+
+    /// Draws plugins' decorations over the text.
+    pub fn set_plugin_marks(&mut self, marks: Vec<TextDecoration>, cx: &mut Context<Self>) {
+        let layer = self.plugin_marks.take();
+        self.plugin_marks = Some(self.set_layer(layer, marks, cx));
+    }
+
+    /// The ranges of others' carets and selections, and of plugins'
+    /// decorations, as drawn now.
+    pub fn presence_ranges(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
+        self.presence_marks
+            .as_ref()
+            .map(|layer| layer.get_ranges(cx))
+            .unwrap_or_default()
+    }
+
+    pub fn plugin_ranges(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
+        self.plugin_marks
+            .as_ref()
+            .map(|layer| layer.get_ranges(cx))
+            .unwrap_or_default()
+    }
+
+    fn set_layer(
+        &mut self,
+        layer: Option<TextDecorationCollection>,
+        marks: Vec<TextDecoration>,
+        cx: &mut Context<Self>,
+    ) -> TextDecorationCollection {
+        match layer {
+            Some(layer) => {
+                layer.set(marks, cx);
+                layer
+            }
+            None => self
+                .body
+                .update(cx, |body, cx| body.create_decorations_collection(marks, cx)),
         }
     }
 
@@ -550,8 +606,8 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        Textarea::new(&self.body)
-                            .accessibility_id("document-body")
+                        Editor::new(&self.body)
+                            .gutter_style(GutterStyle::default().with_gap(rems(1.)))
                             .readonly(!self.editable)
                             .h_full()
                             .appearance(false)
@@ -604,6 +660,25 @@ pub fn title_field(title: &Entity<InputState>, editable: bool) -> Input {
         .line_height(relative(1.3))
         .font_weight(FontWeight::BOLD)
         .aria_label(tr("editor.title"))
+}
+
+/// Keeps the gutter of plain Markdown's line numbers on the document's
+/// background, which its text is drawn on, rather than a code editor's, in
+/// every theme and whenever the theme changes.
+pub fn keep_gutter(cx: &mut App) {
+    fn follow(cx: &mut App) {
+        let theme = gpui_kit::component::Theme::global(cx);
+        let background = Some(theme.background);
+        if theme.highlight_theme.style.editor_gutter_background == background {
+            return;
+        }
+        let mut highlight = (*theme.highlight_theme).clone();
+        highlight.style.editor_gutter_background = background;
+        gpui_kit::component::Theme::global_mut(cx).highlight_theme = std::sync::Arc::new(highlight);
+    }
+    follow(cx);
+    cx.observe_global::<gpui_kit::component::Theme>(follow)
+        .detach();
 }
 
 #[cfg(test)]

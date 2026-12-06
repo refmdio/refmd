@@ -1648,10 +1648,10 @@ impl<B: Hooks> Workbench<B> {
             if (key.1, key.2) != document {
                 continue;
             }
-            let body = open.editor.read(cx).body().clone();
-            let text = body.read(cx).value().to_string();
+            let editor = open.editor.clone();
+            let text = editor.read(cx).body().read(cx).value().to_string();
             let decorations = presence::decorations(&text, 0, &carets, cx);
-            body.update(cx, |body, cx| body.set_decorations(decorations, cx));
+            editor.update(cx, |editor, cx| editor.set_presence_marks(decorations, cx));
             if let Some(rendered) = &open.rendered {
                 rendered.update(cx, |rendered, cx| rendered.set_carets(carets.clone(), cx));
             }

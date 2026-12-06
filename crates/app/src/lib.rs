@@ -218,6 +218,7 @@ pub fn open(cx: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     shared::theme_parts::add_pinned_faces(cx);
     keep_accessible_colors(cx);
+    shared::editor::keep_gutter(cx);
     #[cfg(target_arch = "wasm32")]
     keep_bundled_fonts(cx);
     bind_keys(cx);

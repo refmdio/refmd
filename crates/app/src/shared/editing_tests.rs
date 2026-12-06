@@ -570,8 +570,7 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
         let carets = wb.carets((WORKSPACE, BETA));
         assert_eq!(carets.len(), 1);
         assert_eq!(carets[0].name, "ana@example.com");
-        let body = wb.editor().unwrap().read(cx).body().read(cx);
-        let ranges: Vec<_> = body.decorations().iter().map(|d| d.range.clone()).collect();
+        let ranges = wb.editor().unwrap().read(cx).presence_ranges(cx);
         assert_eq!(ranges, [0..4, 4..5]);
     });
 
@@ -1231,4 +1230,39 @@ fn the_open_mode_is_chosen_in_the_settings(cx: &mut TestAppContext) {
             .map(String::as_str),
         Some("split")
     );
+}
+
+/// Plain Markdown shows line numbers in a gutter before the text, on the
+/// document's background in every theme.
+#[gpui_kit::test]
+fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(super::editor::keep_gutter);
+    for mode in [
+        gpui_kit::component::ThemeMode::Light,
+        gpui_kit::component::ThemeMode::Dark,
+    ] {
+        cx.update(|cx| gpui_kit::component::Theme::change(mode, None, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let theme = gpui_kit::component::Theme::global(cx);
+            assert_eq!(
+                theme.highlight_theme.style.editor_gutter_background,
+                Some(theme.background)
+            );
+        });
+    }
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Source, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
+        let gutter = body.read(cx).text_origin_offset().unwrap();
+        assert!(gutter > gpui_kit::px(12.), "{gutter:?}");
+    })
+    .unwrap();
 }
