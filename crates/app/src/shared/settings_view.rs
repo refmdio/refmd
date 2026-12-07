@@ -317,8 +317,9 @@ fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
                 .child(setting_row(
                     tr("nvim.enable"),
                     Some(tr("nvim.enable_hint")),
-                    gpui_kit::component::checkbox::Checkbox::new("nvim-mode-toggle")
+                    gpui_kit::component::switch::Switch::new("nvim-mode-toggle")
                         .checked(nvim_enabled)
+                        .accessibility_label(tr("nvim.enable"))
                         .on_click(move |checked, window, cx| {
                             let enabled = *checked;
                             wb_nvim

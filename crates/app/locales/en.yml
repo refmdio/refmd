@@ -949,7 +949,7 @@ account.name_required: "Enter your name."
 # Neovim mode (optional WASI Neovim integration).
 nvim.title: "Neovim"
 nvim.enable: "Enable Neovim mode"
-nvim.enable_hint: "Run Neovim (nvim-wasm) inside the editor for modal editing, Ex commands, macros, and Lua plugins. Downloaded on demand when enabled."
+nvim.enable_hint: "Use Neovim inside the editor for modal editing, Ex commands, macros, and Lua plugins."
 nvim.starting: "Starting Neovim…"
 nvim.init_lua: "init.lua"
 nvim.init_lua_hint: "Loaded when Neovim starts on this device. Pure Lua keymaps and options are supported."

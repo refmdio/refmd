@@ -947,7 +947,7 @@ account.name_required: "名前を入力してください。"
 # Neovim モード（任意の WASI Neovim 統合）。
 nvim.title: "Neovim"
 nvim.enable: "Neovim モードを有効にする"
-nvim.enable_hint: "エディタ内で本物の Neovim（nvim-wasm）を動かし、モーダル編集・Ex コマンド・マクロ・Lua プラグインを使えます。有効化時にオンデマンド取得されます。"
+nvim.enable_hint: "エディタ内で Neovim を使い、モーダル編集・Ex コマンド・マクロ・Lua プラグインを利用します。"
 nvim.starting: "Neovim を起動中…"
 nvim.init_lua: "init.lua"
 nvim.init_lua_hint: "このデバイスで Neovim 起動時に読み込まれます。Pure Lua のキーマップやオプションを記述できます。"
