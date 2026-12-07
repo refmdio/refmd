@@ -1,0 +1,22 @@
+<form id="git-form" class="git">
+  <h2>{{ t("title") }}</h2>
+  <p class="muted">{{ t("intro") }}</p>
+  <label for="url">{{ t("url") }}</label>
+  <input id="url" value="{{ url }}" placeholder="https://example.com/team/notes.git">
+  <label for="branch">{{ t("branch") }}</label>
+  <input id="branch" value="{{ branch }}">
+  <label for="folder">{{ t("folder") }}</label>
+  <input id="folder" value="{{ folder }}">
+  <label for="username">{{ t("username") }}</label>
+  <input id="username" value="{{ username }}">
+  <label for="secret">{% if has_secret %}{{ t("secret-kept") }}{% else %}{{ t("secret") }}{% endif %}</label>
+  <input id="secret" type="password" value="">
+  <div class="actions">
+    <button id="save" type="submit">{{ t("save") }}</button>
+    <button id="sync">{{ t("sync") }}</button>
+    <button id="forget">{{ t("forget") }}</button>
+    <button id="include">{{ t("include") }}</button>
+  </div>
+  {% if origin %}<p class="muted">{{ t("grant") }} {{ origin }}</p>{% endif %}
+  {% if status %}<p id="status" class="status" role="status">{{ status }}</p>{% endif %}
+</form>

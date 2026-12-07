@@ -36,19 +36,7 @@ impl PluginIcon {
         if text.starts_with("<svg") {
             return register(text).map_or(Self::Named(IconName::Puzzle), Self::Svg);
         }
-        Self::Named(match text {
-            "notebook-pen" => IconName::NotebookPen,
-            "calendar" => IconName::Calendar,
-            "kanban" => IconName::SquareKanban,
-            "list-todo" => IconName::ListTodo,
-            "file-text" => IconName::FileText,
-            "clock" => IconName::Clock,
-            "tags" => IconName::Tags,
-            "link" => IconName::Link,
-            "message-square" => IconName::MessageSquare,
-            "list-tree" => IconName::ListTree,
-            _ => IconName::Puzzle,
-        })
+        Self::Named(named(text).unwrap_or(IconName::Puzzle))
     }
 
     pub fn icon(&self) -> Icon {
@@ -57,6 +45,28 @@ impl PluginIcon {
             Self::Svg(path) => Icon::default().path(path.clone()),
         }
     }
+}
+
+/// The icon of the clients' set with `name`, as Lucide names its icons, such
+/// as `calendar`; `kanban` is the set's `square-kanban`.
+pub fn named(name: &str) -> Option<IconName> {
+    let name = if name == "kanban" {
+        "square-kanban"
+    } else {
+        name
+    };
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    let path = format!("icons/{name}.svg");
+    IconName::ALL
+        .iter()
+        .copied()
+        .find(|icon| icon.path().as_ref() == path)
 }
 
 /// Keeps a plugin's SVG icon, sanitized, and returns its path; `None` for

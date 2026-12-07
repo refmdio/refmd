@@ -1,0 +1,19 @@
+<article id="entry:{{ entry.id }}" class="entry" aria-label="{{ entry.label }}">
+  <div class="entry-top">
+    <span class="time">{{ entry.when }}</span>
+    <button id="menu-button:{{ entry.id }}" class="entry-menu" popovertarget="menu:{{ entry.id }}" aria-label="{{ t('actions') }}"><refmd-icon name="ellipsis"></refmd-icon></button>
+    <refmd-menu id="menu:{{ entry.id }}">
+      <button id="edit:{{ entry.id }}">{{ t("edit") }}</button>
+      <button id="delete:{{ entry.id }}">{{ t("delete") }}</button>
+    </refmd-menu>
+  </div>
+  {% if entry.editing %}
+  <textarea id="edit-text" rows="4" aria-label="{{ entry.label }}">{{ edit_text }}</textarea>
+  <div class="edit-actions">
+    <button id="cancel-edit">{{ t("cancel") }}</button>
+    <button id="save-edit" class="save">{{ t("save") }}</button>
+  </div>
+  {% else %}
+  <refmd-markdown id="text:{{ entry.id }}" class="content" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag">{{ entry.text }}</refmd-markdown>
+  {% endif %}
+</article>

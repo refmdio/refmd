@@ -1,0 +1,20 @@
+<div class="board-view">
+  <div class="board-head">
+    <h2>Board</h2>
+    <button id="sort-button" popovertarget="sort" aria-label="Sort">Sort</button>
+    <refmd-menu id="sort"><button id="sort:title">By title</button><button id="sort:reverse">Reversed</button></refmd-menu>
+  </div>
+  <div id="board" class="board">
+    {% for lane in lanes %}
+    <section id="lane:{{ lane.id }}" class="lane" data-drop="card" aria-label="{{ lane.title }}">
+      <h3>{{ lane.title }}</h3>
+      {% for card in lane.cards %}
+      <div id="card:{{ card.id }}" class="card" draggable="true" data-drag="card" data-events="click" role="button" aria-label="{{ card.title }}">
+        <span class="card-title">{{ card.title }}</span>
+        <span class="badge{% if card.done %} done{% endif %}">{% if card.done %}Done{% else %}Open{% endif %}</span>
+      </div>
+      {% endfor %}
+    </section>
+    {% endfor %}
+  </div>
+</div>

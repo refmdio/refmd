@@ -1,53 +1,27 @@
-//! Plugin views: boards whose cards move by dragging or with the keyboard,
-//! menus, cards, the theme in requests, and plugins' stylesheets.
+//! Plugin views drawn from templates: events with the fields' values,
+//! updates by identifier, what the user did kept across answers, menus,
+//! moving by the keyboard, and the plugin's stylesheet with the view's
+//! width.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 use refmd_plugins::PluginError;
 use refmd_plugins::manifest::Manifest;
 use serde_json::{Value, json};
 
-use super::{Lanes, PluginView, destinations, landing};
+use super::PluginView;
+use super::markup::element_by_id;
 use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
 
-#[test]
-fn cards_land_where_they_are_dropped_or_chosen() {
-    let lanes: Lanes = vec![
-        ("todo".into(), "To do".into(), vec!["a".into(), "b".into()]),
-        ("done".into(), "Done".into(), vec!["c".into()]),
-    ];
-    // Before another card, or at the end, counted without the card itself.
-    assert_eq!(
-        landing(&lanes, "a", "todo", Some("b")),
-        Some(("todo".into(), 0))
-    );
-    assert_eq!(landing(&lanes, "a", "todo", None), Some(("todo".into(), 1)));
-    assert_eq!(
-        landing(&lanes, "a", "done", Some("c")),
-        Some(("done".into(), 0))
-    );
-    assert_eq!(landing(&lanes, "a", "done", None), Some(("done".into(), 1)));
-    assert_eq!(landing(&lanes, "a", "nowhere", None), None);
-
-    // Every position but the card's own.
-    let places: Vec<(String, usize)> = destinations(&lanes, "a")
-        .into_iter()
-        .map(|(lane, index, _)| (lane, index))
-        .collect();
-    assert_eq!(
-        places,
-        vec![("todo".into(), 1), ("done".into(), 0), ("done".into(), 1),]
-    );
-    assert_eq!(destinations(&lanes, "a")[0].2, "To do, position 2");
-}
-
-/// A plugin that records its requests and answers with the same view.
+/// A plugin that records its requests and answers each with the answers
+/// it is given in turn.
 struct Recorder {
     requests: RefCell<Vec<(String, Value)>>,
-    tree: Value,
+    answers: RefCell<Vec<Value>>,
     manifest: Manifest,
 }
 
@@ -70,8 +44,13 @@ impl PluginHost for Recorder {
         _: &gpui_kit::App,
     ) -> PluginReply {
         self.requests.borrow_mut().push((method.to_owned(), params));
-        let tree = self.tree.clone();
-        Box::pin(async move { Ok::<_, PluginError>(tree) })
+        let mut answers = self.answers.borrow_mut();
+        let answer = if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers.first().cloned().unwrap_or(Value::Null)
+        };
+        Box::pin(async move { Ok::<_, PluginError>(answer) })
     }
 
     fn take_wrote(&self) -> bool {
@@ -79,43 +58,62 @@ impl PluginHost for Recorder {
     }
 }
 
-fn board() -> Value {
-    let card = |id: &str, title: &str| {
-        json!({ "type": "card", "id": id, "draggable": true, "children": [
-            { "type": "text", "name": "card-title", "text": title },
-            { "type": "text", "variant": "badge", "text": "Open" },
-        ] })
-    };
-    json!({ "type": "column", "children": [
-        { "type": "menu", "id": "sort", "label": "Sort",
-          "items": [{ "id": "title", "label": "By title" }] },
-        { "type": "board", "id": "board", "lanes": [
-            { "id": "todo", "title": "To do", "cards": [card("plan", "Write the plan")] },
-            { "id": "done", "title": "Done", "cards": [card("ship", "Ship it")] },
-        ] },
-    ] })
-}
+const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "board",
+        r#"<div class="board">
+             <input id="title" value="{{ title }}" aria-label="Title">
+             <button id="sort-button" popovertarget="sort">Sort</button>
+             <refmd-menu id="sort"><button id="sort:title">By title</button></refmd-menu>
+             {% for lane in lanes %}
+             <section id="lane:{{ lane.id }}" class="lane" data-drop="card" aria-label="{{ lane.title }}">
+               {% for card in lane.cards %}
+               <div id="card:{{ card }}" class="card" draggable="true" data-drag="card" data-events="click">{{ card }}</div>
+               {% endfor %}
+             </section>
+             {% endfor %}
+             <aside id="side" class="side">Side</aside>
+           </div>"#,
+    ),
+    (
+        "card",
+        r#"<div id="card:{{ card }}" class="card" draggable="true" data-drag="card">{{ card }}</div>"#,
+    ),
+];
 
-#[gpui_kit::test]
-fn boards_menus_and_cards_send_their_events_with_the_theme(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        cx.set_reduce_motion(true);
-    });
+fn manifest() -> Manifest {
     let mut manifest = Manifest::from_json(
         br#"{"id":"org.example.sample","name":"Sample","version":"1.0.0","publisher":"Example","format":1}"#,
     )
     .unwrap();
+    let templates: BTreeMap<&str, &str> = TEMPLATES.iter().copied().collect();
     manifest
         .set_views(
-            None,
-            Some(br#"plugin-view[id="org.example.sample"] card-title { font-weight: 600 }"#),
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            Some(b".side { display: none } @media (min-width: 900px) { .side { display: block } } .card { font-weight: 600 }"),
         )
         .unwrap();
+    manifest
+}
+
+fn board(title: &str) -> Value {
+    json!({ "template": "board", "data": {
+        "title": title,
+        "lanes": [{ "id": "todo", "title": "To do", "cards": ["plan"] },
+                  { "id": "done", "title": "Done", "cards": ["ship"] }],
+    } })
+}
+
+#[gpui_kit::test]
+fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
     let recorder = Rc::new(Recorder {
         requests: RefCell::default(),
-        tree: board(),
-        manifest,
+        answers: RefCell::new(vec![board("Plan")]),
+        manifest: manifest(),
     });
     let host: crate::shared::plugins::Host = recorder.clone();
     let options = WindowOptions {
@@ -127,71 +125,138 @@ fn boards_menus_and_cards_send_their_events_with_the_theme(cx: &mut TestAppConte
     };
     let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| PluginView::new(host, "org.example.sample", "board", board(), window, cx))
+            cx.new(|cx| {
+                PluginView::new(
+                    host,
+                    "org.example.sample",
+                    "board",
+                    board("Plan"),
+                    window,
+                    cx,
+                )
+            })
         })
-        .expect("open test window")
+        .unwrap()
     });
     cx.run_until_parked();
-    // The plugin's stylesheet is read from its manifest, within its views.
-    assert!(cx.read(|cx| {
-        view.read(cx)
-            .sheet
-            .as_ref()
-            .is_some_and(|sheet| !sheet.is_empty() && sheet.report().is_empty())
-    }));
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    frame(cx);
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert!(view.text().contains("plan") && view.text().contains("ship"));
+        assert!(element_by_id(view.markup(), "lane:todo").is_some());
+    });
 
-    // A card moves with its "Move to…" menu, without a pointer.
+    // A click sends the element's identifier, with the fields typed since.
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        crate::shared::choose_menu_item(window, "plugin-move-plan", "Done, position 2", cx);
+        window.click("plugin-title", cx);
+        window.press("ctrl-a", cx);
+        window.input("Ship", cx);
+        window.click("plugin-card:plan", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    // A menu sends the chosen item, and a card its activation.
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        crate::shared::choose_menu_item(window, "plugin-sort", "By title", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("plugin-card-ship", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-
-    let requests = recorder.requests.borrow();
-    let events: Vec<(String, Value)> = requests
+    let events: Vec<Value> = recorder
+        .requests
+        .borrow()
         .iter()
         .filter(|(method, _)| method == "view.event")
-        .map(|(_, params)| {
-            (
-                params["control"].as_str().unwrap().to_owned(),
-                params["value"].clone(),
+        .map(|(_, params)| params["event"].clone())
+        .collect();
+    let click = events
+        .iter()
+        .find(|event| event["type"] == "click")
+        .expect("a click");
+    assert_eq!(click["target"], "card:plan");
+    assert_eq!(click["fields"]["title"], "Ship");
+
+    // Having received "Ship", the plugin answers "Plan", which the field
+    // takes; a field typed in since it was sent would keep its text.
+    frame(cx);
+    let shown = cx
+        .update_window(handle, |_, window, _| {
+            window.find_by_label("Title").value().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(shown.as_deref(), Some("Plan"));
+
+    // Moving a card from the keyboard, through its menu: a drop on a lane.
+    let destinations = cx.read(|cx| view.read(cx).destinations("card", "card:plan"));
+    assert!(
+        destinations
+            .iter()
+            .any(|(lane, index, _)| lane == "lane:done" && *index == 1),
+        "{destinations:?}"
+    );
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.event(
+                "lane:done",
+                "drop",
+                json!({ "drag": "card:plan", "index": 1 }),
+                cx,
             )
         })
-        .collect();
-    assert_eq!(
-        events,
-        vec![
-            (
-                "board".to_owned(),
-                json!({ "move": "plan", "lane": "done", "index": 1 })
-            ),
-            ("sort".to_owned(), json!("title")),
-            ("ship".to_owned(), Value::Null),
-        ]
-    );
-    for (_, params) in requests.iter() {
+    });
+    cx.run_until_parked();
+    let drop = recorder
+        .requests
+        .borrow()
+        .iter()
+        .rev()
+        .find(|(method, params)| method == "view.event" && params["event"]["type"] == "drop")
+        .map(|(_, params)| params["event"].clone())
+        .unwrap();
+    assert_eq!(drop["value"], json!({ "drag": "card:plan", "index": 1 }));
+
+    // Updates change parts of the view by identifier.
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.answer(
+                json!({ "updates": [
+                    { "action": "append", "target": "lane:todo", "template": "card", "data": { "card": "new" } },
+                    { "action": "remove", "target": "card:ship" },
+                    { "action": "remove", "target": "missing" },
+                ] }),
+                cx,
+            )
+        })
+    });
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert!(element_by_id(view.markup(), "card:new").is_some());
+        assert!(element_by_id(view.markup(), "card:ship").is_none());
         assert!(
-            params["theme"]["colors"]["background"]
-                .as_str()
-                .is_some_and(|color| color.starts_with('#'))
+            view.report.iter().any(|line| line.contains("missing")),
+            "{:?}",
+            view.report
         );
-        assert!(matches!(
-            params["theme"]["mode"].as_str(),
-            Some("light" | "dark")
-        ));
-    }
+    });
+
+    // The stylesheet's width rules follow the view's width, and its rules
+    // name classes.
+    cx.read(|cx| {
+        let view = view.read(cx);
+        let side = super::Step {
+            tag: "aside".into(),
+            attributes: vec![("class".into(), "side".into())],
+            states: crate::shared::theme_style::States::NONE,
+        };
+        view.size.set((1000., 700.));
+        let wide = view.style_of(std::slice::from_ref(&side), 14., cx);
+        view.size.set((600., 700.));
+        let narrow = view.style_of(std::slice::from_ref(&side), 14., cx);
+        use crate::shared::theme_values::Display;
+        assert_eq!(wide.display, Some(Display::Block));
+        assert_eq!(narrow.display, Some(Display::None));
+        let card = super::Step {
+            tag: "div".into(),
+            attributes: vec![("class".into(), "card".into())],
+            states: crate::shared::theme_style::States::NONE,
+        };
+        assert_eq!(view.style_of(&[card], 14., cx).font_weight, Some(600.));
+    });
 }

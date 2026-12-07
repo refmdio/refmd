@@ -20,17 +20,22 @@ folder's menu in the file tree, at the top of the workspace from the
 tree's menu below its rows, and in the folder shown from a new, empty tab
 or the command palette. It opens in the journal's view:
 
-- A box to write an entry in, and **Save**, which adds it with the date
-  and time on the device's clock. An entry may have several lines and
+- A search field, which narrows the entries as the user types.
+- A box to write an entry in, with buttons that insert a tag and a task,
+  and **Save**, which adds it with the date and time on the device's
+  clock, as Ctrl+Enter does. An entry may have several lines and
   Markdown, and words such as `#idea` are its tags.
-- How many entries, tags, and days there are, over the activity of the
-  last 15 weeks, a square a day, the fuller the more entries it has, in
-  the theme's colors.
-- A search field and the tags, which narrow the entries shown.
-- The entries, newest first, each in a card with the time it was written,
-  Yesterday and the time, or the date and the time, and a menu that edits
-  it, keeping its time, or deletes it. The view shows 200 entries at
-  first and more on request.
+- The entries, newest first, each in a card with the date and time it was
+  written, its text, where its tags are highlighted and narrow the entries
+  to their tag when clicked, and a menu that edits it, keeping its time,
+  or deletes it. The view shows 200 entries at first and more on request.
+- On the left, where the view is wide enough, how many entries and tags
+  there are, on how many days, and how many today, over the activity of
+  the last 15 weeks, a square a day, the fuller the more entries it has.
+- On the right, where the view is wide enough, a month's calendar, whose
+  days with entries are marked and narrow the entries to their day, and
+  the tags by how often they are used; in a narrow view, the tags are
+  above the entries.
 
 ## 3. Format
 

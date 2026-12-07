@@ -1,6 +1,9 @@
-//! The journal's view (docs/plugins.md, section 5): a box to write an
-//! entry in, the activity of the last weeks, filters by tag and text, and
-//! the entries newest first, grouped by day, each editable and deletable.
+//! The journal's view (docs/plugins.md, section 5): data for the templates
+//! in `templates/`, laid out as a quick-capture timeline. Beside the
+//! entries, in a wide pane, how much has been written and the activity of
+//! the last weeks on the left, and a month's calendar and the tags on the
+//! right; in the middle, a search field, the box to write in, and the
+//! entries newest first, each in a card, with tags shown in their text.
 
 use std::collections::BTreeMap;
 
@@ -21,13 +24,17 @@ pub struct State {
     pub search: String,
     /// The tag shown, or all with none.
     pub tag: Option<String>,
+    /// The day shown, from the calendar, or all with none.
+    pub day: Option<String>,
+    /// The month the calendar shows, as months from the current one.
+    pub month: i64,
     /// The entry being edited, and its text as typed.
     pub editing: Option<String>,
     pub edit_text: String,
     /// How many entries the timeline shows.
     pub limit: usize,
-    /// What the last action said, and whether it failed.
-    pub message: Option<(Value, bool)>,
+    /// The key of what the last action said, and whether it failed.
+    pub message: Option<(&'static str, bool)>,
 }
 
 impl Default for State {
@@ -36,29 +43,13 @@ impl Default for State {
             draft: String::new(),
             search: String::new(),
             tag: None,
+            day: None,
+            month: 0,
             editing: None,
             edit_text: String::new(),
             limit: PAGE,
             message: None,
         }
-    }
-}
-
-/// A text in the interface's languages.
-pub fn t(en: impl Into<String>, ja: impl Into<String>) -> Value {
-    json!({ "en": en.into(), "ja": ja.into() })
-}
-
-/// When an entry was written, as its card's header says: the time today,
-/// Yesterday and the time, or the date and the time.
-fn when(entry: &Entry, today: i64) -> Value {
-    match clock::days(&entry.date) {
-        Some(day) if day == today => Value::String(entry.time.clone()),
-        Some(day) if day == today - 1 => t(
-            format!("Yesterday {}", entry.time),
-            format!("昨日 {}", entry.time),
-        ),
-        _ => Value::String(format!("{} {}", entry.date, entry.time)),
     }
 }
 
@@ -68,8 +59,9 @@ fn shown(entry: &Entry, state: &State) -> bool {
         .tag
         .as_ref()
         .is_none_or(|tag| entry.tags().iter().any(|own| own == tag));
+    let day = state.day.as_ref().is_none_or(|day| *day == entry.date);
     let search = state.search.trim().to_lowercase();
-    tag && (search.is_empty() || entry.text.to_lowercase().contains(&search))
+    tag && day && (search.is_empty() || entry.text.to_lowercase().contains(&search))
 }
 
 fn color<'a>(theme: &'a Value, name: &str, fallback: &'a str) -> &'a str {
@@ -83,8 +75,8 @@ fn color<'a>(theme: &'a Value, name: &str, fallback: &'a str) -> &'a str {
 /// day, the fuller the more entries it has, the weeks from left to right
 /// ending with this one, in the theme's colors.
 pub fn activity(counts: &BTreeMap<i64, usize>, today: i64, theme: &Value) -> String {
-    const CELL: i64 = 11;
-    const STEP: i64 = 14;
+    const CELL: i64 = 10;
+    const STEP: i64 = 13;
     let fill = color(theme, "success", color(theme, "accent", "#5e81ac"));
     let empty = color(theme, "border", "#d0d4da");
     let first = today - clock::weekday(today) as i64 - (WEEKS - 1) * 7;
@@ -102,7 +94,7 @@ pub fn activity(counts: &BTreeMap<i64, usize>, today: i64, theme: &Value) -> Str
             _ => (fill, 1.0),
         };
         svg.push_str(&format!(
-            r#"<rect x="{}" y="{}" width="{CELL}" height="{CELL}" rx="3" fill="{fill}" fill-opacity="{opacity}"/>"#,
+            r#"<rect x="{}" y="{}" width="{CELL}" height="{CELL}" rx="2.5" fill="{fill}" fill-opacity="{opacity}"/>"#,
             column * STEP,
             row * STEP
         ));
@@ -111,23 +103,102 @@ pub fn activity(counts: &BTreeMap<i64, usize>, today: i64, theme: &Value) -> Str
     svg
 }
 
-/// A number and what it counts, side by side with the others.
-fn stat(value: usize, label: Value) -> Value {
-    json!({
-        "type": "column",
-        "spacing": "small",
-        "name": "journal-stat",
-        "children": [
-            { "type": "heading", "name": "journal-stat-value", "text": value.to_string() },
-            { "type": "text", "name": "journal-stat-label", "emphasis": "muted", "text": label },
-        ],
-    })
+/// A `data:` URL of an SVG image.
+fn data_url(svg: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = svg.as_bytes();
+    let mut out = String::from("data:image/svg+xml;base64,");
+    for chunk in bytes.chunks(3) {
+        let value = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for index in 0..4 {
+            if index <= chunk.len() {
+                out.push(ALPHABET[(value >> (18 - 6 * index) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
-/// The view of a journal whose text is `text`, on the local day `today`:
-/// the box to write in, how much has been written, the filters, and the
-/// entries, newest first, each in a card.
-pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
+/// The year and month `offset` months from the month of `today`.
+fn month_of(today: i64, offset: i64) -> (i64, i64) {
+    let date = clock::date(today);
+    let year: i64 = date[..4].parse().unwrap_or(1970);
+    let month: i64 = date[5..7].parse().unwrap_or(1);
+    let index = year * 12 + (month - 1) + offset;
+    (index.div_euclid(12), index.rem_euclid(12) + 1)
+}
+
+/// The calendar of a month: weeks of seven days from Sunday, each day with
+/// how many entries it has.
+fn calendar(
+    today: i64,
+    state: &State,
+    counts: &BTreeMap<i64, usize>,
+    japanese: bool,
+) -> (String, Vec<Vec<Value>>) {
+    let (year, month) = month_of(today, state.month);
+    let first = clock::days(&format!("{year:04}-{month:02}-01")).unwrap_or(today);
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let next = clock::days(&format!("{next_year:04}-{next_month:02}-01")).unwrap_or(first + 31);
+    let start = first - clock::weekday(first) as i64;
+    let mut weeks = Vec::new();
+    let mut day = start;
+    while day < next {
+        let mut week = Vec::new();
+        for _ in 0..7 {
+            let date = clock::date(day);
+            let count = counts.get(&day).copied().unwrap_or(0);
+            week.push(json!({
+                "date": date,
+                "day": date[8..].trim_start_matches('0'),
+                "in_month": (first..next).contains(&day),
+                "count": count,
+                "today": day == today,
+                "selected": state.day.as_deref() == Some(date.as_str()),
+                "label": if japanese {
+                    format!("{}、メモ {count} 件", date)
+                } else {
+                    format!("{date}, {count} entries")
+                },
+            }));
+            day += 1;
+        }
+        weeks.push(week);
+    }
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let label = if japanese {
+        format!("{year}年{month}月")
+    } else {
+        format!("{} {year}", MONTHS[(month - 1) as usize])
+    };
+    (label, weeks)
+}
+
+/// The data of the journal's view, whose text is `text`, on the local day
+/// `today`, in `language`.
+pub fn data(text: &str, state: &State, today: i64, theme: &Value, language: &str) -> Value {
+    let japanese = language.starts_with("ja");
     let days = entries::parse(text);
     let timeline = entries::timeline(&days);
     let total = timeline.len();
@@ -146,233 +217,80 @@ pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
         .range(today - WEEKS * 7..=today)
         .map(|(_, count)| count)
         .sum();
-
-    let mut children = vec![composer(state)];
-    if total > 0 {
-        children.push(json!({
-            "type": "column",
-            "name": "journal-overview",
-            "children": [
-                {
-                    "type": "row",
-                    "name": "journal-stats",
-                    "children": [
-                        stat(total, t("entries", "メモ")),
-                        stat(tags.len(), t("tags", "タグ")),
-                        stat(counts.len(), t("days", "日")),
-                    ],
-                },
-                {
-                    "type": "image",
-                    "name": "journal-activity",
-                    "svg": activity(&counts, today, theme),
-                    "label": t(
-                        format!("Entries in the last {WEEKS} weeks: {recent}"),
-                        format!("直近 {WEEKS} 週間のメモ：{recent} 件"),
-                    ),
-                },
-            ],
-        }));
-        children.push(filters(&tags, state));
-    }
+    let mut tag_list: Vec<(String, usize)> = tags.clone().into_iter().collect();
+    tag_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let matching: Vec<&Entry> = timeline
         .iter()
         .copied()
         .filter(|entry| shown(entry, state))
         .collect();
-    if state.tag.is_some() || !state.search.trim().is_empty() {
-        children.push(json!({
-            "type": "text",
-            "name": "journal-count",
-            "emphasis": "muted",
-            "text": t(
-                format!("{} of {total} entries", matching.len()),
-                format!("{total} 件中 {} 件", matching.len()),
-            ),
-        }));
-    }
-    if total == 0 {
-        children.push(json!({
-            "type": "text",
-            "name": "journal-empty",
-            "emphasis": "muted",
-            "text": t(
-                "No entries yet. Write the first one above.",
-                "まだメモはありません。上の欄に書き留めてみましょう。",
-            ),
-        }));
-    }
-    children.extend(
-        matching
-            .iter()
-            .take(state.limit)
-            .map(|entry| entry_card(entry, state, today)),
-    );
-    if matching.len() > state.limit {
-        children.push(json!({
-            "type": "row",
-            "children": [{
-                "type": "button",
-                "id": "more",
-                "label": t(
-                    format!("Show {} more", (matching.len() - state.limit).min(PAGE)),
-                    format!("さらに {} 件表示", (matching.len() - state.limit).min(PAGE)),
-                ),
-            }],
-        }));
-    }
-    json!({ "type": "column", "name": "journal", "spacing": "large", "children": children })
-}
-
-/// The box a new entry is written in, with what to do below it.
-fn composer(state: &State) -> Value {
-    let mut bar = vec![json!({
-        "type": "text",
-        "name": "journal-hint",
-        "emphasis": "muted",
-        "text": t("Markdown and #tags", "Markdown と #タグ が使えます"),
-    })];
-    if let Some((message, failed)) = &state.message {
-        bar[0] = json!({
-            "type": "text",
-            "name": "journal-hint",
-            "emphasis": if *failed { "error" } else { "muted" },
-            "text": message,
-        });
-    }
-    bar.push(json!({
-        "type": "button",
-        "id": "add",
-        "label": t("Save", "保存"),
-        "primary": true,
-    }));
-    json!({
-        "type": "column",
-        "spacing": "small",
-        "name": "journal-composer",
-        "children": [
-            {
-                "type": "input",
-                "id": "draft",
-                "label": t("New entry", "新しいメモ"),
-                "label_hidden": true,
-                "value": state.draft,
-                "placeholder": t("What's on your mind?", "いま考えていること"),
-                "multiline": true,
-                "rows": 3,
-            },
-            { "type": "row", "name": "journal-composer-bar", "children": bar },
-        ],
-    })
-}
-
-/// The text and the tag the entries are filtered by.
-fn filters(tags: &BTreeMap<String, usize>, state: &State) -> Value {
-    let mut options = vec![json!({ "value": "", "label": t("All", "すべて") })];
-    options.extend(
-        tags.iter()
-            .map(|(tag, count)| json!({ "value": tag, "label": format!("#{tag} {count}") })),
-    );
-    let mut children = vec![json!({
-        "type": "input",
-        "id": "search",
-        "label": t("Search entries", "メモを検索"),
-        "label_hidden": true,
-        "value": state.search,
-        "placeholder": t("Search entries", "メモを検索"),
-    })];
-    if !tags.is_empty() {
-        children.push(json!({
-            "type": "select",
-            "id": "tag",
-            "label": t("Tag", "タグ"),
-            "label_hidden": true,
-            "value": state.tag.clone().unwrap_or_default(),
-            "options": options,
-        }));
-    }
-    if state.tag.is_some() || !state.search.trim().is_empty() {
-        children.push(json!({
-            "type": "row",
-            "children": [{
-                "type": "button",
-                "id": "clear",
-                "label": t("Clear filters", "絞り込みを解除"),
-            }],
-        }));
-    }
-    json!({ "type": "column", "spacing": "small", "name": "journal-filters", "children": children })
-}
-
-/// An entry's card: when it was written and its menu, over its text as
-/// Markdown; or, while it is edited, a box with its text.
-fn entry_card(entry: &Entry, state: &State, today: i64) -> Value {
-    let header = |end: Value| {
-        json!({
-            "type": "row",
-            "name": "journal-entry-header",
-            "children": [
-                {
-                    "type": "text",
-                    "name": "journal-entry-time",
-                    "emphasis": "muted",
-                    "text": when(entry, today),
+    let entries: Vec<Value> = matching
+        .iter()
+        .take(state.limit)
+        .map(|entry| {
+            json!({
+                "id": entry.id,
+                "when": format!("{} {}", entry.date.replace('-', "/"), entry.time),
+                "text": entry.text,
+                "editing": state.editing.as_deref() == Some(entry.id.as_str()),
+                "label": if japanese {
+                    format!("{} {} のメモ", entry.date, entry.time)
+                } else {
+                    format!("Entry of {} {}", entry.date, entry.time)
                 },
-                end,
-            ],
+            })
         })
+        .collect();
+    let filtering = state.tag.is_some() || state.day.is_some() || !state.search.trim().is_empty();
+    let filter = match (&state.tag, &state.day) {
+        (Some(tag), Some(day)) => format!("#{tag} · {day}"),
+        (Some(tag), None) => format!("#{tag}"),
+        (None, Some(day)) => day.clone(),
+        (None, None) => state.search.trim().to_owned(),
     };
-    if state.editing.as_deref() == Some(entry.id.as_str()) {
-        return json!({
-            "type": "column",
-            "name": "journal-entry",
-            "spacing": "small",
-            "children": [
-                header(json!({ "type": "row", "children": [] })),
-                {
-                    "type": "input",
-                    "id": "edit-text",
-                    "label": t(
-                        format!("Entry of {} {}", entry.date, entry.time),
-                        format!("{} {} のメモ", entry.date, entry.time),
-                    ),
-                    "label_hidden": true,
-                    "value": state.edit_text,
-                    "multiline": true,
-                    "rows": 4,
-                },
-                {
-                    "type": "row",
-                    "name": "journal-entry-actions",
-                    "children": [
-                        { "type": "button", "id": "cancel-edit", "label": t("Cancel", "キャンセル") },
-                        { "type": "button", "id": "save-edit", "label": t("Save", "保存"), "primary": true },
-                    ],
-                },
-            ],
-        });
-    }
+    let more = matching.len().saturating_sub(state.limit).min(PAGE);
+    let (month_label, weeks) = calendar(today, state, &counts, japanese);
+    let weekdays: Vec<&str> = if japanese {
+        vec!["日", "月", "火", "水", "木", "金", "土"]
+    } else {
+        vec!["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    };
     json!({
-        "type": "column",
-        "name": "journal-entry",
-        "spacing": "small",
-        "children": [
-            header(json!({
-                "type": "menu",
-                "icon": "more",
-                "id": format!("entry:{}", entry.id),
-                "label": t(
-                    format!("Actions for the entry of {} {}", entry.date, entry.time),
-                    format!("{} {} のメモの操作", entry.date, entry.time),
-                ),
-                "items": [
-                    { "id": "edit", "label": t("Edit", "編集") },
-                    { "id": "delete", "label": t("Delete", "削除") },
-                ],
-            })),
-            { "type": "markdown", "text": entry.text },
-        ],
+        "draft": state.draft,
+        "search": state.search,
+        "edit_text": state.edit_text,
+        "message": state.message.map(|(key, failed)| json!({ "key": key, "failed": failed })),
+        "entries": entries,
+        "total": total,
+        "shown": matching.len(),
+        "filtering": filtering,
+        "filter": filter,
+        "more": more,
+        "empty": if total == 0 { "empty" } else { "no-matches" },
+        "stats": {
+            "entries": total,
+            "tags": tags.len(),
+            "days": counts.len(),
+            "today": counts.get(&today).copied().unwrap_or(0),
+        },
+        "activity": data_url(&activity(&counts, today, theme)),
+        "activity_label": if japanese {
+            format!("直近 {WEEKS} 週間のメモ：{recent} 件")
+        } else {
+            format!("Entries in the last {WEEKS} weeks: {recent}")
+        },
+        "tags": tag_list
+            .iter()
+            .map(|(name, count)| json!({
+                "name": name,
+                "count": count,
+                "selected": state.tag.as_deref() == Some(name.as_str()),
+            }))
+            .collect::<Vec<_>>(),
+        "month": month_label,
+        "weekdays": weekdays,
+        "weeks": weeks,
     })
 }
 
@@ -395,49 +313,36 @@ mod tests {
         clock::days("2026-12-07").unwrap()
     }
 
-    /// Every text of a view, in English.
-    fn texts(view: &Value, out: &mut Vec<String>) {
-        match view {
-            Value::Object(map) => {
-                for (key, value) in map {
-                    match (key.as_str(), value) {
-                        ("text" | "label", Value::Object(texts)) => {
-                            out.push(texts["en"].as_str().unwrap_or_default().to_owned())
-                        }
-                        ("text" | "label", Value::String(text)) => out.push(text.clone()),
-                        _ => texts(value, out),
-                    }
-                }
-            }
-            Value::Array(items) => items.iter().for_each(|item| texts(item, out)),
-            _ => {}
-        }
-    }
-
-    fn all(view: &Value) -> Vec<String> {
-        let mut out = Vec::new();
-        texts(view, &mut out);
-        out
-    }
-
     #[test]
-    fn entries_show_newest_first_in_cards() {
-        let view = render(JOURNAL, &State::default(), today(), &Value::Null);
-        let texts = all(&view);
-        let at = |text: &str| texts.iter().position(|found| found == text).unwrap();
-        assert!(at("10:31") < at("Newest #idea"));
-        assert!(at("Newest #idea") < at("09:12"));
-        assert!(at("09:12") < at("Earlier"));
-        assert!(at("Earlier") < at("2026-12-05 18:40"));
-        assert!(at("2026-12-05 18:40") < at("Older #idea #work"));
-        // Entries, tags, and days.
-        assert!(at("3") < at("entries") && at("entries") < at("tags") && at("tags") < at("days"));
-        assert!(texts.contains(&"#idea 2".to_owned()));
-        assert!(texts.contains(&"Entries in the last 15 weeks: 3".to_owned()));
-        // Yesterday is named so.
-        let yesterday = "## 2026-12-06\n\n- 21:00 Late\n";
-        let texts = all(&render(yesterday, &State::default(), today(), &Value::Null));
-        assert!(texts.contains(&"Yesterday 21:00".to_owned()));
+    fn entries_show_newest_first_with_stats_and_tags() {
+        let data = data(JOURNAL, &State::default(), today(), &Value::Null, "en");
+        let whens: Vec<&str> = data["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["when"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            whens,
+            ["2026/12/07 10:31", "2026/12/07 09:12", "2026/12/05 18:40"]
+        );
+        assert_eq!(data["entries"][0]["text"], "Newest #idea");
+        assert_eq!(
+            data["stats"],
+            json!({ "entries": 3, "tags": 2, "days": 2, "today": 2 })
+        );
+        // Tags by how often they are used.
+        assert_eq!(
+            data["tags"][0],
+            json!({ "name": "idea", "count": 2, "selected": false })
+        );
+        assert_eq!(data["activity_label"], "Entries in the last 15 weeks: 3");
+        assert!(
+            data["activity"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/svg+xml;base64,")
+        );
     }
 
     #[test]
@@ -446,40 +351,72 @@ mod tests {
             tag: Some("work".into()),
             ..State::default()
         };
-        let texts = all(&render(JOURNAL, &state, today(), &Value::Null));
-        assert!(texts.contains(&"Older #idea #work".to_owned()));
-        assert!(!texts.contains(&"Newest #idea".to_owned()));
-        assert!(texts.contains(&"1 of 3 entries".to_owned()));
-        assert!(texts.contains(&"Clear filters".to_owned()));
+        let data = data(JOURNAL, &state, today(), &Value::Null, "en");
+        assert_eq!(data["shown"], 1);
+        assert_eq!(data["filter"], "#work");
         let state = State {
-            search: "EARLIER".into(),
+            day: Some("2026-12-07".into()),
             ..State::default()
         };
-        let texts = all(&render(JOURNAL, &state, today(), &Value::Null));
-        assert!(texts.contains(&"Earlier".to_owned()));
-        assert!(!texts.contains(&"Older #idea #work".to_owned()));
-    }
-
-    #[test]
-    fn an_empty_journal_invites_the_first_entry() {
-        let texts = all(&render("", &State::default(), today(), &Value::Null));
-        assert!(texts.contains(&"No entries yet. Write the first one above.".to_owned()));
-        assert!(
-            !texts
-                .iter()
-                .any(|text| text.starts_with("Entries in the last"))
+        assert_eq!(
+            super::data(JOURNAL, &state, today(), &Value::Null, "en")["shown"],
+            2
+        );
+        let state = State {
+            search: "older".into(),
+            ..State::default()
+        };
+        assert_eq!(
+            super::data(JOURNAL, &state, today(), &Value::Null, "en")["shown"],
+            1
         );
     }
 
     #[test]
+    fn the_calendar_shows_the_month_with_its_entries() {
+        let data = data(JOURNAL, &State::default(), today(), &Value::Null, "ja");
+        assert_eq!(data["month"], "2026年12月");
+        let days: Vec<&Value> = data["weeks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|week| week.as_array().unwrap())
+            .filter(|day| day["in_month"] == true)
+            .collect();
+        assert_eq!(days.len(), 31);
+        let seventh = days.iter().find(|day| day["date"] == "2026-12-07").unwrap();
+        assert_eq!(seventh["count"], 2);
+        assert_eq!(seventh["today"], true);
+        // The month before.
+        let state = State {
+            month: -1,
+            ..State::default()
+        };
+        assert_eq!(
+            super::data(JOURNAL, &state, today(), &Value::Null, "en")["month"],
+            "November 2026"
+        );
+    }
+
+    #[test]
+    fn an_empty_journal_invites_the_first_entry() {
+        let data = data("", &State::default(), today(), &Value::Null, "en");
+        assert_eq!(data["empty"], "empty");
+        assert_eq!(data["entries"], json!([]));
+    }
+
+    #[test]
     fn the_activity_has_a_square_a_day_in_the_themes_colors() {
-        let counts = BTreeMap::from([(today(), 4), (today() - 1, 1)]);
-        let theme = json!({ "colors": { "accent": "#112233", "border": "#445566" } });
+        let theme = json!({ "colors": { "success": "#112233", "border": "#445566" } });
+        let mut counts = BTreeMap::new();
+        counts.insert(today(), 1);
         let svg = activity(&counts, today(), &theme);
-        // Monday: the weeks before, and this week's Sunday and Monday.
-        assert_eq!(svg.matches("<rect").count(), (WEEKS as usize - 1) * 7 + 2);
-        assert!(svg.contains(r##"fill="#112233" fill-opacity="1""##));
         assert!(svg.contains(r##"fill="#112233" fill-opacity="0.35""##));
         assert!(svg.contains(r##"fill="#445566""##));
+        assert_eq!(
+            svg.matches("<rect").count(),
+            (WEEKS * 7 - 6 + clock::weekday(today()) as i64) as usize
+        );
+        assert_eq!(data_url("ab"), "data:image/svg+xml;base64,YWI=");
     }
 }

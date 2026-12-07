@@ -21,6 +21,10 @@ app_icons!(
     ArrowUpDown,
     BookOpen,
     Calendar,
+    ChevronLeft,
+    ChevronRight,
+    Ellipsis,
+    Hash,
     ChevronsDownUp,
     ChevronsUpDown,
     CircleUser,
@@ -41,6 +45,7 @@ app_icons!(
     FolderPlus,
     Info,
     Keyboard,
+    Search,
     Link,
     ListTodo,
     ListTree,
@@ -78,7 +83,12 @@ impl gpui_kit::AssetSource for DesktopAssets {
         }
         match AppIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
-            None => gpui_kit::assets::Assets.load(path),
+            // The component icons, then the whole catalog, which plugins'
+            // views name icons from (plugins, section 5.7).
+            None => match gpui_kit::assets::Assets.load(path) {
+                Ok(Some(icon)) => Ok(Some(icon)),
+                _ => gpui_kit::assets::AllAssets.load(path),
+            },
         }
     }
 

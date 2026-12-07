@@ -1015,13 +1015,11 @@ impl<B: Hooks> Workbench<B> {
         };
         if let Some(kind) = open.kind.as_ref().filter(|_| !open.as_text) {
             return match &open.view {
+                // The plugin's view fills the tab, and scrolls in it.
                 Some(view) => div()
                     .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
                     .test_support()
                     .size_full()
-                    .overflow_y_scroll()
-                    .px_6()
-                    .py_4()
                     .child(view.clone())
                     .into_any_element(),
                 None => Self::render_missing_plugin(kind, id, cx),

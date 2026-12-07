@@ -473,8 +473,9 @@ typing, the caret and selection, input methods and their composition, undo,
 the clipboard, and spelling are the client's, as in its own fields. A plugin
 gives a field its value, and the stylesheet styles the field's box and text;
 the plugin receives the value with `change`, `input`, and `fields`. A field's
-`value` is shown when the field appears; afterwards the field keeps what the
-user typed (section 5.9).
+`value` is shown when the field appears; afterwards the field takes the value
+the plugin returns, unless the user has changed it since it was last sent,
+and keeps what the user does with it across answers (section 5.9).
 
 ### 5.6 Stylesheet
 

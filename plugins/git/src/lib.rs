@@ -32,8 +32,15 @@ use crate::host::{ClientHost, Host};
 use crate::view::{Form, VIEW};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.git","name":{"en":"Git","ja":"Git"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Synchronizes the documents of a workspace with a Git repository over HTTPS.","ja":"ワークスペースの文書を HTTPS で Git リポジトリと同期します。"},"format":1,"capabilities":["documents:read","documents:write","credentials","notifications","network:user"],"contributes":{"commands":[{"id":"git.sync","title":{"en":"Git: Synchronize","ja":"Git: 同期"}},{"id":"git.configure","title":{"en":"Git: Configure synchronization","ja":"Git: 同期を設定"}}],"tasks":[{"id":"sync","interval_minutes":15}]}}"#
+    r#"{"id":"org.refmd.git","name":{"en":"Git","ja":"Git"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Synchronizes the documents of a workspace with a Git repository over HTTPS.","ja":"ワークスペースの文書を HTTPS で Git リポジトリと同期します。"},"format":1,"capabilities":["documents:read","documents:write","credentials","notifications","network:user"],"contributes":{"commands":[{"id":"git.sync","title":{"en":"Git: Synchronize","ja":"Git: 同期"}},{"id":"git.configure","title":{"en":"Git: Configure synchronization","ja":"Git: 同期を設定"}}],"tasks":[{"id":"sync","interval_minutes":15}]},"messages":{"en":{"title":"Git synchronization","intro":"Documents of this workspace are synchronized with a branch of a repository over HTTPS.","url":"Repository URL","branch":"Branch","folder":"Folder in the repository (optional)","username":"User name (empty to send the token as a bearer token)","secret":"Token or password","secret-kept":"Token or password (stored; leave empty to keep it)","save":"Save","sync":"Save and synchronize","forget":"Forget the secret","include":"Export documents removed from Git again","grant":"Grant the plugin network access on this device to"},"ja":{"title":"Git 同期","intro":"このワークスペースの文書を、HTTPS でリポジトリのブランチと同期します。","url":"リポジトリの URL","branch":"ブランチ","folder":"リポジトリ内のフォルダ（任意）","username":"ユーザー名（空欄ならトークンを Bearer で送ります）","secret":"トークンまたはパスワード","secret-kept":"トークンまたはパスワード（保存済み。空欄のままなら変更しません）","save":"保存","sync":"保存して同期","forget":"保存した秘密を削除","include":"Git から削除された文書を再び書き出す","grant":"この端末でプラグインにネットワークアクセスを許可してください:"}}}"#
 );
+
+refmd_plugin_sdk::templates! {
+    "configure" => include_str!("../templates/configure.html"),
+    "message" => include_str!("../templates/message.html"),
+}
+
+refmd_plugin_sdk::style!(include_str!("../style.css"));
 
 refmd_plugin_sdk::plugin!(crate::GitPlugin);
 
@@ -63,9 +70,17 @@ struct CommandRun {
 #[derive(Deserialize)]
 struct ViewEvent {
     view: String,
-    control: String,
+    event: Event,
+}
+
+/// What the user did in the dialog (docs/plugins.md, section 5.4).
+#[derive(Deserialize)]
+struct Event {
+    target: String,
     #[serde(default)]
     value: Value,
+    #[serde(default)]
+    fields: serde_json::Map<String, Value>,
 }
 
 impl Plugin for GitPlugin {
@@ -105,7 +120,7 @@ impl GitPlugin {
                     })),
                     "git.configure" => {
                         let form = Form::load(host, &self.settings, &workspace).map_err(failed)?;
-                        let view = form.view(&self.language);
+                        let view = form.view();
                         self.form = Some(form);
                         Ok(view)
                     }
@@ -121,8 +136,14 @@ impl GitPlugin {
                     .form
                     .take()
                     .ok_or_else(|| Error::invalid("the dialog is closed"))?;
-                match event.control.as_str() {
-                    "save" => {
+                // The fields as the user left them, then what was pressed.
+                for (field, value) in &event.event.fields {
+                    form.set(field, value);
+                }
+                let event = event.event;
+                match event.target.as_str() {
+                    // The form submitted, by Save or Enter in a field.
+                    "save" | "git-form" => {
                         form.status = Some(match form.save(host) {
                             Ok(_) => "Saved.".into(),
                             Err(message) => message,
@@ -154,9 +175,10 @@ impl GitPlugin {
                             "{count} documents will be exported again at the next synchronization."
                         ));
                     }
+                    // A field left, as `change`.
                     control => form.set(control, &event.value),
                 }
-                let view = form.view(&self.language);
+                let view = form.view();
                 self.form = Some(form);
                 Ok(view)
             }
@@ -186,10 +208,7 @@ impl GitPlugin {
     }
 
     fn message_view(&self, message: &str) -> Value {
-        json!({ "type": "column", "children": [
-            { "type": "heading", "text": if self.language.starts_with("ja") { "Git 同期" } else { "Git synchronization" } },
-            { "type": "text", "text": message }
-        ] })
+        json!({ "template": "message", "data": { "message": message } })
     }
 }
 

@@ -445,6 +445,7 @@ impl<B: Hooks> Workbench<B> {
                 host,
                 plugin,
                 id,
+                "document",
                 Some(document_id(document.0, document.1)),
                 "plugin-document-view",
                 cx,
@@ -543,7 +544,7 @@ impl<B: Hooks> Workbench<B> {
         let document = self.active_document(cx).map(|(_, document)| document);
         let id = format!("plugin-pane-{}-{}", pane.plugin, pane.id);
         let (plugin, view_id) = (pane.plugin.clone(), pane.id.clone());
-        let view = cx.new(|cx| PluginView::open(host, plugin, view_id, document, id, cx));
+        let view = cx.new(|cx| PluginView::open(host, plugin, view_id, "pane", document, id, cx));
         self.watch_view(&view, cx);
         self.plugins.panes.push((pane, view));
         cx.notify();

@@ -108,58 +108,25 @@ impl Form {
         Ok(())
     }
 
-    /// The dialog as a view description.
-    pub fn view(&self, language: &str) -> Value {
-        let ja = language.starts_with("ja");
-        let text = |en: &str, japanese: &str| {
-            if ja {
-                japanese.to_owned()
-            } else {
-                en.to_owned()
-            }
-        };
-        let secret_label = if self.has_secret {
-            text(
-                "Token or password (stored; leave empty to keep it)",
-                "トークンまたはパスワード（保存済み。空欄のままなら変更しません）",
-            )
-        } else {
-            text("Token or password", "トークンまたはパスワード")
-        };
-        let mut children = vec![
-            json!({ "type": "heading", "text": text("Git synchronization", "Git 同期") }),
-            json!({ "type": "text", "text": text(
-                "Documents of this workspace are synchronized with a branch of a repository over HTTPS.",
-                "このワークスペースの文書を、HTTPS でリポジトリのブランチと同期します。") }),
-            json!({ "type": "input", "id": "url", "label": text("Repository URL", "リポジトリの URL"), "value": self.url, "placeholder": "https://example.com/team/notes.git" }),
-            json!({ "type": "input", "id": "branch", "label": text("Branch", "ブランチ"), "value": self.branch }),
-            json!({ "type": "input", "id": "folder", "label": text("Folder in the repository (optional)", "リポジトリ内のフォルダ（任意）"), "value": self.folder }),
-            json!({ "type": "input", "id": "username", "label": text("User name (empty to send the token as a bearer token)", "ユーザー名（空欄ならトークンを Bearer で送ります）"), "value": self.username }),
-            json!({ "type": "input", "id": "secret", "label": secret_label, "value": "", "secret": true }),
-            json!({ "type": "row", "children": [
-                { "type": "button", "id": "save", "label": text("Save", "保存") },
-                { "type": "button", "id": "sync", "label": text("Save and synchronize", "保存して同期") },
-                { "type": "button", "id": "forget", "label": text("Forget the secret", "保存した秘密を削除") },
-                { "type": "button", "id": "include", "label": text("Export documents removed from Git again", "Git から削除された文書を再び書き出す") }
-            ] }),
-        ];
-        if let Ok(config) = (Config {
+    /// The dialog as a view answer (docs/plugins.md, section 5.1).
+    pub fn view(&self) -> Value {
+        let origin = Config {
             url: self.url.clone(),
             branch: self.branch.clone(),
             folder: self.folder.clone(),
             username: None,
-        })
+        }
         .validated()
-        {
-            children.push(json!({ "type": "text", "emphasis": "muted", "text": if ja {
-                format!("この端末でプラグインに {} へのネットワークアクセスを許可してください。", config.origin())
-            } else {
-                format!("Grant the plugin network access to {} on this device.", config.origin())
-            } }));
-        }
-        if let Some(status) = &self.status {
-            children.push(json!({ "type": "text", "emphasis": "strong", "text": status }));
-        }
-        json!({ "type": "column", "children": children })
+        .ok()
+        .map(|config| config.origin());
+        json!({ "template": "configure", "data": {
+            "url": self.url,
+            "branch": self.branch,
+            "folder": self.folder,
+            "username": self.username,
+            "has_secret": self.has_secret,
+            "origin": origin,
+            "status": self.status,
+        } })
     }
 }

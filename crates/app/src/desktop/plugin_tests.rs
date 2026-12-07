@@ -147,7 +147,7 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
     run(cx, pane);
     let outline = cx.read(|cx| workbench.read(cx).plugins.panes[0].1.clone());
     settle(cx, "show its pane", &|cx| {
-        cx.read(|cx| outline.read(cx).tree()["items"][0]["text"] == "Plan")
+        cx.read(|cx| outline.read(cx).text().contains("Plan"))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -247,14 +247,12 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
         })
     };
     settle(cx, "open its document", &|cx| {
-        view(cx).is_some_and(|view| {
-            cx.read(|cx| view.read(cx).tree()["children"][0]["text"] == "Count: 0")
-        })
+        view(cx).is_some_and(|view| cx.read(|cx| view.read(cx).text().contains("Count: 0")))
     });
     let shown = view(cx).unwrap();
     cx.update(|cx| shown.update(cx, |view, cx| view.press("add", cx)));
     settle(cx, "count", &|cx| {
-        cx.read(|cx| shown.read(cx).tree()["children"][0]["text"] == "Count: 1")
+        cx.read(|cx| shown.read(cx).text().contains("Count: 1"))
     });
     let counter = engine
         .lock()
@@ -362,7 +360,7 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
         })
     };
     settle(cx, "open the journal", &|cx| {
-        view(cx).is_some_and(|view| cx.read(|cx| view.read(cx).tree().is_object()))
+        view(cx).is_some_and(|view| cx.read(|cx| !view.read(cx).markup().is_empty()))
     });
     let shown = view(cx).unwrap();
     let text = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
@@ -395,21 +393,33 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
         lines[2].starts_with("- ") && lines[2][2..7].contains(':'),
         "{written}"
     );
-    fn has_markdown(tree: &serde_json::Value, text: &str) -> bool {
-        match tree {
-            serde_json::Value::Object(map) => {
-                (map.get("type").is_some_and(|kind| kind == "markdown")
-                    && map.get("text").is_some_and(|found| found == text))
-                    || map.values().any(|value| has_markdown(value, text))
+    // An entry shows as the Markdown of a card.
+    fn has_markdown(nodes: &[crate::shared::plugins::markup::Node], text: &str) -> bool {
+        use crate::shared::plugins::markup::Node;
+        nodes.iter().any(|node| match node {
+            Node::Element(element) => {
+                (element.tag == "refmd-markdown" && element.text() == text)
+                    || has_markdown(&element.children, text)
             }
-            serde_json::Value::Array(items) => items.iter().any(|item| has_markdown(item, text)),
-            _ => false,
-        }
+            Node::Text(_) => false,
+        })
+    }
+    // The identifier of the first entry.
+    fn first_entry(nodes: &[crate::shared::plugins::markup::Node]) -> Option<String> {
+        use crate::shared::plugins::markup::Node;
+        nodes.iter().find_map(|node| match node {
+            Node::Element(element) => element
+                .id()
+                .and_then(|id| id.strip_prefix("entry:"))
+                .map(str::to_owned)
+                .or_else(|| first_entry(&element.children)),
+            Node::Text(_) => None,
+        })
     }
     let card = |cx: &mut TestAppContext, text: &str| {
         cx.read(|cx| {
             let view = shown.read(cx);
-            !view.busy() && has_markdown(view.tree(), text)
+            !view.busy() && has_markdown(view.markup(), text)
         })
     };
     settle(cx, "show the entry", &|cx| card(cx, "Hello #idea"));
@@ -427,25 +437,23 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
     .unwrap();
 
     // Edited from its menu, the entry keeps its time.
-    let id = crate::shared::plugins::view::find_control(
-        shown.read_with(cx, |view, _| view.tree().clone()),
-        "entry:",
-    )
-    .expect("the entry's menu");
-    cx.update(|cx| {
-        shown.update(cx, |view, cx| {
-            view.press_with(&id, serde_json::Value::String("edit".into()), cx)
-        })
-    });
+    let id = shown
+        .read_with(cx, |view, _| first_entry(view.markup()))
+        .expect("an entry");
+    cx.update(|cx| shown.update(cx, |view, cx| view.press(&format!("edit:{id}"), cx)));
     settle(cx, "start editing", &|cx| {
-        cx.read(|cx| shown.read(cx).tree().to_string().contains("edit-text"))
+        cx.read(|cx| {
+            crate::shared::plugins::markup::element_by_id(shown.read(cx).markup(), "edit-text")
+                .is_some()
+        })
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         // The entry is below the window's edge, under the activity.
         let pane = workbench.read(cx).layout().panes()[0].id;
+        let _ = pane;
         window.scroll(
-            gpui_kit::ElementId::NamedInteger("typed".into(), u64::from(pane.0)),
+            gpui_kit::ElementId::Name("plugin-document-view".into()),
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
             cx,
         );
@@ -465,16 +473,10 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
 
     // Deleted, it takes its day with it.
     settle(cx, "show the edit", &|cx| card(cx, "Hello again"));
-    let id = crate::shared::plugins::view::find_control(
-        shown.read_with(cx, |view, _| view.tree().clone()),
-        "entry:",
-    )
-    .expect("the entry's menu");
-    cx.update(|cx| {
-        shown.update(cx, |view, cx| {
-            view.press_with(&id, serde_json::Value::String("delete".into()), cx)
-        })
-    });
+    let id = shown
+        .read_with(cx, |view, _| first_entry(view.markup()))
+        .expect("an entry");
+    cx.update(|cx| shown.update(cx, |view, cx| view.press(&format!("delete:{id}"), cx)));
     settle(cx, "delete the entry", &|_| text(&engine).trim().is_empty());
 }
 
@@ -828,9 +830,8 @@ fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) 
     let heading = |cx: &mut TestAppContext| {
         view(cx, "dashboard").and_then(|view| {
             cx.read(|cx| {
-                view.read(cx).tree()["children"][0]["text"]
-                    .as_str()
-                    .map(str::to_owned)
+                crate::shared::plugins::markup::element_by_id(view.read(cx).markup(), "counters")
+                    .map(|heading| heading.text())
             })
         })
     };
@@ -907,8 +908,8 @@ fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) 
         frame(cx);
         view(cx, "notes").is_some_and(|view| {
             cx.read(|cx| {
-                view.read(cx).tree()["text"]
-                    .as_str()
+                Some(view.read(cx).text())
+                    .as_deref()
                     .is_some_and(|text| text.starts_with("Changes: "))
             })
         })
@@ -1167,8 +1168,8 @@ fn plugins_are_told_of_documents_opened_saved_and_changed(cx: &mut TestAppContex
         cx.update(|cx| view.update(cx, |view, cx| view.reopen(cx)));
         cx.run_until_parked();
         cx.read(|cx| {
-            view.read(cx).tree()["text"]
-                .as_str()
+            Some(view.read(cx).text())
+                .as_deref()
                 .is_some_and(|text| text != "Changes: 0")
         })
     });

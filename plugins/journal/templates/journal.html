@@ -1,0 +1,73 @@
+<div class="journal">
+  <aside class="side side-left">
+    <div class="stats">
+      <div class="stat"><span class="stat-label">{{ t("entries") }}</span><span class="stat-value">{{ stats.entries }}</span></div>
+      <div class="stat"><span class="stat-label">{{ t("tags") }}</span><span class="stat-value">{{ stats.tags }}</span></div>
+      <div class="stat"><span class="stat-label">{{ t("days") }}</span><span class="stat-value">{{ stats.days }}</span></div>
+      <div class="stat"><span class="stat-label">{{ t("today") }}</span><span class="stat-value">{{ stats.today }}</span></div>
+    </div>
+    <p class="side-title">{{ t("activity") }}</p>
+    <img class="activity" src="{{ activity }}" alt="{{ activity_label }}">
+  </aside>
+  <main class="main">
+    <div class="search">
+      <refmd-icon name="search"></refmd-icon>
+      <input id="search" type="search" value="{{ search }}" placeholder="{{ t('search') }}" aria-label="{{ t('search') }}" data-events="input">
+    </div>
+    <form id="composer" class="composer" data-keys="Ctrl+Enter Meta+Enter">
+      <textarea id="draft" rows="3" placeholder="{{ t('placeholder') }}" aria-label="{{ t('new-entry') }}">{{ draft }}</textarea>
+      <div class="composer-bar">
+        <button id="insert-tag" class="tool" aria-label="{{ t('insert-tag') }}" title="{{ t('insert-tag') }}"><refmd-icon name="hash"></refmd-icon></button>
+        <button id="insert-task" class="tool" aria-label="{{ t('insert-task') }}" title="{{ t('insert-task') }}"><refmd-icon name="list-todo"></refmd-icon></button>
+        <span class="bar-space"></span>
+        <button id="add" class="save" type="submit">{{ t("save") }}</button>
+      </div>
+    </form>
+    {% if message %}<p id="message" class="message{% if message.failed %} failed{% endif %}" role="status">{{ t(message.key) }}</p>{% endif %}
+    {% if filtering %}
+    <div class="filter-bar">
+      <span class="filter">{{ filter }}</span>
+      <span class="filter-count">{{ shown }} / {{ total }}</span>
+      <button id="clear" class="link">{{ t("clear") }}</button>
+    </div>
+    {% endif %}
+    {% if tags %}
+    <div class="narrow-tags">
+      {% for tag in tags %}<button id="tag:{{ tag.name }}" class="chip{% if tag.selected %} selected{% endif %}">#{{ tag.name }}</button>{% endfor %}
+    </div>
+    {% endif %}
+    <div id="entries" class="entries">
+      {% for entry in entries %}{% include "entry" %}{% else %}<p class="empty">{{ t(empty) }}</p>{% endfor %}
+    </div>
+    {% if more %}<button id="more" class="more">{{ t("more") }} ({{ more }})</button>{% endif %}
+  </main>
+  <aside class="side side-right">
+    <section class="calendar" aria-label="{{ month }}">
+      <div class="calendar-head">
+        <button id="month-prev" class="tool" aria-label="{{ t('previous-month') }}"><refmd-icon name="chevron-left"></refmd-icon></button>
+        <span class="month">{{ month }}</span>
+        <button id="month-next" class="tool" aria-label="{{ t('next-month') }}"><refmd-icon name="chevron-right"></refmd-icon></button>
+      </div>
+      <div class="week weekdays">{% for name in weekdays %}<span class="weekday">{{ name }}</span>{% endfor %}</div>
+      {% for week in weeks %}
+      <div class="week">
+        {% for day in week %}
+          {% if day.in_month %}
+          <button id="day:{{ day.date }}" class="day{% if day.count %} has{% endif %}{% if day.today %} today{% endif %}{% if day.selected %} selected{% endif %}" aria-label="{{ day.label }}">
+            <span class="day-number">{{ day.day }}</span><span class="dot"></span>
+          </button>
+          {% else %}<span class="day blank"></span>{% endif %}
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </section>
+    {% if tags %}
+    <section class="tags">
+      <p class="side-title">{{ t("frequent-tags") }}</p>
+      <div class="tag-list">
+        {% for tag in tags %}<button id="tag:{{ tag.name }}" class="tag-item{% if tag.selected %} selected{% endif %}">#{{ tag.name }}<span class="count">{{ tag.count }}</span></button>{% endfor %}
+      </div>
+    </section>
+    {% endif %}
+  </aside>
+</div>

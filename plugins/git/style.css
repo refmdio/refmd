@@ -1,0 +1,5 @@
+.git { display: flex; flex-direction: column; row-gap: 8px }
+.git label { font-size: 12px; color: var(--muted-foreground) }
+.muted { color: var(--muted-foreground); font-size: 12px }
+.actions { display: flex; flex-wrap: wrap; column-gap: 8px; row-gap: 8px; margin-top: 4px }
+.status { font-weight: 600 }

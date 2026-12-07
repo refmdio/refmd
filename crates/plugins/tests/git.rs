@@ -525,7 +525,7 @@ fn synchronize(instance: &mut Instance<Client>) -> String {
         "command.run",
         json!({ "command": "git.sync", "workspace": WORKSPACE }),
     );
-    view["children"][1]["text"].as_str().unwrap().to_owned()
+    view["data"]["message"].as_str().unwrap().to_owned()
 }
 
 fn configure(instance: &mut Instance<Client>) {
@@ -543,13 +543,13 @@ fn configure(instance: &mut Instance<Client>) {
         request(
             instance,
             "view.event",
-            json!({ "view": "git.configure", "control": control, "value": value }),
+            json!({ "view": "git.configure", "event": { "target": control, "type": "change", "value": value } }),
         );
     }
     let view = request(
         instance,
         "view.event",
-        json!({ "view": "git.configure", "control": "save", "value": null }),
+        json!({ "view": "git.configure", "event": { "target": "save", "type": "click" } }),
     );
     assert!(view.to_string().contains("Saved."), "{view}");
 }
@@ -784,13 +784,13 @@ fn the_git_plugin_creates_the_branch_of_an_empty_repository() {
         request(
             &mut instance,
             "view.event",
-            json!({ "view": "git.configure", "control": control, "value": value }),
+            json!({ "view": "git.configure", "event": { "target": control, "type": "change", "value": value } }),
         );
     }
     request(
         &mut instance,
         "view.event",
-        json!({ "view": "git.configure", "control": "save", "value": null }),
+        json!({ "view": "git.configure", "event": { "target": "save", "type": "click" } }),
     );
     instance.services().add("Inbox/Today", "- [ ] write\n");
     let message = synchronize(&mut instance);
@@ -839,13 +839,13 @@ fn the_git_plugin_declines_sha256_repositories() {
             request(
                 &mut instance,
                 "view.event",
-                json!({ "view": "git.configure", "control": control, "value": value }),
+                json!({ "view": "git.configure", "event": { "target": control, "type": "change", "value": value } }),
             );
         }
         request(
             &mut instance,
             "view.event",
-            json!({ "view": "git.configure", "control": "save", "value": null }),
+            json!({ "view": "git.configure", "event": { "target": "save", "type": "click" } }),
         );
         instance.services().add("Notes", "text\n");
         let message = synchronize(&mut instance);

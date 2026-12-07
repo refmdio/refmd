@@ -290,16 +290,17 @@ RefMD is under development. These requirements are not met yet:
 - **Accessibility** (section 2.5). The web client does not expose its
   interface to screen readers yet ([Accessibility](accessibility.md),
   section 5).
-- **Plugins** (F-EXT-1, F-EXT-8). The clients still draw plugin views from
-  a fixed set of components, and lack the templates, stylesheets, updates,
-  and contributions of [Plugins](plugins.md), sections 5 and 6, that the
-  earlier format did not have: choices, inline parts, widgets, keys,
-  pasting, completion, previews, status bar items, document headers, file
-  tree decorations, settings, full screen, and the drawing surface, and the
-  host functions for metadata, search, attachments, renaming, moving,
-  deleting, and the client's commands. The kit for Rust does not embed
-  templates and stylesheets or type the host functions yet, and the official
-  PDF viewer (F-HIST-2), an attachment viewer, waits for them.
+- **Plugins** (F-EXT-1, F-EXT-8). The clients draw plugin views from
+  templates and stylesheets ([Plugins](plugins.md), section 5), without
+  `refmd-editor` and `refmd-canvas` yet, and lack these contributions of
+  section 6: choices, inline parts, widgets, keys, pasting, completion,
+  previews, status bar items, document headers, file tree decorations,
+  views in the left sidebar, settings, full screen, and attachment
+  viewers, and the host functions for metadata, search, attachments,
+  renaming, moving, deleting, and the client's commands. The kit for Rust
+  does not type the host functions yet, and the official PDF viewer
+  (F-HIST-2), an attachment viewer, waits for viewers. In the web client,
+  `refmd-icon` draws only the icons the client carries.
 - **Platforms** (section 2.1). The desktop client has been tested on Linux
   only: its macOS and Windows packages are built by the release workflow but
   have not been run on those systems. The web client has been tested in

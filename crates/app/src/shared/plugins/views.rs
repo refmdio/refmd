@@ -109,6 +109,7 @@ impl<B: Hooks> Workbench<B> {
                     host.clone(),
                     tab.plugin.clone(),
                     tab.view.clone(),
+                    "tab",
                     workspace.clone(),
                     element,
                     cx,
@@ -140,6 +141,7 @@ impl<B: Hooks> Workbench<B> {
                             host.clone(),
                             key.0.clone(),
                             key.1.clone(),
+                            "sidebar",
                             workspace.clone(),
                             element,
                             cx,
@@ -186,9 +188,6 @@ impl<B: Hooks> Workbench<B> {
                 ))
                 .test_support()
                 .size_full()
-                .overflow_y_scroll()
-                .px_6()
-                .py_4()
                 .child(view.clone())
                 .into_any_element(),
             None => div()
@@ -214,8 +213,6 @@ impl<B: Hooks> Workbench<B> {
                 .id("plugin-side-view")
                 .test_support()
                 .size_full()
-                .overflow_y_scroll()
-                .p_3()
                 .child(view.clone())
                 .into_any_element(),
         )

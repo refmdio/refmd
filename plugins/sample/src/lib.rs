@@ -33,7 +33,15 @@ refmd_plugin_sdk::manifest!(
     r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","format":1,"capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}},{"id":"board","title":{"en":"Show board","ja":"ボードを表示"}},{"id":"open-dashboard","title":{"en":"Open the dashboard","ja":"ダッシュボードを開く（コマンド）"},"icon":"list-tree","ribbon":true},{"id":"stamp","title":{"en":"Stamp","ja":"スタンプ"},"menus":["file","document","editor"]},{"id":"mark-folder","title":{"en":"Mark folder","ja":"フォルダに印"},"menus":["folder"]}],"views":[{"id":"dashboard","title":{"en":"Dashboard","ja":"ダッシュボード"},"icon":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='3' y='3' width='8' height='8' rx='1' fill='currentColor'/><rect x='13' y='13' width='8' height='8' rx='1' fill='currentColor'/></svg>"},{"id":"notes","title":{"en":"Sample notes","ja":"サンプルのメモ"},"icon":"tags","place":"sidebar"}],"events":["document.opened","document.saved","documents.changed"],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]}}"#
 );
 
-refmd_plugin_sdk::style!(r#"card-title { font-weight: 600 }"#);
+refmd_plugin_sdk::templates! {
+    "board" => include_str!("../templates/board.html"),
+    "counter" => include_str!("../templates/counter.html"),
+    "dashboard" => include_str!("../templates/dashboard.html"),
+    "outline" => include_str!("../templates/outline.html"),
+    "notes" => include_str!("../templates/notes.html"),
+}
+
+refmd_plugin_sdk::style!(include_str!("../style.css"));
 
 refmd_plugin_sdk::plugin!(crate::Sample);
 
@@ -74,7 +82,7 @@ impl Default for Sample {
 }
 
 impl Sample {
-    /// The board as a view.
+    /// The board as a view answer.
     fn board_view(&self) -> Value {
         let lanes: Vec<Value> = self
             .board
@@ -82,68 +90,47 @@ impl Sample {
             .map(|(id, title, cards)| {
                 let cards: Vec<Value> = cards
                     .iter()
-                    .map(|(card, title, done)| {
-                        json!({
-                            "type": "card", "id": card, "draggable": true,
-                            "children": [
-                                { "type": "text", "name": "card-title", "text": title },
-                                { "type": "text", "variant": if *done { "success" } else { "badge" },
-                                  "text": if *done { "Done" } else { "Open" } },
-                            ],
-                        })
-                    })
+                    .map(|(card, title, done)| json!({ "id": card, "title": title, "done": done }))
                     .collect();
                 json!({ "id": id, "title": title, "cards": cards })
             })
             .collect();
-        json!({
-            "type": "column",
-            "children": [
-                { "type": "row", "children": [
-                    { "type": "heading", "text": "Board" },
-                    { "type": "menu", "id": "sort", "label": "Sort",
-                      "items": [{ "id": "title", "label": "By title" }, { "id": "reverse", "label": "Reversed" }] },
-                ] },
-                { "type": "board", "id": "board", "lanes": lanes },
-            ],
-        })
+        json!({ "template": "board", "data": { "lanes": lanes } })
     }
 
-    /// Applies an event of the board's view.
-    fn board_event(&mut self, control: &str, value: &Value) -> Result<Value, Error> {
-        match control {
-            "board" => {
-                let card = text(&value["move"])?;
-                let lane = text(&value["lane"])?;
-                let index = value["index"].as_u64().unwrap_or(0) as usize;
-                let mut moved = None;
-                for (_, _, cards) in &mut self.board {
-                    if let Some(position) = cards.iter().position(|(id, _, _)| id == card) {
-                        moved = Some(cards.remove(position));
-                    }
-                }
-                let moved = moved.ok_or_else(|| Error::new("not_found", "no such card"))?;
-                let (_, _, cards) = self
-                    .board
-                    .iter_mut()
-                    .find(|(id, _, _)| id == lane)
-                    .ok_or_else(|| Error::new("not_found", "no such lane"))?;
-                cards.insert(index.min(cards.len()), moved);
-            }
-            "sort" => {
-                for (_, _, cards) in &mut self.board {
-                    match value.as_str() {
-                        Some("reverse") => cards.reverse(),
-                        _ => cards.sort_by(|a, b| a.1.cmp(&b.1)),
-                    }
+    /// Applies an event of the board's view: a card dropped on a lane, a
+    /// sort chosen, or a card clicked, which toggles it.
+    fn board_event(&mut self, event: &Value) -> Result<Value, Error> {
+        let target = event["target"].as_str().unwrap_or_default();
+        if let Some(lane) = target.strip_prefix("lane:") {
+            let card = text(&event["value"]["drag"])?;
+            let card = card.strip_prefix("card:").unwrap_or(card);
+            let index = event["value"]["index"].as_u64().unwrap_or(0) as usize;
+            let mut moved = None;
+            for (_, _, cards) in &mut self.board {
+                if let Some(position) = cards.iter().position(|(id, _, _)| id == card) {
+                    moved = Some(cards.remove(position));
                 }
             }
-            card => {
-                for (_, _, cards) in &mut self.board {
-                    for (id, _, done) in cards.iter_mut() {
-                        if id == card {
-                            *done = !*done;
-                        }
+            let moved = moved.ok_or_else(|| Error::new("not_found", "no such card"))?;
+            let (_, _, cards) = self
+                .board
+                .iter_mut()
+                .find(|(id, _, _)| id == lane)
+                .ok_or_else(|| Error::new("not_found", "no such lane"))?;
+            cards.insert(index.min(cards.len()), moved);
+        } else if let Some(order) = target.strip_prefix("sort:") {
+            for (_, _, cards) in &mut self.board {
+                match order {
+                    "reverse" => cards.reverse(),
+                    _ => cards.sort_by(|a, b| a.1.cmp(&b.1)),
+                }
+            }
+        } else if let Some(card) = target.strip_prefix("card:") {
+            for (_, _, cards) in &mut self.board {
+                for (id, _, done) in cards.iter_mut() {
+                    if id == card {
+                        *done = !*done;
                     }
                 }
             }
@@ -216,18 +203,15 @@ impl Plugin for Sample {
                 call::<_, Value>("workspace.open", &json!({ "view": "dashboard" }))?;
                 Ok(Value::Null)
             }
-            "view.event" if params["view"] == "board" => self.board_event(
-                params["control"].as_str().unwrap_or_default(),
-                &params["value"],
-            ),
+            "view.event" if params["view"] == "board" => self.board_event(&params["event"]),
             "view.theme" if params["view"] == "board" => Ok(self.board_view()),
             "view.open" | "view.event" => match params["view"].as_str() {
                 Some("counter") => counter(&params),
                 Some("outline") => outline(&params),
                 Some("dashboard") => dashboard(&params),
                 Some("notes") => Ok(json!({
-                    "type": "text",
-                    "text": format!("Changes: {}", self.changes),
+                    "template": "notes",
+                    "data": { "changes": self.changes },
                 })),
                 _ => Err(Error::new("not_found", "no such view")),
             },
@@ -364,7 +348,7 @@ fn dashboard(params: &Value) -> Result<Value, Error> {
                 .unwrap_or_default(),
         )
     };
-    match params["control"].as_str() {
+    match params["event"]["target"].as_str() {
         Some("new-counter") => {
             call::<_, Value>(
                 "document.create",
@@ -382,14 +366,7 @@ fn dashboard(params: &Value) -> Result<Value, Error> {
         _ => {}
     }
     let counters = list()?.len();
-    Ok(json!({
-        "type": "column",
-        "children": [
-            { "type": "heading", "text": format!("Counters: {counters}") },
-            { "type": "button", "id": "new-counter", "label": "New counter" },
-            { "type": "button", "id": "open-first", "label": "Open the first" },
-        ],
-    }))
+    Ok(json!({ "template": "dashboard", "data": { "counters": counters } }))
 }
 
 /// A counter document: its count, and a button that adds one.
@@ -399,33 +376,29 @@ fn counter(params: &Value) -> Result<Value, Error> {
     let mut count = call::<_, Value>("data.get", &json!({ "place": place }))?
         .as_u64()
         .unwrap_or(0);
-    if params["control"] == "add" {
+    if params["event"]["target"] == "add" {
         count += 1;
         call::<_, Value>("data.set", &json!({ "place": place, "value": count }))?;
     }
-    Ok(json!({
-        "type": "column",
-        "children": [
-            { "type": "heading", "text": format!("Count: {count}") },
-            { "type": "button", "id": "add", "label": "Add one", "primary": true },
-        ],
-    }))
+    Ok(json!({ "template": "counter", "data": { "count": count } }))
 }
 
 /// The headings of the active document.
 fn outline(params: &Value) -> Result<Value, Error> {
-    let Some(document) = params["document"].as_str() else {
-        return Ok(json!({ "type": "text", "text": "No document", "emphasis": "muted" }));
+    let headings: Vec<String> = match params["document"].as_str() {
+        Some(document) => {
+            let found: Value = call("document.get", &json!({ "document": document }))?;
+            found["text"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.starts_with('#'))
+                .map(|line| line.trim_start_matches('#').trim().to_owned())
+                .collect()
+        }
+        None => Vec::new(),
     };
-    let found: Value = call("document.get", &json!({ "document": document }))?;
-    let headings: Vec<Value> = found["text"]
-        .as_str()
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.starts_with('#'))
-        .map(|line| json!({ "type": "text", "text": line.trim_start_matches('#').trim() }))
-        .collect();
-    Ok(json!({ "type": "list", "items": headings }))
+    Ok(json!({ "template": "outline", "data": { "headings": headings } }))
 }
 
 /// Each `TODO` as a warning, and each heading line with emphasis.
@@ -455,10 +428,8 @@ mod tests {
     fn cards_move_between_lanes_and_sort() {
         let mut sample = Sample::default();
         sample
-            .board_event(
-                "board",
-                &json!({ "move": "ship", "lane": "todo", "index": 0 }),
-            )
+            .board_event(&json!({ "target": "lane:todo", "type": "drop",
+                                  "value": { "drag": "card:ship", "index": 0 } }))
             .unwrap();
         let ids = |sample: &Sample, lane: usize| -> Vec<String> {
             sample.board[lane]
@@ -469,10 +440,14 @@ mod tests {
         };
         assert_eq!(ids(&sample, 0), vec!["ship", "plan", "review"]);
         assert!(ids(&sample, 1).is_empty());
-        sample.board_event("sort", &json!("title")).unwrap();
+        sample
+            .board_event(&json!({ "target": "sort:title", "type": "click" }))
+            .unwrap();
         assert_eq!(ids(&sample, 0), vec!["review", "ship", "plan"]);
-        let view = sample.board_event("plan", &Value::Null).unwrap();
-        assert!(view.to_string().contains("\"success\""));
+        let view = sample
+            .board_event(&json!({ "target": "card:plan", "type": "click" }))
+            .unwrap();
+        assert_eq!(view["data"]["lanes"][0]["cards"][2]["done"], true);
     }
 
     #[test]

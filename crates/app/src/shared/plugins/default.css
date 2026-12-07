@@ -1,0 +1,29 @@
+div, section, article, aside, header, footer, main, nav, form, figure, figcaption,
+p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, details { display: block }
+p { margin-bottom: 8px }
+h1 { font-size: 24px; font-weight: 700; margin-bottom: 8px }
+h2 { font-size: 20px; font-weight: 700; margin-bottom: 6px }
+h3 { font-size: 17px; font-weight: 600; margin-bottom: 4px }
+h4, h5, h6 { font-size: 14px; font-weight: 600 }
+strong, b { font-weight: 700 }
+em, i { font-style: italic }
+u { text-decoration: underline }
+s { text-decoration: line-through }
+small { font-size: 12px }
+code, pre { font-family: var(--mono-font-family) }
+code { background: var(--muted-background) }
+pre { padding: 8px 12px; border-radius: var(--radius); background: var(--muted-background) }
+mark { background: var(--warning-background) }
+a { color: var(--link) }
+ul { list-style-type: disc; padding-left: 4px }
+ol { list-style-type: decimal; padding-left: 4px }
+li { margin-bottom: 2px }
+blockquote { padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted-foreground) }
+hr { height: 1px; margin: 8px 0; background: var(--border) }
+input, textarea, select { padding: 4px 8px; border: 1px solid var(--input); border-radius: var(--radius); background: var(--background) }
+input:focus-within, textarea:focus-within { border-color: var(--ring) }
+summary { cursor: pointer }
+button { padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); cursor: pointer }
+button:hover { background: var(--secondary-hover-background) }
+button:active { background: var(--secondary-active-background) }
+button:disabled { opacity: 0.5 }

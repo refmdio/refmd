@@ -1,30 +1,26 @@
-//! Plugin views (docs/plugins.md, section 5): trees of components that a
-//! plugin returns as JSON, drawn with the client's own components, whose
-//! controls send `view.event` and are replaced by the view the plugin
-//! returns. A view shows in a dialog, in a pane beside the editor, or as a
-//! document of a plugin-defined type; the last two belong to a document,
-//! which their requests give the plugin.
-//!
-//! Boards show lanes of cards side by side. Draggable cards move by
-//! dragging, or with the keyboard through their "Move to…" menu, which lists
-//! the lanes and positions (requirement 2.5). Components may carry a
-//! `variant`, drawn with the theme's colors for its meaning, and a `name`;
-//! themes and the plugin's own stylesheet style them inside
-//! `plugin-view[id]` by type, name, and variant (docs/themes.md, section
-//! 10).
+//! Plugin views (docs/plugins.md, section 5): a plugin answers with data and
+//! a template's name; the client fills the template (`template.rs`), reads
+//! the markup (`markup.rs`), styles it with the client's default
+//! stylesheet, the plugin's stylesheet, `style` attributes, and the theme,
+//! and draws it here with its own components. What the user does is sent as
+//! `view.event`; the plugin answers with a whole view or with updates, and
+//! what the user did with elements that keep their identifiers stays.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hasher as _;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_plugins::sanitize::sanitize_svg;
@@ -32,65 +28,75 @@ use serde_json::{Value, json};
 
 use super::Host;
 pub use super::localized;
-use crate::shared::theme_parts::{PartName, PluginPart, Themed as _, plugin_style_of, refine};
-use crate::shared::theme_style::{Stylesheet, Vocabulary};
-
-thread_local! {
-    /// The stylesheets of plugins, parsed once per plugin and text.
-    static SHEETS: RefCell<HashMap<(String, String), Rc<Stylesheet>>> =
-        RefCell::new(HashMap::new());
-}
-
-/// A plugin's stylesheet from its manifest, which may style only its own
-/// views.
-fn plugin_sheet(host: &Host, plugin: &str) -> Option<Rc<Stylesheet>> {
-    let style = host
-        .installed()
-        .into_iter()
-        .find(|installed| installed.id == plugin)?
-        .manifest
-        .style?;
-    SHEETS.with(|sheets| {
-        Some(
-            sheets
-                .borrow_mut()
-                .entry((plugin.to_owned(), style.clone()))
-                .or_insert_with(|| {
-                    Rc::new(Stylesheet::parse_for_plugin(
-                        &style,
-                        &Vocabulary::version(1),
-                        plugin,
-                    ))
-                })
-                .clone(),
-        )
-    })
-}
-
-/// A component's `name`, if it is one: lowercase letters, digits, and
-/// hyphens, at most 64 bytes.
-fn part_name(component: &Value) -> Option<&str> {
-    component["name"].as_str().filter(|name| {
-        !name.is_empty()
-            && name.len() <= 64
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    })
-}
-
-/// A component as a part of its plugin's view: named by `name`, its own or
-/// its type's, with its variant.
-fn part(component: &Value, name: &str) -> PluginPart {
-    let attributes = component["variant"]
-        .as_str()
-        .map(|variant| vec![("variant".into(), SharedString::from(variant.to_owned()))])
-        .unwrap_or_default();
-    (SharedString::from(name.to_owned()), attributes)
-}
+use super::markup::{self, Element, Node, Update};
+use super::template::Templates;
+use crate::shared::theme_parts::refine;
+use crate::shared::theme_style::{Part, PartStyle, States, Stylesheet, Vocabulary};
+use crate::shared::theme_values::{Display as CssDisplay, Length, ListStyle};
 
 /// The width diagrams and images are drawn for.
 pub const RENDER_WIDTH: u32 = 720;
+
+/// The most elements a view draws; longer lists are `refmd-list`.
+const MAX_ELEMENTS: usize = 50_000;
+
+/// The client's default stylesheet for the elements of plugin views
+/// (section 5.6), written with the theme's variables.
+pub const DEFAULT_STYLESHEET: &str = include_str!("default.css");
+
+/// The size of text in plugin views, before their stylesheets.
+const BASE_FONT: f32 = 14.;
+
+thread_local! {
+    /// Stylesheets by plugin and text: the plugin's, the default for its
+    /// views, and its elements' `style` attributes.
+    static SHEETS: RefCell<HashMap<(String, u64), Rc<Stylesheet>>> = RefCell::new(HashMap::new());
+    /// Templates by plugin and a hash of its templates and messages.
+    static TEMPLATES: RefCell<HashMap<(String, u64), Rc<Templates>>> = RefCell::new(HashMap::new());
+}
+
+fn hash_of(text: &impl std::hash::Hash) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A stylesheet of `plugin`'s views, parsed once per text.
+fn sheet(plugin: &str, text: &str) -> Rc<Stylesheet> {
+    SHEETS.with(|sheets| {
+        sheets
+            .borrow_mut()
+            .entry((plugin.to_owned(), hash_of(&text)))
+            .or_insert_with(|| {
+                Rc::new(Stylesheet::parse_for_plugin(
+                    text,
+                    &Vocabulary::version(1),
+                    plugin,
+                ))
+            })
+            .clone()
+    })
+}
+
+/// A plugin's templates, read once per text.
+fn templates_of(host: &Host, plugin: &str) -> Rc<Templates> {
+    let manifest = host
+        .installed()
+        .into_iter()
+        .find(|installed| installed.id == plugin)
+        .map(|installed| installed.manifest);
+    let (sources, messages) = manifest
+        .map(|manifest| (manifest.templates, manifest.messages))
+        .unwrap_or_default();
+    let key = (plugin.to_owned(), hash_of(&(&sources, &messages)));
+    TEMPLATES.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| Rc::new(Templates::new(&sources, &messages)))
+            .clone()
+    })
+}
 
 /// The intrinsic size of an SVG, from its `width` and `height` or its
 /// `viewBox`, limited to the render width.
@@ -131,29 +137,6 @@ pub fn svg_size(svg: &str) -> (f32, f32) {
     (width.max(1.), height.max(1.))
 }
 
-/// The identifier of the first control of `tree` whose identifier starts
-/// with `prefix`.
-#[cfg(test)]
-pub fn find_control(tree: Value, prefix: &str) -> Option<String> {
-    if let Some(id) = tree["id"].as_str().filter(|id| id.starts_with(prefix)) {
-        return Some(id.to_owned());
-    }
-    match tree {
-        Value::Object(map) => map
-            .into_iter()
-            .find_map(|(_, value)| find_control(value, prefix)),
-        Value::Array(items) => items
-            .into_iter()
-            .find_map(|value| find_control(value, prefix)),
-        _ => None,
-    }
-}
-
-/// The element identifier of a control.
-pub fn control_id(control: &str) -> SharedString {
-    format!("plugin-{control}").into()
-}
-
 pub enum PluginViewEvent {
     /// The plugin changed documents or data.
     Wrote,
@@ -162,7 +145,7 @@ pub enum PluginViewEvent {
     Answered,
 }
 
-/// The state of an input field: one line, or several.
+/// The state of a field: one line, or several.
 #[derive(Clone)]
 enum FieldState {
     Line(Entity<InputState>),
@@ -190,64 +173,34 @@ impl FieldState {
             Self::Area(state) => state.update(cx, |state, cx| state.set_value(value, window, cx)),
         }
     }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Line(state) => state.update(cx, |state, cx| state.focus(window, cx)),
+            Self::Area(state) => state.update(cx, |state, cx| state.focus(window, cx)),
+        }
+    }
 }
 
 struct Field {
     state: FieldState,
-    /// The text last sent to the plugin or received from it.
+    /// The value last sent to the plugin or received from it.
     sent: String,
-    _subscription: Subscription,
+    /// The value the markup gave last.
+    given: String,
+    _subscriptions: Vec<Subscription>,
 }
 
-pub struct PluginView {
-    host: Host,
-    plugin: String,
-    view: String,
-    /// The document the view belongs to, given to the plugin with each
-    /// request.
-    document: Option<String>,
-    /// For a view of the plugin's own, the workspace shown, given to the
-    /// plugin with each request: it may use documents of its own types
-    /// there.
-    workspace: Option<String>,
-    id: SharedString,
-    tree: Value,
-    fields: HashMap<String, Field>,
-    busy: bool,
-    /// Events waiting to be sent, and whether they are being sent: one at
-    /// a time, so that the plugin receives them, and the view shows its
-    /// answers, in the order they happened, as a field left by pressing a
-    /// button beside it.
-    queue: std::collections::VecDeque<(String, Value)>,
-    sending: bool,
-    error: Option<SharedString>,
-    /// The theme last sent to the plugin, as JSON text.
-    theme: String,
-    _theme: Option<Subscription>,
-    /// The focus of each card, so that cards are reached with the keyboard.
-    cards: RefCell<HashMap<String, FocusHandle>>,
-    /// The plugin's stylesheet, and the parts above the component being
-    /// drawn.
-    sheet: Option<Rc<Stylesheet>>,
-    parts: RefCell<Vec<PluginPart>>,
-    /// The Markdown parts this frame has drawn so far, by a hash of their
-    /// text, which with how many of the same text came before keys each
-    /// one's laid-out text: stable when parts are added before it, and
-    /// never shared by two parts.
-    markdowns: RefCell<HashMap<u64, usize>>,
-}
-
-/// A card being dragged on a board: the view and board it belongs to, and
-/// how it is shown while it moves.
+/// An element being dragged: the view, the element, and its kind.
 #[derive(Clone)]
-struct DraggedCard {
+struct Dragged {
     view: EntityId,
-    board: String,
-    card: String,
-    title: SharedString,
+    id: String,
+    kind: String,
+    label: SharedString,
 }
 
-impl Render for DraggedCard {
+impl Render for Dragged {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .px_3()
@@ -258,115 +211,209 @@ impl Render for DraggedCard {
             .bg(cx.theme().background)
             .shadow_md()
             .text_sm()
-            .child(self.title.clone())
+            .child(self.label.clone())
     }
 }
 
-/// The lanes of a board: identifier, title, and the identifiers of its
-/// cards in order.
-type Lanes = Vec<(String, String, Vec<String>)>;
-
-/// Where a card lands when it moves before `before` in `lane`, or to the
-/// end: the lane and the card's index there once it has left its place.
-fn landing(lanes: &Lanes, card: &str, lane: &str, before: Option<&str>) -> Option<(String, usize)> {
-    let (_, _, cards) = lanes.iter().find(|(id, _, _)| id == lane)?;
-    let others: Vec<&String> = cards.iter().filter(|other| *other != card).collect();
-    let index = before
-        .and_then(|before| others.iter().position(|other| *other == before))
-        .unwrap_or(others.len());
-    Some((lane.to_owned(), index))
+/// A part of the chain an element's style is computed for.
+#[derive(Clone)]
+struct Step {
+    tag: String,
+    attributes: Vec<(String, String)>,
+    states: States,
 }
 
-/// The places a card can move to with its "Move to…" menu: each position of
-/// each lane but the one it holds, with its label.
-fn destinations(lanes: &Lanes, card: &str) -> Vec<(String, usize, String)> {
-    let mut out = Vec::new();
-    for (lane, title, cards) in lanes {
-        let here = cards.iter().position(|other| other == card);
-        let count = cards.len() - usize::from(here.is_some());
-        for index in 0..=count {
-            if here == Some(index) {
-                continue;
-            }
-            let label = crate::i18n::tr_with(
-                "plugins.view_position",
-                &[("lane", title), ("position", &(index + 1).to_string())],
-            );
-            out.push((lane.clone(), index, label.to_string()));
-        }
-    }
-    out
+/// What an element is drawn within.
+#[derive(Clone)]
+struct Within {
+    steps: Vec<Step>,
+    /// The font size, in pixels, which `em` lengths are relative to.
+    font: f32,
+    /// Text keeps its line breaks and spaces, as in `pre`.
+    pre: bool,
 }
 
-/// The text a card is announced by: its first heading or text.
-fn card_label(card: &Value) -> String {
-    fn first_text(component: &Value) -> Option<String> {
-        if matches!(component["type"].as_str(), Some("heading" | "text")) {
-            let text = localized(&component["text"]);
-            if !text.is_empty() {
-                return Some(text);
-            }
-        }
-        component["children"]
-            .as_array()?
-            .iter()
-            .find_map(first_text)
-    }
-    first_text(card).unwrap_or_else(|| crate::i18n::tr("plugins.view_card").to_string())
+pub struct PluginView {
+    host: Host,
+    plugin: String,
+    view: String,
+    /// The name of the view instance, for the plugin (section 2.7).
+    instance: String,
+    /// Where the view is shown (section 5.1).
+    place: &'static str,
+    /// The document the view belongs to, given to the plugin with each
+    /// request.
+    document: Option<String>,
+    /// For a view of the plugin's own, the workspace shown, given to the
+    /// plugin with each request.
+    workspace: Option<String>,
+    /// The element the view is drawn as.
+    id: SharedString,
+    templates: Rc<Templates>,
+    markup: Vec<Node>,
+    /// The data of the last whole view, which `refmd-list` draws its items
+    /// from.
+    data: Value,
+    /// A tab's title and the pane header's buttons, from the answer.
+    title: Option<String>,
+    actions: Vec<(String, String, Value)>,
+    fields: HashMap<String, Field>,
+    /// The states the client keeps by identifier: checkboxes, open
+    /// `details`, focus and scrolling.
+    checked: HashMap<String, bool>,
+    open: HashMap<String, bool>,
+    focus: RefCell<HashMap<String, FocusHandle>>,
+    scrolls: RefCell<HashMap<String, ScrollHandle>>,
+    lists: RefCell<HashMap<String, ListState>>,
+    /// The element to focus or scroll to once drawn.
+    wanted_focus: Option<String>,
+    wanted_scroll: Option<String>,
+    /// The bounds of the children of drop targets, by target, as last drawn.
+    drop_children: Rc<RefCell<HashMap<String, Vec<Bounds<Pixels>>>>>,
+    drop_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    busy: bool,
+    /// Events waiting to be sent, and whether they are being sent: one at
+    /// a time, in the order they happened.
+    queue: VecDeque<Value>,
+    sending: bool,
+    error: Option<SharedString>,
+    /// What the client left out or could not draw, for the plugin's report.
+    pub report: Vec<String>,
+    /// The theme last sent to the plugin, as JSON text.
+    theme: String,
+    _theme: Option<Subscription>,
+    /// The view's size as last drawn, which `@media` and `vw` and `vh`
+    /// are measured against.
+    size: Rc<Cell<(f32, f32)>>,
+    /// Timers and clocks are drawn, and the view draws itself each second.
+    ticking: Option<Task<()>>,
+    /// Text views of `refmd-markdown` elements, by element, with the
+    /// source their marks were highlighted on.
+    #[allow(clippy::type_complexity)]
+    markdowns: RefCell<HashMap<String, (String, Entity<TextViewState>, Option<String>, u64)>>,
+    /// The field that has the focus in this frame, which matches `:focus`,
+    /// and its containers `:focus-within`.
+    focused_field: Option<String>,
+    /// The scrolling of a view that fills its place.
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<PluginViewEvent> for PluginView {}
 
+static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl PluginView {
+    fn blank(
+        host: Host,
+        plugin: String,
+        view: String,
+        place: &'static str,
+        document: Option<String>,
+        id: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let templates = templates_of(&host, &plugin);
+        let mut report: Vec<String> = templates
+            .errors
+            .iter()
+            .map(|(name, error)| format!("the template {name} could not be read: {error}"))
+            .collect();
+        report.dedup();
+        let instance = format!(
+            "{}",
+            NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        // The plugin forgets the instance once it is gone.
+        cx.on_release({
+            let (host, plugin, instance) = (host.clone(), plugin.clone(), instance.clone());
+            move |_, cx| {
+                drop(host.request(
+                    &plugin,
+                    "view.close",
+                    json!({ "instance": instance }),
+                    Vec::new(),
+                    cx,
+                ));
+            }
+        })
+        .detach();
+        Self {
+            host,
+            plugin,
+            view,
+            instance,
+            place,
+            document,
+            workspace: None,
+            id,
+            templates,
+            markup: Vec::new(),
+            data: Value::Null,
+            title: None,
+            actions: Vec::new(),
+            fields: HashMap::new(),
+            checked: HashMap::new(),
+            open: HashMap::new(),
+            focus: RefCell::default(),
+            scrolls: RefCell::default(),
+            lists: RefCell::default(),
+            wanted_focus: None,
+            wanted_scroll: None,
+            drop_children: Rc::default(),
+            drop_bounds: Rc::default(),
+            busy: false,
+            queue: VecDeque::new(),
+            sending: false,
+            error: None,
+            report,
+            theme: super::view_theme(cx).to_string(),
+            _theme: None,
+            size: Rc::new(Cell::new((RENDER_WIDTH as f32, 600.))),
+            ticking: None,
+            markdowns: RefCell::default(),
+            focused_field: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
     /// A view a plugin returned, such as for a command, shown in a dialog.
     pub fn new(
         host: Host,
         plugin: impl Into<String>,
         view: impl Into<String>,
-        tree: Value,
-        window: &mut Window,
+        answer: Value,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self {
+        let mut this = Self::blank(
             host,
-            plugin: plugin.into(),
-            view: view.into(),
-            document: None,
-            workspace: None,
-            id: "plugin-view".into(),
-            tree,
-            fields: HashMap::new(),
-            busy: false,
-            queue: Default::default(),
-            sending: false,
-            error: None,
-            theme: super::view_theme(cx).to_string(),
-            _theme: None,
-            cards: RefCell::default(),
-            sheet: None,
-            parts: RefCell::default(),
-            markdowns: Default::default(),
-        };
-        this.sheet = plugin_sheet(&this.host, &this.plugin);
+            plugin.into(),
+            view.into(),
+            "dialog",
+            None,
+            "plugin-view".into(),
+            cx,
+        );
         this.follow_theme(cx);
-        this.sync_fields(window, cx);
+        this.answer(answer, cx);
         this
     }
 
-    /// A view of the plugin's own, not of a document, in a tab or the
-    /// sidebar, given the workspace shown.
+    /// A view of the plugin's own, not of a document, in a tab or a sidebar,
+    /// given the workspace shown.
     pub fn open_own(
         host: Host,
         plugin: impl Into<String>,
         view: impl Into<String>,
+        place: &'static str,
         workspace: Option<String>,
         id: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::open(host, plugin, view, None, id, cx);
-        if workspace.is_some() {
-            this.set_workspace(workspace, cx);
-        }
+        let mut this = Self::blank(host, plugin.into(), view.into(), place, None, id.into(), cx);
+        this.workspace = workspace;
+        this.follow_theme(cx);
+        this.reopen(cx);
         this
     }
 
@@ -376,61 +423,44 @@ impl PluginView {
         host: Host,
         plugin: impl Into<String>,
         view: impl Into<String>,
+        place: &'static str,
         document: Option<String>,
         id: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self {
+        let mut this = Self::blank(
             host,
-            plugin: plugin.into(),
-            view: view.into(),
+            plugin.into(),
+            view.into(),
+            place,
             document,
-            workspace: None,
-            id: id.into(),
-            tree: Value::Null,
-            fields: HashMap::new(),
-            busy: false,
-            queue: Default::default(),
-            sending: false,
-            error: None,
-            theme: super::view_theme(cx).to_string(),
-            _theme: None,
-            cards: RefCell::default(),
-            sheet: None,
-            parts: RefCell::default(),
-            markdowns: Default::default(),
-        };
-        this.sheet = plugin_sheet(&this.host, &this.plugin);
+            id.into(),
+            cx,
+        );
         this.follow_theme(cx);
         this.reopen(cx);
         this
     }
 
     /// Tells the plugin when the theme changes, with `view.theme`, and shows
-    /// the view it returns (section 5).
+    /// the view it returns (section 5.12).
     fn follow_theme(&mut self, cx: &mut Context<Self>) {
         self._theme = Some(cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
             let theme = super::view_theme(cx);
             let text = theme.to_string();
-            if text == this.theme || this.tree.is_null() {
+            if text == this.theme || this.markup.is_empty() {
                 return;
             }
             this.theme = text;
-            let mut params = json!({ "view": this.view, "theme": theme });
+            let mut params =
+                json!({ "instance": this.instance, "view": this.view, "theme": theme });
             this.give(&mut params);
             let reply = this
                 .host
                 .request(&this.plugin, "view.theme", params, this.context(), cx);
             cx.spawn(async move |this, cx| {
-                // A plugin that does not answer keeps its view as it is.
-                if let Ok(tree) = reply.await
-                    && tree.is_object()
-                {
-                    this.update(cx, |this, cx| {
-                        this.tree = tree;
-                        cx.notify();
-                    })
-                    .ok();
+                if let Ok(answer) = reply.await {
+                    this.update(cx, |this, cx| this.answer(answer, cx)).ok();
                 }
             })
             .detach();
@@ -444,6 +474,14 @@ impl PluginView {
 
     pub fn document(&self) -> Option<&str> {
         self.document.as_deref()
+    }
+
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// What each request gives the plugin: the view's document, and the
@@ -465,8 +503,7 @@ impl PluginView {
             .collect()
     }
 
-    /// Shows a view of the plugin's own for another workspace, as when
-    /// another is shown.
+    /// Shows a view of the plugin's own for another workspace.
     pub fn set_workspace(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
         if self.workspace != workspace {
             self.workspace = workspace;
@@ -489,7 +526,13 @@ impl PluginView {
 
     /// Asks the plugin for the view again, as when its document changed.
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
-        let mut params = json!({ "view": self.view, "theme": super::view_theme(cx) });
+        let mut params = json!({
+            "instance": self.instance,
+            "view": self.view,
+            "place": self.place,
+            "theme": super::view_theme(cx),
+            "language": crate::i18n::current().tag(),
+        });
         self.give(&mut params);
         let reply = self
             .host
@@ -506,9 +549,9 @@ impl PluginView {
                     cx.emit(PluginViewEvent::Wrote);
                 }
                 match result {
-                    Ok(tree) => {
-                        this.tree = tree;
+                    Ok(answer) => {
                         this.error = None;
+                        this.answer(answer, cx);
                     }
                     Err(error) => this.error = Some(error.message.into()),
                 }
@@ -519,8 +562,19 @@ impl PluginView {
         .detach();
     }
 
-    pub fn tree(&self) -> &Value {
-        &self.tree
+    /// The markup the view shows.
+    pub fn markup(&self) -> &[Node] {
+        &self.markup
+    }
+
+    /// The text of the markup, for tests.
+    pub fn text(&self) -> String {
+        Element {
+            tag: "div".into(),
+            attributes: Vec::new(),
+            children: self.markup.clone(),
+        }
+        .text()
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -531,30 +585,209 @@ impl PluginView {
         self.busy
     }
 
-    /// Creates the state of new input fields, and shows values the plugin
-    /// changed in fields the user is not editing, or has not changed since
-    /// their text was sent, as a field a plugin empties after a button
-    /// beside it used its text.
+    /// Fills `template` with `data`, and reads the markup.
+    fn fill(&mut self, template: &str, data: &Value, cx: &App) -> Option<Vec<Node>> {
+        let theme = super::view_theme(cx);
+        match self
+            .templates
+            .fill(template, data, crate::i18n::current().tag(), &theme)
+        {
+            Ok(html) => {
+                let mut report = Vec::new();
+                let nodes = markup::parse(&html, &mut report);
+                self.note(report);
+                Some(nodes)
+            }
+            Err(error) => {
+                self.note([format!("the template {template} failed: {error}")]);
+                self.error = Some(crate::i18n::tr_with(
+                    "plugins.view_failed",
+                    &[("plugin", &self.plugin)],
+                ));
+                None
+            }
+        }
+    }
+
+    fn note(&mut self, lines: impl IntoIterator<Item = String>) {
+        for line in lines {
+            if !self.report.contains(&line) && self.report.len() < 200 {
+                self.report.push(line);
+            }
+        }
+    }
+
+    /// Shows a view answer (section 5.1): a whole view, or updates.
+    pub fn answer(&mut self, answer: Value, cx: &mut Context<Self>) {
+        if let Some(template) = answer["template"].as_str() {
+            let data = answer["data"].clone();
+            if let Some(nodes) = self.fill(template, &data, cx) {
+                if markup::count(&nodes) > MAX_ELEMENTS {
+                    self.note(["the view has more than 50,000 elements".to_owned()]);
+                    self.error = Some(crate::i18n::tr_with(
+                        "plugins.view_failed",
+                        &[("plugin", &self.plugin)],
+                    ));
+                } else {
+                    self.markup = nodes;
+                    self.data = data;
+                    self.error = None;
+                }
+            }
+            self.title = answer["title"].as_str().map(str::to_owned);
+            self.actions = answer["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|action| {
+                    Some((
+                        action["id"].as_str()?.to_owned(),
+                        localized(&action["title"]),
+                        action["icon"].clone(),
+                    ))
+                })
+                .collect();
+        }
+        if let Some(updates) = answer["updates"].as_array() {
+            for update in updates.clone() {
+                self.update_with(&update, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Applies one update (section 5.9).
+    fn update_with(&mut self, update: &Value, cx: &mut Context<Self>) {
+        let target = update["target"].as_str().unwrap_or_default().to_owned();
+        let action = update["action"].as_str().unwrap_or_default();
+        // Items of a long list change in its data.
+        if let Some(list) = markup::element_by_id(&self.markup, &target)
+            .filter(|element| element.tag == "refmd-list")
+            .cloned()
+        {
+            self.update_list(&list, action, update);
+            return;
+        }
+        let markup = |this: &mut Self| -> Option<Vec<Node>> {
+            let template = update["template"].as_str()?;
+            this.fill(template, &update["data"], cx)
+        };
+        let update = match action {
+            "replace" => markup(self).map(|nodes| Update::Replace(target.clone(), nodes)),
+            "update" => markup(self).map(|nodes| Update::Content(target.clone(), nodes)),
+            "append" => markup(self).map(|nodes| Update::Append(target.clone(), nodes)),
+            "prepend" => markup(self).map(|nodes| Update::Prepend(target.clone(), nodes)),
+            "before" => markup(self).map(|nodes| Update::Before(target.clone(), nodes)),
+            "after" => markup(self).map(|nodes| Update::After(target.clone(), nodes)),
+            "remove" => Some(Update::Remove(target.clone())),
+            "attributes" => Some(Update::Attributes(
+                target.clone(),
+                update["attributes"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
+                    .collect(),
+            )),
+            "scroll" => {
+                self.wanted_scroll = Some(target.clone());
+                None
+            }
+            "focus" => {
+                self.wanted_focus = Some(target.clone());
+                None
+            }
+            other => {
+                self.note([format!("left out an update of unknown action {other:?}")]);
+                None
+            }
+        };
+        if let Some(update) = update
+            && !markup::apply(&mut self.markup, update)
+        {
+            self.note([format!(
+                "left out an update whose target {target:?} is missing"
+            )]);
+        }
+    }
+
+    /// Adds, replaces, or removes items of a `refmd-list` in the data.
+    fn update_list(&mut self, list: &Element, action: &str, update: &Value) {
+        let Some(path) = list.attribute("items") else {
+            return;
+        };
+        let key = list.attribute("key").unwrap_or("id").to_owned();
+        let Some(items) = self
+            .data
+            .pointer_mut(&format!("/{}", path.replace('.', "/")))
+        else {
+            return;
+        };
+        let Some(items) = items.as_array_mut() else {
+            return;
+        };
+        let added: Vec<Value> = match &update["data"] {
+            Value::Array(added) => added.clone(),
+            Value::Null => Vec::new(),
+            one => vec![one.clone()],
+        };
+        let wanted = update["key"].clone();
+        match action {
+            "append" => items.extend(added),
+            "prepend" => {
+                items.splice(0..0, added);
+            }
+            "replace" => {
+                if let Some(index) = items.iter().position(|item| item[&key] == wanted)
+                    && let Some(new) = added.into_iter().next()
+                {
+                    items[index] = new;
+                }
+            }
+            "remove" => items.retain(|item| item[&key] != wanted),
+            _ => {}
+        }
+        if let Some(id) = list.id()
+            && let Some(state) = self.lists.borrow().get(id)
+        {
+            state.reset(items.len());
+        }
+    }
+
+    /// Makes the state of new fields, and shows values the plugin changed in
+    /// fields the user is not editing, or has not changed since their value
+    /// was sent; drops the fields that are gone.
     fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut inputs = Vec::new();
-        collect_inputs(&self.tree, &mut inputs);
-        for (id, value, placeholder, secret, multiline) in inputs {
+        let mut found = Vec::new();
+        collect_fields(&self.markup, &mut found);
+        let ids: HashSet<String> = found.iter().map(|(id, ..)| id.clone()).collect();
+        self.fields.retain(|id, _| ids.contains(id));
+        for (id, value, placeholder, secret, multiline) in found {
             match self.fields.get_mut(&id) {
+                // A field takes the plugin's value unless the user has
+                // changed it since it was last sent (section 5.4).
                 Some(field) => {
-                    let untouched = field.state.value(cx) == field.sent;
-                    if field.sent != value && (untouched || !field.state.focused(window, cx)) {
+                    let current = field.state.value(cx);
+                    if current == field.sent && current != value {
                         field.state.set_value(value.clone(), window, cx);
-                        field.sent = value;
+                        field.sent = value.clone();
                     }
+                    field.given = value;
                 }
                 None => {
-                    let control = id.clone();
-                    let on_blur =
+                    let field_id = id.clone();
+                    let changed =
                         move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
-                            // Leaving the field, or Enter in a single-line one.
-                            if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
-                                let events = this.changed_fields(Some(&control), cx);
-                                this.send(events, cx);
+                            match event {
+                                // Leaving the field, or Enter in one line.
+                                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                                    this.field_changed(&field_id, cx);
+                                    if matches!(event, InputEvent::PressEnter { .. }) {
+                                        this.submit_of(&field_id, cx);
+                                    }
+                                }
+                                InputEvent::Change => this.field_typed(&field_id, cx),
+                                _ => {}
                             }
                         };
                     let (state, subscription) = if multiline {
@@ -565,7 +798,7 @@ impl PluginView {
                         });
                         let subscription =
                             cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                                on_blur(this, event, cx)
+                                changed(this, event, cx)
                             });
                         (FieldState::Area(state), subscription)
                     } else {
@@ -577,7 +810,7 @@ impl PluginView {
                         });
                         let subscription =
                             cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                                on_blur(this, event, cx)
+                                changed(this, event, cx)
                             });
                         (FieldState::Line(state), subscription)
                     };
@@ -585,64 +818,108 @@ impl PluginView {
                         id,
                         Field {
                             state,
-                            sent: value,
-                            _subscription: subscription,
+                            sent: value.clone(),
+                            given: value,
+                            _subscriptions: vec![subscription],
                         },
                     );
                 }
             }
         }
+        // What an update asked to focus.
+        if let Some(target) = self.wanted_focus.take() {
+            if let Some(field) = self.fields.get(&target) {
+                field.state.clone().focus(window, cx);
+            } else if let Some(handle) = self.focus.borrow().get(&target) {
+                window.focus(handle, cx);
+            }
+        }
     }
 
-    /// The events of fields whose text changed since it was sent: all of
-    /// them, or only `only`.
-    fn changed_fields(&mut self, only: Option<&str>, cx: &App) -> Vec<(String, Value)> {
-        let mut events = Vec::new();
+    /// The values of fields that changed since they were sent, marked as
+    /// sent.
+    fn changed_fields(&mut self, cx: &App) -> serde_json::Map<String, Value> {
+        let mut changed = serde_json::Map::new();
         for (id, field) in &mut self.fields {
-            if only.is_some_and(|only| only != id) {
-                continue;
-            }
-            let text = field.state.value(cx);
-            if text != field.sent {
-                field.sent = text.clone();
-                events.push((id.clone(), Value::String(text)));
+            let value = field.state.value(cx);
+            if value != field.sent {
+                field.sent = value.clone();
+                changed.insert(id.clone(), value.into());
             }
         }
-        events.sort_by(|a, b| a.0.cmp(&b.0));
-        events
+        changed
     }
 
-    /// Sends events to the plugin in order, after those already waiting,
-    /// showing each view it returns.
-    fn send(&mut self, events: Vec<(String, Value)>, cx: &mut Context<Self>) {
-        if events.is_empty() {
+    /// A field's value changed and the field was left: `change`.
+    fn field_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(field) = self.fields.get(id) else {
             return;
+        };
+        let value = field.state.value(cx);
+        if value != field.sent {
+            self.event(id, "change", value.into(), cx);
         }
-        self.queue.extend(events);
+    }
+
+    /// A field's text changed as it was typed: `input`, for fields that ask.
+    fn field_typed(&mut self, id: &str, cx: &mut Context<Self>) {
+        let asks = markup::element_by_id(&self.markup, id)
+            .is_some_and(|element| element.words("data-events").any(|word| word == "input"));
+        if asks && let Some(field) = self.fields.get(id) {
+            let value = field.state.value(cx);
+            // At most one waiting: the latest text replaces it.
+            self.queue
+                .retain(|event| !(event["target"] == id && event["type"] == "input"));
+            self.event(id, "input", value.into(), cx);
+        }
+    }
+
+    /// Enter in a single-line field of a form: `submit` of the form.
+    fn submit_of(&mut self, field: &str, cx: &mut Context<Self>) {
+        if let Some(form) = form_of(&self.markup, field) {
+            self.event(&form, "submit", Value::Null, cx);
+        }
+    }
+
+    /// Sends an event (section 5.4), with the fields changed since they
+    /// were sent, after those already waiting.
+    pub fn event(&mut self, target: &str, kind: &str, value: Value, cx: &mut Context<Self>) {
+        let fields = self.changed_fields(cx);
+        self.queue.push_back(json!({
+            "target": target, "type": kind, "value": value, "fields": fields,
+            "modifiers": [],
+        }));
         self.busy = true;
         self.error = None;
         cx.notify();
+        self.send(cx);
+    }
+
+    /// A button or another element was activated: `click`.
+    pub fn press(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.event(target, "click", Value::Null, cx);
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
         self.sending = true;
         let host = self.host.clone();
-        let (plugin, view, document, workspace) = (
+        let (plugin, view, instance, document, workspace) = (
             self.plugin.clone(),
             self.view.clone(),
+            self.instance.clone(),
             self.document.clone(),
             self.workspace.clone(),
         );
         cx.spawn(async move |this, cx| {
-            while let Some((control, value)) = this
+            while let Some(event) = this
                 .update(cx, |this, _| this.queue.pop_front())
                 .ok()
                 .flatten()
             {
-                let theme = cx.update(|cx| super::view_theme(cx));
-                let mut params = json!({
-                    "view": view, "control": control, "value": value, "theme": theme,
-                });
+                let mut params = json!({ "instance": instance, "view": view, "event": event });
                 if let Some(document) = &document {
                     params["document"] = document.clone().into();
                 }
@@ -660,16 +937,13 @@ impl PluginView {
                         if wrote {
                             cx.emit(PluginViewEvent::Wrote);
                         }
-                        // What the plugin opened shows now.
                         cx.emit(PluginViewEvent::Answered);
                         match result {
-                            Ok(tree) if tree.is_object() => {
-                                this.tree = tree;
+                            Ok(answer) => {
+                                this.answer(answer, cx);
                                 false
                             }
-                            Ok(_) => false,
                             Err(error) => {
-                                // What was to follow is dropped with it.
                                 this.error = Some(error.message.into());
                                 this.queue.clear();
                                 true
@@ -691,698 +965,2133 @@ impl PluginView {
         .detach();
     }
 
-    /// A button was pressed: changed fields first, then the button.
-    pub fn press(&mut self, control: &str, cx: &mut Context<Self>) {
-        self.press_with(control, Value::Null, cx);
+    /// The style of the last step of `steps`, from the default stylesheet,
+    /// the plugin's, the element's `style` attribute, and the theme, with
+    /// lengths relative to the font size and the view resolved.
+    fn style_of(&self, steps: &[Step], font: f32, cx: &App) -> PartStyle {
+        let own = [("id", self.plugin.as_str())];
+        let attributes: Vec<Vec<(&str, &str)>> = steps
+            .iter()
+            .map(|step| {
+                step.attributes
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect()
+            })
+            .collect();
+        let mut chain = vec![
+            Part::new("window"),
+            Part::new("plugin-view").attributes(&own),
+        ];
+        for (step, attributes) in steps.iter().zip(&attributes) {
+            chain.push(
+                Part::new(&step.tag)
+                    .states(step.states)
+                    .attributes(attributes),
+            );
+        }
+        let dark = cx.theme().mode.is_dark();
+        let width = Some(self.size.get().0);
+        let variables = crate::shared::appearance::Appearance::variables(cx);
+        let mut style =
+            sheet(&self.plugin, DEFAULT_STYLESHEET).style_at(&chain, dark, width, &variables);
+        if let Some(text) = self.plugin_style(cx) {
+            style.overlay(&sheet(&self.plugin, &text).style_at(&chain, dark, width, &variables));
+        }
+        if let Some(last) = steps.last()
+            && let Some((_, inline)) = last.attributes.iter().find(|(name, _)| name == "style")
+        {
+            let text = format!("{} {{ {inline} }}", last.tag);
+            style.overlay(&sheet(&self.plugin, &text).style_at(&chain, dark, width, &variables));
+        }
+        if let Some(theme) =
+            crate::shared::appearance::Appearance::stylesheet(cx).filter(|sheet| !sheet.is_empty())
+        {
+            style.overlay(&theme.style_at(&chain, dark, width, &variables));
+        }
+        resolve(&mut style, font, self.size.get());
+        style
     }
 
-    /// A control acted with a value, as a menu item chosen or a card moved:
-    /// changed fields first, then the control.
-    pub fn press_with(&mut self, control: &str, value: Value, cx: &mut Context<Self>) {
-        let mut events = self.changed_fields(None, cx);
-        events.push((control.to_owned(), value));
-        self.send(events, cx);
+    fn plugin_style(&self, _: &App) -> Option<String> {
+        self.host
+            .installed()
+            .into_iter()
+            .find(|installed| installed.id == self.plugin)?
+            .manifest
+            .style
     }
 
-    /// Moves a card of a board, as dragging it or its "Move to…" menu does.
-    pub fn move_card(
-        &mut self,
-        board: &str,
-        card: &str,
-        lane: &str,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        self.press_with(
-            board,
-            json!({ "move": card, "lane": lane, "index": index }),
-            cx,
-        );
-    }
-
-    fn card_focus(&self, card: &str, cx: &mut Context<Self>) -> FocusHandle {
-        self.cards
+    fn focus_handle(&self, id: &str, cx: &mut Context<Self>) -> FocusHandle {
+        self.focus
             .borrow_mut()
-            .entry(card.to_owned())
+            .entry(id.to_owned())
             .or_insert_with(|| cx.focus_handle())
             .clone()
     }
 
-    /// Draws a component's `variant` with the theme's colors for its
-    /// meaning (section 5).
-    #[inline(never)]
-    fn decorate(&self, component: &Value, element: AnyElement, cx: &App) -> AnyElement {
-        let Some(variant) = component["variant"].as_str() else {
-            return element;
-        };
-        let theme = cx.theme();
-        let wrapper = div().child(element);
-        match variant {
-            "card" => wrapper
-                .p_3()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background),
-            "badge" => wrapper
-                .self_start()
-                .px_2()
-                .rounded_full()
-                .bg(theme.secondary)
-                .text_color(theme.secondary_foreground)
-                .text_xs(),
-            "accent" => wrapper.text_color(theme.primary),
-            "muted" => wrapper.text_color(theme.muted_foreground),
-            "subtle" => wrapper.p_2().rounded(theme.radius).bg(theme.muted),
-            "success" => wrapper.text_color(theme.success),
-            "warning" => wrapper.text_color(theme.warning),
-            "danger" => wrapper.text_color(theme.danger),
-            _ => wrapper,
-        }
-        .into_any_element()
+    fn scroll_handle(&self, id: &str) -> ScrollHandle {
+        self.scrolls
+            .borrow_mut()
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
     }
 
-    /// A card: activated by a click or Enter; on a board, draggable cards
-    /// also move by dragging and with their "Move to…" menu.
-    fn render_card(
+    /// The step of an element within `within`, with its structural states.
+    fn step(&self, element: &Element, first: bool, last: bool, cx: &App) -> Step {
+        let mut states = States::NONE
+            .with_if(States::FIRST_CHILD, first)
+            .with_if(States::LAST_CHILD, last)
+            .with_if(States::EMPTY, element.children.is_empty())
+            .with_if(States::DISABLED, element.has("disabled"));
+        if let Some(focused) = &self.focused_field {
+            states = states
+                .with_if(States::FOCUS, element.id() == Some(focused.as_str()))
+                .with_if(
+                    States::FOCUS_WITHIN,
+                    element.id() == Some(focused.as_str()) || holds(element, focused),
+                );
+        }
+        if let Some(id) = element.id() {
+            let checked = self
+                .checked
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| element.has("checked"));
+            states = states.with_if(States::CHECKED, checked);
+            let _ = cx;
+        }
+        Step {
+            tag: element.tag.clone(),
+            attributes: element.attributes.clone(),
+            states,
+        }
+    }
+
+    /// Draws `nodes` as the content of a box: blocks one under the other,
+    /// and runs of text and inline elements as lines.
+    fn flow(&self, nodes: &[Node], within: &Within, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.flow_as(nodes, within, false, cx)
+    }
+
+    /// Draws `nodes` as the content of a box; in a flex container, each
+    /// element is an item of its own, as CSS lays them out.
+    fn flow_as(
         &self,
-        card: &Value,
-        board: Option<(&str, &Lanes)>,
+        nodes: &[Node],
+        within: &Within,
+        items: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if items {
+            let count = nodes
+                .iter()
+                .filter(|node| matches!(node, Node::Element(_)))
+                .count();
+            let mut position: usize = 0;
+            let mut out = Vec::new();
+            for node in nodes {
+                match node {
+                    // A menu shows from the button that opens it.
+                    Node::Element(element) if element.tag == "refmd-menu" => {}
+                    Node::Element(element) => {
+                        out.push(self.element(
+                            element,
+                            within,
+                            position == 0,
+                            position.saturating_add(1) == count,
+                            cx,
+                        ));
+                        position += 1;
+                    }
+                    Node::Text(text) => {
+                        let text = if within.pre {
+                            text.clone()
+                        } else {
+                            collapse(text)
+                        };
+                        if !text.trim().is_empty() {
+                            out.push(
+                                div()
+                                    .child(SharedString::from(text.trim().to_owned()))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+        let mut out = Vec::new();
+        let mut run: Vec<(usize, &Node)> = Vec::new();
+        let count = nodes
+            .iter()
+            .filter(|node| matches!(node, Node::Element(_)))
+            .count();
+        let mut element_index = 0;
+        let mut positions = Vec::new();
+        for node in nodes {
+            if let Node::Element(_) = node {
+                positions.push(element_index);
+                element_index += 1;
+            } else {
+                positions.push(usize::MAX);
+            }
+        }
+        for (node, position) in nodes.iter().zip(positions) {
+            if matches!(node, Node::Element(element) if element.tag == "refmd-menu") {
+                continue;
+            }
+            let block = match node {
+                Node::Element(element) => {
+                    let step = self.step(
+                        element,
+                        position == 0,
+                        position.saturating_add(1) == count,
+                        cx,
+                    );
+                    let mut steps = within.steps.clone();
+                    steps.push(step);
+                    let style = self.style_of(&steps, within.font, cx);
+                    style.display.is_some() && is_block(element, &style)
+                        || is_block_tag(&element.tag) && style.display != Some(CssDisplay::None)
+                }
+                Node::Text(_) => false,
+            };
+            if block {
+                if !run.is_empty() {
+                    out.extend(self.line(&run, within, count, cx));
+                    run.clear();
+                }
+                if let Node::Element(element) = node {
+                    out.push(self.element(
+                        element,
+                        within,
+                        position == 0,
+                        position.saturating_add(1) == count,
+                        cx,
+                    ));
+                }
+            } else {
+                run.push((position, node));
+            }
+        }
+        if !run.is_empty() {
+            out.extend(self.line(&run, within, count, cx));
+        }
+        out
+    }
+
+    /// Draws a run of text and inline elements: as one text with styled
+    /// spans where its elements are only styled text, or else as a row
+    /// that wraps.
+    fn line(
+        &self,
+        run: &[(usize, &Node)],
+        within: &Within,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let textual = run.iter().all(|(_, node)| match node {
+            Node::Text(_) => true,
+            Node::Element(element) => self.is_styled_text(element, within, cx),
+        });
+        if textual {
+            let mut text = String::new();
+            let mut spans = Vec::new();
+            let mut clicks = Vec::new();
+            for (position, node) in run {
+                self.collect_spans(
+                    node,
+                    within,
+                    *position == 0,
+                    position.saturating_add(1) == count,
+                    &mut text,
+                    &mut spans,
+                    &mut clicks,
+                    cx,
+                );
+            }
+            let text = if within.pre { text } else { collapse(&text) };
+            let text = if within.pre {
+                text
+            } else {
+                text.trim().to_owned()
+            };
+            if text.is_empty() {
+                return None;
+            }
+            // Spans were measured before collapsing; map them by content.
+            let spans = remap(&spans, &text);
+            let styled = StyledText::new(SharedString::from(text.clone())).with_highlights(spans);
+            if clicks.is_empty() {
+                return Some(styled.into_any_element());
+            }
+            let ranges: Vec<std::ops::Range<usize>> = clicks
+                .iter()
+                .filter_map(|(range, _)| find_range(&text, range))
+                .collect();
+            let targets: Vec<String> = clicks.iter().map(|(_, target)| target.clone()).collect();
+            let view = cx.entity().downgrade();
+            return Some(
+                InteractiveText::new(
+                    SharedString::from(format!("{}-text-{}", self.id, hash_of(&text))),
+                    styled,
+                )
+                .on_click(ranges, move |index, window, cx| {
+                    let Some(target) = targets.get(index).cloned() else {
+                        return;
+                    };
+                    view.update(cx, |this, cx| this.activate_link(&target, window, cx))
+                        .ok();
+                })
+                .into_any_element(),
+            );
+        }
+        let pieces: Vec<AnyElement> = run
+            .iter()
+            .filter_map(|(position, node)| match node {
+                Node::Text(text) => {
+                    let text = if within.pre {
+                        text.clone()
+                    } else {
+                        collapse(text)
+                    };
+                    (!text.trim().is_empty())
+                        .then(|| div().child(SharedString::from(text)).into_any_element())
+                }
+                Node::Element(element) => Some(self.element(
+                    element,
+                    within,
+                    *position == 0,
+                    position.saturating_add(1) == count,
+                    cx,
+                )),
+            })
+            .collect();
+        (!pieces.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(4.))
+                .children(pieces)
+                .into_any_element()
+        })
+    }
+
+    /// Whether an element is only styled text: an inline element of text,
+    /// without boxes of its own.
+    fn is_styled_text(&self, element: &Element, within: &Within, cx: &App) -> bool {
+        if !matches!(
+            element.tag.as_str(),
+            "span"
+                | "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "u"
+                | "s"
+                | "code"
+                | "small"
+                | "mark"
+                | "a"
+                | "label"
+                | "time"
+                | "br"
+        ) {
+            return false;
+        }
+        let mut steps = within.steps.clone();
+        steps.push(self.step(element, false, false, cx));
+        let style = self.style_of(&steps, within.font, cx);
+        let boxed = style.padding.iter().any(Option::is_some)
+            || style.border_width.iter().any(Option::is_some)
+            || style.border_radius.is_some()
+            || style.width.is_some()
+            || style.height.is_some()
+            || matches!(
+                style.display,
+                Some(CssDisplay::Block | CssDisplay::Flex | CssDisplay::Grid)
+            )
+            || element.has("data-drag")
+            || element.has("data-context")
+            || element.has("data-hover");
+        !boxed
+            && element.children.iter().all(|child| match child {
+                Node::Text(_) => true,
+                Node::Element(child) => {
+                    let mut inner = within.clone();
+                    inner.steps = steps.clone();
+                    self.is_styled_text(child, &inner, cx)
+                }
+            })
+    }
+
+    /// Adds the text of `node` to `text`, with a span for each styled
+    /// element and a click range for each link or clickable element.
+    #[allow(clippy::too_many_arguments)]
+    fn collect_spans(
+        &self,
+        node: &Node,
+        within: &Within,
+        first: bool,
+        last: bool,
+        text: &mut String,
+        spans: &mut Vec<(std::ops::Range<usize>, HighlightStyle, String)>,
+        clicks: &mut Vec<(String, String)>,
+        cx: &App,
+    ) {
+        match node {
+            Node::Text(own) => text.push_str(own),
+            Node::Element(element) if element.tag == "br" => text.push('\n'),
+            Node::Element(element) => {
+                let mut steps = within.steps.clone();
+                steps.push(self.step(element, first, last, cx));
+                let style = self.style_of(&steps, within.font, cx);
+                let start = text.len();
+                let inner = Within {
+                    steps,
+                    font: style.font_size.unwrap_or(within.font),
+                    pre: within.pre,
+                };
+                let count = element.children.len();
+                for (index, child) in element.children.iter().enumerate() {
+                    self.collect_spans(
+                        child,
+                        &inner,
+                        index == 0,
+                        index + 1 == count,
+                        text,
+                        spans,
+                        clicks,
+                        cx,
+                    );
+                }
+                let content = text[start..].to_owned();
+                spans.push((start..text.len(), highlight(&style), content.clone()));
+                let clickable =
+                    element.tag == "a" || element.words("data-events").any(|word| word == "click");
+                if clickable {
+                    let target = match element.attribute("href") {
+                        Some(href) => format!("href:{href}"),
+                        None => element.id().unwrap_or_default().to_owned(),
+                    };
+                    if !target.is_empty() {
+                        clicks.push((content, target));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A link or a clickable span was clicked.
+    fn activate_link(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match target.strip_prefix("href:") {
+            Some(href) => self.follow(href, window, cx),
+            None => self.press(target, cx),
+        }
+    }
+
+    /// Follows a link's address (section 5.8): a document, or an address of
+    /// an origin the plugin was granted, after the user confirms it.
+    fn follow(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = href.strip_prefix("refmd:")
+            && let Some((workspace, item)) = super::parse_document_id(document)
+        {
+            crate::shared::links::activate(
+                &crate::shared::links::document_link(workspace, item),
+                window,
+                cx,
+            );
+            return;
+        }
+        let granted: Vec<String> = self
+            .host
+            .installed()
+            .into_iter()
+            .find(|installed| installed.id == self.plugin)
+            .map(|installed| {
+                installed
+                    .grants
+                    .0
+                    .iter()
+                    .filter_map(|grant| match grant {
+                        refmd_plugins::capability::Capability::Network(origin) => {
+                            Some(origin.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::shared::links::activate_with(
+            href,
+            move |url| {
+                granted
+                    .iter()
+                    .any(|origin| url.starts_with(&format!("{origin}/")) || url == origin)
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Draws an element.
+    fn element(
+        &self,
+        element: &Element,
+        within: &Within,
+        first: bool,
+        last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = card["id"].as_str().unwrap_or_default().to_owned();
-        let focus = self.card_focus(&id, cx);
-        let label = card_label(card);
-        let theme = cx.theme().clone();
-        let children: Vec<AnyElement> = card["children"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|child| self.render_component(child, cx))
-            .collect();
-        let activate = id.clone();
-        let pressed = id.clone();
-        let mut element = v_flex()
-            .id(SharedString::from(format!("plugin-card-{id}")))
+        let step = self.step(element, first, last, cx);
+        let mut steps = within.steps.clone();
+        steps.push(step.clone());
+        let style = self.style_of(&steps, within.font, cx);
+        if style.display == Some(CssDisplay::None) || element.has("hidden") {
+            return div().into_any_element();
+        }
+        let font = style
+            .font_size
+            .or(style.font_size_em.map(|em| em * within.font))
+            .unwrap_or(within.font);
+        let inner = Within {
+            steps: steps.clone(),
+            font,
+            pre: within.pre || element.tag == "pre",
+        };
+        let mut refinement = StyleRefinement::default();
+        let mut resolved = style.clone();
+        if resolved.font_size.is_none() && resolved.font_size_em.is_some() {
+            resolved.font_size = Some(font);
+        }
+        refine(&mut refinement, &resolved, cx);
+        let hover = self.state_refinement(&steps, States::HOVER, &style, within.font, cx);
+        let active = self.state_refinement(&steps, States::ACTIVE, &style, within.font, cx);
+        let id = element.id().map(str::to_owned);
+        let element_id: ElementId = match &id {
+            Some(id) => ElementId::Name(format!("plugin-{id}").into()),
+            None => ElementId::Name(
+                format!(
+                    "{}:{}",
+                    self.id,
+                    hash_of(&(
+                        &steps.len(),
+                        &element.tag,
+                        element.text().len(),
+                        first,
+                        last
+                    ))
+                )
+                .into(),
+            ),
+        };
+        match element.tag.as_str() {
+            "button" => self.button(element, element_id, refinement, hover, active, &inner, cx),
+            "input" => self.input(element, refinement, cx),
+            "textarea" => self.textarea(element, refinement, cx),
+            "select" => self.select(element, element_id, refinement, cx),
+            "img" => self.image(element, refinement),
+            "svg" => self.inline_svg(element, refinement),
+            "refmd-icon" => {
+                let name = element.attribute("name").unwrap_or_default();
+                let icon = super::icon::PluginIcon::parse(&Value::String(name.to_owned())).icon();
+                let mut wrapper = div().flex().items_center().child(icon);
+                wrapper.style().refine(&refinement);
+                let label = element.attribute("label").map(str::to_owned);
+                wrapper
+                    .id(element_id)
+                    .when_some(label, |this, label| {
+                        this.role(Role::Image).aria_label(label)
+                    })
+                    .into_any_element()
+            }
+            "refmd-markdown" => self.markdown(element, element_id, refinement, &inner, cx),
+            "refmd-list" => self.list(element, element_id, refinement, &inner, cx),
+            "refmd-timer" | "refmd-clock" => self.clock(element, refinement),
+            "refmd-menu" => div().into_any_element(),
+            "refmd-canvas" | "refmd-editor" => {
+                let mut wrapper = div().child(crate::i18n::tr("plugins.view_part_unavailable"));
+                wrapper.style().refine(&refinement);
+                wrapper.into_any_element()
+            }
+            "details" => self.details(element, element_id, refinement, &inner, cx),
+            "hr" => {
+                let mut rule = div().w_full();
+                rule.style().refine(&refinement);
+                rule.into_any_element()
+            }
+            _ => self.boxed(
+                element, element_id, refinement, hover, active, &inner, &style, cx,
+            ),
+        }
+    }
+
+    /// The refinement of an element in a state (`:hover`, `:active`), if
+    /// the rules give it more than without.
+    fn state_refinement(
+        &self,
+        steps: &[Step],
+        state: States,
+        base: &PartStyle,
+        font: f32,
+        cx: &App,
+    ) -> Option<StyleRefinement> {
+        let mut with = steps.to_vec();
+        if let Some(last) = with.last_mut() {
+            last.states = last.states.with(state);
+        }
+        let style = self.style_of(&with, font, cx);
+        (style != *base).then(|| {
+            let mut refinement = StyleRefinement::default();
+            refine(&mut refinement, &style, cx);
+            refinement
+        })
+    }
+
+    /// A box: a container element, with its events, dragging, dropping,
+    /// context menu, and list marker.
+    #[allow(clippy::too_many_arguments)]
+    fn boxed(
+        &self,
+        element: &Element,
+        element_id: ElementId,
+        refinement: StyleRefinement,
+        hover: Option<StyleRefinement>,
+        active: Option<StyleRefinement>,
+        inner: &Within,
+        style: &PartStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = element.id().map(str::to_owned);
+        let flex = matches!(style.display, Some(CssDisplay::Flex | CssDisplay::Grid));
+        let mut children = self.flow_as(&element.children, inner, flex, cx);
+        // A list item's marker.
+        if element.tag == "li" {
+            let marker = inner.steps.iter().rev().nth(1).map(|parent| {
+                let parent_style =
+                    self.style_of(&inner.steps[..inner.steps.len() - 1], inner.font, cx);
+                (parent.tag.clone(), parent_style.list_style)
+            });
+            match marker {
+                Some((_, Some(ListStyle::Disc))) => children.insert(
+                    0,
+                    div().flex_none().w(px(14.)).child("•").into_any_element(),
+                ),
+                Some((_, Some(ListStyle::Decimal))) => {
+                    let number = element_position(element, &self.markup).map_or(1, |n| n + 1);
+                    children.insert(
+                        0,
+                        div()
+                            .flex_none()
+                            .min_w(px(18.))
+                            .child(format!("{number}."))
+                            .into_any_element(),
+                    )
+                }
+                _ => {}
+            }
+        }
+        // The children of a drop target are measured, so that a drop lands
+        // among them.
+        let mut base = div();
+        if let (Some(target), true) = (&id, element.has("data-drop")) {
+            let children_bounds = self.drop_children.clone();
+            let measured = target.clone();
+            base = base.on_children_prepainted(move |bounds, _, _| {
+                children_bounds
+                    .borrow_mut()
+                    .insert(measured.clone(), bounds);
+            });
+        }
+        let mut container = base.id(element_id).test_support();
+        if element.tag == "li" && style.display.is_none() {
+            container = container.flex().flex_row().gap(px(4.));
+        }
+        container.style().refine(&refinement);
+        if let Some(hover) = hover {
+            container = container.hover(move |style| style.refined(hover.clone()));
+        }
+        if let Some(active) = active {
+            container = container.active(move |style| style.refined(active.clone()));
+        }
+        // Headings and lists are what they are to screen readers.
+        container = match element.tag.as_str() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => container.role(Role::Heading),
+            "ul" | "ol" => container.role(Role::List),
+            "li" => container.role(Role::ListItem),
+            _ => container,
+        };
+        if let Some(role) = element.attribute("role").and_then(role_of) {
+            container = container.role(role);
+        }
+        if let Some(label) = element.attribute("aria-label") {
+            container = container.aria_label(SharedString::from(label.to_owned()));
+        }
+        if let Some(title) = element.attribute("title") {
+            let title = SharedString::from(title.to_owned());
+            container = container.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+            });
+        }
+        let events: Vec<String> = element.words("data-events").map(str::to_owned).collect();
+        // Its content is inside it, before what measures it.
+        container = container.children(children);
+        if let Some(id) = &id {
+            // Scrolling, kept by identifier.
+            if matches!(
+                style.overflow_y,
+                Some(crate::shared::theme_values::Overflow::Scroll)
+            ) {
+                let handle = self.scroll_handle(id);
+                container = container.overflow_y_scroll().track_scroll(&handle);
+            }
+            let clickable = events.iter().any(|event| event == "click") || element.tag == "summary";
+            if clickable {
+                let focus = self.focus_handle(id, cx);
+                let target = id.clone();
+                let keyed = id.clone();
+                container = container
+                    .track_focus(&focus)
+                    .when(element.attribute("role").is_none(), |this| {
+                        this.role(Role::Button)
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.press(&target, cx)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.press(&keyed, cx);
+                            cx.stop_propagation();
+                        }
+                    }));
+            }
+            if events.iter().any(|event| event == "dblclick") {
+                let target = id.clone();
+                container =
+                    container.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.click_count() == 2 {
+                            this.event(&target, "dblclick", Value::Null, cx);
+                        }
+                    }));
+            }
+            // Keys the element asks for, with focus on it or inside it.
+            let keys: Vec<String> = element.words("data-keys").map(str::to_owned).collect();
+            if !keys.is_empty() {
+                let focus = self.focus_handle(id, cx);
+                let target = id.clone();
+                container = container.track_focus(&focus).on_key_down(cx.listener(
+                    move |this, event: &KeyDownEvent, _, cx| {
+                        let pressed = key_name(&event.keystroke);
+                        if keys.iter().any(|key| key.eq_ignore_ascii_case(&pressed)) {
+                            this.event(&target, "key", pressed.into(), cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ));
+            }
+            // Dragging, and its alternative from the keyboard.
+            if element.attribute("draggable") == Some("true")
+                && let Some(kind) = element.attribute("data-drag")
+            {
+                let dragged = Dragged {
+                    view: cx.entity_id(),
+                    id: id.clone(),
+                    kind: kind.to_owned(),
+                    label: element
+                        .text()
+                        .trim()
+                        .chars()
+                        .take(60)
+                        .collect::<String>()
+                        .into(),
+                };
+                container =
+                    container.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
+                let destinations = self.destinations(kind, id);
+                if !destinations.is_empty() {
+                    let view = cx.entity().downgrade();
+                    let moved = id.clone();
+                    let container = container.context_menu(move |mut menu, _, _| {
+                        for (target, index, label) in destinations.clone() {
+                            let view = view.clone();
+                            let moved = moved.clone();
+                            menu =
+                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.event(
+                                            &target,
+                                            "drop",
+                                            json!({ "drag": moved, "index": index }),
+                                            cx,
+                                        )
+                                    })
+                                    .ok();
+                                }));
+                        }
+                        menu
+                    });
+                    return container.into_any_element();
+                }
+            }
+            // Dropping.
+            if let Some(kinds) = element.attribute("data-drop") {
+                let kinds: Vec<String> =
+                    kinds.split_ascii_whitespace().map(str::to_owned).collect();
+                let free = kinds.iter().any(|kind| kind == "free");
+                let target = id.clone();
+                let view_id = cx.entity_id();
+                let children_bounds = self.drop_children.clone();
+                let target_bounds = self.drop_bounds.clone();
+                let measured_target = id.clone();
+                let target_bounds_in = self.drop_bounds.clone();
+                container = container
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, _| {
+                                target_bounds_in
+                                    .borrow_mut()
+                                    .insert(measured_target.clone(), bounds);
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .relative()
+                    .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                        if dragged.view != view_id || !kinds.contains(&dragged.kind) {
+                            return;
+                        }
+                        let pointer = window.mouse_position();
+                        let value = if free {
+                            let origin = target_bounds
+                                .borrow()
+                                .get(&target)
+                                .map_or(point(px(0.), px(0.)), |bounds| bounds.origin);
+                            json!({
+                                "drag": dragged.id,
+                                "x": f32::from(pointer.x - origin.x),
+                                "y": f32::from(pointer.y - origin.y),
+                            })
+                        } else {
+                            // Among its children, not what measures it.
+                            let own = target_bounds.borrow().get(&target).copied();
+                            let index = children_bounds.borrow().get(&target).map_or(0, |bounds| {
+                                bounds
+                                    .iter()
+                                    .filter(|child| {
+                                        Some(**child) != own
+                                            && child.size.height > px(0.)
+                                            && child.center().y < pointer.y
+                                    })
+                                    .count()
+                            });
+                            json!({ "drag": dragged.id, "index": index })
+                        };
+                        this.event(&target, "drop", value, cx);
+                    }));
+            }
+            // A context menu of its own.
+            if element.has("data-context")
+                && let Some(menu) = element.children.iter().find_map(|child| match child {
+                    Node::Element(menu) if menu.tag == "refmd-menu" => Some(menu.clone()),
+                    _ => None,
+                })
+            {
+                let view = cx.entity().downgrade();
+                let items = menu_items(&menu);
+                return container
+                    .context_menu(move |popup, _, _| fill_menu(popup, &items, &view))
+                    .into_any_element();
+            }
+            if events.iter().any(|event| event == "visible") {
+                let target = id.clone();
+                let view = cx.entity().downgrade();
+                container = container.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, _, cx| {
+                            let target = target.clone();
+                            view.update(cx, |this, cx| this.became_visible(&target, cx))
+                                .ok();
+                        },
+                    )
+                    .size(px(0.)),
+                );
+            }
+        }
+        container.into_any_element()
+    }
+
+    /// `visible`, once for each element until the view changes.
+    fn became_visible(&mut self, target: &str, cx: &mut Context<Self>) {
+        let key = format!("visible:{target}");
+        if self.open.insert(key, true).is_none() {
+            let target = target.to_owned();
+            cx.spawn(async move |this, cx| {
+                this.update(cx, |this, cx| {
+                    this.event(&target, "visible", Value::Null, cx)
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Where an element of `kind` can be moved: each drop target that takes
+    /// it, at each position among its children.
+    fn destinations(&self, kind: &str, dragged: &str) -> Vec<(String, usize, String)> {
+        let mut targets = Vec::new();
+        collect_targets(&self.markup, kind, &mut targets);
+        let mut out = Vec::new();
+        for (id, label, children) in targets {
+            let others: Vec<&String> = children.iter().filter(|child| *child != dragged).collect();
+            for index in 0..=others.len() {
+                let position = crate::i18n::tr_with(
+                    "plugins.move_to",
+                    &[("lane", &label), ("position", &(index + 1).to_string())],
+                );
+                out.push((id.clone(), index, position.to_string()));
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button(
+        &self,
+        element: &Element,
+        element_id: ElementId,
+        refinement: StyleRefinement,
+        hover: Option<StyleRefinement>,
+        active: Option<StyleRefinement>,
+        inner: &Within,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = element.id().unwrap_or_default().to_owned();
+        let children = self.flow_as(&element.children, inner, true, cx);
+        let label = element
+            .attribute("aria-label")
+            .or(element.attribute("title"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| element.text().trim().to_owned());
+        let disabled = element.has("disabled");
+        // A button that opens a menu is the client's menu button.
+        if let Some(menu) = element
+            .attribute("popovertarget")
+            .and_then(|target| markup::element_by_id(&self.markup, target))
+            .filter(|menu| menu.tag == "refmd-menu")
+        {
+            let items = menu_items(menu);
+            let view = cx.entity().downgrade();
+            let mut button = Button::new(element_id)
+                .children(children)
+                .disabled(disabled)
+                .accessibility_label(SharedString::from(label));
+            button.style().refine(&refinement);
+            return button
+                .dropdown_menu(move |menu, _, _| fill_menu(menu, &items, &view))
+                .into_any_element();
+        }
+        let ring = cx.theme().ring;
+        let mut control = div()
+            .id(element_id)
             .test_support()
-            .track_focus(&focus)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
             .role(Role::Button)
-            .aria_label(SharedString::from(label.clone()))
-            .gap_1()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .cursor_pointer()
-            .focus(|style| style.border_color(theme.ring))
-            .on_click(cx.listener(move |this, _, _, cx| this.press(&activate, cx)))
+            .aria_label(SharedString::from(label))
+            .when(!disabled, |this| this.cursor_pointer())
+            .children(children);
+        control.style().refine(&refinement);
+        if let Some(hover) = hover.filter(|_| !disabled) {
+            control = control.hover(move |style| style.refined(hover.clone()));
+        }
+        if let Some(active) = active.filter(|_| !disabled) {
+            control = control.active(move |style| style.refined(active.clone()));
+        }
+        if id.is_empty() || disabled {
+            return control.into_any_element();
+        }
+        let focus = self.focus_handle(&id, cx);
+        let form = (element.attribute("type") == Some("submit"))
+            .then(|| form_of(&self.markup, &id))
+            .flatten();
+        // A submit button submits its form, as Enter in its fields does.
+        let pressed = id.clone();
+        let activate = move |this: &mut Self, cx: &mut Context<Self>| match &form {
+            Some(form) => this.event(form, "submit", Value::String(pressed.clone()), cx),
+            None => this.press(&pressed, cx),
+        };
+        let keyed = activate.clone();
+        control
+            .track_focus(&focus)
+            .focus_visible(move |style| style.border_color(ring))
+            .on_click(cx.listener(move |this, _, _, cx| activate(this, cx)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.press(&pressed, cx);
+                    keyed(this, cx);
                     cx.stop_propagation();
                 }
             }))
-            .children(children);
-        let draggable = card["draggable"].as_bool() == Some(true);
-        if let (true, Some((board, lanes))) = (draggable, board) {
-            let view = cx.entity_id();
-            let dragged = DraggedCard {
-                view,
-                board: board.to_owned(),
-                card: id.clone(),
-                title: label.clone().into(),
-            };
-            // Dropped on another card, the dragged one goes before it.
-            let lane = lanes
-                .iter()
-                .find(|(_, _, cards)| cards.contains(&id))
-                .map(|(lane, _, _)| lane.clone())
-                .unwrap_or_default();
-            let (target, drop_lanes, drop_board) = (id.clone(), lanes.clone(), board.to_owned());
-            let entity = cx.entity().downgrade();
-            let moves = destinations(lanes, &id);
-            let (moving, move_board) = (id.clone(), board.to_owned());
-            element = element
-                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                .drag_over::<DraggedCard>(move |style, dragged, _, cx| {
-                    if dragged.view == view {
-                        style.border_color(cx.theme().primary)
-                    } else {
-                        style
-                    }
-                })
-                .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
-                    if dragged.view != view || dragged.board != drop_board {
-                        return;
-                    }
-                    if let Some((lane, index)) =
-                        landing(&drop_lanes, &dragged.card, &lane, Some(&target))
-                    {
-                        this.move_card(&drop_board, &dragged.card, &lane, index, cx);
-                    }
-                    cx.stop_propagation();
-                }))
-                .child(
-                    h_flex().justify_end().child(
-                        Button::new(SharedString::from(format!("plugin-move-{id}")))
-                            .ghost()
-                            .small()
-                            .label(crate::i18n::tr("plugins.view_move"))
-                            .dropdown_menu(move |menu, _, _| {
-                                moves.iter().fold(menu, |menu, (lane, index, label)| {
-                                    let (entity, board, card, lane, index) = (
-                                        entity.clone(),
-                                        move_board.clone(),
-                                        moving.clone(),
-                                        lane.clone(),
-                                        *index,
-                                    );
-                                    menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                        move |_, _, cx| {
-                                            entity
-                                                .update(cx, |this, cx| {
-                                                    this.move_card(&board, &card, &lane, index, cx)
-                                                })
-                                                .ok();
-                                        },
-                                    ))
-                                })
-                            }),
-                    ),
-                );
-        }
-        element.into_any_element()
+            .into_any_element()
     }
 
-    /// A board: its lanes side by side, scrolled horizontally, each a drop
-    /// target for its own draggable cards.
-    fn render_board(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let board = component["id"].as_str().unwrap_or_default().to_owned();
-        let lanes_json: Vec<Value> = component["lanes"].as_array().cloned().unwrap_or_default();
-        let lanes: Lanes = lanes_json
+    fn input(
+        &self,
+        element: &Element,
+        refinement: StyleRefinement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(id) = element.id().map(str::to_owned) else {
+            return div().into_any_element();
+        };
+        let kind = element.attribute("type").unwrap_or("text");
+        let label = accessible_name(element, &self.markup);
+        if matches!(kind, "checkbox" | "radio") {
+            let checked = self
+                .checked
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| element.has("checked"));
+            let target = id.clone();
+            let radio = kind == "radio";
+            let group = element.attribute("name").map(str::to_owned);
+            let mut checkbox = Checkbox::new(SharedString::from(format!("{}:{id}", self.id)))
+                .checked(checked)
+                .disabled(element.has("disabled"))
+                .label(SharedString::from(label))
+                .on_click(cx.listener(move |this, value: &bool, _, cx| {
+                    let value = if radio { true } else { *value };
+                    if radio && let Some(group) = &group {
+                        for other in radio_group(&this.markup, group) {
+                            this.checked.insert(other, false);
+                        }
+                    }
+                    this.checked.insert(target.clone(), value);
+                    this.event(&target, "change", value.into(), cx);
+                }));
+            checkbox.style().refine(&refinement);
+            return checkbox.into_any_element();
+        }
+        let Some(Field {
+            state: FieldState::Line(state),
+            ..
+        }) = self.fields.get(&id)
+        else {
+            return div().into_any_element();
+        };
+        let mut field = div()
+            .id(SharedString::from(format!("plugin-{id}")))
+            .test_support()
+            .child(
+                Input::new(state)
+                    .appearance(false)
+                    .disabled(element.has("disabled"))
+                    .aria_label(SharedString::from(label)),
+            );
+        field.style().refine(&refinement);
+        field.into_any_element()
+    }
+
+    fn textarea(
+        &self,
+        element: &Element,
+        refinement: StyleRefinement,
+        _: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(id) = element.id().map(str::to_owned) else {
+            return div().into_any_element();
+        };
+        let Some(Field {
+            state: FieldState::Area(state),
+            ..
+        }) = self.fields.get(&id)
+        else {
+            return div().into_any_element();
+        };
+        let rows = element
+            .attribute("rows")
+            .and_then(|rows| rows.parse::<f32>().ok())
+            .unwrap_or(3.)
+            .clamp(1., 40.);
+        let label = accessible_name(element, &self.markup);
+        let mut field = div()
+            .id(SharedString::from(format!("plugin-{id}")))
+            .test_support()
+            .child(
+                Textarea::new(state)
+                    .accessibility_id(SharedString::from(format!("plugin-{id}")))
+                    .appearance(false)
+                    .h(rems(rows * 1.5))
+                    .aria_label(SharedString::from(label)),
+            );
+        field.style().refine(&refinement);
+        field.into_any_element()
+    }
+
+    fn select(
+        &self,
+        element: &Element,
+        element_id: ElementId,
+        refinement: StyleRefinement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(id) = element.id().map(str::to_owned) else {
+            return div().into_any_element();
+        };
+        let options: Vec<(String, String)> = element
+            .children
             .iter()
-            .map(|lane| {
-                (
-                    lane["id"].as_str().unwrap_or_default().to_owned(),
-                    localized(&lane["title"]),
-                    lane["cards"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|card| card["id"].as_str().map(str::to_owned))
-                        .collect(),
-                )
+            .filter_map(|child| match child {
+                Node::Element(option) if option.tag == "option" => Some((
+                    option
+                        .attribute("value")
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| option.text()),
+                    option.text().trim().to_owned(),
+                )),
+                _ => None,
             })
             .collect();
-        let view = cx.entity_id();
-        let theme = cx.theme().clone();
-        h_flex()
-            .id(SharedString::from(format!("plugin-board-{board}")))
-            .items_start()
-            .gap_3()
-            .overflow_x_scroll()
-            .children(
-                lanes_json
-                    .iter()
-                    .zip(&lanes)
-                    .map(|(lane_json, (lane, title, _))| {
-                        let cards: Vec<AnyElement> = lane_json["cards"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|card| self.render_card(card, Some((&board, &lanes)), cx))
-                            .collect();
-                        let (drop_board, drop_lane, drop_lanes) =
-                            (board.clone(), lane.clone(), lanes.clone());
-                        v_flex()
-                            .id(SharedString::from(format!("plugin-lane-{board}-{lane}")))
-                            .test_support()
-                            .role(Role::Group)
-                            .aria_label(SharedString::from(title.clone()))
-                            .w(px(240.))
-                            .flex_none()
-                            .gap_2()
-                            .p_2()
-                            .rounded(theme.radius)
-                            .bg(theme.muted)
-                            .child(
-                                Label::new(title.clone())
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .children(cards)
-                            .drag_over::<DraggedCard>(move |style, dragged, _, cx| {
-                                if dragged.view == view {
-                                    style.bg(cx.theme().accent)
-                                } else {
-                                    style
-                                }
+        let current = element
+            .attribute("value")
+            .map(str::to_owned)
+            .or_else(|| {
+                element.children.iter().find_map(|child| match child {
+                    Node::Element(option) if option.has("selected") => {
+                        option.attribute("value").map(str::to_owned)
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| {
+                options
+                    .first()
+                    .map(|(value, _)| value.clone())
+                    .unwrap_or_default()
+            });
+        let shown = options
+            .iter()
+            .find(|(value, _)| *value == current)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_default();
+        let view = cx.entity().downgrade();
+        let mut button = Button::new(element_id)
+            .label(SharedString::from(shown))
+            .accessibility_label(SharedString::from(accessible_name(element, &self.markup)));
+        button.style().refine(&refinement);
+        button
+            .dropdown_menu(move |mut menu, _, _| {
+                for (value, label) in options.clone() {
+                    let view = view.clone();
+                    let target = id.clone();
+                    let checked = value == current;
+                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.event(&target, "change", value.clone().into(), cx)
                             })
-                            // Dropped on a lane, not on a card, a card goes to its end.
-                            .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
-                                if dragged.view != view || dragged.board != drop_board {
-                                    return;
-                                }
-                                if let Some((lane, index)) =
-                                    landing(&drop_lanes, &dragged.card, &drop_lane, None)
-                                {
-                                    this.move_card(&drop_board, &dragged.card, &lane, index, cx);
-                                }
-                            }))
-                    }),
+                            .ok();
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    fn details(
+        &self,
+        element: &Element,
+        element_id: ElementId,
+        refinement: StyleRefinement,
+        inner: &Within,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = element
+            .id()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{element_id:?}"));
+        let open = self
+            .open
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| element.has("open"));
+        let summary = element.children.iter().find_map(|child| match child {
+            Node::Element(summary) if summary.tag == "summary" => Some(summary.clone()),
+            _ => None,
+        });
+        let rest: Vec<Node> = element
+            .children
+            .iter()
+            .filter(|child| !matches!(child, Node::Element(summary) if summary.tag == "summary"))
+            .cloned()
+            .collect();
+        let toggled = key.clone();
+        let tells =
+            element.words("data-events").any(|word| word == "toggle") && element.id().is_some();
+        let summary_label = summary
+            .as_ref()
+            .map(|summary| summary.text().trim().to_owned())
+            .unwrap_or_default();
+        let mut container = div().id(element_id);
+        container.style().refine(&refinement);
+        container
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}:summary:{key}", self.id)))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_expanded(open)
+                    .aria_label(SharedString::from(summary_label))
+                    .child(if open { "▾" } else { "▸" })
+                    .children(
+                        summary
+                            .map(|summary| self.flow(&summary.children, inner, cx))
+                            .unwrap_or_default(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let now = !this.open.get(&toggled).copied().unwrap_or(open);
+                        this.open.insert(toggled.clone(), now);
+                        if tells {
+                            this.event(&toggled, "toggle", now.into(), cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |this| this.children(self.flow(&rest, inner, cx)))
+            .into_any_element()
+    }
+
+    fn image(&self, element: &Element, refinement: StyleRefinement) -> AnyElement {
+        let source = element.attribute("src").unwrap_or_default();
+        let alt = element.attribute("alt").unwrap_or_default().to_owned();
+        let image = crate::shared::links::content_image(source);
+        let mut drawn = match image {
+            Some(image) => div().child(img(image).max_w_full()),
+            None => div().child(SharedString::from(alt.clone())),
+        };
+        if let Some(width) = element
+            .attribute("width")
+            .and_then(|value| value.parse::<f32>().ok())
+        {
+            drawn = drawn.w(px(width));
+        }
+        if let Some(height) = element
+            .attribute("height")
+            .and_then(|value| value.parse::<f32>().ok())
+        {
+            drawn = drawn.h(px(height));
+        }
+        drawn.style().refine(&refinement);
+        drawn
+            .id(SharedString::from(format!(
+                "{}:img:{}",
+                self.id,
+                hash_of(&source)
+            )))
+            .role(Role::Image)
+            .aria_label(SharedString::from(alt))
+            .into_any_element()
+    }
+
+    fn inline_svg(&self, element: &Element, refinement: StyleRefinement) -> AnyElement {
+        let markup = element.attribute("markup").unwrap_or_default();
+        let Ok(clean) = sanitize_svg(markup) else {
+            return div().into_any_element();
+        };
+        let (width, height) = svg_size(&clean);
+        let image = Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Svg,
+            clean.into_bytes(),
+        ));
+        let mut drawn = div()
+            .w(px(width))
+            .h(px(height))
+            .child(img(image).size_full());
+        drawn.style().refine(&refinement);
+        let label = element.attribute("aria-label").map(str::to_owned);
+        drawn
+            .id(SharedString::from(format!(
+                "{}:svg:{}",
+                self.id,
+                hash_of(&markup)
+            )))
+            .when_some(label, |this, label| {
+                this.role(Role::Image).aria_label(label)
+            })
+            .into_any_element()
+    }
+
+    /// Markdown drawn as the client draws documents, with text matching
+    /// `marks` drawn as links that send `click` with the text (section 5.7).
+    fn markdown(
+        &self,
+        element: &Element,
+        element_id: ElementId,
+        refinement: StyleRefinement,
+        inner: &Within,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = element.text();
+        let marks = element
+            .attribute("marks")
+            .filter(|pattern| pattern.len() <= 1024)
+            .and_then(|pattern| regex::Regex::new(pattern).ok());
+        let source = match &marks {
+            Some(marks) => mark_links(&text, marks),
+            None => text.clone(),
+        };
+        let key = format!("{element_id:?}");
+        // Made anew when fonts were added since, which its laid-out text
+        // would not use.
+        let generation = crate::shared::late_fonts::generation(cx);
+        let (state, marked) = {
+            let mut markdowns = self.markdowns.borrow_mut();
+            match markdowns.get(&key) {
+                Some((known, state, marked, made)) if *known == source && *made == generation => {
+                    (state.clone(), marked.clone())
+                }
+                Some((_, state, _, made)) if *made == generation => {
+                    let state = state.clone();
+                    state.update(cx, |state, cx| state.set_text(&source, cx));
+                    markdowns.insert(
+                        key.clone(),
+                        (source.clone(), state.clone(), None, generation),
+                    );
+                    (state, None)
+                }
+                _ => {
+                    let state = cx.new(|cx| TextViewState::markdown(&source, cx).selectable(true));
+                    markdowns.insert(
+                        key.clone(),
+                        (source.clone(), state.clone(), None, generation),
+                    );
+                    (state, None)
+                }
+            }
+        };
+        // Marked text takes the background of its class, once the text's
+        // parse has landed.
+        if marks.is_some() && marked.as_deref() != Some(source.as_str()) {
+            let rendered = state.read(cx).rendered_text();
+            if rendered.source() == source {
+                let mut steps = inner.steps.clone();
+                steps.push(Step {
+                    tag: "span".into(),
+                    attributes: element
+                        .attribute("mark-class")
+                        .map(|class| vec![("class".to_owned(), class.to_owned())])
+                        .unwrap_or_default(),
+                    states: States::NONE,
+                });
+                let style = self.style_of(&steps, inner.font, cx);
+                if let Some(crate::shared::theme_values::Background::Color(background)) =
+                    style.background
+                {
+                    let highlights: Vec<gpui_kit::component::text::RangeHighlight> =
+                        mark_ranges(&source)
+                            .into_iter()
+                            .filter_map(|range| {
+                                Some(gpui_kit::component::text::RangeHighlight::new(
+                                    rendered.range_for_source(range)?,
+                                    background,
+                                ))
+                            })
+                            .collect();
+                    state.update(cx, |state, cx| {
+                        let _ = state.set_range_highlights(highlights, cx);
+                    });
+                }
+                if let Some(entry) = self.markdowns.borrow_mut().get_mut(&key) {
+                    entry.2 = Some(source.clone());
+                }
+            }
+        }
+        let target = element.id().map(str::to_owned);
+        let view = cx.entity().downgrade();
+        let granted_view = view.clone();
+        let mut container = div().id(element_id);
+        container.style().refine(&refinement);
+        let text_view = TextView::new(&state);
+        container
+            .child(
+                text_view
+                    .on_link_click(move |url, _, window, cx| {
+                        if let Some(index) = url.strip_prefix(MARK_LINK) {
+                            let Some(target) = target.clone() else {
+                                return;
+                            };
+                            let matched = index.to_owned();
+                            view.update(cx, |this, cx| {
+                                this.event(&target, "click", unmark(&matched).into(), cx)
+                            })
+                            .ok();
+                            return;
+                        }
+                        let url = url.to_string();
+                        granted_view
+                            .update(cx, |this, cx| this.follow(&url, window, cx))
+                            .ok();
+                    })
+                    .image_source(crate::shared::links::image_source),
             )
             .into_any_element()
     }
 
-    /// The client's parts down to this view: `plugin-view[id]`.
-    fn chain(&self) -> Vec<PartName> {
-        vec![
-            PartName::new("window"),
-            PartName::new("plugin-view").attribute("id", self.plugin.clone()),
-        ]
-    }
-
-    fn render_component(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let kind = component["type"].as_str().unwrap_or_default();
-        // Its children are inside it: the part of its name, or of its type.
-        let own = part(component, part_name(component).unwrap_or(kind));
-        self.parts.borrow_mut().push(own);
-        let element = self.render_part(component, cx);
-        self.parts.borrow_mut().pop();
-        let element = self.decorate(component, element, cx);
-        self.style_part(component, element, cx)
-    }
-
-    /// Applies the plugin's and the theme's rules for the component: those
-    /// for its type, then those for its name, which win.
-    #[inline(never)]
-    fn style_part(&self, component: &Value, element: AnyElement, cx: &App) -> AnyElement {
-        let kind = component["type"].as_str().unwrap_or_default();
-        let chain = self.chain();
-        let sheet = self.sheet.as_deref();
-        let mut parts = self.parts.borrow().clone();
-        parts.push(part(component, kind));
-        let mut style = (*plugin_style_of(&chain, &parts, sheet, cx)).clone();
-        if let Some(name) = part_name(component) {
-            parts.pop();
-            parts.push(part(component, name));
-            style.overlay(&plugin_style_of(&chain, &parts, sheet, cx));
+    /// A long list, drawn as it is scrolled: its template filled with each
+    /// item it shows (section 5.7).
+    fn list(
+        &self,
+        element: &Element,
+        element_id: ElementId,
+        refinement: StyleRefinement,
+        inner: &Within,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(id) = element.id().map(str::to_owned) else {
+            return div().into_any_element();
+        };
+        let path = element.attribute("items").unwrap_or_default();
+        let items: Vec<Value> = self
+            .data
+            .pointer(&format!("/{}", path.replace('.', "/")))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let template = element.attribute("template").unwrap_or_default().to_owned();
+        let state = self
+            .lists
+            .borrow_mut()
+            .entry(id.clone())
+            .or_insert_with(|| ListState::new(items.len(), ListAlignment::Top, px(400.)))
+            .clone();
+        if state.item_count() != items.len() {
+            state.reset(items.len());
         }
-        if style.is_empty() {
-            return element;
-        }
-        let mut wrapper = div().child(element);
-        refine(wrapper.style(), &style, cx);
-        wrapper.into_any_element()
+        let view = cx.entity().downgrade();
+        let within = inner.clone();
+        let mut container = div().id(element_id).flex().flex_col();
+        container.style().refine(&refinement);
+        container
+            .child(
+                list(state, move |index, _, cx| {
+                    let item = items.get(index).cloned().unwrap_or(Value::Null);
+                    view.update(cx, |this, cx| this.list_item(&template, item, &within, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
+                })
+                .flex_grow(1.)
+                .min_h(px(100.)),
+            )
+            .into_any_element()
     }
 
-    /// A component: its containers here, which nest others, and every
-    /// other kind in [`Self::render_leaf`], so that each level of nesting
-    /// takes only a small stack frame, as a browser's stack is small.
-    fn render_part(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
-        match component["type"].as_str().unwrap_or_default() {
-            "column" | "row" => self.render_layout(component, cx),
-            "list" | "table" => self.render_collection(component, cx),
-            _ => self.render_leaf(component, cx),
-        }
+    fn list_item(
+        &mut self,
+        template: &str,
+        item: Value,
+        within: &Within,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let data = json!({ "item": item });
+        let theme = super::view_theme(cx);
+        let Ok(html) = self
+            .templates
+            .fill(template, &data, crate::i18n::current().tag(), &theme)
+        else {
+            return div().into_any_element();
+        };
+        let nodes = markup::parse(&html, &mut Vec::new());
+        div()
+            .children(self.flow(&nodes, within, cx))
+            .into_any_element()
     }
 
-    #[inline(never)]
-    fn render_layout(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
-        match component["type"].as_str().unwrap_or_default() {
-            kind @ ("column" | "row") => {
-                let children: Vec<AnyElement> = component["children"]
-                    .as_array()
-                    .map(|children| {
-                        children
-                            .iter()
-                            .map(|child| self.render_component(child, cx))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let gap = match component["spacing"].as_str() {
-                    Some("small") => px(4.),
-                    Some("large") => px(16.),
-                    _ => px(8.),
-                };
-                if kind == "row" {
-                    h_flex()
-                        .gap(gap)
-                        .flex_wrap()
-                        .items_center()
-                        .children(children)
-                        .into_any_element()
-                } else {
-                    v_flex().gap(gap).children(children).into_any_element()
+    /// A timer or a clock, drawn by the client each second.
+    fn clock(&self, element: &Element, refinement: StyleRefinement) -> AnyElement {
+        let now = now_millis();
+        let format = element.attribute("format").unwrap_or("%H:%M:%S");
+        let text = if element.tag == "refmd-clock" {
+            super::template::format_local(now, format)
+        } else if let Some(until) = element
+            .attribute("until")
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            elapsed((until - now).max(0), format)
+        } else if let Some(from) = element
+            .attribute("from")
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            elapsed((now - from).max(0), format)
+        } else {
+            String::new()
+        };
+        let mut drawn = div().child(text);
+        drawn.style().refine(&refinement);
+        drawn.into_any_element()
+    }
+
+    /// Keeps a second's tick going while the view has timers or clocks, and
+    /// sends `end` when a countdown reaches zero.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let mut timers = Vec::new();
+        collect_timers(&self.markup, &mut timers);
+        if timers.is_empty() {
+            self.ticking = None;
+            return;
+        }
+        let now = now_millis();
+        for (id, until) in timers {
+            if let (Some(id), Some(until)) = (id, until)
+                && until <= now
+                && self
+                    .open
+                    .insert(format!("ended:{id}:{until}"), true)
+                    .is_none()
+            {
+                self.event(&id, "end", Value::Null, cx);
+            }
+        }
+        if self.ticking.is_none() {
+            self.ticking = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
                 }
-            }
-            _ => div().into_any_element(),
+            }));
         }
     }
 
-    #[inline(never)]
-    fn render_collection(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
-        match component["type"].as_str().unwrap_or_default() {
-            "list" => v_flex()
-                .gap_1()
-                .children(
-                    component["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|item| self.render_component(item, cx)),
-                )
-                .into_any_element(),
-            "table" => {
-                let columns: Vec<String> = component["columns"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(localized)
-                    .collect();
-                v_flex()
-                    .gap_1()
-                    .child(h_flex().gap_2().children(columns.into_iter().map(|column| {
-                        div().flex_1().child(
-                            Label::new(column)
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                    })))
-                    .children(
-                        component["rows"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|row| {
-                                h_flex()
-                                    .gap_2()
-                                    .children(row.as_array().into_iter().flatten().map(|cell| {
-                                        div().flex_1().child(self.render_component(cell, cx))
-                                    }))
-                            }),
-                    )
-                    .into_any_element()
-            }
-            _ => div().into_any_element(),
-        }
-    }
-
-    #[inline(never)]
-    fn render_leaf(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let text = |name: &str| localized(&component[name]);
-        let id = component["id"].as_str().unwrap_or_default().to_owned();
-        // A field or choice may be named by its label without showing it,
-        // as a search field by its placeholder; a box has a height of rows.
-        let label_hidden = component["label_hidden"].as_bool() == Some(true);
-        let rows = component["rows"].as_u64().unwrap_or(4).clamp(1, 20);
-        match component["type"].as_str().unwrap_or_default() {
-            "heading" => Label::new(text("text"))
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .into_any_element(),
-            // Its size comes from the view, so that a stylesheet can set it.
-            "text" => {
-                let label = Label::new(text("text"));
-                match component["emphasis"].as_str() {
-                    Some("strong") => label.font_weight(FontWeight::SEMIBOLD),
-                    Some("muted") => label.text_color(muted),
-                    Some("warning") => label.text_color(cx.theme().warning),
-                    Some("error") => label.text_color(cx.theme().danger),
-                    _ => label,
-                }
-                .into_any_element()
-            }
-            "markdown" => {
-                // A plugin's view opens only addresses of origins the plugin
-                // was granted.
-                let grants = self
-                    .host
-                    .installed()
-                    .into_iter()
-                    .find(|plugin| plugin.id == self.plugin)
-                    .map(|plugin| plugin.grants)
-                    .unwrap_or_default();
-                let hash = {
-                    use std::hash::{Hash as _, Hasher as _};
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    text("text").hash(&mut hasher);
-                    hasher.finish()
-                };
-                let repeat = {
-                    let mut seen = self.markdowns.borrow_mut();
-                    let count = seen.entry(hash).or_default();
-                    *count += 1;
-                    *count - 1
-                };
-                crate::shared::links::guard_with(
-                    crate::shared::late_fonts::markdown(
-                        SharedString::from(format!("plugin-markdown-{hash:x}-{repeat}")),
-                        text("text"),
-                        cx,
-                    ),
-                    move |url| {
-                        refmd_plugins::capability::Capability::network_for(url)
-                            .is_some_and(|origin| grants.allows(&origin))
-                    },
-                )
-                .into_any_element()
-            }
-            "image" => match sanitize_svg(component["svg"].as_str().unwrap_or_default()) {
-                Ok(svg) => {
-                    let (width, height) = svg_size(&svg);
-                    div()
-                        .id(SharedString::from(format!(
-                            "plugin-image-{}",
-                            text("label")
-                        )))
-                        .role(Role::Image)
-                        .aria_label(SharedString::from(text("label")))
-                        .child(
-                            img(Arc::new(Image::from_bytes(
-                                ImageFormat::Svg,
-                                svg.into_bytes(),
-                            )))
-                            .w(px(width))
-                            .h(px(height)),
-                        )
-                        .into_any_element()
-                }
-                Err(_) => Label::new(text("label")).text_sm().into_any_element(),
-            },
-            "button" => {
-                let control = id.clone();
-                // Not disabled while earlier events are sent: they are sent
-                // in order, and a press as a field loses focus, which sends
-                // the field's text first, would otherwise be lost.
-                let button = Button::new(control_id(&id))
-                    .label(text("label"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.press(&control, cx)));
-                let button = if component["primary"].as_bool() == Some(true) {
-                    button.primary()
-                } else {
-                    button
-                };
-                // A button keeps the width of its label, also in a column,
-                // which stretches what it holds.
-                h_flex().child(button).into_any_element()
-            }
-            "checkbox" => {
-                let control = id.clone();
-                Checkbox::new(control_id(&id))
-                    .label(text("label"))
-                    .checked(component["checked"].as_bool().unwrap_or(false))
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                        this.send(vec![(control.clone(), Value::Bool(*checked))], cx)
-                    }))
-                    .into_any_element()
-            }
-            "input" => match self.fields.get(&id).map(|field| field.state.clone()) {
-                Some(FieldState::Line(state)) => v_flex()
-                    .gap_1()
-                    .when(!label_hidden, |this| {
-                        this.child(Label::new(text("label")).text_sm())
-                    })
-                    .child(
-                        Input::new(&state)
-                            .id(control_id(&id))
-                            .aria_label(SharedString::from(text("label"))),
-                    )
-                    .into_any_element(),
-                Some(FieldState::Area(state)) => v_flex()
-                    .gap_1()
-                    .when(!label_hidden, |this| {
-                        this.child(Label::new(text("label")).text_sm())
-                    })
-                    .child(
-                        div().id(control_id(&id)).test_support().child(
-                            Textarea::new(&state)
-                                .accessibility_id(control_id(&id))
-                                .h(rems(rows as f32 * 1.5 + 1.))
-                                .aria_label(SharedString::from(text("label"))),
-                        ),
-                    )
-                    .into_any_element(),
-                None => div().into_any_element(),
-            },
-            "select" => {
-                let current = component["value"].as_str().unwrap_or_default().to_owned();
-                let options: Vec<(String, String)> = component["options"]
-                    .as_array()
-                    .map(|options| {
-                        options
-                            .iter()
-                            .map(|option| {
-                                (
-                                    option["value"].as_str().unwrap_or_default().to_owned(),
-                                    localized(&option["label"]),
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                v_flex()
-                    .gap_1()
-                    .when(!label_hidden, |this| {
-                        this.child(Label::new(text("label")).text_sm())
-                    })
-                    .child(
-                        h_flex()
-                            .id(SharedString::from(format!("plugin-{id}-options")))
-                            .role(Role::Group)
-                            .aria_label(SharedString::from(text("label")))
-                            .gap_1()
-                            .flex_wrap()
-                            .children(options.into_iter().enumerate().map(
-                                |(index, (value, label))| {
-                                    let control = id.clone();
-                                    let chosen = value.clone();
-                                    Button::new(SharedString::from(format!("plugin-{id}-{index}")))
-                                        .small()
-                                        .label(label)
-                                        .selected(value == current)
-                                        .toggled(value == current)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.send(
-                                                vec![(
-                                                    control.clone(),
-                                                    Value::String(chosen.clone()),
-                                                )],
-                                                cx,
-                                            )
-                                        }))
-                                },
-                            )),
-                    )
-                    .into_any_element()
-            }
-            "divider" => div()
-                .h(px(1.))
-                .w_full()
-                .bg(cx.theme().border)
-                .into_any_element(),
-            "menu" => {
-                let items: Vec<(String, String)> = component["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|item| {
-                        (
-                            item["id"].as_str().unwrap_or_default().to_owned(),
-                            localized(&item["label"]),
-                        )
-                    })
-                    .collect();
-                let entity = cx.entity().downgrade();
-                // With `icon: "more"`, a small button of three dots named,
-                // and told in its tooltip, by the label, as beside an item
-                // of a list.
-                let button = if component["icon"] == "more" {
-                    let label = SharedString::from(text("label"));
-                    Button::new(control_id(&id))
-                        .ghost()
-                        .small()
-                        .icon(gpui_kit::component::IconName::Ellipsis)
-                        .tooltip(label.clone())
-                        .accessibility_label(label)
-                } else {
-                    Button::new(control_id(&id)).label(text("label"))
-                };
-                button
-                    .dropdown_menu(move |menu, _, _| {
-                        items.iter().fold(menu, |menu, (item, label)| {
-                            let (entity, control, item) =
-                                (entity.clone(), id.clone(), item.clone());
-                            menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                move |_, _, cx| {
-                                    entity
-                                        .update(cx, |this, cx| {
-                                            this.press_with(
-                                                &control,
-                                                Value::String(item.clone()),
-                                                cx,
-                                            )
-                                        })
-                                        .ok();
-                                },
-                            ))
-                        })
-                    })
-                    .into_any_element()
-            }
-            "card" => self.render_card(component, None, cx),
-            "board" => self.render_board(component, cx),
-            // Unknown components are shown as nothing.
-            _ => div().into_any_element(),
-        }
+    /// The pane header's buttons of a view in a tab: the plugin, the
+    /// action, its title, and its icon.
+    pub fn actions(&self) -> &[(String, String, Value)] {
+        &self.actions
     }
 }
 
-/// The input fields of a view: identifier, value, placeholder, whether the
-/// value is secret, and whether it has several lines.
-fn collect_inputs(component: &Value, out: &mut Vec<(String, String, String, bool, bool)>) {
-    if component["type"] == "input"
-        && let Some(id) = component["id"].as_str()
+/// Whether the element holds the element with `id`.
+fn holds(element: &Element, id: &str) -> bool {
+    element.children.iter().any(|child| match child {
+        Node::Element(child) => child.id() == Some(id) || holds(child, id),
+        Node::Text(_) => false,
+    })
+}
+
+/// The prefix of the links that marked text is drawn as.
+const MARK_LINK: &str = "refmd-mark:";
+
+/// Markdown with each match of `marks`, outside code, made a link to
+/// itself, so that the Markdown view draws it as a link and reports clicks.
+fn mark_links(text: &str, marks: &regex::Regex) -> String {
+    let mut out = String::new();
+    let mut in_fence = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
+        let mut last = 0;
+        let mut in_code = false;
+        let mut code_spans = Vec::new();
+        for (index, c) in line.char_indices() {
+            if c == '`' {
+                in_code = !in_code;
+            }
+            if in_code {
+                code_spans.push(index);
+            }
+        }
+        for found in marks.find_iter(line) {
+            if code_spans
+                .iter()
+                .any(|at| (found.start()..found.end()).contains(at))
+            {
+                continue;
+            }
+            out.push_str(&line[last..found.start()]);
+            let matched = found.as_str();
+            let escaped = matched.replace('[', "\\[").replace(']', "\\]");
+            out.push_str(&format!("[{escaped}]({MARK_LINK}{})", mark_encode(matched)));
+            last = found.end();
+        }
+        out.push_str(&line[last..]);
+    }
+    out
+}
+
+/// The ranges of the marked texts in Markdown that [`mark_links`] wrote: the
+/// text inside each link's brackets.
+fn mark_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while let Some(at) = source[from..].find(&format!("]({MARK_LINK}")) {
+        let end = from + at;
+        // The opening bracket, skipping escaped ones.
+        let mut start = end;
+        let bytes = source.as_bytes();
+        while start > 0 {
+            start -= 1;
+            if bytes[start] == b'[' && (start == 0 || bytes[start - 1] != b'\\') {
+                break;
+            }
+        }
+        if bytes.get(start) == Some(&b'[') {
+            ranges.push(start + 1..end);
+        }
+        from = end + 2;
+    }
+    ranges
+}
+
+fn mark_encode(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unmark(encoded: &str) -> String {
+    let bytes: Vec<u8> = (0..encoded.len() / 2)
+        .filter_map(|index| u8::from_str_radix(&encoded[index * 2..index * 2 + 2], 16).ok())
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn now_millis() -> i64 {
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        out.push((
-            id.to_owned(),
-            localized(&component["value"]),
-            localized(&component["placeholder"]),
-            component["secret"].as_bool().unwrap_or(false),
-            component["multiline"].as_bool().unwrap_or(false),
-        ));
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64)
     }
-    for key in ["children", "items"] {
-        for child in component[key].as_array().into_iter().flatten() {
-            collect_inputs(child, out);
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as i64
+    }
+}
+
+/// A duration in milliseconds, with `%H`, `%M`, and `%S` fields.
+fn elapsed(milliseconds: i64, format: &str) -> String {
+    let seconds = milliseconds / 1000;
+    format
+        .replace("%H", &format!("{:02}", seconds / 3600))
+        .replace("%M", &format!("{:02}", seconds % 3600 / 60))
+        .replace("%S", &format!("{:02}", seconds % 60))
+}
+
+/// Lengths relative to the font size and the view, in pixels.
+fn resolve(style: &mut PartStyle, font: f32, view: (f32, f32)) {
+    let one = |length: &mut Option<Length>| {
+        if let Some(value) = length {
+            *value = value.resolve(font, view);
+        }
+    };
+    for side in style.padding.iter_mut() {
+        one(side);
+    }
+    for side in style.margin.iter_mut() {
+        one(side);
+    }
+    for side in style.inset.iter_mut() {
+        one(side);
+    }
+    for length in [
+        &mut style.row_gap,
+        &mut style.column_gap,
+        &mut style.width,
+        &mut style.height,
+        &mut style.min_width,
+        &mut style.min_height,
+        &mut style.max_width,
+        &mut style.max_height,
+        &mut style.flex_basis,
+    ] {
+        one(length);
+    }
+}
+
+/// The text styles of an element, for a span of text.
+fn highlight(style: &PartStyle) -> HighlightStyle {
+    use crate::shared::theme_values::TextDecoration;
+    HighlightStyle {
+        color: style.color,
+        font_weight: style.font_weight.map(FontWeight),
+        font_style: style.italic.map(|italic| {
+            if italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            }
+        }),
+        background_color: match &style.background {
+            Some(crate::shared::theme_values::Background::Color(color)) => Some(*color),
+            _ => None,
+        },
+        underline: matches!(style.text_decoration, Some(TextDecoration::Underline)).then(|| {
+            UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            }
+        }),
+        strikethrough: matches!(style.text_decoration, Some(TextDecoration::LineThrough)).then(
+            || StrikethroughStyle {
+                thickness: px(1.),
+                ..Default::default()
+            },
+        ),
+        ..Default::default()
+    }
+}
+
+/// Runs of whitespace as one space, as HTML draws text.
+fn collapse(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() && c != '\u{a0}' {
+            if !space {
+                out.push(' ');
+            }
+            space = true;
+        } else {
+            out.push(c);
+            space = false;
         }
     }
-    for lane in component["lanes"].as_array().into_iter().flatten() {
-        for card in lane["cards"].as_array().into_iter().flatten() {
-            collect_inputs(card, out);
+    out
+}
+
+/// The spans measured on the text before its whitespace collapsed, moved
+/// onto the collapsed text by their content, in order.
+fn remap(
+    spans: &[(std::ops::Range<usize>, HighlightStyle, String)],
+    text: &str,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    // Inner spans come first; each is found from where its outer one could
+    // start, which is no later than its own start.
+    for (_, style, content) in spans {
+        let content = collapse(content);
+        let content = content.trim();
+        if content.is_empty() || *style == HighlightStyle::default() {
+            continue;
+        }
+        if let Some(found) = text[from.min(text.len())..]
+            .find(content)
+            .map(|at| at + from)
+        {
+            out.push((found..found + content.len(), *style));
+            from = found;
+        } else if let Some(found) = text.find(content) {
+            out.push((found..found + content.len(), *style));
         }
     }
-    for row in component["rows"].as_array().into_iter().flatten() {
-        for cell in row.as_array().into_iter().flatten() {
-            collect_inputs(cell, out);
+    out.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+    out
+}
+
+fn find_range(text: &str, content: &str) -> Option<std::ops::Range<usize>> {
+    let content = collapse(content);
+    let content = content.trim();
+    (!content.is_empty())
+        .then(|| text.find(content).map(|at| at..at + content.len()))
+        .flatten()
+}
+
+/// Whether an element is drawn as a block, by its tag, unless its style
+/// says otherwise.
+fn is_block_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "div"
+            | "section"
+            | "article"
+            | "aside"
+            | "header"
+            | "footer"
+            | "main"
+            | "nav"
+            | "form"
+            | "figure"
+            | "figcaption"
+            | "p"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "ul"
+            | "ol"
+            | "li"
+            | "blockquote"
+            | "pre"
+            | "hr"
+            | "details"
+            | "refmd-markdown"
+            | "refmd-list"
+            | "refmd-editor"
+            | "refmd-canvas"
+            | "textarea"
+    )
+}
+
+fn is_block(element: &Element, style: &PartStyle) -> bool {
+    match style.display {
+        Some(CssDisplay::Block | CssDisplay::Flex | CssDisplay::Grid) => true,
+        Some(CssDisplay::None) => true,
+        None => is_block_tag(&element.tag),
+    }
+}
+
+/// The fields of the markup: identifier, value, placeholder, whether
+/// hidden as typed, and whether of several lines.
+fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, String, bool, bool)>) {
+    for node in nodes {
+        let Node::Element(element) = node else {
+            continue;
+        };
+        let text_input = element.tag == "input"
+            && !matches!(element.attribute("type"), Some("checkbox" | "radio"));
+        if (text_input || element.tag == "textarea")
+            && let Some(id) = element.id()
+        {
+            out.push((
+                id.to_owned(),
+                element.attribute("value").unwrap_or_default().to_owned(),
+                element
+                    .attribute("placeholder")
+                    .unwrap_or_default()
+                    .to_owned(),
+                element.attribute("type") == Some("password"),
+                element.tag == "textarea",
+            ));
+        }
+        collect_fields(&element.children, out);
+    }
+}
+
+fn collect_timers(nodes: &[Node], out: &mut Vec<(Option<String>, Option<i64>)>) {
+    for node in nodes {
+        let Node::Element(element) = node else {
+            continue;
+        };
+        if matches!(element.tag.as_str(), "refmd-timer" | "refmd-clock") {
+            out.push((
+                element.id().map(str::to_owned),
+                element
+                    .attribute("until")
+                    .and_then(|value| value.parse().ok()),
+            ));
+        }
+        collect_timers(&element.children, out);
+    }
+}
+
+/// The drop targets that take `kind`: identifier, label, and the
+/// identifiers of their children.
+fn collect_targets(nodes: &[Node], kind: &str, out: &mut Vec<(String, String, Vec<String>)>) {
+    for node in nodes {
+        let Node::Element(element) = node else {
+            continue;
+        };
+        if let (Some(id), Some(kinds)) = (element.id(), element.attribute("data-drop"))
+            && kinds.split_ascii_whitespace().any(|own| own == kind)
+        {
+            let label = element
+                .attribute("aria-label")
+                .map(str::to_owned)
+                .or_else(|| {
+                    element.children.iter().find_map(|child| match child {
+                        Node::Element(heading) if heading.tag.starts_with('h') => {
+                            Some(heading.text().trim().to_owned())
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or_else(|| id.to_owned());
+            let children = element
+                .children
+                .iter()
+                .filter_map(|child| match child {
+                    Node::Element(child) if child.has("data-drag") => child.id().map(str::to_owned),
+                    _ => None,
+                })
+                .collect();
+            out.push((id.to_owned(), label, children));
+        }
+        collect_targets(&element.children, kind, out);
+    }
+}
+
+/// The form a field is in, if it is in one with an identifier.
+fn form_of(nodes: &[Node], field: &str) -> Option<String> {
+    fn search(nodes: &[Node], field: &str, form: Option<&str>) -> Option<Option<String>> {
+        for node in nodes {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            if element.id() == Some(field) {
+                return Some(form.map(str::to_owned));
+            }
+            let form = if element.tag == "form" {
+                element.id().or(form)
+            } else {
+                form
+            };
+            if let Some(found) = search(&element.children, field, form) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    search(nodes, field, None).flatten()
+}
+
+fn radio_group(nodes: &[Node], group: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(nodes: &[Node], group: &str, out: &mut Vec<String>) {
+        for node in nodes {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            if element.tag == "input"
+                && element.attribute("type") == Some("radio")
+                && element.attribute("name") == Some(group)
+                && let Some(id) = element.id()
+            {
+                out.push(id.to_owned());
+            }
+            walk(&element.children, group, out);
         }
     }
+    walk(nodes, group, &mut out);
+    out
+}
+
+/// A control's name for screen readers: `aria-label`, `title`, the label
+/// for it, its placeholder, or its text.
+fn accessible_name(element: &Element, nodes: &[Node]) -> String {
+    if let Some(label) = element
+        .attribute("aria-label")
+        .or(element.attribute("title"))
+    {
+        return label.to_owned();
+    }
+    if let Some(id) = element.id() {
+        fn label_for(nodes: &[Node], id: &str) -> Option<String> {
+            for node in nodes {
+                let Node::Element(element) = node else {
+                    continue;
+                };
+                if element.tag == "label" && element.attribute("for") == Some(id) {
+                    return Some(element.text().trim().to_owned());
+                }
+                if let Some(found) = label_for(&element.children, id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        if let Some(label) = label_for(nodes, id) {
+            return label;
+        }
+    }
+    element
+        .attribute("placeholder")
+        .map(str::to_owned)
+        .unwrap_or_else(|| element.text().trim().to_owned())
+}
+
+/// The position of an element among its siblings of the same kind.
+fn element_position(element: &Element, nodes: &[Node]) -> Option<usize> {
+    fn search(nodes: &[Node], wanted: &Element) -> Option<usize> {
+        let siblings: Vec<&Element> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Element(element) => Some(element),
+                Node::Text(_) => None,
+            })
+            .collect();
+        if let Some(index) = siblings
+            .iter()
+            .position(|sibling| std::ptr::eq(*sibling, wanted) || *sibling == wanted)
+        {
+            return Some(
+                siblings[..index]
+                    .iter()
+                    .filter(|sibling| sibling.tag == wanted.tag)
+                    .count(),
+            );
+        }
+        siblings
+            .iter()
+            .find_map(|sibling| search(&sibling.children, wanted))
+    }
+    search(nodes, element)
+}
+
+/// The items of a `refmd-menu`: identifier and label, or `None` for a
+/// separator.
+fn menu_items(menu: &Element) -> Vec<Option<(String, String)>> {
+    menu.children
+        .iter()
+        .filter_map(|child| match child {
+            Node::Element(item) if item.tag == "button" => Some(Some((
+                item.id().unwrap_or_default().to_owned(),
+                item.text().trim().to_owned(),
+            ))),
+            Node::Element(rule) if rule.tag == "hr" => Some(None),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fill_menu(
+    mut menu: PopupMenu,
+    items: &[Option<(String, String)>],
+    view: &WeakEntity<PluginView>,
+) -> PopupMenu {
+    for item in items {
+        match item {
+            Some((id, label)) => {
+                let view = view.clone();
+                let id = id.clone();
+                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.press(&id, cx)).ok();
+                }));
+            }
+            None => menu = menu.separator(),
+        }
+    }
+    menu
+}
+
+/// The roles markup may give.
+fn role_of(role: &str) -> Option<Role> {
+    Some(match role {
+        "button" => Role::Button,
+        "list" => Role::List,
+        "listitem" => Role::ListItem,
+        "heading" => Role::Heading,
+        "group" => Role::Group,
+        "region" => Role::Region,
+        "img" => Role::Image,
+        "link" => Role::Link,
+        "alert" => Role::Alert,
+        "status" => Role::Status,
+        "tab" => Role::Tab,
+        "tablist" => Role::TabList,
+        "dialog" => Role::Dialog,
+        "navigation" => Role::Navigation,
+        _ => return None,
+    })
+}
+
+/// A key's name as `data-keys` writes it: `Enter`, `ArrowDown`, `Ctrl+K`.
+fn key_name(keystroke: &Keystroke) -> String {
+    let key = match keystroke.key.as_str() {
+        "enter" => "Enter".to_owned(),
+        "escape" => "Escape".to_owned(),
+        "space" => "Space".to_owned(),
+        "tab" => "Tab".to_owned(),
+        "backspace" => "Backspace".to_owned(),
+        "delete" => "Delete".to_owned(),
+        "up" => "ArrowUp".to_owned(),
+        "down" => "ArrowDown".to_owned(),
+        "left" => "ArrowLeft".to_owned(),
+        "right" => "ArrowRight".to_owned(),
+        "home" => "Home".to_owned(),
+        "end" => "End".to_owned(),
+        "pageup" => "PageUp".to_owned(),
+        "pagedown" => "PageDown".to_owned(),
+        other => other.to_uppercase(),
+    };
+    let mut name = String::new();
+    if keystroke.modifiers.control {
+        name.push_str("Ctrl+");
+    }
+    if keystroke.modifiers.alt {
+        name.push_str("Alt+");
+    }
+    if keystroke.modifiers.shift {
+        name.push_str("Shift+");
+    }
+    if keystroke.modifiers.platform {
+        name.push_str("Meta+");
+    }
+    name.push_str(&key);
+    name
 }
 
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_fields(window, cx);
-        self.markdowns.borrow_mut().clear();
-        v_flex()
+        self.tick(cx);
+        self.focused_field = self
+            .fields
+            .iter()
+            .find(|(_, field)| field.state.focused(window, cx))
+            .map(|(id, _)| id.clone());
+        let size = self.size.clone();
+        let within = Within {
+            steps: Vec::new(),
+            font: BASE_FONT,
+            pre: false,
+        };
+        let children = self.flow(&self.markup.clone(), &within, cx);
+        if let Some(target) = self.wanted_scroll.take()
+            && let Some(handle) = self.focus.borrow().get(&target)
+        {
+            let _ = handle;
+        }
+        // Views that fill their place scroll in it, and are measured by it.
+        let fills = matches!(
+            self.place,
+            "document" | "tab" | "sidebar" | "left" | "preview"
+        );
+        div()
             .id(self.id.clone())
             .test_support()
             .w_full()
-            .gap_3()
-            .text_sm()
-            .themed(&self.chain(), cx)
-            .child(self.render_component(&self.tree.clone(), cx))
+            .when(fills, |this| {
+                this.size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+            })
+            .text_size(px(BASE_FONT * f32::from(cx.theme().font_size) / 16.))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        size.set((f32::from(bounds.size.width), f32::from(bounds.size.height)));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .relative()
+            .child(
+                div()
+                    .w_full()
+                    .when(fills, |this| this.min_h_full())
+                    .children(children),
+            )
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     div()

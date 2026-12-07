@@ -449,6 +449,7 @@ dependencies = [
  "refmd-plugins",
  "refmd-protocol",
  "refmd-web-api",
+ "regex",
  "resvg",
  "rust-i18n",
  "serde",
