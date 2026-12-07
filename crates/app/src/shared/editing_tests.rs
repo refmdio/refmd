@@ -1441,3 +1441,69 @@ fn resting_on_a_document_link_previews_the_document(cx: &mut TestAppContext) {
     wait(cx, 400);
     assert!(!shown(cx), "closed once the pointer stayed away");
 }
+
+/// Front matter shows as the document's properties in the view and in
+/// rendered editing, where clicking it edits it as Markdown (F-EDIT-8).
+#[gpui_kit::test]
+fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "---\ntags: [work, idea]\ndraft: true\n---\n# Alpha\n\nBody".to_owned(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Preview, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("properties").is_some(),
+            "the view shows properties"
+        );
+    })
+    .unwrap();
+
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(Mode::Rendered, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+    cx.read(|cx| {
+        let rendered = rendered.read(cx);
+        assert_eq!(
+            rendered.blocks()[0].kind,
+            super::blocks::BlockKind::FrontMatter
+        );
+        assert_eq!(rendered.blocks()[1].kind, super::blocks::BlockKind::Heading);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("properties").is_some(),
+            "rendered editing shows properties"
+        );
+    })
+    .unwrap();
+    // Clicking the properties edits the front matter as Markdown.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
+        rendered.update(cx, |rendered, cx| rendered.edit_block(0, true, window, cx));
+    });
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).active_range(),
+            Some(0.."---\ntags: [work, idea]\ndraft: true\n---".len())
+        );
+    });
+}

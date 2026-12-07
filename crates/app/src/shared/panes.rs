@@ -1046,13 +1046,23 @@ impl<B: Hooks> Workbench<B> {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .child(div().w_full().max_w(rems(READABLE)).px_8().pb_8().child(
-                                super::links::guard(super::late_fonts::markdown(
-                                    ElementId::NamedInteger("preview-text".into(), u64::from(id.0)),
-                                    text,
-                                    cx,
-                                )),
-                            ))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(rems(READABLE))
+                                    .px_8()
+                                    .pb_8()
+                                    // Front matter shows as properties.
+                                    .children(super::properties::render(&text, false, cx))
+                                    .child(super::links::guard(super::late_fonts::markdown(
+                                        ElementId::NamedInteger(
+                                            "preview-text".into(),
+                                            u64::from(id.0),
+                                        ),
+                                        super::properties::mask(&text).into_owned(),
+                                        cx,
+                                    ))),
+                            )
                             .into_any_element()
                     }
                 };

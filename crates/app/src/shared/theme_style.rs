@@ -179,6 +179,7 @@ const NAMES_1: &[&str] = &[
     "attachment",
     "diagram",
     "formula",
+    "properties",
     "plugin-view",
     "syntax",
     "line-number",

@@ -35,6 +35,11 @@ product does and the qualities it must have.
 - **F-EDIT-7** Code blocks are highlighted by the language their opening fence
   names, and plain Markdown by its Markdown, in the colors of the theme in
   use, the same in both clients.
+- **F-EDIT-8** YAML front matter at the start of a document is shown in the
+  view and in rendered editing as the document's properties: each key with
+  its value, lists as separate values, tags as tags, and `true` and `false`
+  as yes and no. Plain Markdown shows it as written, and rendered editing
+  edits it as Markdown, as other blocks.
 
 ### 1.2 Organization
 

@@ -37,6 +37,7 @@ pub mod panes;
 pub mod plugins;
 pub mod presence;
 pub mod preview;
+pub mod properties;
 pub mod publish;
 pub mod rendered;
 pub mod settings_view;

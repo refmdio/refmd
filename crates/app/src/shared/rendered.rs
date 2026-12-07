@@ -583,9 +583,13 @@ impl<B: Hooks> RenderedEditor<B> {
         };
         let part = block_part(block, &source, view.is_some());
         let content_parts = content_chain("rendered");
-        let content = match view {
-            Some(view) => view.into_any_element(),
-            None => theme_parts::text_view(
+        let properties = (block.kind == super::blocks::BlockKind::FrontMatter)
+            .then(|| super::properties::render(&source, true, cx))
+            .flatten();
+        let content = match (properties, view) {
+            (Some(properties), _) => properties,
+            (None, Some(view)) => view.into_any_element(),
+            (None, None) => theme_parts::text_view(
                 super::links::guard(TextView::new(&self.block_text(
                     index,
                     &source,

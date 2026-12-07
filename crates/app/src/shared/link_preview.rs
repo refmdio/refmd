@@ -160,6 +160,12 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) {
         let content = B::markdown_view(&self.backend, text.clone().into(), workspace, window, cx)
+            .inspect(|view| {
+                // Without the page's padding, which the card has.
+                if let Ok(preview) = view.clone().downcast::<super::preview::Preview>() {
+                    preview.update(cx, |preview, cx| preview.set_inline(true, cx));
+                }
+            })
             .unwrap_or_else(|| {
                 let state = cx.new(|cx| TextViewState::markdown(&text, cx));
                 cx.new(|_| PlainPreview(state)).into()
@@ -260,14 +266,16 @@ impl<B: Hooks> Workbench<B> {
                             .rounded(theme.radius_lg)
                             .shadow_lg()
                             .child(
-                                gpui_kit::component::button::Button::new("link-preview-title")
-                                    .ghost()
-                                    .small()
-                                    .label(open_title)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_link_preview(cx);
-                                        this.open_item(workspace, item, window, cx);
-                                    })),
+                                div().flex().child(
+                                    gpui_kit::component::button::Button::new("link-preview-title")
+                                        .ghost()
+                                        .small()
+                                        .label(open_title)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.close_link_preview(cx);
+                                            this.open_item(workspace, item, window, cx);
+                                        })),
+                                ),
                             )
                             .child(
                                 div()

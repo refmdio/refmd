@@ -1011,6 +1011,7 @@ pub fn block_part(block: &super::blocks::Block, source: &str, plugin: bool) -> P
             PartName::new(if formula { "formula" } else { "diagram" })
         }
         BlockKind::Code { .. } => PartName::new("code-block"),
+        BlockKind::FrontMatter => PartName::new("properties"),
     }
 }
 

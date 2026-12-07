@@ -376,7 +376,9 @@ impl Preview {
         if text != self.text {
             self.text = text.clone();
             if let Some((_, state)) = &self.state {
-                state.update(cx, |state, cx| state.set_text(&text, cx));
+                // Front matter shows as properties, above the Markdown.
+                let masked = super::properties::mask(&text).into_owned();
+                state.update(cx, |state, cx| state.set_text(&masked, cx));
             }
             cx.notify();
         }
@@ -390,7 +392,7 @@ impl Preview {
         {
             return state.clone();
         }
-        let text = self.text.clone();
+        let text = super::properties::mask(&self.text).into_owned();
         let state = cx.new(|cx| TextViewState::markdown(&text, cx).selectable(true));
         self.state = Some((generation, state.clone()));
         self.marked = None;
@@ -772,6 +774,7 @@ impl Render for Preview {
                     .px_8()
                     .pb_8()
                     .themed(&content_chain("preview"), cx)
+                    .children(super::properties::render(&self.text, false, cx))
                     .child(view),
             );
         self.poll(cx);

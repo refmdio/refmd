@@ -17,6 +17,9 @@ pub enum BlockKind {
         language: String,
     },
     Rule,
+    /// The YAML front matter at the start of the text, shown as the
+    /// document's properties.
+    FrontMatter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +127,15 @@ pub fn split(text: &str) -> Vec<Block> {
     let lines = lines(text);
     let mut blocks = Vec::new();
     let mut index = 0;
+    if let Some(end) = super::properties::end(text)
+        && let Some(last) = lines.iter().rposition(|line| line.start < end)
+    {
+        blocks.push(Block {
+            range: 0..lines[last].end,
+            kind: BlockKind::FrontMatter,
+        });
+        index = last + 1;
+    }
     while index < lines.len() {
         let line = &lines[index];
         if line.text.trim().is_empty() {
