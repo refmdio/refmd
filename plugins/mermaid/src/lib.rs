@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.mermaid","name":{"en":"Mermaid","ja":"Mermaid"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Renders Mermaid diagrams.","ja":"Mermaid の図を描画します。"},"contributes":{"renderers":[{"language":"mermaid"}]}}"#
+    r#"{"id":"org.refmd.mermaid","name":{"en":"Mermaid","ja":"Mermaid"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Renders Mermaid diagrams.","ja":"Mermaid の図を描画します。"},"format":1,"contributes":{"renderers":[{"language":"mermaid"}]}}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Mermaid);

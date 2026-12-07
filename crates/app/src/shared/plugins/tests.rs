@@ -13,7 +13,7 @@ fn plugin(contributes: Value, enabled: bool) -> PluginInfo {
         "id": "org.example.kanban",
         "name": { "en": "Kanban", "ja": "かんばん" },
         "version": "1.0.0",
-        "publisher": "Example",
+        "publisher": "Example", "format": 1,
         "contributes": contributes,
     }))
     .unwrap();

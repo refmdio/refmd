@@ -8,7 +8,7 @@ use super::*;
 use crate::capability::{Capability, Grants};
 use crate::dispatch::Services;
 
-const MANIFEST: &str = r#"{\"id\": \"org.example.forward\", \"name\": \"Forward\", \"version\": \"1.0.0\", \"publisher\": \"Example\", \"capabilities\": [\"notifications\"]}"#;
+const MANIFEST: &str = r#"{\"id\": \"org.example.forward\", \"name\": \"Forward\", \"version\": \"1.0.0\", \"publisher\": \"Example\", \"format\": 1, \"capabilities\": [\"notifications\"]}"#;
 
 /// A plugin that forwards each request to the host and returns the host's
 /// response, with a bump allocator.

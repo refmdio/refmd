@@ -10,9 +10,10 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   Builds them from `plugins/` for wasm32-unknown-unknown, names each module
   by the first half of its SHA-384 hash beside a gzip copy, and writes
-  `manifest.json` with each plugin's identifier, file, hash, size, and the
-  manifest from the module's `refmd-plugin` section, so that the client knows
-  the plugins' contributions before it downloads them. The client embeds the
+  `manifest.json` with each plugin's identifier, file, hash, size, the
+  manifest from the module's `refmd-plugin` section, and the templates and
+  stylesheet of its views from `refmd-templates` and `refmd-style`, so that
+  the client knows the plugins' contributions before it downloads them. The client embeds the
   manifest at build time. When the plugins can't be built it warns and leaves
   diagrams and formulas unrendered, unless `--require` is given.
   """
@@ -84,7 +85,10 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
       path = Path.join(@built, String.replace(package, "-", "_") <> ".wasm")
 
       with {:ok, module} <- File.read(path),
-           {:ok, manifest} <- manifest_of(module) do
+           {:ok, sections} <- sections_of(module),
+           {:ok, json} <- Map.fetch(sections, "refmd-plugin") |> found(:no_manifest),
+           {:ok, manifest} <- Jason.decode(json),
+           {:ok, templates} <- Jason.decode(Map.get(sections, "refmd-templates", "{}")) do
         digest = :crypto.hash(:sha384, module)
         hex = Base.encode16(digest, case: :lower)
 
@@ -93,7 +97,9 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
           file: binary_part(hex, 0, 32) <> ".wasm",
           sha384: hex,
           size: byte_size(module),
-          manifest: manifest
+          manifest: manifest,
+          templates: templates,
+          style: Map.get(sections, "refmd-style")
         }
 
         {:cont, {:ok, entries ++ [{entry, module}]}}
@@ -103,25 +109,31 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
     end)
   end
 
-  # The JSON of a module's `refmd-plugin` custom section.
-  defp manifest_of(<<"\0asm", _version::binary-size(4), sections::binary>>),
-    do: find_manifest(sections)
+  defp found(:error, reason), do: {:error, reason}
+  defp found({:ok, value}, _reason), do: {:ok, value}
 
-  defp manifest_of(_module), do: {:error, :not_a_module}
+  # The module's custom sections, by name.
+  defp sections_of(<<"\0asm", _version::binary-size(4), sections::binary>>),
+    do: {:ok, custom_sections(sections, %{})}
 
-  defp find_manifest(<<>>), do: {:error, :no_manifest}
+  defp sections_of(_module), do: {:error, :not_a_module}
 
-  defp find_manifest(<<id, rest::binary>>) do
+  defp custom_sections(<<>>, found), do: found
+
+  defp custom_sections(<<id, rest::binary>>, found) do
     {size, rest} = leb128(rest)
     <<contents::binary-size(^size), rest::binary>> = rest
 
-    with 0 <- id,
-         {length, named} <- leb128(contents),
-         <<name::binary-size(^length), json::binary>> when name == "refmd-plugin" <- named do
-      Jason.decode(json)
-    else
-      _ -> find_manifest(rest)
-    end
+    found =
+      if id == 0 do
+        {length, named} = leb128(contents)
+        <<name::binary-size(^length), data::binary>> = named
+        Map.put(found, name, data)
+      else
+        found
+      end
+
+    custom_sections(rest, found)
   end
 
   defp leb128(binary, shift \\ 0, value \\ 0)

@@ -2,7 +2,9 @@
 //!
 //! A plugin implements [`Plugin`] and registers it with [`plugin!`], which
 //! exports the memory interface of section 2. The manifest is attached with
-//! [`manifest!`]. Host functions are called through [`call`].
+//! [`manifest!`], and the templates and stylesheet of its views with
+//! [`templates!`] and [`style!`]. Host functions are called through
+//! [`call`].
 //!
 //! The interface uses raw memory addresses, which are what WebAssembly
 //! exports exchange. The functions that dereference them are `unsafe` and are
@@ -174,22 +176,157 @@ macro_rules! plugin {
 /// Attaches the manifest, a UTF-8 JSON string literal, to the module.
 #[macro_export]
 macro_rules! manifest {
-    ($json:literal) => {
+    ($json:expr) => {
         const __REFMD_PLUGIN_MANIFEST_TEXT: &str = $json;
 
         #[unsafe(link_section = "refmd-plugin")]
         #[used]
-        static __REFMD_PLUGIN_MANIFEST: [u8; __REFMD_PLUGIN_MANIFEST_TEXT.len()] = {
-            let bytes = __REFMD_PLUGIN_MANIFEST_TEXT.as_bytes();
-            let mut out = [0u8; __REFMD_PLUGIN_MANIFEST_TEXT.len()];
-            let mut index = 0;
-            while index < bytes.len() {
-                out[index] = bytes[index];
-                index += 1;
-            }
-            out
-        };
+        static __REFMD_PLUGIN_MANIFEST: [u8; __REFMD_PLUGIN_MANIFEST_TEXT.len()] =
+            $crate::bytes(__REFMD_PLUGIN_MANIFEST_TEXT);
     };
+}
+
+/// Attaches the stylesheet of the plugin's views, the module's `refmd-style`
+/// section (`docs/plugins.md`, section 5.6), as text or a file:
+/// `style!(include_str!("style.css"))`.
+#[macro_export]
+macro_rules! style {
+    ($css:expr) => {
+        const __REFMD_PLUGIN_STYLE_TEXT: &str = $css;
+
+        #[unsafe(link_section = "refmd-style")]
+        #[used]
+        static __REFMD_PLUGIN_STYLE: [u8; __REFMD_PLUGIN_STYLE_TEXT.len()] =
+            $crate::bytes(__REFMD_PLUGIN_STYLE_TEXT);
+    };
+}
+
+/// Attaches the templates of the plugin's views, the module's
+/// `refmd-templates` section (`docs/plugins.md`, section 5.2), each named and
+/// given as text or a file:
+///
+/// ```ignore
+/// templates! {
+///     "timeline" => include_str!("templates/timeline.html"),
+///     "entry" => include_str!("templates/entry.html"),
+/// }
+/// ```
+#[macro_export]
+macro_rules! templates {
+    ($($name:literal => $source:expr),* $(,)?) => {
+        const __REFMD_PLUGIN_TEMPLATES: &[(&str, &str)] = &[$(($name, $source)),*];
+
+        #[unsafe(link_section = "refmd-templates")]
+        #[used]
+        static __REFMD_PLUGIN_TEMPLATES_SECTION:
+            [u8; $crate::templates_len(__REFMD_PLUGIN_TEMPLATES)] =
+            $crate::templates_json(__REFMD_PLUGIN_TEMPLATES);
+    };
+}
+
+/// The bytes of a text, as a custom section holds them.
+#[doc(hidden)]
+pub const fn bytes<const N: usize>(text: &str) -> [u8; N] {
+    let bytes = text.as_bytes();
+    let mut out = [0u8; N];
+    let mut index = 0;
+    while index < bytes.len() {
+        out[index] = bytes[index];
+        index += 1;
+    }
+    out
+}
+
+/// How many bytes a JSON string of `text` takes, quotes included.
+const fn json_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut length = 2;
+    let mut index = 0;
+    while index < bytes.len() {
+        length += match bytes[index] {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
+            0..0x20 => 6,
+            _ => 1,
+        };
+        index += 1;
+    }
+    length
+}
+
+/// Writes a JSON string of `text` into `out` at `at`, and returns where it
+/// ends.
+const fn write_json(text: &str, out: &mut [u8], mut at: usize) -> usize {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = text.as_bytes();
+    out[at] = b'"';
+    at += 1;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let escape = match byte {
+            b'"' => b'"',
+            b'\\' => b'\\',
+            b'\n' => b'n',
+            b'\r' => b'r',
+            b'\t' => b't',
+            _ => 0,
+        };
+        if escape != 0 {
+            out[at] = b'\\';
+            out[at + 1] = escape;
+            at += 2;
+        } else if byte < 0x20 {
+            out[at] = b'\\';
+            out[at + 1] = b'u';
+            out[at + 2] = b'0';
+            out[at + 3] = b'0';
+            out[at + 4] = HEX[(byte >> 4) as usize];
+            out[at + 5] = HEX[(byte & 0xf) as usize];
+            at += 6;
+        } else {
+            out[at] = byte;
+            at += 1;
+        }
+        index += 1;
+    }
+    out[at] = b'"';
+    at + 1
+}
+
+/// How many bytes the JSON object of templates takes.
+#[doc(hidden)]
+pub const fn templates_len(templates: &[(&str, &str)]) -> usize {
+    let mut length = 2;
+    let mut index = 0;
+    while index < templates.len() {
+        length += json_len(templates[index].0) + 1 + json_len(templates[index].1);
+        if index > 0 {
+            length += 1;
+        }
+        index += 1;
+    }
+    length
+}
+
+/// The JSON object of templates, their names and sources.
+#[doc(hidden)]
+pub const fn templates_json<const N: usize>(templates: &[(&str, &str)]) -> [u8; N] {
+    let mut out = [0u8; N];
+    out[0] = b'{';
+    let mut at = 1;
+    let mut index = 0;
+    while index < templates.len() {
+        if index > 0 {
+            out[at] = b',';
+            at += 1;
+        }
+        at = write_json(templates[index].0, &mut out, at);
+        out[at] = b':';
+        at = write_json(templates[index].1, &mut out, at + 1);
+        index += 1;
+    }
+    out[at] = b'}';
+    out
 }
 
 #[cfg(test)]
@@ -229,5 +366,23 @@ mod tests {
             serde_json::from_slice::<Value>(&response).unwrap()["error"]["code"],
             "invalid"
         );
+    }
+
+    #[test]
+    fn templates_are_a_json_object_of_names_and_sources() {
+        const TEMPLATES: &[(&str, &str)] = &[
+            (
+                "timeline",
+                "<ul id=\"entries\">\n\t{% for e in entries %}\\ \u{1}</ul>",
+            ),
+            ("entry", "<li>日本</li>"),
+        ];
+        const BYTES: [u8; templates_len(TEMPLATES)] = templates_json(TEMPLATES);
+        let parsed: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&BYTES).unwrap();
+        assert_eq!(parsed["timeline"], TEMPLATES[0].1);
+        assert_eq!(parsed["entry"], TEMPLATES[1].1);
+        const NONE: [u8; templates_len(&[])] = templates_json(&[]);
+        assert_eq!(&NONE, b"{}");
     }
 }

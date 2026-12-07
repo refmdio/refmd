@@ -102,11 +102,16 @@ fn boards_menus_and_cards_send_their_events_with_the_theme(cx: &mut TestAppConte
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    let manifest = Manifest::from_json(
-        br#"{"id":"org.example.sample","name":"Sample","version":"1.0.0","publisher":"Example",
-            "style":"plugin-view[id=\"org.example.sample\"] card-title { font-weight: 600 }"}"#,
+    let mut manifest = Manifest::from_json(
+        br#"{"id":"org.example.sample","name":"Sample","version":"1.0.0","publisher":"Example","format":1}"#,
     )
     .unwrap();
+    manifest
+        .set_views(
+            None,
+            Some(br#"plugin-view[id="org.example.sample"] card-title { font-weight: 600 }"#),
+        )
+        .unwrap();
     let recorder = Rc::new(Recorder {
         requests: RefCell::default(),
         tree: board(),

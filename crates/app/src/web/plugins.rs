@@ -105,9 +105,16 @@ fn official() -> (Vec<Official>, HashMap<String, String>) {
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let manifest =
+            let mut manifest =
                 Manifest::from_json(serde_json::to_string(&entry["manifest"]).ok()?.as_bytes())
                     .ok()?;
+            let templates = serde_json::to_vec(&entry["templates"]).ok();
+            manifest
+                .set_views(
+                    templates.as_deref().filter(|json| *json != b"null"),
+                    entry["style"].as_str().map(str::as_bytes),
+                )
+                .ok()?;
             files.insert(manifest.id.clone(), entry["file"].as_str()?.to_owned());
             Some(Official {
                 manifest,

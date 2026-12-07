@@ -550,7 +550,7 @@ mod tests {
                 .unwrap(),
         ));
         let manager = PluginManager::new(engine.clone());
-        let manifest = r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example","capabilities":["documents:read","network:user"]}"#;
+        let manifest = r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example","format":1,"capabilities":["documents:read","network:user"]}"#;
         let candidate = manager.inspect(module(manifest)).unwrap();
         assert_eq!(candidate.manifest.id, "org.example.board");
         assert_eq!(candidate.hash.len(), 96);
@@ -594,7 +594,7 @@ mod tests {
             .unwrap()
             .set_plugin_secret("org.example.board", "token", Some("t"))
             .unwrap();
-        let narrower = r#"{"id":"org.example.board","name":"Board","version":"1.1.0","publisher":"Example","capabilities":["documents:read"]}"#;
+        let narrower = r#"{"id":"org.example.board","name":"Board","version":"1.1.0","publisher":"Example","format":1,"capabilities":["documents:read"]}"#;
         let impostor = reloaded.inspect(module(narrower)).unwrap();
         assert!(reloaded.collides(&impostor));
         assert!(reloaded.install(impostor.clone()).is_err());

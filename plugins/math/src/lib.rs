@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.math","name":{"en":"Math","ja":"数式"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Renders LaTeX formulas.","ja":"LaTeX の数式を描画します。"},"contributes":{"renderers":[{"language":"math"},{"language":"latex"}]}}"#
+    r#"{"id":"org.refmd.math","name":{"en":"Math","ja":"数式"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Renders LaTeX formulas.","ja":"LaTeX の数式を描画します。"},"format":1,"contributes":{"renderers":[{"language":"math"},{"language":"latex"}]}}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Math);

@@ -1197,9 +1197,9 @@ or the stylesheet at once.
 The crate `refmd-plugin-sdk` writes the interface of section 2 for plugins in
 Rust:
 
-- `manifest!` embeds the manifest, `templates!` embeds a directory of
-  templates, and `style!` embeds the stylesheet, each from files, checked
-  when the plugin is built;
+- `manifest!` embeds the manifest, `templates!` the templates, each named
+  and given as text or read from a file, and `style!` the stylesheet, as
+  the module's custom sections;
 - `plugin!` names the type that answers requests, whose `handle` receives
   each request, and the requests and their answers are Rust types, as are
   view answers, whose `data` is any value that `serde` serializes;

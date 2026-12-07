@@ -573,7 +573,7 @@ mod tests {
     fn manifest(id: &str) -> Manifest {
         Manifest::from_json(
             format!(
-                r#"{{"id":"{id}","name":"Plugin","version":"1.0.0","publisher":"Example","capabilities":["documents:read"]}}"#
+                r#"{{"id":"{id}","name":"Plugin","version":"1.0.0","publisher":"Example","format":1,"capabilities":["documents:read"]}}"#
             )
             .as_bytes(),
         )
@@ -583,7 +583,7 @@ mod tests {
     /// A module that holds only a manifest.
     fn module(id: &str) -> Vec<u8> {
         let json = serde_json::to_string(&serde_json::json!({
-            "id": id, "name": "Plugin", "version": "1.0.0", "publisher": "Example",
+            "id": id, "name": "Plugin", "version": "1.0.0", "publisher": "Example", "format": 1,
             "capabilities": ["documents:read"],
         }))
         .unwrap();

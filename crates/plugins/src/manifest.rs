@@ -1,5 +1,8 @@
-//! The manifest in a plugin module's `refmd-plugin` custom section
-//! (docs/plugins.md, sections 1 and 4).
+//! The manifest in a plugin module's `refmd-plugin` custom section, with
+//! the templates and stylesheet of its views in `refmd-templates` and
+//! `refmd-style` (docs/plugins.md, sections 1 and 4).
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
@@ -11,6 +14,15 @@ pub const MAX_MODULE_SIZE: usize = 32 * 1024 * 1024;
 
 /// The name of the custom section that holds the manifest.
 pub const SECTION: &str = "refmd-plugin";
+/// The custom section of the views' templates, a JSON object of names and
+/// sources.
+pub const TEMPLATES_SECTION: &str = "refmd-templates";
+/// The custom section of the views' stylesheet.
+pub const STYLE_SECTION: &str = "refmd-style";
+/// The most bytes of templates and stylesheet together.
+pub const MAX_VIEW_SOURCES: usize = 4 * 1024 * 1024;
+/// The version of views and contributions this client knows (section 4).
+pub const FORMAT: u32 = 1;
 
 /// A plugin's manifest.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -22,13 +34,22 @@ pub struct Manifest {
     pub publisher: String,
     #[serde(default)]
     pub description: serde_json::Value,
+    /// The version of this specification's views and contributions the
+    /// plugin is written for.
+    pub format: u32,
     #[serde(default)]
     pub capabilities: Vec<Capability>,
+    /// The plugin's texts by language tag, which its templates show.
+    #[serde(default)]
+    pub messages: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub contributes: Contributions,
-    /// A stylesheet for the plugin's own views (docs/themes.md, section 10),
-    /// which themes override.
-    #[serde(default)]
+    /// The templates of the plugin's views, from `refmd-templates`.
+    #[serde(skip)]
+    pub templates: BTreeMap<String, String>,
+    /// The stylesheet of the plugin's views (docs/themes.md, section 10),
+    /// from `refmd-style`, which themes override.
+    #[serde(skip)]
     pub style: Option<String>,
 }
 
@@ -75,24 +96,60 @@ impl Manifest {
         if module.len() > MAX_MODULE_SIZE {
             return Err(PluginError::limit("module larger than 32 MiB"));
         }
-        let mut manifest = None;
+        let (mut manifest, mut templates, mut style) = (None, None, None);
         for payload in wasmparser::Parser::new(0).parse_all(module) {
             let payload = payload.map_err(|error| PluginError::invalid(error.to_string()))?;
-            if let wasmparser::Payload::CustomSection(section) = payload
-                && section.name() == SECTION
-            {
-                if manifest.is_some() {
-                    return Err(PluginError::invalid("more than one manifest"));
-                }
-                manifest = Some(
-                    serde_json::from_slice::<Self>(section.data())
-                        .map_err(|error| PluginError::invalid(error.to_string()))?,
-                );
+            let wasmparser::Payload::CustomSection(section) = payload else {
+                continue;
+            };
+            let slot = match section.name() {
+                SECTION => &mut manifest,
+                TEMPLATES_SECTION => &mut templates,
+                STYLE_SECTION => &mut style,
+                _ => continue,
+            };
+            if slot.replace(section.data()).is_some() {
+                return Err(PluginError::invalid(format!(
+                    "more than one {} section",
+                    section.name()
+                )));
             }
         }
         let manifest = manifest.ok_or_else(|| PluginError::invalid("no manifest"))?;
+        let mut manifest = serde_json::from_slice::<Self>(manifest)
+            .map_err(|error| PluginError::invalid(error.to_string()))?;
+        manifest.set_views(templates, style)?;
         manifest.check()?;
         Ok(manifest)
+    }
+
+    /// Sets the templates and stylesheet of the plugin's views from the
+    /// contents of their sections.
+    pub fn set_views(
+        &mut self,
+        templates: Option<&[u8]>,
+        style: Option<&[u8]>,
+    ) -> Result<(), PluginError> {
+        let size = templates.map_or(0, <[u8]>::len) + style.map_or(0, <[u8]>::len);
+        if size > MAX_VIEW_SOURCES {
+            return Err(PluginError::limit(
+                "templates and stylesheet larger than 4 MiB",
+            ));
+        }
+        if let Some(templates) = templates {
+            self.templates = serde_json::from_slice(templates).map_err(|error| {
+                PluginError::invalid(format!(
+                    "the templates are not a JSON object of texts: {error}"
+                ))
+            })?;
+        }
+        if let Some(style) = style {
+            self.style = Some(
+                String::from_utf8(style.to_vec())
+                    .map_err(|_| PluginError::invalid("the stylesheet is not UTF-8"))?,
+            );
+        }
+        Ok(())
     }
 
     /// Reads and checks a manifest given as JSON, such as one a client
@@ -113,6 +170,12 @@ impl Manifest {
     }
 
     fn check(&self) -> Result<(), PluginError> {
+        if self.format != FORMAT {
+            return Err(PluginError::invalid(format!(
+                "the plugin is written for format {}, and this client knows format {FORMAT}",
+                self.format
+            )));
+        }
         let reverse_domain = self.id.split('.').count() >= 2
             && self.id.split('.').all(|part| {
                 !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -153,7 +216,7 @@ mod tests {
 
     fn manifest(capabilities: &str) -> Manifest {
         serde_json::from_str(&format!(
-            r#"{{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example","capabilities":{capabilities}}}"#
+            r#"{{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example","format":1,"capabilities":{capabilities}}}"#
         ))
         .unwrap()
     }
@@ -170,5 +233,64 @@ mod tests {
         assert!(chosen.permits(&Capability::Network("https://git.example.com".into())));
         assert!(!chosen.permits(&Capability::Credentials));
         assert!(chosen.check().is_ok());
+    }
+
+    /// A module with custom sections, as a plugin's build makes one.
+    fn module(sections: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        for (name, data) in sections {
+            let mut contents = vec![name.len() as u8];
+            contents.extend_from_slice(name.as_bytes());
+            contents.extend_from_slice(data);
+            module.push(0);
+            let mut size = contents.len();
+            loop {
+                let byte = (size & 0x7f) as u8;
+                size >>= 7;
+                module.push(if size == 0 { byte } else { byte | 0x80 });
+                if size == 0 {
+                    break;
+                }
+            }
+            module.extend(contents);
+        }
+        module
+    }
+
+    const MANIFEST: &[u8] =
+        br#"{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example","format":1}"#;
+
+    #[test]
+    fn templates_and_stylesheet_come_from_their_sections() {
+        let manifest = Manifest::from_module(&module(&[
+            (SECTION, MANIFEST),
+            (
+                TEMPLATES_SECTION,
+                br#"{"timeline":"<ul id=\"entries\"></ul>"}"#,
+            ),
+            (STYLE_SECTION, b".entry { padding: 12px }"),
+        ]))
+        .unwrap();
+        assert_eq!(manifest.templates["timeline"], r#"<ul id="entries"></ul>"#);
+        assert_eq!(manifest.style.as_deref(), Some(".entry { padding: 12px }"));
+
+        // Each section once; templates are texts; the format is known.
+        assert!(
+            Manifest::from_module(&module(&[
+                (SECTION, MANIFEST),
+                (STYLE_SECTION, b"a"),
+                (STYLE_SECTION, b"b")
+            ]))
+            .is_err()
+        );
+        assert!(
+            Manifest::from_module(&module(&[(SECTION, MANIFEST), (TEMPLATES_SECTION, b"[]")]))
+                .is_err()
+        );
+        let future = br#"{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example","format":2}"#;
+        assert!(Manifest::from_module(&module(&[(SECTION, future)])).is_err());
+        let unformatted =
+            br#"{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example"}"#;
+        assert!(Manifest::from_module(&module(&[(SECTION, unformatted)])).is_err());
     }
 }

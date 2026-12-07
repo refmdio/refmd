@@ -2483,8 +2483,8 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
 
     init(cx);
     let (backend, _) = local_backend();
-    let first = r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example","capabilities":["documents:read"]}"#;
-    let second = r#"{"id":"org.example.board","name":"Board","version":"1.1.0","publisher":"Example","capabilities":["documents:read","notifications"]}"#;
+    let first = r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example","format":1,"capabilities":["documents:read"]}"#;
+    let second = r#"{"id":"org.example.board","name":"Board","version":"1.1.0","publisher":"Example","format":1,"capabilities":["documents:read","notifications"]}"#;
     let address = serve_modules(vec![manifest_module(first), manifest_module(second)]);
     let (handle, workbench) = cx.update(|cx| {
         gpui_kit::open_window(window_options(), cx, |window, cx| {
@@ -2567,10 +2567,10 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
     backend.changed();
     let board = manifest_module(
-        r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example"}"#,
+        r#"{"id":"org.example.board","name":"Board","version":"1.0.0","publisher":"Example","format":1}"#,
     );
     let other = manifest_module(
-        r#"{"id":"org.example.other","name":"Other","version":"1.0.0","publisher":"Example"}"#,
+        r#"{"id":"org.example.other","name":"Other","version":"1.0.0","publisher":"Example","format":1}"#,
     );
     let address = serve_modules(vec![board.clone(), board, other]);
     let (handle, workbench) = cx.update(|cx| {
