@@ -109,10 +109,16 @@ pub struct PluginUi {
     pub fullscreen: Option<Entity<PluginView>>,
     /// Whether the plugin editor toolbar above the editor is shown (6.1).
     pub toolbar_open: bool,
-    /// The document last said to be opened, and the documents of the
-    /// workspace shown as last said to have changed (section 6.17).
+    /// The document last said to be opened, the workspace last said to be
+    /// opened, and the last document snapshot of the workspace shown (6.17).
     opened: Option<(ItemId, ItemId)>,
+    opened_workspace: Option<ItemId>,
     listed: Option<(ItemId, u64)>,
+    #[allow(clippy::type_complexity)]
+    doc_snapshot: Option<(
+        ItemId,
+        std::collections::HashMap<ItemId, (String, Option<ItemId>, bool)>,
+    )>,
     /// The view a plugin's command showed last, in a dialog.
     pub dialog: Option<Entity<PluginView>>,
     /// The decorations of the active document, with the text they are for.
@@ -706,12 +712,22 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Sends an event to the plugins turned on that declare it (section
-    /// 5.9), with the workspace shown and the document it is about, which
+    /// 6.17), with the workspace shown and the document it is about, which
     /// the request gives them; what they change is sent.
     pub(crate) fn send_event(
         &mut self,
         event: &str,
         document: Option<(ItemId, ItemId)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_event_with(event, document, None, cx);
+    }
+
+    pub(crate) fn send_event_with(
+        &mut self,
+        event: &str,
+        document: Option<(ItemId, ItemId)>,
+        changes: Option<Vec<serde_json::Value>>,
         cx: &mut Context<Self>,
     ) {
         let Some(host) = self.plugin_host() else {
@@ -735,6 +751,9 @@ impl<B: Hooks> Workbench<B> {
                 params["document"] = id.clone().into();
                 documents.push(id);
             }
+            if let Some(changes) = &changes {
+                params["changes"] = serde_json::Value::Array(changes.clone());
+            }
             let reply = host.request(&plugin.id, "event", params, documents, cx);
             let host = host.clone();
             cx.spawn(async move |this, cx| {
@@ -743,6 +762,7 @@ impl<B: Hooks> Workbench<B> {
                     if host.take_wrote() {
                         this.plugins_wrote(cx);
                     }
+                    cx.notify();
                 })
                 .ok();
             })
@@ -750,29 +770,74 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Tells the plugins that ask when the documents of the workspace shown
-    /// change: created, renamed, moved, or deleted, here or elsewhere.
+    /// Tells the plugins that ask when a workspace opens or changes, and
+    /// when its documents change: created, renamed, moved, deleted, or
+    /// restored, here or elsewhere (section 6.17).
     pub(crate) fn notice_documents_changed(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace else {
             return;
         };
+        if self.plugins.opened_workspace != Some(workspace) {
+            self.plugins.opened_workspace = Some(workspace);
+            self.send_event("workspace.opened", None, cx);
+        }
+        use std::collections::HashMap;
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut current: HashMap<ItemId, (String, Option<ItemId>, bool)> =
+            HashMap::with_capacity(self.documents.len());
         for document in &self.documents {
+            let trashed = document.trashed.is_some();
             (
                 document.resource,
                 &document.title,
                 document.parent,
                 &document.kind,
-                document.trashed.is_some(),
+                trashed,
             )
                 .hash(&mut hasher);
+            current.insert(
+                document.resource,
+                (document.title.clone(), document.parent, trashed),
+            );
         }
         let listed = (workspace, hasher.finish());
+        let previous = self.plugins.doc_snapshot.replace((workspace, current));
         match self.plugins.listed.replace(listed) {
             // The first list of a workspace is no change.
             Some((before, hash)) if before == workspace && hash != listed.1 => {
-                self.send_event("documents.changed", None, cx)
+                let mut changes = Vec::new();
+                if let Some((prev_ws, prev)) = previous
+                    && prev_ws == workspace
+                    && let Some((_, now)) = &self.plugins.doc_snapshot
+                {
+                    for (&res, (title, parent, trashed)) in now {
+                        let id = document_id(workspace, res);
+                        match prev.get(&res) {
+                            None => changes.push(json!({ "document": id, "change": "created" })),
+                            Some((old_title, old_parent, old_trashed)) => {
+                                if !old_trashed && *trashed {
+                                    changes.push(json!({ "document": id, "change": "deleted" }));
+                                } else if *old_trashed && !*trashed {
+                                    changes.push(json!({ "document": id, "change": "restored" }));
+                                } else if old_title != title {
+                                    changes.push(json!({ "document": id, "change": "renamed" }));
+                                } else if old_parent != parent {
+                                    changes.push(json!({ "document": id, "change": "moved" }));
+                                }
+                            }
+                        }
+                    }
+                    for &res in prev.keys() {
+                        if !now.contains_key(&res) {
+                            changes.push(json!({
+                                "document": document_id(workspace, res),
+                                "change": "deleted",
+                            }));
+                        }
+                    }
+                }
+                self.send_event_with("documents.changed", None, Some(changes), cx);
             }
             _ => {}
         }

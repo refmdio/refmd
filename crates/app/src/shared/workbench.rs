@@ -848,6 +848,7 @@ impl<B: Hooks> Workbench<B> {
                         if let Ok(documents) = result {
                             this.documents = documents;
                         }
+                        this.send_event("document.created", Some((workspace, resource)), cx);
                         // A new document opens in a new tab.
                         this.open_in_new_tab(resource, window, cx);
                         if let Some(editor) = &this.editor {
