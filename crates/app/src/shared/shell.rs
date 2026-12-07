@@ -1543,13 +1543,58 @@ impl<B: Hooks> Workbench<B> {
             let text = editor.read(cx).body().read(cx).value();
             counts(&text)
         });
+        let nvim_item = self.editor.as_ref().and_then(|editor| {
+            let editor = editor.read(cx);
+            let (ready, state) = editor.nvim_status()?;
+            if !ready {
+                return Some(
+                    h_flex()
+                        .id("nvim-mode-status")
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            gpui_kit::component::spinner::Spinner::new()
+                                .xsmall()
+                                .color(cx.theme().muted_foreground),
+                        )
+                        .child("Neovim")
+                        .into_any_element(),
+                );
+            }
+            let color = match state.mode {
+                super::nvim::NvimMode::Insert => cx.theme().success,
+                super::nvim::NvimMode::Visual
+                | super::nvim::NvimMode::VisualLine
+                | super::nvim::NvimMode::VisualBlock => cx.theme().warning,
+                super::nvim::NvimMode::Replace => cx.theme().danger,
+                super::nvim::NvimMode::Command => cx.theme().info,
+                super::nvim::NvimMode::Normal | super::nvim::NvimMode::OperatorPending => {
+                    cx.theme().primary
+                }
+            };
+            Some(
+                h_flex()
+                    .id("nvim-mode-status")
+                    .gap_2()
+                    .items_center()
+                    .test_support()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(state.mode.label()),
+                    )
+                    .child(format!("Ln {}, Col {}", state.line + 1, state.col + 1))
+                    .into_any_element(),
+            )
+        });
         h_flex()
             .id("status-bar")
             .absolute()
             .bottom_0()
             .right_0()
             .gap_2()
-            .pl_1()
+            .pl_2()
             .pr_2()
             .py_1()
             .items_center()
@@ -1561,6 +1606,7 @@ impl<B: Hooks> Workbench<B> {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .themed(&chain(&["window", "status-bar"]), cx)
+            .children(nvim_item)
             .children(self.render_status_items())
             .when_some(counts, |this, (words, characters)| {
                 this.child(div().id("document-counts").test_support().child(format!(

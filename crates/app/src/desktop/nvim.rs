@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flate2::read::GzDecoder;
@@ -55,6 +56,7 @@ pub struct DesktopNvim {
     stdin: Arc<StdinQueue>,
     bridge: Arc<Mutex<NvimBridge>>,
     events_rx: std::sync::mpsc::Receiver<NvimEvent>,
+    ready: Arc<AtomicBool>,
 }
 
 impl Drop for DesktopNvim {
@@ -85,7 +87,13 @@ impl DesktopNvim {
         }
 
         let stdin_for_guest = stdin.clone();
-        let stdout_sink = RpcStdoutSink::new(bridge.clone(), events_tx.clone(), bootstrap_id);
+        let ready = Arc::new(AtomicBool::new(false));
+        let stdout_sink = RpcStdoutSink::new(
+            bridge.clone(),
+            events_tx.clone(),
+            bootstrap_id,
+            ready.clone(),
+        );
         let root = runtime_root.to_path_buf();
         let events_for_guest = events_tx;
 
@@ -102,6 +110,7 @@ impl DesktopNvim {
             stdin,
             bridge,
             events_rx,
+            ready,
         })
     }
 
@@ -136,6 +145,10 @@ impl DesktopNvim {
 }
 
 impl crate::shared::nvim::NvimRuntime for DesktopNvim {
+    fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
     fn send_input(&self, keys: &str) {
         DesktopNvim::send_input(self, keys);
     }
@@ -386,6 +399,7 @@ struct StdoutState {
     buf: Vec<u8>,
     bootstrap_id: u64,
     ready_sent: bool,
+    ready_flag: Arc<AtomicBool>,
     bridge: Arc<Mutex<NvimBridge>>,
     events: std::sync::mpsc::Sender<NvimEvent>,
 }
@@ -395,12 +409,14 @@ impl RpcStdoutSink {
         bridge: Arc<Mutex<NvimBridge>>,
         events: std::sync::mpsc::Sender<NvimEvent>,
         bootstrap_id: u64,
+        ready_flag: Arc<AtomicBool>,
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(StdoutState {
                 buf: Vec::new(),
                 bootstrap_id,
                 ready_sent: false,
+                ready_flag,
                 bridge,
                 events,
             })),
@@ -454,6 +470,7 @@ impl OutputStream for RpcStdoutSink {
                         }
                         if is_bootstrap_done && !state.ready_sent {
                             state.ready_sent = true;
+                            state.ready_flag.store(true, Ordering::Release);
                             let _ = state.events.send(NvimEvent::Ready);
                         }
                     }

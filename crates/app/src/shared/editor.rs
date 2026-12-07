@@ -35,6 +35,8 @@ pub enum EditorEvent {
     Failed(SharedString),
     /// A workbench-level action triggered from Neovim (`:w`, `<C-w>v`, `gt`, etc.).
     NvimAction(super::nvim::NvimWorkbenchAction),
+    /// Neovim mode, cursor, or readiness changed (refreshes the workbench status bar).
+    NvimStateChanged,
 }
 
 /// A plugin's command chosen in the editor's menu, which runs on the open
@@ -92,6 +94,8 @@ pub struct DocumentEditor<B: Backend> {
     nvim: Option<Rc<dyn super::nvim::NvimRuntime>>,
     nvim_ready: bool,
     nvim_state: super::nvim::NvimState,
+    nvim_marks: Option<TextDecorationCollection>,
+    nvim_was_focused: bool,
     _nvim_poll: Option<Task<()>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -109,13 +113,13 @@ impl<B: Backend> DocumentEditor<B> {
     pub fn set_nvim(
         &mut self,
         runtime: Option<Rc<dyn super::nvim::NvimRuntime>>,
-        already_ready: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.nvim = runtime;
-        self.nvim_ready = already_ready;
+        self.nvim_ready = self.nvim.as_ref().is_some_and(|rt| rt.is_ready());
         self.nvim_state = super::nvim::NvimState::default();
+        self.nvim_was_focused = false;
         self._nvim_poll = None;
         if let Some(rt) = &self.nvim {
             if self.nvim_ready && !self.pending {
@@ -143,27 +147,105 @@ impl<B: Backend> DocumentEditor<B> {
                 }
             }));
         }
+        self.update_nvim_marks(cx);
+        cx.emit(EditorEvent::NvimStateChanged);
         cx.notify();
+    }
+
+    /// Current Neovim readiness and UI state for the workbench status bar.
+    pub fn nvim_status(&self) -> Option<(bool, &super::nvim::NvimState)> {
+        self.nvim.as_ref().map(|_| (self.nvim_ready, &self.nvim_state))
+    }
+
+    fn update_nvim_marks(&mut self, cx: &mut Context<Self>) {
+        let mut decorations = Vec::new();
+        if self.nvim.is_some() && self.nvim_ready {
+            let text = self.body.read(cx).value().to_string();
+            let mode = self.nvim_state.mode;
+            let primary = cx.theme().primary;
+            if let Some(sel) = self.nvim_state.selection {
+                for range in super::nvim::visual_byte_ranges(&text, mode, sel) {
+                    decorations.push(TextDecoration::new(
+                        range,
+                        gpui_kit::HighlightStyle {
+                            background_color: Some(primary.opacity(0.24)),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+            if !matches!(mode, super::nvim::NvimMode::Insert)
+                && let Some(range) = super::nvim::block_cursor_byte_range(
+                    &text,
+                    self.nvim_state.line,
+                    self.nvim_state.col,
+                )
+            {
+                let underline = matches!(mode, super::nvim::NvimMode::Replace).then(|| {
+                    gpui_kit::UnderlineStyle {
+                        thickness: px(2.),
+                        color: Some(primary),
+                        wavy: false,
+                    }
+                });
+                decorations.push(TextDecoration::new(
+                    range,
+                    gpui_kit::HighlightStyle {
+                        background_color: Some(primary.opacity(0.42)),
+                        underline,
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        let layer = self.nvim_marks.take();
+        if !decorations.is_empty() || layer.is_some() {
+            self.nvim_marks = Some(self.set_layer(layer, decorations, cx));
+        }
+    }
+
+    fn sync_nvim_buffer(&self, cx: &App) {
+        if let Some(rt) = &self.nvim
+            && self.nvim_ready
+            && !self.pending
+        {
+            let text = self.body.read(cx).value().to_string();
+            let pos = super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
+            rt.sync_text(&text, Some(pos));
+        }
     }
 
     fn poll_nvim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rt) = self.nvim.clone() else {
             return;
         };
-        let events = rt.drain_events();
-        if events.is_empty() {
-            return;
-        }
+        let focused =
+            self.body.focus_handle(cx).is_focused(window) || self.focus.is_focused(window);
         let mut changed = false;
+
+        if !self.nvim_ready && rt.is_ready() {
+            self.nvim_ready = true;
+            if focused {
+                self.sync_nvim_buffer(cx);
+                self.nvim_was_focused = true;
+            }
+            changed = true;
+        } else if self.nvim_ready && !focused {
+            self.nvim_was_focused = false;
+            return;
+        } else if self.nvim_ready && focused && !self.nvim_was_focused {
+            self.nvim_was_focused = true;
+            self.sync_nvim_buffer(cx);
+        }
+
+        let events = rt.drain_events();
         for event in events {
             match event {
                 super::nvim::NvimEvent::Ready => {
                     self.nvim_ready = true;
-                    if !self.pending {
-                        let text = self.body.read(cx).value().to_string();
-                        let pos =
-                            super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
-                        rt.sync_text(&text, Some(pos));
+                    if focused {
+                        self.sync_nvim_buffer(cx);
+                        self.nvim_was_focused = true;
                     }
                     changed = true;
                 }
@@ -204,6 +286,8 @@ impl<B: Backend> DocumentEditor<B> {
             }
         }
         if changed {
+            self.update_nvim_marks(cx);
+            cx.emit(EditorEvent::NvimStateChanged);
             cx.notify();
         }
     }
@@ -217,7 +301,15 @@ impl<B: Backend> DocumentEditor<B> {
         let Some(rt) = self.nvim.clone() else {
             return;
         };
-        if !self.nvim_ready || self.body.read(cx).is_composing() {
+        if !self.nvim_ready {
+            if rt.is_ready() {
+                self.nvim_ready = true;
+                self.sync_nvim_buffer(cx);
+            } else {
+                return;
+            }
+        }
+        if self.body.read(cx).is_composing() {
             return;
         }
         let ks = &event.keystroke;
@@ -231,9 +323,7 @@ impl<B: Backend> DocumentEditor<B> {
             if !is_escape {
                 return;
             }
-            let text = self.body.read(cx).value().to_string();
-            let pos = super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
-            rt.sync_text(&text, Some(pos));
+            self.sync_nvim_buffer(cx);
             rt.send_input("<Esc>");
             cx.stop_propagation();
             self.poll_nvim(window, cx);
@@ -253,80 +343,46 @@ impl<B: Backend> DocumentEditor<B> {
         }
     }
 
-    fn render_nvim_bar(&self, cx: &App) -> Option<AnyElement> {
+    /// Floating command-line pill shown only while typing `:`, `/`, or `?` in
+    /// Neovim mode (or briefly for an Ex message). Mode and cursor live in the
+    /// workbench's existing status bar.
+    fn render_nvim_cmdline(&self, cx: &App) -> Option<AnyElement> {
         self.nvim.as_ref()?;
-        let bar = if !self.nvim_ready {
-            h_flex()
-                .id("nvim-status-bar")
-                .w_full()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .items_center()
-                .text_xs()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().color(cx.theme().muted_foreground))
-                .child(tr("nvim.starting"))
+        if !self.nvim_ready {
+            return None;
+        }
+        let text = if self.nvim_state.cmdline.visible {
+            format!(
+                "{}{}",
+                self.nvim_state.cmdline.prompt, self.nvim_state.cmdline.content
+            )
+        } else if let Some(msg) = &self.nvim_state.message
+            && !msg.is_empty()
+        {
+            msg.clone()
         } else {
-            let mode_label = self.nvim_state.mode.label();
-            let cmd = if self.nvim_state.cmdline.visible {
-                Some(format!(
-                    "{}{}",
-                    self.nvim_state.cmdline.prompt, self.nvim_state.cmdline.content
-                ))
-            } else {
-                self.nvim_state.message.clone()
-            };
-            let pos = format!(
-                "Ln {}, Col {}",
-                self.nvim_state.line + 1,
-                self.nvim_state.col + 1
-            );
-            h_flex()
-                .id("nvim-status-bar")
-                .w_full()
+            return None;
+        };
+        Some(
+            div()
+                .id("nvim-cmdline")
+                .absolute()
+                .bottom_3()
+                .left_1_2()
                 .px_3()
                 .py_1()
-                .gap_3()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .border_t_1()
+                .max_w(rems(32.))
+                .rounded(cx.theme().radius)
+                .border_1()
                 .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(cx.theme().radius)
-                                .bg(cx.theme().primary)
-                                .text_color(cx.theme().primary_foreground)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(mode_label),
-                        )
-                        .children(cmd.map(|text| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(cx.theme().foreground)
-                                .child(text)
-                        })),
-                )
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(pos),
-                )
-        };
-        Some(bar.into_any_element())
+                .bg(cx.theme().popover)
+                .text_color(cx.theme().popover_foreground)
+                .text_xs()
+                .shadow_sm()
+                .truncate()
+                .child(text)
+                .into_any_element(),
+        )
     }
 }
 
@@ -415,6 +471,8 @@ impl<B: Backend> DocumentEditor<B> {
             nvim: None,
             nvim_ready: false,
             nvim_state: super::nvim::NvimState::default(),
+            nvim_marks: None,
+            nvim_was_focused: false,
             _nvim_poll: None,
             language: None,
             focus: cx.focus_handle(),
@@ -465,6 +523,8 @@ impl<B: Backend> DocumentEditor<B> {
             self.body
                 .update(cx, |body, cx| body.set_value(text.clone(), window, cx));
             self.synced_text = text;
+            self.sync_nvim_buffer(cx);
+            self.update_nvim_marks(cx);
             cx.notify();
         }
     }
@@ -860,6 +920,8 @@ impl<B: Backend> DocumentEditor<B> {
             });
         }
         self.synced_text = text;
+        self.sync_nvim_buffer(cx);
+        self.update_nvim_marks(cx);
         cx.notify();
     }
 }
@@ -1085,12 +1147,13 @@ impl<B: Backend> Render for DocumentEditor<B> {
         v_flex()
             .id("document-editor")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .min_h_0()
             .items_center()
             .themed(&chain, cx)
-            .child(div().flex_1().min_h_0().w_full().flex().flex_col().items_center().child(column))
-            .children(self.render_nvim_bar(cx))
+            .child(column)
+            .children(self.render_nvim_cmdline(cx))
     }
 }
 

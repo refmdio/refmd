@@ -132,6 +132,8 @@ pub enum NvimEvent {
 /// Platform-neutral handle to a running Neovim WASI instance (Wasmtime on
 /// desktop, dedicated SAB Web Worker on web).
 pub trait NvimRuntime {
+    /// Returns true once Neovim has finished its initial RPC bootstrap.
+    fn is_ready(&self) -> bool;
     /// Sends raw keys in Neovim `nvim_input` notation.
     fn send_input(&self, keys: &str);
     /// Synchronizes RefMD document text into Neovim using minimal line diffs.
@@ -441,6 +443,92 @@ pub fn byte_offset_to_nvim_pos(text: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
+/// Returns the byte range covering the single UTF-8 character under the Neovim
+/// cursor for block-cursor rendering in Normal / Replace / OperatorPending
+/// modes. Returns `None` when the line is empty or the cursor is past the end.
+pub fn block_cursor_byte_range(
+    text: &str,
+    line: usize,
+    col: usize,
+) -> Option<std::ops::Range<usize>> {
+    let start = nvim_pos_to_byte_offset(text, line, col);
+    let rest = text.get(start..)?;
+    let ch = rest.chars().next()?;
+    if ch == '\n' {
+        return None;
+    }
+    Some(start..start + ch.len_utf8())
+}
+
+/// Returns byte ranges to highlight for an active Visual / V-LINE / V-BLOCK
+/// selection in `text`.
+pub fn visual_byte_ranges(
+    text: &str,
+    mode: NvimMode,
+    sel: NvimSelection,
+) -> Vec<std::ops::Range<usize>> {
+    let mut a = (sel.anchor_line, sel.anchor_col);
+    let mut b = (sel.head_line, sel.head_col);
+    if a > b {
+        std::mem::swap(&mut a, &mut b);
+    }
+    match mode {
+        NvimMode::Visual => {
+            let start = nvim_pos_to_byte_offset(text, a.0, a.1);
+            let mut end = nvim_pos_to_byte_offset(text, b.0, b.1);
+            if let Some(ch) = text.get(end..).and_then(|s| s.chars().next())
+                && ch != '\n'
+            {
+                end += ch.len_utf8();
+            }
+            if start < end {
+                std::iter::once(start..end).collect()
+            } else {
+                Vec::new()
+            }
+        }
+        NvimMode::VisualLine => {
+            let start = nvim_pos_to_byte_offset(text, a.0, 0);
+            let end_line_start = nvim_pos_to_byte_offset(text, b.0, 0);
+            let end_line_len = text
+                .get(end_line_start..)
+                .and_then(|s| s.find('\n'))
+                .unwrap_or_else(|| text.len().saturating_sub(end_line_start));
+            let end = end_line_start + end_line_len;
+            if start < end {
+                std::iter::once(start..end).collect()
+            } else {
+                Vec::new()
+            }
+        }
+        NvimMode::VisualBlock => {
+            let (min_line, max_line) = (
+                sel.anchor_line.min(sel.head_line),
+                sel.anchor_line.max(sel.head_line),
+            );
+            let (min_col, max_col) = (
+                sel.anchor_col.min(sel.head_col),
+                sel.anchor_col.max(sel.head_col),
+            );
+            let mut ranges = Vec::new();
+            for line in min_line..=max_line {
+                let start = nvim_pos_to_byte_offset(text, line, min_col);
+                let mut end = nvim_pos_to_byte_offset(text, line, max_col);
+                if let Some(ch) = text.get(end..).and_then(|s| s.chars().next())
+                    && ch != '\n'
+                {
+                    end += ch.len_utf8();
+                }
+                if start < end {
+                    ranges.push(start..end);
+                }
+            }
+            ranges
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +636,30 @@ mod tests {
         assert_eq!(
             bridge.handle_rpc(action),
             vec![NvimEvent::WorkbenchAction(NvimWorkbenchAction::Vsplit)]
+        );
+    }
+
+    #[test]
+    fn computes_block_cursor_and_visual_ranges() {
+        let text = "hello\n世界\nabc";
+        assert_eq!(block_cursor_byte_range(text, 0, 1), Some(1..2));
+        // "世" starts at byte 6 and is 3 bytes wide.
+        assert_eq!(block_cursor_byte_range(text, 1, 0), Some(6..9));
+        assert_eq!(block_cursor_byte_range(text, 0, 5), None);
+
+        let sel = NvimSelection {
+            anchor_line: 0,
+            anchor_col: 1,
+            head_line: 1,
+            head_col: 0,
+        };
+        assert_eq!(
+            visual_byte_ranges(text, NvimMode::Visual, sel),
+            vec![1..9]
+        );
+        assert_eq!(
+            visual_byte_ranges(text, NvimMode::VisualLine, sel),
+            vec![0..12]
         );
     }
 }

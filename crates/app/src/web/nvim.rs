@@ -175,6 +175,10 @@ impl WebNvim {
 }
 
 impl NvimRuntime for WebNvim {
+    fn is_ready(&self) -> bool {
+        self.shared.borrow().ready_sent
+    }
+
     fn send_input(&self, keys: &str) {
         self.write_stdin(&protocol::encode_input(keys));
     }

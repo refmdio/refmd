@@ -702,7 +702,7 @@ impl<B: Hooks> Workbench<B> {
         for view in self.editing.open.values() {
             let rt = runtime.clone();
             view.editor.update(cx, |editor, cx| {
-                editor.set_nvim(rt, false, window, cx);
+                editor.set_nvim(rt, window, cx);
             });
         }
         cx.notify();

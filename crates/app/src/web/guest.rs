@@ -290,7 +290,7 @@ impl GuestView {
                                 });
                             }
                         }
-                        EditorEvent::NvimAction(_) => {}
+                        EditorEvent::NvimAction(_) | EditorEvent::NvimStateChanged => {}
                     }
                 });
             self._subscriptions.push(subscription);

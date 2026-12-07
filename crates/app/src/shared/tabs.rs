@@ -377,7 +377,7 @@ impl<B: Hooks> Workbench<B> {
                 editor.set_editable(editable, cx);
                 editor.set_menu_commands(commands);
                 if let Some(rt) = nvim_runtime {
-                    editor.set_nvim(Some(rt), false, window, cx);
+                    editor.set_nvim(Some(rt), window, cx);
                 }
                 editor
             });
@@ -412,6 +412,9 @@ impl<B: Hooks> Workbench<B> {
                         }
                         EditorEvent::NvimAction(action) => {
                             this.handle_nvim_action(action, window, cx);
+                        }
+                        EditorEvent::NvimStateChanged => {
+                            cx.notify();
                         }
                     }
                 }),
@@ -1289,7 +1292,9 @@ impl<B: Hooks> Workbench<B> {
         let plain = keystroke.modifiers == Modifiers::default();
         // Escape leaves the document's text, where Tab indents, for the
         // controls before it (WCAG 2.1.2); first it closes suggestions.
+        // When Neovim mode is active, Escape belongs to Neovim.
         if plain
+            && !self.nvim_enabled
             && keystroke.key == "escape"
             && let Some(open) = self.active_tab()
             && self.mode() == Some(Mode::Source)
