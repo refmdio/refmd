@@ -424,18 +424,17 @@ impl<B: Backend> DocumentEditor<B> {
         if caret.top() < viewport.top() - px(1.) || caret.bottom() > viewport.bottom() + px(1.) {
             return None;
         }
-        let left = caret.origin.x - viewport.origin.x;
-        let top = caret.origin.y - viewport.origin.y;
         Some(
-            div()
-                .id("nvim-empty-cursor")
-                .absolute()
-                .left(left)
-                .top(top)
-                .w(px(8.))
-                .h(line_height)
-                .bg(cx.theme().primary)
-                .rounded(px(1.))
+            gpui_kit::anchored()
+                .position(caret.origin)
+                .child(
+                    div()
+                        .id("nvim-empty-cursor")
+                        .w(px(8.))
+                        .h(line_height)
+                        .bg(cx.theme().primary)
+                        .rounded(px(1.)),
+                )
                 .into_any_element(),
         )
     }
