@@ -194,12 +194,18 @@ async fn answer(call: Call) -> Result<Reply, String> {
                 .await
                 .map(|start| Reply::Started { start })
         }
-        Call::CreateAccount => create_account().await,
+        Call::CreateAccount {
+            display_name,
+            default_workspace,
+        } => create_account(display_name, default_workspace).await,
         Call::RemoveLocalData { account } => {
             let account = decode_id(&account).ok_or("invalid account")?;
             remove_local_data(account).await.map(|()| Reply::Done)
         }
-        Call::ResetAccount => reset_account().await,
+        Call::ResetAccount {
+            display_name,
+            default_workspace,
+        } => reset_account(display_name, default_workspace).await,
         Call::Workspaces => with_engine(|engine| {
             Ok(Reply::Workspaces {
                 workspaces: engine
@@ -541,7 +547,11 @@ fn open(engine: Engine, account: Id) {
 }
 
 /// Creates the user's account in this browser, as its first device.
-async fn create_account() -> Result<Reply, String> {
+async fn create_account(display_name: String, default_workspace: String) -> Result<Reply, String> {
+    let display_name = display_name.trim().to_owned();
+    if display_name.is_empty() {
+        return Err("display name is required".into());
+    }
     if SESSION.with(|session| session.borrow().is_some()) {
         return Err(Error::AccountExists.to_string());
     }
@@ -556,7 +566,7 @@ async fn create_account() -> Result<Reply, String> {
         Ok(_) => {}
         Err(error) => return Err(error.to_string()),
     }
-    new_account(false).await
+    new_account(false, Some(display_name), default_workspace).await
 }
 
 /// Starts over with a new account for the signed-in user, who lost every
@@ -564,7 +574,10 @@ async fn create_account() -> Result<Reply, String> {
 /// browser waiting to be added, which holds nothing of the previous account.
 /// Deletes what the browser prepared for it, creates the new account, and
 /// opens its session, which asks the server to bind the user to it.
-async fn reset_account() -> Result<Reply, String> {
+async fn reset_account(
+    display_name: Option<String>,
+    default_workspace: String,
+) -> Result<Reply, String> {
     let waiting =
         with_engine(|engine| Ok(!engine.is_full_device()? && !engine.is_restricted_device()?))?;
     if !waiting {
@@ -580,21 +593,44 @@ async fn reset_account() -> Result<Reply, String> {
     keys::delete(&key_name(&previous))
         .await
         .map_err(|error| error.to_string())?;
-    new_account(true).await
+    new_account(true, display_name, default_workspace).await
 }
 
 /// Creates an account in this browser and opens its session; `reset` marks
 /// it as replacing the user's previous account.
-async fn new_account(reset: bool) -> Result<Reply, String> {
+async fn new_account(
+    reset: bool,
+    display_name: Option<String>,
+    default_workspace: String,
+) -> Result<Reply, String> {
     // The account's identifier names its database, so the account is created
     // in memory first and then written to its file.
     let memory = DatabaseKey::generate().map_err(|error| error.to_string())?;
     let mut engine =
         Engine::open(Store::open_in_memory(&memory).map_err(|error| error.to_string())?)
             .map_err(engine_error)?;
+    let timestamp = now();
     let created = engine
-        .create_account_named(&super::session::browser_description(), now())
+        .create_account_named(&super::session::browser_description(), timestamp)
         .map_err(engine_error)?;
+    let workspace_name = default_workspace.trim();
+    let workspace_name = if workspace_name.is_empty() {
+        "Personal"
+    } else {
+        workspace_name
+    };
+    engine
+        .create_workspace(workspace_name, timestamp)
+        .map_err(engine_error)?;
+    if let Some(name) = display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        engine
+            .set_display_name(name, timestamp)
+            .map_err(engine_error)?;
+    }
     if reset {
         engine.set_account_reset(true).map_err(engine_error)?;
     }

@@ -402,15 +402,53 @@ impl SignedIn {
         self,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
+        self.create_account_inner(None, None, created)
+    }
+
+    /// Creates the user's account on this device with a required display name
+    /// and an initial personal workspace, and opens its session.
+    pub fn create_account_with_profile(
+        self,
+        display_name: &str,
+        default_workspace: &str,
+        created: Timestamp,
+    ) -> Result<(Session, Zeroizing<String>), SessionError> {
+        let display_name = display_name.trim();
+        if display_name.is_empty() {
+            return Err(SessionError::Engine(Error::Refused(
+                "display name is required",
+            )));
+        }
+        let workspace = default_workspace.trim();
+        let workspace = if workspace.is_empty() {
+            "Personal"
+        } else {
+            workspace
+        };
+        self.create_account_inner(Some(display_name), Some(workspace), created)
+    }
+
+    fn create_account_inner(
+        self,
+        display_name: Option<&str>,
+        default_workspace: Option<&str>,
+        created: Timestamp,
+    ) -> Result<(Session, Zeroizing<String>), SessionError> {
         if let Some(account) = self.account {
             return Err(SessionError::OtherDevice(account));
         }
         // The account's identifier names its database, so the account is
         // created in memory first and then written to its file.
         let mut engine = Engine::open(Store::open_in_memory(&DatabaseKey::generate()?)?)?;
-        let created =
+        let created_account =
             engine.create_account_named(&device_description(self.options.client), created)?;
-        let account = created.account;
+        if let Some(workspace_name) = default_workspace {
+            engine.create_workspace(workspace_name, created)?;
+        }
+        if let Some(name) = display_name {
+            engine.set_display_name(name, created)?;
+        }
+        let account = created_account.account;
         let path = self.options.paths.database(&self.server, &account);
         std::fs::create_dir_all(path.parent().expect("server directory"))?;
         let name = Paths::key_name(&self.server, &account);
@@ -426,7 +464,7 @@ impl SignedIn {
             self.credentials,
             self.refresh,
         )?;
-        Ok((session, created.recovery_key))
+        Ok((session, created_account.recovery_key))
     }
 }
 

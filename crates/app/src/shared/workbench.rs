@@ -1286,13 +1286,7 @@ impl<B: Hooks> Render for Workbench<B> {
                     } else {
                         super::plugins::ui::CommandTarget::Active
                     };
-                    this.run_plugin_command_on(
-                        &action.plugin,
-                        &action.command,
-                        target,
-                        window,
-                        cx,
-                    )
+                    this.run_plugin_command_on(&action.plugin, &action.command, target, window, cx)
                 },
             ))
             .track_focus(&self.focus)

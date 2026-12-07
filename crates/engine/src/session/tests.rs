@@ -332,3 +332,33 @@ fn a_rotated_refresh_token_is_stored_before_the_connection_ends() {
     );
     std::mem::forget(session);
 }
+
+#[test]
+fn create_account_with_profile_requires_name_and_creates_personal_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryKeyStorage::default());
+    let (server, _state) = token_server();
+    let options = options(directory.path(), keys.clone());
+
+    let rejected = signed_in(options.clone(), server.clone()).create_account_with_profile(
+        "   ",
+        "Personal",
+        1_700_000_000_000,
+    );
+    assert!(rejected.is_err());
+
+    let (session, _) = signed_in(options, server)
+        .create_account_with_profile("Ada Lovelace", "Personal", 1_700_000_000_000)
+        .unwrap();
+    let engine = session.engine();
+    let engine = engine.lock().unwrap();
+    assert_eq!(
+        engine.own_display_name().unwrap().as_deref(),
+        Some("Ada Lovelace")
+    );
+    let workspaces = engine.workspaces().unwrap();
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(workspaces[0].name.as_deref(), Some("Personal"));
+    drop(engine);
+    std::mem::forget(session);
+}

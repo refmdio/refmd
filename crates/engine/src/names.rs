@@ -252,18 +252,28 @@ impl Engine {
             .or_else(|| self.member_email(account))
     }
 
-    /// The name this account publishes, if the user set one.
+    /// The name this account publishes, if the user set one on this device or
+    /// published it from another device to one of their workspaces.
     pub fn own_display_name(&self) -> Result<Option<String>, Error> {
-        Ok(self
+        if let Some(name) = self
             .device_setting(OWN_NAME)?
             .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|name| !name.trim().is_empty()))
+            .filter(|name| !name.trim().is_empty())
+        {
+            return Ok(Some(name));
+        }
+        Ok(self
+            .account()?
+            .and_then(|account| self.member_display_name(account)))
     }
 
     /// Sets the name this account publishes, and publishes it to every
     /// workspace of the account.
     pub fn set_display_name(&mut self, name: &str, created: Timestamp) -> Result<(), Error> {
         let name = bounded(name.trim()).to_owned();
+        if name.is_empty() {
+            return Err(Error::Refused("display name is required"));
+        }
         let revision = self.revision()? + 1;
         self.set_device_setting(OWN_NAME, Some(name.as_bytes()))?;
         self.set_device_setting(OWN_REVISION, Some(&revision.to_be_bytes()))?;
@@ -411,6 +421,9 @@ mod tests {
         assert_eq!(bob.own_display_name().unwrap().as_deref(), Some("Robert"));
         // Nothing is published twice at the same revision.
         assert!(!bob.publish_display_name(workspace, 6).unwrap());
+        // Blank display names are rejected.
+        assert!(bob.set_display_name("   ", 7).is_err());
+        assert_eq!(bob.own_display_name().unwrap().as_deref(), Some("Robert"));
     }
 
     #[test]

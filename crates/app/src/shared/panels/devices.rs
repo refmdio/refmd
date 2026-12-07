@@ -171,6 +171,11 @@ impl<B: Manage> AccountPanel<B> {
     /// Publishes the name in the field to the account's workspaces.
     fn save_name(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.name_saved = Some((tr("account.name_required"), true));
+            cx.notify();
+            return;
+        }
         let reply = self.backend.set_display_name(name);
         settle(self, cx, reply, |this, result, cx| {
             this.name_saved = Some(match result {
@@ -589,6 +594,7 @@ impl<B: Manage> Render for AccountPanel<B> {
                                     .child(
                                         Button::new("save-display-name")
                                             .label(tr("account.save_name"))
+                                            .disabled(self.name.read(cx).value().trim().is_empty())
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| this.save_name(cx)),
                                             ),

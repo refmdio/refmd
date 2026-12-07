@@ -51,6 +51,7 @@ enum Step {
 pub struct SignInView {
     platform: Platform,
     server: Entity<InputState>,
+    display_name: Entity<InputState>,
     step: Step,
     error: Option<SharedString>,
     notice: Option<SharedString>,
@@ -85,15 +86,26 @@ impl SignInView {
                 .placeholder("refmd.example.com")
                 .default_value(value)
         });
+        let display_name = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&server, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.begin(window, cx);
             }
         });
+        let name_subscription =
+            cx.subscribe_in(&display_name, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.create_account(cx),
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            });
         server.update(cx, |input, cx| input.focus(window, cx));
         Self {
             platform,
             server,
+            display_name,
             step: Step::Server,
             error: None,
             notice: notice.map(Into::into),
@@ -103,7 +115,7 @@ impl SignInView {
             refocus: false,
             preferences: cx.new(super::preferences::PreferencesPanel::for_sign_in),
             _task: None,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, name_subscription],
         }
     }
 
@@ -262,12 +274,19 @@ impl SignInView {
         let Step::CreateAccount(signed_in) = &self.step else {
             return;
         };
+        let display_name = self.display_name.read(cx).value().trim().to_owned();
+        if display_name.is_empty() {
+            self.error = Some(tr("account.name_required"));
+            cx.notify();
+            return;
+        }
         let Some(signed_in) = signed_in.borrow_mut().take() else {
             return;
         };
         self.busy = true;
         cx.notify();
-        match signed_in.create_account(now()) {
+        let workspace = tr("sign_in.default_workspace");
+        match signed_in.create_account_with_profile(&display_name, &workspace, now()) {
             Ok((session, key)) => {
                 self.refocus = true;
                 self.step = Step::RecoveryKey {
@@ -359,23 +378,34 @@ impl SignInView {
     }
 
     fn render_create(&self, cx: &mut Context<Self>) -> AnyElement {
+        let empty = self.display_name.read(cx).value().trim().is_empty();
         v_flex()
             .gap_4()
             .child(heading(tr("sign_in.setup_title")))
             .child(muted(tr("sign_in.setup_hint"), cx))
-            .when_some(self.error.clone(), |this, error| {
-                this.child(message(error, IconName::CircleAlert, cx))
-            })
             .child(
-                h_flex().justify_end().child(
-                    Button::new("create-account")
-                        .track_focus(&self.step_focus)
-                        .primary()
-                        .label(tr("sign_in.create_account"))
-                        .loading(self.busy)
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.create_account(cx))),
-                ),
+                Form::new()
+                    .child(
+                        Field::new()
+                            .label(tr("account.your_name"))
+                            .description(tr("account.name_hint"))
+                            .child(
+                                Input::new(&self.display_name)
+                                    .id("setup-display-name")
+                                    .aria_label(tr("account.your_name")),
+                            ),
+                    )
+                    .when_some(self.error.clone(), |form, error| {
+                        form.child(Field::new().child(message(error, IconName::CircleAlert, cx)))
+                    })
+                    .footer(
+                        Button::new("create-account")
+                            .primary()
+                            .label(tr("sign_in.create_account"))
+                            .loading(self.busy)
+                            .disabled(self.busy || empty)
+                            .on_click(cx.listener(|this, _, _, cx| this.create_account(cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -509,8 +539,11 @@ impl Render for SignInView {
                 Step::Server => self
                     .server
                     .update(cx, |server, cx| server.focus(window, cx)),
+                Step::CreateAccount(_) => self
+                    .display_name
+                    .update(cx, |name, cx| name.focus(window, cx)),
                 Step::RecoveryKey { .. } => window.focus(&self.recovery_focus, cx),
-                Step::Browser { .. } | Step::CreateAccount(_) => window.focus(&self.step_focus, cx),
+                Step::Browser { .. } => window.focus(&self.step_focus, cx),
             }
         }
         let content = match &self.step {

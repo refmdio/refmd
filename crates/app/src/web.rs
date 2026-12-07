@@ -19,6 +19,8 @@ use std::rc::Rc;
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::form::{Field, Form};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -95,6 +97,9 @@ pub struct WebShell {
     fonts_ready: bool,
     /// The plugins of the page, started with the first workbench.
     plugins: Option<Rc<plugins::WebPlugins>>,
+    /// The display name entered when creating a new account.
+    display_name: Entity<InputState>,
+    _name_subscription: Subscription,
     _tasks: Vec<Task<()>>,
     /// The plugins' background tasks, which run while a workbench is open.
     _plugin_tasks: Option<Task<()>>,
@@ -106,6 +111,20 @@ impl WebShell {
         apply_language();
         fonts::install(cx);
         bridge::register_service_worker();
+        let display_name = cx.new(|cx| InputState::new(window, cx));
+        let name_subscription = cx.subscribe_in(
+            &display_name,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    if matches!(this.screen, Screen::NeedsAccount { creating: false }) {
+                        this.create_account(window, cx);
+                    }
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
         let mut shell = Self {
             bridge: None,
             screen: Screen::Starting,
@@ -113,6 +132,8 @@ impl WebShell {
             persistence_requested: false,
             fonts_ready: false,
             plugins: None,
+            display_name,
+            _name_subscription: name_subscription,
             _tasks: Vec::new(),
             _plugin_tasks: None,
             _subscriptions: Vec::new(),
@@ -309,7 +330,11 @@ impl WebShell {
                     }
                     Ok(Reply::Started {
                         start: Start::NeedsAccount,
-                    }) => Screen::NeedsAccount { creating: false },
+                    }) => {
+                        this.display_name
+                            .update(cx, |input, cx| input.focus(window, cx));
+                        Screen::NeedsAccount { creating: false }
+                    }
                     Ok(Reply::Started {
                         start: Start::OtherDevice,
                     }) => Screen::OtherDevice,
@@ -368,7 +393,10 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
-        let request = bridge.call(Call::ResetAccount);
+        let request = bridge.call(Call::ResetAccount {
+            display_name: None,
+            default_workspace: tr("sign_in.default_workspace").to_string(),
+        });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
@@ -389,9 +417,17 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
+        let display_name = self.display_name.read(cx).value().trim().to_owned();
+        if display_name.is_empty() {
+            window.push_notification(tr("account.name_required").to_string(), cx);
+            return;
+        }
         self.screen = Screen::NeedsAccount { creating: true };
         cx.notify();
-        let request = bridge.call(Call::CreateAccount);
+        let request = bridge.call(Call::CreateAccount {
+            display_name,
+            default_workspace: tr("sign_in.default_workspace").to_string(),
+        });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
@@ -734,19 +770,33 @@ impl Render for WebShell {
                 .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
                 .into_any_element(),
             Screen::NeedsAccount { creating } => {
+                let empty = self.display_name.read(cx).value().trim().is_empty();
                 panel(&tr("web.create_title"), &tr("web.create_hint"), cx)
                     .child(
-                        Button::new("create-account")
-                            .primary()
-                            .label(if *creating {
-                                tr("web.creating_account")
-                            } else {
-                                tr("sign_in.create_account")
-                            })
-                            .loading(*creating)
-                            .disabled(*creating)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.create_account(window, cx)),
+                        Form::new()
+                            .child(
+                                Field::new()
+                                    .label(tr("account.your_name"))
+                                    .description(tr("account.name_hint"))
+                                    .child(
+                                        Input::new(&self.display_name)
+                                            .id("setup-display-name")
+                                            .aria_label(tr("account.your_name")),
+                                    ),
+                            )
+                            .footer(
+                                Button::new("create-account")
+                                    .primary()
+                                    .label(if *creating {
+                                        tr("web.creating_account")
+                                    } else {
+                                        tr("sign_in.create_account")
+                                    })
+                                    .loading(*creating)
+                                    .disabled(*creating || empty)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.create_account(window, cx)
+                                    })),
                             ),
                     )
                     .into_any_element()
