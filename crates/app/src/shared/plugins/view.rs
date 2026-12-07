@@ -730,6 +730,7 @@ impl PluginView {
 
     /// Draws a component's `variant` with the theme's colors for its
     /// meaning (section 5.8).
+    #[inline(never)]
     fn decorate(&self, component: &Value, element: AnyElement, cx: &App) -> AnyElement {
         let Some(variant) = component["variant"].as_str() else {
             return element;
@@ -975,6 +976,7 @@ impl PluginView {
 
     /// Applies the plugin's and the theme's rules for the component: those
     /// for its type, then those for its name, which win.
+    #[inline(never)]
     fn style_part(&self, component: &Value, element: AnyElement, cx: &App) -> AnyElement {
         let kind = component["type"].as_str().unwrap_or_default();
         let chain = self.chain();
@@ -995,10 +997,19 @@ impl PluginView {
         wrapper.into_any_element()
     }
 
+    /// A component: its containers here, which nest others, and every
+    /// other kind in [`Self::render_leaf`], so that each level of nesting
+    /// takes only a small stack frame, as a browser's stack is small.
     fn render_part(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let text = |name: &str| localized(&component[name]);
-        let id = component["id"].as_str().unwrap_or_default().to_owned();
+        match component["type"].as_str().unwrap_or_default() {
+            "column" | "row" => self.render_layout(component, cx),
+            "list" | "table" => self.render_collection(component, cx),
+            _ => self.render_leaf(component, cx),
+        }
+    }
+
+    #[inline(never)]
+    fn render_layout(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
         match component["type"].as_str().unwrap_or_default() {
             kind @ ("column" | "row") => {
                 let children: Vec<AnyElement> = component["children"]
@@ -1026,12 +1037,75 @@ impl PluginView {
                     v_flex().gap(gap).children(children).into_any_element()
                 }
             }
+            _ => div().into_any_element(),
+        }
+    }
+
+    #[inline(never)]
+    fn render_collection(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
+        match component["type"].as_str().unwrap_or_default() {
+            "list" => v_flex()
+                .gap_1()
+                .children(
+                    component["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|item| self.render_component(item, cx)),
+                )
+                .into_any_element(),
+            "table" => {
+                let columns: Vec<String> = component["columns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(localized)
+                    .collect();
+                v_flex()
+                    .gap_1()
+                    .child(h_flex().gap_2().children(columns.into_iter().map(|column| {
+                        div().flex_1().child(
+                            Label::new(column)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                    })))
+                    .children(
+                        component["rows"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|row| {
+                                h_flex()
+                                    .gap_2()
+                                    .children(row.as_array().into_iter().flatten().map(|cell| {
+                                        div().flex_1().child(self.render_component(cell, cx))
+                                    }))
+                            }),
+                    )
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
+        }
+    }
+
+    #[inline(never)]
+    fn render_leaf(&self, component: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let text = |name: &str| localized(&component[name]);
+        let id = component["id"].as_str().unwrap_or_default().to_owned();
+        // A field or choice may be named by its label without showing it,
+        // as a search field by its placeholder; a box has a height of rows.
+        let label_hidden = component["label_hidden"].as_bool() == Some(true);
+        let rows = component["rows"].as_u64().unwrap_or(4).clamp(1, 20);
+        match component["type"].as_str().unwrap_or_default() {
             "heading" => Label::new(text("text"))
                 .text_lg()
                 .font_weight(FontWeight::SEMIBOLD)
                 .into_any_element(),
+            // Its size comes from the view, so that a stylesheet can set it.
             "text" => {
-                let label = Label::new(text("text")).text_sm();
+                let label = Label::new(text("text"));
                 match component["emphasis"].as_str() {
                     Some("strong") => label.font_weight(FontWeight::SEMIBOLD),
                     Some("muted") => label.text_color(muted),
@@ -1128,7 +1202,9 @@ impl PluginView {
             "input" => match self.fields.get(&id).map(|field| field.state.clone()) {
                 Some(FieldState::Line(state)) => v_flex()
                     .gap_1()
-                    .child(Label::new(text("label")).text_sm())
+                    .when(!label_hidden, |this| {
+                        this.child(Label::new(text("label")).text_sm())
+                    })
                     .child(
                         Input::new(&state)
                             .id(control_id(&id))
@@ -1137,12 +1213,14 @@ impl PluginView {
                     .into_any_element(),
                 Some(FieldState::Area(state)) => v_flex()
                     .gap_1()
-                    .child(Label::new(text("label")).text_sm())
+                    .when(!label_hidden, |this| {
+                        this.child(Label::new(text("label")).text_sm())
+                    })
                     .child(
                         div().id(control_id(&id)).test_support().child(
                             Textarea::new(&state)
                                 .accessibility_id(control_id(&id))
-                                .h(px(120.))
+                                .h(rems(rows as f32 * 1.5 + 1.))
                                 .aria_label(SharedString::from(text("label"))),
                         ),
                     )
@@ -1167,9 +1245,14 @@ impl PluginView {
                     .unwrap_or_default();
                 v_flex()
                     .gap_1()
-                    .child(Label::new(text("label")).text_sm())
+                    .when(!label_hidden, |this| {
+                        this.child(Label::new(text("label")).text_sm())
+                    })
                     .child(
                         h_flex()
+                            .id(SharedString::from(format!("plugin-{id}-options")))
+                            .role(Role::Group)
+                            .aria_label(SharedString::from(text("label")))
                             .gap_1()
                             .flex_wrap()
                             .children(options.into_iter().enumerate().map(
@@ -1192,47 +1275,6 @@ impl PluginView {
                                         }))
                                 },
                             )),
-                    )
-                    .into_any_element()
-            }
-            "list" => v_flex()
-                .gap_1()
-                .children(
-                    component["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|item| self.render_component(item, cx)),
-                )
-                .into_any_element(),
-            "table" => {
-                let columns: Vec<String> = component["columns"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(localized)
-                    .collect();
-                v_flex()
-                    .gap_1()
-                    .child(h_flex().gap_2().children(columns.into_iter().map(|column| {
-                        div().flex_1().child(
-                            Label::new(column)
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                    })))
-                    .children(
-                        component["rows"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|row| {
-                                h_flex()
-                                    .gap_2()
-                                    .children(row.as_array().into_iter().flatten().map(|cell| {
-                                        div().flex_1().child(self.render_component(cell, cx))
-                                    }))
-                            }),
                     )
                     .into_any_element()
             }
@@ -1338,6 +1380,7 @@ impl Render for PluginView {
             .test_support()
             .w_full()
             .gap_3()
+            .text_sm()
             .themed(&self.chain(), cx)
             .child(self.render_component(&self.tree.clone(), cx))
             .when_some(self.error.clone(), |this, error| {

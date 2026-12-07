@@ -410,8 +410,8 @@ user interface components. Each component is a JSON object with a `type`:
 | `image` | `svg`, sanitized as for renderers; `label`, the text alternative |
 | `button` | `id`, `label`; `primary`, optional, a boolean |
 | `checkbox` | `id`, `label`, `checked` |
-| `input` | `id`, `label`, `value`; `placeholder`, optional; `secret`, optional, a boolean for fields whose value is hidden as it is typed and never shown again; `multiline`, optional, a boolean |
-| `select` | `id`, `label`, `value`, and `options`, an array of `{"value", "label"}` |
+| `input` | `id`, `label`, `value`; `placeholder`, optional; `secret`, optional, a boolean for fields whose value is hidden as it is typed and never shown again; `multiline`, optional, a boolean, with `rows`, optional, its height in lines, 1 to 20, 4 by default; `label_hidden`, optional, a boolean for a field named by its label without showing it, as a search field shows its placeholder |
+| `select` | `id`, `label`, `value`, and `options`, an array of `{"value", "label"}`, shown as buttons; `label_hidden`, optional, as for `input` |
 | `list` | `items`, an array of components |
 | `table` | `columns`, an array of header texts, and `rows`, arrays of components |
 | `divider` | None |

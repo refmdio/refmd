@@ -353,6 +353,8 @@ impl<B: Hooks> Workbench<B> {
         let Some(host) = self.plugin_host() else {
             return;
         };
+        // What the plugin opened shows now.
+        self.apply_openings(window, cx);
         let insertions = host.take_insertions();
         if host.take_wrote() {
             self.plugins_wrote(cx);
