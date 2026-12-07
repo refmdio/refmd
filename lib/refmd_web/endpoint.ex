@@ -52,7 +52,7 @@ defmodule RefmdWeb.Endpoint do
     headers: %{"cache-control" => "public, max-age=31536000, immutable"}
 
   # The official plugins the web client runs, named by their hashes
-  # (docs/plugins.md, section 7; mix refmd.web_plugins).
+  # (docs/plugins.md, section 8; mix refmd.web_plugins).
   plug Plug.Static,
     at: "/plugins/web",
     from: {:refmd, "priv/static/plugins/web"},

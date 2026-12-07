@@ -1,5 +1,5 @@
 //! Views of plugins' own, not of a document (docs/plugins.md, section
-//! 5.8), in tabs and in the right sidebar, and what plugins open in answer
+//! 6.10), in tabs and in the right sidebar, and what plugins open in answer
 //! to the user with `workspace.open` (section 2.4): a document, in the
 //! focused tab, a new one, or a pane to the right, or one of their views.
 

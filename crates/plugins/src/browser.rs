@@ -1,5 +1,5 @@
 //! Preparing a module for the browser's WebAssembly engine (docs/plugins.md,
-//! section 6). A browser offers no memory limit of its own for an instance, so
+//! section 7). A browser offers no memory limit of its own for an instance, so
 //! the module's memory is given a declared maximum of at most
 //! [`MEMORY_PAGES`], which the browser enforces when the plugin grows it.
 //! Imports other than the host function fail when the module is
@@ -135,7 +135,7 @@ fn write_leb(output: &mut Vec<u8>, mut value: u64) {
 }
 
 /// The wall-clock time of one request, host calls included, in
-/// milliseconds (section 6).
+/// milliseconds (section 7).
 pub const REQUEST_DEADLINE: f64 = 60_000.;
 /// The time a network request may take, in milliseconds.
 pub const FETCH_TIMEOUT: u32 = 30_000;

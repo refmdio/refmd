@@ -1,4 +1,4 @@
-//! Plugin views (docs/plugins.md, section 5.8): trees of components that a
+//! Plugin views (docs/plugins.md, section 5): trees of components that a
 //! plugin returns as JSON, drawn with the client's own components, whose
 //! controls send `view.event` and are replaced by the view the plugin
 //! returns. A view shows in a dialog, in a pane beside the editor, or as a
@@ -407,7 +407,7 @@ impl PluginView {
     }
 
     /// Tells the plugin when the theme changes, with `view.theme`, and shows
-    /// the view it returns (section 5.8).
+    /// the view it returns (section 5).
     fn follow_theme(&mut self, cx: &mut Context<Self>) {
         self._theme = Some(cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
             let theme = super::view_theme(cx);
@@ -729,7 +729,7 @@ impl PluginView {
     }
 
     /// Draws a component's `variant` with the theme's colors for its
-    /// meaning (section 5.8).
+    /// meaning (section 5).
     #[inline(never)]
     fn decorate(&self, component: &Value, element: AnyElement, cx: &App) -> AnyElement {
         let Some(variant) = component["variant"].as_str() else {

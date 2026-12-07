@@ -1,4 +1,4 @@
-//! The configuration dialog (docs/plugins.md, section 5.8; docs/plugins/git.md,
+//! The configuration dialog (docs/plugins.md, section 5; docs/plugins/git.md,
 //! "Configuration").
 
 use serde_json::{Value, json};

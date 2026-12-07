@@ -147,9 +147,9 @@ pub trait PluginStore {
     fn stop(&self, plugin: &str);
 }
 
-/// How often clients look for background tasks that are due (section 5.7).
+/// How often clients look for background tasks that are due (section 6.9).
 pub const TASK_CHECK: Duration = Duration::from_secs(60);
-/// The CPU time of a background task (section 6).
+/// The CPU time of a background task (section 7).
 pub const TASK_LIMIT: Duration = Duration::from_secs(10);
 
 /// When each background task of the enabled plugins last ran, which both

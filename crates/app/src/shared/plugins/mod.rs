@@ -124,7 +124,7 @@ pub trait PluginHost {
     fn take_wrote(&self) -> bool;
 
     /// The text plugins inserted in documents given to them since the last
-    /// call (section 5.4).
+    /// call (section 6.5).
     fn take_insertions(&self) -> Vec<Insertion> {
         Vec::new()
     }
@@ -167,7 +167,7 @@ fn hex(color: gpui_kit::Hsla) -> String {
 }
 
 /// The theme in use as plugins receive it in `view.open`, `view.event`,
-/// `view.theme`, and `render` (docs/plugins.md, section 5.8): its mode, key
+/// `view.theme`, and `render` (docs/plugins.md, section 5.12): its mode, key
 /// colors, and fonts, so that their drawings follow it.
 pub fn view_theme(cx: &gpui_kit::App) -> Value {
     use gpui_kit::component::ActiveTheme as _;
@@ -219,7 +219,7 @@ fn contribution_id(value: &Value) -> Option<String> {
     (!id.is_empty() && !id.contains('/') && id.len() <= 128).then(|| id.to_owned())
 }
 
-/// A command a plugin contributes (section 5.1).
+/// A command a plugin contributes (section 6.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginCommand {
     pub plugin: String,
@@ -272,7 +272,7 @@ pub fn commands(plugins: &[PluginInfo]) -> Vec<PluginCommand> {
         .collect()
 }
 
-/// A type of document a plugin defines (section 5.3).
+/// A type of document a plugin defines (section 6.11).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentType {
     pub plugin: String,
@@ -327,7 +327,7 @@ pub fn document_types(plugins: &[PluginInfo]) -> Vec<DocumentType> {
         .collect()
 }
 
-/// A pane a plugin shows beside the editor (section 5.4).
+/// A pane a plugin shows beside the editor (section 6.5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorPane {
     pub plugin: String,
@@ -360,7 +360,7 @@ pub fn panes(plugins: &[PluginInfo]) -> Vec<EditorPane> {
         .collect()
 }
 
-/// A view of a plugin's own, not of a document (section 5.8): shown in a
+/// A view of a plugin's own, not of a document (section 6.10): shown in a
 /// tab, or in the right sidebar with a button in its header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnView {
@@ -417,7 +417,7 @@ pub fn inserts(plugins: &[PluginInfo], plugin: &str) -> bool {
         .any(|info| info.id == plugin && info.enabled && declares(info, "insertions"))
 }
 
-/// What a document processor does (section 5.5).
+/// What a document processor does (section 6.7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProcessorKind {
     /// Turns a document's text into a new text.

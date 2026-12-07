@@ -1,5 +1,5 @@
 //! The official Mermaid renderer: turns ```mermaid code blocks into SVG with
-//! Merman (docs/plugins.md, section 5.2). It needs no capability: the block's
+//! Merman (docs/plugins.md, section 6.3). It needs no capability: the block's
 //! source is its only input.
 
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
@@ -24,7 +24,7 @@ pub struct Mermaid;
 #[derive(Deserialize)]
 struct RenderParams {
     source: String,
-    /// The client's theme (docs/plugins.md, section 5.8), or the mode alone
+    /// The client's theme (docs/plugins.md, section 5.12), or the mode alone
     /// as clients before it sent it.
     #[serde(default)]
     theme: Value,

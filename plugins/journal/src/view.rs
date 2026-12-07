@@ -1,4 +1,4 @@
-//! The journal's view (docs/plugins.md, section 5.8): a box to write an
+//! The journal's view (docs/plugins.md, section 5): a box to write an
 //! entry in, the activity of the last weeks, filters by tag and text, and
 //! the entries newest first, grouped by day, each editable and deletable.
 

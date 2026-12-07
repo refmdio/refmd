@@ -1,6 +1,6 @@
 //! The desktop's renderings and images for the shared preview
 //! (`shared::preview`): ```mermaid and ```math blocks rendered by the official
-//! plugins in Wasmtime (docs/plugins.md, section 5.2), and images of
+//! plugins in Wasmtime (docs/plugins.md, section 6.3), and images of
 //! attachments from the engine.
 
 use std::collections::HashMap;

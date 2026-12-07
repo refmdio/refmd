@@ -96,15 +96,24 @@ product does and the qualities it must have.
 ### 1.5 Extensions
 
 - **F-EXT-1** Plugins extend the client with:
-  - commands;
+  - commands, in the command palette, the ribbon, menus, and toolbars, and
+    choices that the user narrows by typing;
+  - views of their own design, written as templates and stylesheets: in
+    dialogs, tabs, both sidebars, panes beside documents, the status bar,
+    and headers above documents;
   - renderers that turn embedded notations, such as fenced code blocks, into
-    images;
-  - document types with their own views;
-  - editor extensions, such as panes, decorations, and text insertion;
+    images or views, and inline parts that change how matching text is
+    shown;
+  - document types with their own views, and previews that show Markdown
+    documents in another form beside their text as it is typed;
+  - editor extensions, such as panes, decorations, parts among the text,
+    keys, pasting, completion, and text insertion;
+  - decorations of the file tree and tabs;
   - document processing, such as conversion, formatting, and import and export
     formats;
-  - plugin data;
-  - background tasks.
+  - access to documents' metadata, search, attachments, and the client's
+    commands;
+  - events, plugin data, settings, and background tasks.
 
   Documents of plugin-defined types and plugin data are encrypted and
   synchronized like documents. Plugins run isolated from the application and
@@ -127,6 +136,10 @@ product does and the qualities it must have.
 - **F-EXT-7** A journal of short entries, each with the time it was written,
   shown newest first with tags and the activity of the last weeks, is
   provided as an official plugin, installed and enabled by default.
+- **F-EXT-8** The plugin interface is sufficient for the kinds of plugins
+  people use in note-taking applications, as [Plugins](plugins.md), section
+  10, lists them, except those that would leave the plugins' confinement,
+  such as running programs on the device.
 
 ### 1.6 Accounts and Administration
 
@@ -204,6 +217,7 @@ current browser on the same hardware, with a network round-trip time of at most
 | Opening a document of 100 KiB that is not cached | 2 s |
 | Replacing all keys of a workspace with 10,000 resources | 2 s |
 | Search across 10,000 documents | 200 ms |
+| A plugin's preview shows a keystroke, for a document of 50 slides (95th percentile) | 200 ms |
 | Initial web download, compressed, excluding fonts loaded on demand | 10 MiB |
 
 ### 2.4 Offline Use
@@ -266,6 +280,15 @@ RefMD is under development. These requirements are not met yet:
 - **Accessibility** (section 2.5). The web client does not expose its
   interface to screen readers yet ([Accessibility](accessibility.md),
   section 5).
+- **Plugins** (F-EXT-1, F-EXT-8). The clients still draw plugin views from
+  a fixed set of components, and lack the templates, stylesheets, updates,
+  and contributions of [Plugins](plugins.md), sections 5 and 6, that the
+  earlier format did not have: choices, inline parts, widgets, keys,
+  pasting, completion, previews, status bar items, document headers, file
+  tree decorations, settings, full screen, and the drawing surface, and the
+  host functions for metadata, search, attachments, renaming, moving,
+  deleting, and the client's commands. The kit for Rust does not embed
+  templates and stylesheets or type the host functions yet.
 - **Platforms** (section 2.1). The desktop client has been tested on Linux
   only: its macOS and Windows packages are built by the release workflow but
   have not been run on those systems. The web client has been tested in

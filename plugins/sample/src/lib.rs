@@ -1,5 +1,5 @@
 //! A sample plugin with one contribution of each kind (docs/plugins.md,
-//! section 5), which the clients' tests run; it is not bundled with them.
+//! section 6), which the clients' tests run; it is not bundled with them.
 //!
 //! - The command `greet` inserts `Hello` at the caret of the active document.
 //! - Documents of the type `counter` show a count, kept in the document's

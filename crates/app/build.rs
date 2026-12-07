@@ -1,5 +1,5 @@
 //! Embeds the official plugins in the desktop client when they have been
-//! built (docs/plugins.md, section 7): `cargo build --release --target
+//! built (docs/plugins.md, section 8): `cargo build --release --target
 //! wasm32-unknown-unknown` in `plugins/`. Without them the client still
 //! builds, and looks for the modules at run time instead.
 //!

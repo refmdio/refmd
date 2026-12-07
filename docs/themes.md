@@ -354,8 +354,8 @@ limited only where a theme could otherwise harm the user:
   reach the platform's font code with a hostile font, and a font named after
   a bundled face could replace it.
 - **Restyle the client from a plugin.** A plugin's stylesheet styles only its
-  own views (section 10), so that a plugin cannot alter or imitate the
-  client's own interface.
+  own views (section 10), so that a plugin cannot alter the client's own
+  interface.
 - **Make styles take unbounded work.** `var()` substitution has a budget per
   value and per part (section 4.1).
 - **Hide or disguise what protects the user.** The warning that history has
@@ -401,7 +401,7 @@ client with `--default-theme`, or opening the web client with
 
 ## 9. Installation
 
-Themes are installed like plugins ([Plugins](plugins.md), section 7):
+Themes are installed like plugins ([Plugins](plugins.md), section 8):
 
 - from a file, or from an HTTPS address, whose package is recorded with its
   SHA-384 hash; the web client downloads without credentials, so the address
@@ -418,27 +418,29 @@ between devices or shared through workspaces.
 
 ## 10. Plugin Views
 
-Plugin views ([Plugins](plugins.md), section 5.8) are drawn with the client's
-components, so tokens apply to them as to the rest of the interface. Their
-parts are styled as follows:
+Plugin views ([Plugins](plugins.md), section 5) are markup that the client
+draws with its own interface engine, so tokens apply to them as to the rest
+of the interface, and the client's default stylesheet for their elements is
+written with the tokens' variables. Their parts are styled as follows:
 
 - Every view is a `plugin-view` part with the attribute `id`, the plugin's
   identifier: `plugin-view[id="org.example.kanban"]`.
-- Parts named by the plugin match their `name` inside their view:
-  `plugin-view[id="org.example.kanban"] lane-title`. Names of plugins match
-  only inside their own plugin's views.
-- Components match their type as a name too (`card`, `board`, `button`,
-  `heading`, and so on), and their `variant` as `[variant="badge"]`.
+- Inside it, rules name the view's elements as a plugin's own stylesheet
+  does: by element, class, identifier, and attribute, as
+  `plugin-view[id="org.example.kanban"] .card` or
+  `plugin-view[id="org.example.kanban"] h2`. These names are not checked
+  against the vocabulary of section 4.3, and they match only inside the
+  plugin's views; a plugin's classes are its own, and its author documents
+  the ones themes may rely on.
 
-A plugin may include a stylesheet in its manifest, as the string `style`, in
-the language of section 4. Every selector must begin with exactly its own
-`plugin-view[id="…"]`, without states, followed by the parts it styles;
-rules with any other selector are ignored. Rules apply
-in this order, later ones winning: the client's own styles, the plugin's
-stylesheet, the theme's rules, and the theme's settings. The limits and
-contrast measurement of section 8 apply to plugin views as well.
+A plugin's stylesheet uses the language of section 4 with the additions of
+[Plugins](plugins.md), section 5.6, and applies only to the plugin's views,
+without a prefix. Rules apply in this order, later ones winning: the client's
+default stylesheet, the plugin's stylesheet and `style` attributes, the
+theme's rules, and the theme's settings. The limits and contrast measurement
+of section 8 apply to plugin views as well.
 
 Plugins should style their views with the design token variables of
-section 4.1 and with variants rather than with fixed colors, so that their
-views follow every theme, including the high-contrast theme. Fixed colors
-are allowed; their contrast is measured like a theme's.
+section 4.1 rather than with fixed colors, so that their views follow every
+theme, including the high-contrast theme. Fixed colors are allowed; their
+contrast is measured like a theme's.

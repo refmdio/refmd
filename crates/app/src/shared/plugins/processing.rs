@@ -1,4 +1,4 @@
-//! Document processing by plugins (docs/plugins.md, section 5.5):
+//! Document processing by plugins (docs/plugins.md, section 6.7):
 //! conversions that turn a document into a new text, import formats that
 //! turn a file into Markdown documents, and export formats that turn a
 //! document into a file. These are the entry points both clients' import,

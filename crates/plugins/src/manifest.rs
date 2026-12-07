@@ -32,7 +32,7 @@ pub struct Manifest {
     pub style: Option<String>,
 }
 
-/// The contributions a plugin declares (docs/plugins.md, section 5).
+/// The contributions a plugin declares (docs/plugins.md, section 6).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Contributions {
     #[serde(default)]
@@ -48,10 +48,10 @@ pub struct Contributions {
     #[serde(default)]
     pub tasks: Vec<Task>,
     /// Views of the plugin's own, not of a document, shown in a tab or the
-    /// right sidebar (section 5.8).
+    /// right sidebar (section 6.10).
     #[serde(default)]
     pub views: Vec<serde_json::Value>,
-    /// The events the client sends the plugin (section 5.9).
+    /// The events the client sends the plugin (section 6.17).
     #[serde(default)]
     pub events: Vec<String>,
 }

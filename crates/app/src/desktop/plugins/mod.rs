@@ -31,7 +31,7 @@ pub use crate::shared::plugins::manager::{
 use crate::shared::plugins::manager::{Official, PluginStore, SETTING, module_setting};
 use host::{HostServices, Notice};
 
-/// The CPU time of a request (docs/plugins.md, section 6).
+/// The CPU time of a request (docs/plugins.md, section 7).
 pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 pub use crate::shared::plugins::manager::TASK_LIMIT;
 
@@ -306,7 +306,7 @@ impl PluginManager {
                     running.services().context = job.documents.iter().cloned().collect();
                     let result = running.request(&job.method, job.params, job.documents, job.limit);
                     // An instance that trapped or ran out of time is
-                    // discarded (docs/plugins.md, section 2.6).
+                    // discarded (docs/plugins.md, section 2.7).
                     if let Err(error) = &result
                         && (error.code == "limit"
                             || error.message.contains("wasm trap")

@@ -233,7 +233,7 @@ plugins, so the clients treat what they contain as untrusted:
   only addresses of origins the plugin was granted.
 - Images are drawn only from data carried in the content or in attachments,
   never fetched from other servers, which would learn who reads the document
-  and when. SVG images are sanitized as for plugins (plugins, section 5.2)
+  and when. SVG images are sanitized as for plugins (plugins, section 5.8)
   and drawn at most 4096 pixels wide and high. Raster images are decoded only
   when their header shows at most 16,384 pixels in each direction and 50
   million pixels in all frames.
@@ -300,6 +300,10 @@ plugins, so the clients treat what they contain as untrusted:
   limit of five in ten minutes and twenty a day; each shows the device's own
   description, which nothing verifies. Approval needs the prompt itself, which
   shows the emoji, and denying offers to sign out every device.
+- **N20. Plugin interfaces.** A plugin's views are drawn in the client's
+  window, and a plugin can make them look like the client's own interface,
+  including its prompts. Installing a plugin is the user's decision to trust
+  its publisher.
 
 ## 5. Assumptions
 

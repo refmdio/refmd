@@ -1,4 +1,4 @@
-//! The web client's plugin worker (docs/plugins.md, section 6). The page
+//! The web client's plugin worker (docs/plugins.md, section 7). The page
 //! starts one for each plugin it runs.
 #![cfg_attr(target_arch = "wasm32", no_main)]
 

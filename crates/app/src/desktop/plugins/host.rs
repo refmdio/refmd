@@ -46,7 +46,7 @@ pub struct HostServices {
     /// The plugin, and the identifiers of its document types.
     plugin: String,
     types: Vec<String>,
-    /// Text the plugin inserted in documents given to it (section 5.4).
+    /// Text the plugin inserted in documents given to it (section 6.5).
     insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
     /// What it opened in answer to the user.
     openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,

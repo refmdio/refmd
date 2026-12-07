@@ -1,6 +1,6 @@
 //! The sample plugin (plugins/sample) in the desktop workbench: a document
 //! of its type, its pane, decorations, insertion at the caret, and its
-//! conversion, import, and export formats (docs/plugins.md, section 5).
+//! conversion, import, and export formats (docs/plugins.md, section 6).
 //! Build it first: `cargo build --release --target wasm32-unknown-unknown`
 //! in `plugins/`; the test is skipped without it.
 
@@ -777,7 +777,7 @@ fn typed_documents_open_without_a_split_view(cx: &mut TestAppContext) {
 /// A plugin installed from its module, granted nothing, shows views of its
 /// own in a tab and in the right sidebar, lists, creates, and opens
 /// documents of its own type in the workspace shown, and opens its view
-/// from a command (docs/plugins.md, sections 2.4 and 5.8).
+/// from a command (docs/plugins.md, sections 2.4 and 6.10).
 #[gpui_kit::test]
 fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) {
     init(cx);

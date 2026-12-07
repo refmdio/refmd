@@ -1,5 +1,5 @@
 //! The official mathematics renderer: turns ```math code blocks and `$…$`
-//! formulas into SVG with RaTeX (docs/plugins.md, section 5.2). Glyphs are
+//! formulas into SVG with RaTeX (docs/plugins.md, section 6.3). Glyphs are
 //! outlined from the embedded KaTeX fonts, so the image needs no fonts. It
 //! needs no capability.
 

@@ -1,4 +1,4 @@
-//! The web client's plugin worker (docs/plugins.md, sections 2 and 6): one
+//! The web client's plugin worker (docs/plugins.md, sections 2 and 7): one
 //! dedicated worker per plugin runs its module with the browser's
 //! WebAssembly engine. Host functions are checked by the same [`Dispatcher`]
 //! as on the desktop. The current time and network requests are answered in

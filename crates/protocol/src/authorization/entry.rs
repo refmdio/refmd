@@ -84,7 +84,7 @@ pub struct WorkspaceSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivateSettings {
     pub name: Vec<u8>,
-    /// Plugins that members are offered to install (plugins, section 7).
+    /// Plugins that members are offered to install (plugins, section 8).
     pub recommended_plugins: Vec<RecommendedPlugin>,
 }
 

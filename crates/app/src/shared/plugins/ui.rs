@@ -1,4 +1,4 @@
-//! What plugins add to the workbench (docs/plugins.md, section 5): their
+//! What plugins add to the workbench (docs/plugins.md, section 6): their
 //! commands and processors in the command palette and the document menu,
 //! documents of their types in tabs, panes beside the editor, decorations
 //! over its text, and the caret after text they insert.
@@ -90,7 +90,7 @@ pub struct PluginUi {
     >,
     pub side_view: Option<((String, String), Entity<PluginView>)>,
     /// The document last said to be opened, and the documents of the
-    /// workspace shown as last said to have changed (section 5.9).
+    /// workspace shown as last said to have changed (section 6.17).
     opened: Option<(ItemId, ItemId)>,
     listed: Option<(ItemId, u64)>,
     /// The view a plugin's command showed last, in a dialog.

@@ -1,4 +1,4 @@
-//! Plugins in the web client (docs/plugins.md, sections 2, 6, and 7): each
+//! Plugins in the web client (docs/plugins.md, sections 2, 7, and 8): each
 //! plugin runs in its own dedicated worker (`refmd_plugins::worker`), with
 //! the browser's WebAssembly engine. The page starts a worker when the
 //! plugin is first needed, gives it the module with its memory limited and

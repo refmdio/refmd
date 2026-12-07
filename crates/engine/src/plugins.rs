@@ -1,5 +1,5 @@
-//! What the engine keeps for plugins (docs/plugins.md, sections 3, 5.6, and
-//! 7): their data in documents and in each workspace's plugin data resource,
+//! What the engine keeps for plugins (docs/plugins.md, sections 3, 6.8, and
+//! 8): their data in documents and in each workspace's plugin data resource,
 //! which is encrypted and synchronized like a document, their secrets on
 //! this device, and the device's plugin settings.
 

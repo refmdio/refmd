@@ -85,7 +85,7 @@ pub struct HostAnswer {
     /// Whether the plugin changed documents or data, which must be sent.
     pub wrote: bool,
     /// Text inserted in a document given in the request, as at its caret:
-    /// the document and the byte offset after the insertion (section 5.4).
+    /// the document and the byte offset after the insertion (section 6.5).
     pub insertion: Option<(String, usize)>,
     /// What the plugin opened.
     pub opening: Option<Opening>,

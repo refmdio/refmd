@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::PluginError;
 use crate::capability::{Capability, Grants};
 
-/// The most host calls during one request (docs/plugins.md, section 6).
+/// The most host calls during one request (docs/plugins.md, section 7).
 pub const MAX_CALLS_PER_REQUEST: u32 = 10_000;
 
 /// What the client does for plugins, after the dispatcher has checked the
@@ -246,7 +246,7 @@ impl Dispatcher {
                 let document = text("document")?;
                 // Without `documents:write`, only a document of the
                 // plugin's own type given in the request, which the client
-                // checks (section 5.3).
+                // checks (section 6.11).
                 let own = !self.grants.allows(&Capability::WriteDocuments);
                 if own && !self.context.contains(&document) {
                     self.require(&Capability::WriteDocuments)?;

@@ -169,7 +169,7 @@ without the extension, with `%` escapes decoded.
 
 ## 6. Limits
 
-Plugins run within the limits of [Plugins](../plugins.md), section 6. Waiting
+Plugins run within the limits of [Plugins](../plugins.md), section 7. Waiting
 for the server does not count against the CPU time limit. A synchronization
 holds the fetched objects in memory, so repositories whose
 history since the last synchronization exceeds about 50 MB may exceed the

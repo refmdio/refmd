@@ -1,5 +1,5 @@
 //! Running plugins in Wasmtime on native targets (docs/plugins.md, sections 2
-//! and 6).
+//! and 7).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,7 +147,7 @@ impl<S: Services + 'static> Instance<S> {
                  length: i32|
                  -> wasmtime::Result<i64> {
                     // Time spent in host functions does not count against the
-                    // CPU time limit (docs/plugins.md, section 6).
+                    // CPU time limit (docs/plugins.md, section 7).
                     let remaining = {
                         let state = caller.data();
                         state.budget.saturating_sub(state.resumed.elapsed())
