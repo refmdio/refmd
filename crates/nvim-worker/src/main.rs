@@ -503,7 +503,11 @@ mod wasm {
                             st.write_bytes(ev_p + i * 32 + 10, &[tag_b[0]]);
                         }
                     }
-                    let _ = Atomics::wait_with_timeout(&st.ring_ctrl, 3, 0, sleep_ms);
+                    let head = Atomics::load(&st.ring_ctrl, 0).unwrap_or(0);
+                    let tail = Atomics::load(&st.ring_ctrl, 1).unwrap_or(0);
+                    if head == tail {
+                        let _ = Atomics::wait_with_timeout(&st.ring_ctrl, 3, 0, sleep_ms);
+                    }
                     st.write_u32(nev_p, nsubs);
                     ESUCCESS
                 },

@@ -155,6 +155,13 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
         DesktopNvim::sync_text(self, text, cursor);
     }
 
+    fn set_cursor(&self, line: usize, col: usize) {
+        if let Ok(mut bridge) = self.bridge.lock() {
+            let frame = bridge.push_cursor(line, col);
+            self.stdin.push(&frame);
+        }
+    }
+
     fn drain_events(&self) -> Vec<NvimEvent> {
         DesktopNvim::drain_events(self)
     }

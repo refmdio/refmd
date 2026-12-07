@@ -187,6 +187,11 @@ impl NvimRuntime for WebNvim {
         }
     }
 
+    fn set_cursor(&self, line: usize, col: usize) {
+        let frame = self.shared.borrow_mut().bridge.push_cursor(line, col);
+        self.write_stdin(&frame);
+    }
+
     fn drain_events(&self) -> Vec<NvimEvent> {
         self.shared.borrow_mut().events.drain(..).collect()
     }

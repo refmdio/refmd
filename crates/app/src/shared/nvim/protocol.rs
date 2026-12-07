@@ -172,6 +172,15 @@ pub fn encode_exec_lua(msgid: u64, code: &str, args: Vec<Value>) -> Vec<u8> {
     )
 }
 
+/// Encodes `_G.__refmd_set_cursor(row, col)`.
+pub fn encode_set_cursor(msgid: u64, row: usize, col: usize) -> Vec<u8> {
+    encode_exec_lua(
+        msgid,
+        "_G.__refmd_set_cursor(...)",
+        vec![Value::Uint(row as u64), Value::Uint(col as u64)],
+    )
+}
+
 /// Encodes a call to the bootstrap helper `_G.__refmd_apply_diff(start, end, lines, row, col)`
 /// which updates only the changed line range and returns the resulting
 /// `changedtick` so the bridge can ignore its own echo without race conditions.
@@ -259,6 +268,15 @@ _G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor)
   end
   notify_state()
   return vim.api.nvim_buf_get_changedtick(0)
+end
+
+_G.__refmd_set_cursor = function(row, col)
+  local total = vim.api.nvim_buf_line_count(0)
+  local r = math.max(1, math.min(row + 1, total))
+  local line_text = vim.api.nvim_buf_get_lines(0, r - 1, r, false)[1] or ""
+  local c = math.max(0, math.min(col, #line_text))
+  pcall(vim.api.nvim_win_set_cursor, 0, { r, c })
+  notify_state()
 end
 
 local grp = vim.api.nvim_create_augroup("RefmdBridge", { clear = true })

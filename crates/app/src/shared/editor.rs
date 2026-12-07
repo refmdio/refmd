@@ -157,6 +157,15 @@ impl<B: Backend> DocumentEditor<B> {
         self.nvim.as_ref().map(|_| (self.nvim_ready, &self.nvim_state))
     }
 
+    fn nvim_is_non_insert(&self) -> bool {
+        self.nvim.is_some()
+            && self.nvim_ready
+            && !matches!(
+                self.nvim_state.mode,
+                super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+            )
+    }
+
     fn update_nvim_marks(&mut self, cx: &mut Context<Self>) {
         let mut decorations = Vec::new();
         if self.nvim.is_some() && self.nvim_ready {
@@ -228,6 +237,9 @@ impl<B: Backend> DocumentEditor<B> {
             if focused {
                 self.sync_nvim_buffer(cx);
                 self.nvim_was_focused = true;
+                if self.nvim_is_non_insert() && self.body.focus_handle(cx).is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
             }
             changed = true;
         } else if self.nvim_ready && !focused {
@@ -236,6 +248,9 @@ impl<B: Backend> DocumentEditor<B> {
         } else if self.nvim_ready && focused && !self.nvim_was_focused {
             self.nvim_was_focused = true;
             self.sync_nvim_buffer(cx);
+            if self.nvim_is_non_insert() && self.body.focus_handle(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
         }
 
         let events = rt.drain_events();
@@ -246,6 +261,10 @@ impl<B: Backend> DocumentEditor<B> {
                     if focused {
                         self.sync_nvim_buffer(cx);
                         self.nvim_was_focused = true;
+                        if self.nvim_is_non_insert() && self.body.focus_handle(cx).is_focused(window)
+                        {
+                            window.focus(&self.focus, cx);
+                        }
                     }
                     changed = true;
                 }
@@ -262,15 +281,26 @@ impl<B: Backend> DocumentEditor<B> {
                     let prev_mode = self.nvim_state.mode;
                     let (line, col) = (state.line, state.col);
                     self.nvim_state = state;
-                    if self.nvim_state.mode != super::nvim::NvimMode::Insert
-                        || prev_mode != super::nvim::NvimMode::Insert
-                    {
+                    let was_insert = matches!(
+                        prev_mode,
+                        super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+                    );
+                    let is_insert = matches!(
+                        self.nvim_state.mode,
+                        super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+                    );
+                    if !is_insert || !was_insert {
                         let text = self.body.read(cx).value().to_string();
                         let offset = super::nvim::nvim_pos_to_byte_offset(&text, line, col);
                         let pos = position(&text, offset);
                         self.body.update(cx, |body, cx| {
                             body.set_cursor_position(pos, window, cx);
                         });
+                    }
+                    if !was_insert && is_insert {
+                        self.body.update(cx, |body, cx| body.focus(window, cx));
+                    } else if !is_insert && self.body.focus_handle(cx).is_focused(window) {
+                        window.focus(&self.focus, cx);
                     }
                     changed = true;
                 }
@@ -298,6 +328,9 @@ impl<B: Backend> DocumentEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.title.focus_handle(cx).is_focused(window) {
+            return;
+        }
         let Some(rt) = self.nvim.clone() else {
             return;
         };
@@ -325,6 +358,7 @@ impl<B: Backend> DocumentEditor<B> {
             }
             self.sync_nvim_buffer(cx);
             rt.send_input("<Esc>");
+            window.prevent_default();
             cx.stop_propagation();
             self.poll_nvim(window, cx);
             return;
@@ -338,6 +372,7 @@ impl<B: Backend> DocumentEditor<B> {
             ks.modifiers.shift,
         ) {
             rt.send_input(&keys);
+            window.prevent_default();
             cx.stop_propagation();
             self.poll_nvim(window, cx);
         }
@@ -1035,7 +1070,11 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         }
                         cx.stop_propagation();
                         this.save_now(cx);
-                        this.body.update(cx, |body, cx| body.focus(window, cx));
+                        if this.nvim_is_non_insert() {
+                            window.focus(&this.focus, cx);
+                        } else {
+                            this.body.update(cx, |body, cx| body.focus(window, cx));
+                        }
                     }))
                     .child(title_field(&self.title, self.editable)),
             )
@@ -1043,9 +1082,22 @@ impl<B: Backend> Render for DocumentEditor<B> {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        this.handle_nvim_key(event, window, cx);
-                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if this.nvim_is_non_insert()
+                                && let Some(rt) = this.nvim.clone()
+                            {
+                                let text = this.body.read(cx).value().to_string();
+                                let cursor = this.body.read(cx).cursor();
+                                let (line, col) =
+                                    super::nvim::byte_offset_to_nvim_pos(&text, cursor);
+                                rt.set_cursor(line, col);
+                                window.focus(&this.focus, cx);
+                                this.poll_nvim(window, cx);
+                            }
+                        }),
+                    )
                     .child(
                         Editor::new(&self.body)
                             .gutter_style(line_numbers(cx))
@@ -1112,7 +1164,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                                     menu
                                 }
                             })
-                            .readonly(!self.editable)
+                            .readonly(!self.editable || self.nvim_is_non_insert())
                             .h_full()
                             .appearance(false)
                             .themed_text(&chain, cx)
@@ -1126,7 +1178,8 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     // Before the text area takes them: Enter, Tab, and
                     // Shift+Tab in Markdown lists and quotes.
                     .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                        if !action.secondary
+                        if !this.nvim_is_non_insert()
+                            && !action.secondary
                             && !action.shift
                             && this.list_key(ListKey::Enter, window, cx)
                         {
@@ -1134,12 +1187,14 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         }
                     }))
                     .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                        if this.list_key(ListKey::Indent, window, cx) {
+                        if !this.nvim_is_non_insert() && this.list_key(ListKey::Indent, window, cx)
+                        {
                             cx.stop_propagation();
                         }
                     }))
                     .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
-                        if this.list_key(ListKey::Outdent, window, cx) {
+                        if !this.nvim_is_non_insert() && this.list_key(ListKey::Outdent, window, cx)
+                        {
                             cx.stop_propagation();
                         }
                     })),
@@ -1147,6 +1202,9 @@ impl<B: Backend> Render for DocumentEditor<B> {
         v_flex()
             .id("document-editor")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_nvim_key(event, window, cx);
+            }))
             .relative()
             .size_full()
             .min_h_0()

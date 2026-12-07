@@ -138,6 +138,8 @@ pub trait NvimRuntime {
     fn send_input(&self, keys: &str);
     /// Synchronizes RefMD document text into Neovim using minimal line diffs.
     fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>);
+    /// Moves Neovim's cursor to `(0-based line, 0-based UTF-8 byte column)`.
+    fn set_cursor(&self, line: usize, col: usize);
     /// Drains all pending events without blocking.
     fn drain_events(&self) -> Vec<NvimEvent>;
 }
@@ -221,6 +223,12 @@ impl NvimBridge {
         let frame = protocol::encode_apply_diff(id, prefix, old_end, replacement, cursor);
         self.lines = new_lines;
         Some(frame)
+    }
+
+    /// Encodes a cursor move request for Neovim.
+    pub fn push_cursor(&mut self, line: usize, col: usize) -> Vec<u8> {
+        let id = self.next_id();
+        protocol::encode_set_cursor(id, line, col)
     }
 
     /// Handles one decoded RPC message from Neovim and returns any UI events.
