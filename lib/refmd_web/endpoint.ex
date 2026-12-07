@@ -59,6 +59,14 @@ defmodule RefmdWeb.Endpoint do
     gzip: true,
     headers: %{"cache-control" => "public, max-age=31536000, immutable"}
 
+  # Optional Neovim WASI binary and minimal runtime, fetched on demand when
+  # the user enables Neovim mode (mix refmd.nvim_assets).
+  plug Plug.Static,
+    at: "/nvim",
+    from: {:refmd, "priv/static/nvim"},
+    gzip: true,
+    headers: %{"cache-control" => "public, max-age=31536000, immutable"}
+
   plug Plug.Static,
     at: "/",
     from: :refmd,

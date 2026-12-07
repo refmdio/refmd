@@ -108,11 +108,13 @@ defmodule Refmd.MixProject do
         "compile",
         "refmd.web_fonts",
         "refmd.web_plugins",
+        "refmd.nvim_assets",
         "rekindle.build web"
       ],
       "assets.deploy": [
         "refmd.web_fonts --require",
         "refmd.web_plugins --require",
+        "refmd.nvim_assets --require",
         "rekindle.build web --release",
         "phx.digest"
       ],
