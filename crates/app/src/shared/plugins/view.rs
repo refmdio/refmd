@@ -293,6 +293,8 @@ pub struct PluginView {
     /// source their marks were highlighted on.
     #[allow(clippy::type_complexity)]
     markdowns: RefCell<HashMap<String, (String, Entity<TextViewState>, Option<String>, u64)>>,
+    /// Drawing surfaces (`refmd-canvas`), by element id.
+    canvases: RefCell<HashMap<String, (Entity<super::canvas::PluginCanvas>, Subscription)>>,
     /// The field that has the focus in this frame, which matches `:focus`,
     /// and its containers `:focus-within`.
     focused_field: Option<String>,
@@ -387,6 +389,7 @@ impl PluginView {
             size: Rc::new(Cell::new((RENDER_WIDTH as f32, 600.))),
             ticking: None,
             markdowns: RefCell::default(),
+            canvases: RefCell::default(),
             focused_field: None,
             scroll: ScrollHandle::new(),
             pending_text: None,
@@ -1652,11 +1655,8 @@ impl PluginView {
             "refmd-list" => self.list(element, element_id, refinement, &inner, cx),
             "refmd-timer" | "refmd-clock" => self.clock(element, refinement),
             "refmd-menu" => div().into_any_element(),
-            "refmd-canvas" | "refmd-editor" => {
-                let mut wrapper = div().child(crate::i18n::tr("plugins.view_part_unavailable"));
-                wrapper.style().refine(&refinement);
-                wrapper.into_any_element()
-            }
+            "refmd-editor" => self.textarea(element, refinement, cx),
+            "refmd-canvas" => self.canvas(element, element_id, refinement, cx),
             "details" => self.details(element, element_id, refinement, &inner, cx),
             "hr" => {
                 let mut rule = div().w_full();
@@ -2243,6 +2243,62 @@ impl PluginView {
                 menu
             })
             .into_any_element()
+    }
+
+    fn canvas(
+        &self,
+        element: &Element,
+        element_id: ElementId,
+        refinement: StyleRefinement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = element
+            .id()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{element_id:?}"));
+        let shapes_attr = element.attribute("shapes").unwrap_or("shapes");
+        let shapes = self
+            .data
+            .get(shapes_attr)
+            .map(super::canvas::parse_shapes)
+            .unwrap_or_default();
+        let tools = super::canvas::parse_tools(element.attribute("tools"));
+        let target = element.id().map(str::to_owned);
+        let entity = {
+            let mut canvases = self.canvases.borrow_mut();
+            if let Some((existing, _)) = canvases.get(&key) {
+                let existing = existing.clone();
+                drop(canvases);
+                existing.update(cx, |canvas, cx| canvas.sync(shapes, tools, cx));
+                existing
+            } else {
+                let entity = cx.new(|cx| super::canvas::PluginCanvas::new(shapes, tools, cx));
+                let sub = cx.subscribe(&entity, move |this, _, event, cx| {
+                    let super::canvas::CanvasEvent::Shapes {
+                        added,
+                        changed,
+                        removed,
+                    } = event;
+                    if let Some(target) = &target {
+                        this.event(
+                            target,
+                            "shapes",
+                            json!({
+                                "added": added,
+                                "changed": changed,
+                                "removed": removed,
+                            }),
+                            cx,
+                        );
+                    }
+                });
+                canvases.insert(key, (entity.clone(), sub));
+                entity
+            }
+        };
+        let mut wrapper = div().id(element_id).w_full().child(entity);
+        wrapper.style().refine(&refinement);
+        wrapper.into_any_element()
     }
 
     fn details(
@@ -2906,18 +2962,22 @@ fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, String, bool, b
         };
         let text_input = element.tag == "input"
             && !matches!(element.attribute("type"), Some("checkbox" | "radio"));
-        if (text_input || element.tag == "textarea")
+        if (text_input || matches!(element.tag.as_str(), "textarea" | "refmd-editor"))
             && let Some(id) = element.id()
         {
+            let value = element
+                .attribute("value")
+                .map(str::to_owned)
+                .unwrap_or_else(|| element.text());
             out.push((
                 id.to_owned(),
-                element.attribute("value").unwrap_or_default().to_owned(),
+                value,
                 element
                     .attribute("placeholder")
                     .unwrap_or_default()
                     .to_owned(),
                 element.attribute("type") == Some("password"),
-                element.tag == "textarea",
+                matches!(element.tag.as_str(), "textarea" | "refmd-editor"),
             ));
         }
         collect_fields(&element.children, out);

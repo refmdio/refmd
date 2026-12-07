@@ -290,12 +290,6 @@ RefMD is under development. These requirements are not met yet:
 - **Accessibility** (section 2.5). The web client does not expose its
   interface to screen readers yet ([Accessibility](accessibility.md),
   section 5).
-- **Plugins** (F-EXT-1, F-EXT-8). The clients draw plugin views from
-  templates and stylesheets ([Plugins](plugins.md), section 5), implement the
-  host functions of section 2.4 and the contributions of section 6 (including
-  the official PDF viewer plugin for F-HIST-2 and on-demand icon catalog
-  loading in the web client), without `refmd-editor` and `refmd-canvas` yet.
-  The kit for Rust does not type the host functions yet.
 - **Platforms** (section 2.1). The desktop client has been tested on Linux
   only: its macOS and Windows packages are built by the release workflow but
   have not been run on those systems. The web client has been tested in

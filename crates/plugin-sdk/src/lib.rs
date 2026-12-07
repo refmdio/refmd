@@ -14,6 +14,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+pub mod host;
+
 /// A failure returned to the client or received from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {

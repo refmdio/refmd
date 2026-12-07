@@ -4,6 +4,7 @@
 //! processing of documents. Each client runs plugins its own way, the desktop
 //! in Wasmtime and the web client in the browser, behind [`PluginHost`].
 
+pub mod canvas;
 pub mod choice;
 pub mod chrome;
 pub mod client;

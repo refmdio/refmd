@@ -380,4 +380,20 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
         "pdf"
     );
     assert!(viewer_for(&viewers_plugin, "image/png").is_none());
+
+    let shapes = super::canvas::parse_shapes(&json!([
+        { "id": "r1", "kind": "rect", "x": 10, "y": 20, "width": 100, "height": 50, "stroke": "#336699" },
+        { "id": "p1", "kind": "path", "points": [[0, 0], [10, 15]] },
+        { "id": "t1", "kind": "text", "x": 5, "y": 5, "text": "Hello" },
+    ]));
+    assert_eq!(shapes.len(), 3);
+    assert_eq!(shapes[0].to_json()["kind"], "rect");
+    assert_eq!(
+        super::canvas::parse_tools(Some("select pen eraser")),
+        vec![
+            super::canvas::Tool::Select,
+            super::canvas::Tool::Pen,
+            super::canvas::Tool::Eraser,
+        ]
+    );
 }
