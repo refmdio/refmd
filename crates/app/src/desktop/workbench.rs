@@ -173,11 +173,13 @@ impl Hooks for Backend {
         );
         let files = Self::attachment_source(backend)
             .map(|source| crate::shared::attachments::AttachedFiles::new(source, workspace, cx));
+        let host: Option<crate::shared::plugins::Host> = Some(backend.plugins());
         Some(
             cx.new(|cx| {
                 let renderers = std::sync::Arc::new(super::preview::Renderers::global(cx));
-                let preview =
-                    Preview::new(text, renderers, cx).with_images(std::sync::Arc::new(images));
+                let preview = Preview::new(text, renderers, cx)
+                    .with_images(std::sync::Arc::new(images))
+                    .with_plugin_host(host);
                 match files {
                     Some(files) => preview.with_files(files, cx),
                     None => preview,

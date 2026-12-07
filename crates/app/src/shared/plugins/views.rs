@@ -540,6 +540,12 @@ impl<B: Hooks> Workbench<B> {
                     .values()
                     .filter_map(|open| open.view.clone()),
             )
+            .chain(
+                self.editing
+                    .open
+                    .values()
+                    .filter_map(|open| open.plugin_preview.as_ref().map(|(_, _, view)| view.clone())),
+            )
             .collect()
     }
 

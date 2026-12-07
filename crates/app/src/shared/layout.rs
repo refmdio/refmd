@@ -293,7 +293,7 @@ impl Layout {
         self.panes().into_iter().find(|pane| pane.id == id)
     }
 
-    fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+    pub(crate) fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
         fn find(node: &mut Node, id: PaneId) -> Option<&mut Pane> {
             match node {
                 Node::Pane(pane) if pane.id == id => Some(pane),

@@ -50,6 +50,10 @@ pub struct OpenTab<B: Hooks> {
     pub rendered: Option<Entity<RenderedEditor<B>>>,
     /// The client's preview, when it has one.
     pub preview: Option<AnyView>,
+    /// A plugin's preview for a matching Markdown document (section 6.12).
+    pub plugin_preview: Option<(String, String, Entity<super::plugins::view::PluginView>)>,
+    /// Whether the user switched back to the client's own preview.
+    pub use_builtin_preview: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -439,6 +443,8 @@ impl<B: Hooks> Workbench<B> {
                     as_text: false,
                     rendered: None,
                     preview: None,
+                    plugin_preview: None,
+                    use_builtin_preview: false,
                     _subscriptions: subscriptions,
                 },
             );
@@ -516,11 +522,100 @@ impl<B: Hooks> Workbench<B> {
         let Some(open) = self.editing.open.get(&key) else {
             return;
         };
-        let Some(view) = open.preview.clone() else {
+        let (text, selection) = {
+            let body = open.editor.read(cx).body().read(cx);
+            let range = body.selected_range();
+            (body.value(), (range.start, range.end))
+        };
+        if let Some((_, _, plugin_preview)) = open.plugin_preview.clone()
+            && !open.use_builtin_preview
+        {
+            plugin_preview.update(cx, |view, cx| view.send_text(&text, selection, cx));
+        }
+        if let Some(view) = open.preview.clone() {
+            B::update_markdown_view(&view, text, cx);
+        }
+    }
+
+    /// Keeps plugin previews in sync with open Markdown documents whose
+    /// front matter or tags match `contributes.previews` (section 6.12).
+    pub(crate) fn sync_plugin_previews(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.plugin_host() else {
+            for open in self.editing.open.values_mut() {
+                open.plugin_preview = None;
+            }
             return;
         };
-        let text: SharedString = open.editor.read(cx).body().read(cx).value();
-        B::update_markdown_view(&view, text, cx);
+        let offered = super::plugins::previews(&super::plugins::enabled(host.as_ref()));
+        let keys: Vec<TabKey> = self.editing.open.keys().copied().collect();
+        let mut created = Vec::new();
+        for key in keys {
+            let Some(open) = self.editing.open.get(&key) else {
+                continue;
+            };
+            if open.view.is_some() {
+                continue;
+            }
+            let (text, selection) = {
+                let body = open.editor.read(cx).body().read(cx);
+                let range = body.selected_range();
+                (body.value().to_string(), (range.start, range.end))
+            };
+            let matched = offered
+                .iter()
+                .find(|preview| preview.when.matches(&text, &[]))
+                .cloned();
+            match matched {
+                Some(preview) if !open.use_builtin_preview => {
+                    let same = open
+                        .plugin_preview
+                        .as_ref()
+                        .is_some_and(|(p, id, _)| p == &preview.plugin && id == &preview.id);
+                    if same {
+                        if let Some((_, _, view)) = open.plugin_preview.clone() {
+                            view.update(cx, |view, cx| view.send_text(&text, selection, cx));
+                        }
+                    } else {
+                        let doc_id = super::plugins::document_id(key.1, key.2);
+                        let elem = format!("plugin-preview-{}-{}", preview.plugin, preview.id);
+                        let view = cx.new(|cx| {
+                            super::plugins::view::PluginView::open(
+                                host.clone(),
+                                preview.plugin.clone(),
+                                preview.id.clone(),
+                                "preview",
+                                Some(doc_id),
+                                elem,
+                                cx,
+                            )
+                        });
+                        view.update(cx, |view, cx| view.send_text(&text, selection, cx));
+                        created.push((key, preview.plugin, preview.id, view, preview.opens));
+                    }
+                }
+                _ => {
+                    if let Some(open) = self.editing.open.get_mut(&key) {
+                        open.plugin_preview = None;
+                    }
+                }
+            }
+        }
+        for (key, plugin, id, view, opens) in created {
+            self.watch_view(&view, cx);
+            if let Some(open) = self.editing.open.get_mut(&key) {
+                open.plugin_preview = Some((plugin, id, view));
+            }
+            if opens
+                && let Some(pane) = self.editing.layout.pane_mut(key.0)
+                && let Some(tab) = pane
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.document() == Some((key.1, key.2)))
+                && tab.mode == Mode::Rendered
+            {
+                tab.mode = Mode::Preview;
+            }
+        }
     }
 
     fn is_open_elsewhere(&self, document: Document, except: Option<TabKey>) -> bool {

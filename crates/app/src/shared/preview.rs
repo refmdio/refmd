@@ -45,6 +45,12 @@ pub enum Rendered {
     /// The image and its size; a size of zero draws a raster image at its
     /// own size, up to the render width.
     Image(Arc<Image>, f32, f32),
+    /// An interactive view returned by a code block renderer (section 6.3).
+    View {
+        plugin: String,
+        view: String,
+        answer: serde_json::Value,
+    },
     Failed(String),
 }
 
@@ -264,7 +270,7 @@ fn draw_image(
         .text_sm()
         .text_color(cx.theme().danger)
         .into_any_element(),
-        None => div().into_any_element(),
+        Some(Rendered::View { .. }) | None => div().into_any_element(),
     }
 }
 
@@ -297,6 +303,10 @@ pub struct Preview {
     /// text the marks were placed on, and the marks.
     marks: Vec<Mark>,
     marked: Option<(SharedString, Vec<Mark>)>,
+    /// Plugin host and cached interactive views for code block renderers (6.3).
+    plugin_host: Option<super::plugins::Host>,
+    block_views:
+        std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Entity<super::plugins::view::PluginView>>>>,
 }
 
 /// The view was scrolled by the user.
@@ -321,9 +331,49 @@ impl Preview {
             state: None,
             marks: Vec::new(),
             marked: None,
+            plugin_host: None,
+            block_views: Default::default(),
             seen,
             _poll: None,
         }
+    }
+
+    /// Gives the preview the plugin host so interactive code block renderers
+    /// can show live views (section 6.3).
+    pub fn with_plugin_host(mut self, host: Option<super::plugins::Host>) -> Self {
+        self.plugin_host = host;
+        self
+    }
+
+    fn block_view(
+        &mut self,
+        plugin: &str,
+        view: &str,
+        source: &str,
+        answer: &serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<super::plugins::view::PluginView>> {
+        let host = self.plugin_host.clone()?;
+        let cache_key = format!("{plugin}\0{view}\0{source}\0{answer}");
+        let entity = self
+            .block_views
+            .borrow_mut()
+            .entry(cache_key)
+            .or_insert_with(|| {
+                cx.new(|cx| {
+                    super::plugins::view::PluginView::new(
+                        host,
+                        plugin.to_owned(),
+                        view.to_owned(),
+                        answer.clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .clone();
+        Some(entity)
     }
 
     /// Draws the preview as one block among others ([`Preview::inline`]).
@@ -695,8 +745,9 @@ impl Render for Preview {
                     }
                 }))
                 .into_any_element()
-        })
-        .markdown_block_renderer(NODE, move |node, _, cx| {
+        });
+        let preview_entity = cx.entity().downgrade();
+        let view = view.markdown_block_renderer(NODE, move |node, window, cx| {
             let Some(block) = node.data::<Block>() else {
                 return div().into_any_element();
             };
@@ -708,6 +759,22 @@ impl Render for Preview {
             let drawn = match renderer.get(&block.language, &block.source, &theme) {
                 Rendered::Image(image, width, height) => {
                     img(image).w(px(width)).h(px(height)).into_any_element()
+                }
+                Rendered::View {
+                    plugin,
+                    view,
+                    answer,
+                } => {
+                    let entity = preview_entity
+                        .update(cx, |this, cx| {
+                            this.block_view(&plugin, &view, &block.source, &answer, window, cx)
+                        })
+                        .ok()
+                        .flatten();
+                    match entity {
+                        Some(entity) => div().w_full().child(entity).into_any_element(),
+                        None => div().into_any_element(),
+                    }
                 }
                 Rendered::Pending => Label::new(tr("preview.rendering"))
                     .text_sm()

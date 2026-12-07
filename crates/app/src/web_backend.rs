@@ -1154,11 +1154,13 @@ impl<T: Transport> Hooks for WebBackend<T> {
             workspace,
             cx,
         );
+        let host = backend.plugin_host();
         Some(
             cx.new(|cx| {
                 crate::shared::preview::Preview::new(text, renderer, cx)
                     .with_images(images)
                     .with_files(files, cx)
+                    .with_plugin_host(host)
             })
             .into(),
         )

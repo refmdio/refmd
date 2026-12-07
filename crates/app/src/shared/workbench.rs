@@ -1231,6 +1231,7 @@ impl<B: Hooks> Render for Workbench<B> {
         self.sync_own_views(cx);
         self.sync_status_items(cx);
         self.sync_document_headers(cx);
+        self.sync_plugin_previews(cx);
         self.sync_tree_decorations(cx);
         self.sync_client_calls(window, cx);
         self.apply_openings(window, cx);

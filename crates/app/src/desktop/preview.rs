@@ -185,6 +185,7 @@ impl Renderers {
         match rendered {
             Rendered::Pending => None,
             Rendered::Image(_, width, height) => Some(Ok((*width, *height))),
+            Rendered::View { .. } => Some(Ok((RENDER_WIDTH as f32, 0.))),
             Rendered::Failed(error) => Some(Err(error.clone())),
         }
     }
@@ -224,27 +225,31 @@ fn render(
         Ok(instance) => instance,
         Err(error) => return Rendered::Failed(error.clone()),
     };
-    let result = instance
-        .request(
-            "render",
-            json!({
-                "language": key.language,
-                "source": key.source,
-                "theme": serde_json::from_str::<serde_json::Value>(&key.theme)
-                    .unwrap_or(serde_json::Value::Null),
-                "width": RENDER_WIDTH,
-            }),
-            vec![],
-            TIME_LIMIT,
-        )
-        .and_then(|result| {
-            result["svg"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| PluginError::invalid("no svg"))
-        });
-    match result {
-        Ok(svg) => Rendered::from_svg(&svg),
+    match instance.request(
+        "render",
+        json!({
+            "language": key.language,
+            "source": key.source,
+            "theme": serde_json::from_str::<serde_json::Value>(&key.theme)
+                .unwrap_or(serde_json::Value::Null),
+            "width": RENDER_WIDTH,
+        }),
+        vec![],
+        TIME_LIMIT,
+    ) {
+        Ok(result) => {
+            if let Some(svg) = result["svg"].as_str() {
+                Rendered::from_svg(svg)
+            } else if result["template"].is_string() {
+                Rendered::View {
+                    plugin: name.to_owned(),
+                    view: key.language.clone(),
+                    answer: result,
+                }
+            } else {
+                Rendered::Failed("no svg or view".to_owned())
+            }
+        }
         Err(error) => Rendered::Failed(error.to_string()),
     }
 }

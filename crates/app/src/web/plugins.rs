@@ -938,6 +938,11 @@ impl WebRenderers {
                             Rendered::from_svg(&svg)
                         }
                         Some(svg) => Rendered::from_svg(svg),
+                        None if result["template"].is_string() => Rendered::View {
+                            plugin: plugin.clone(),
+                            view: key.language.clone(),
+                            answer: result,
+                        },
                         None => Rendered::Failed("the plugin returned no drawing".to_owned()),
                     },
                     Err(error) => Rendered::Failed(error.to_string()),

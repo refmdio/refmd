@@ -1087,53 +1087,69 @@ impl<B: Hooks> Workbench<B> {
                 None => open.editor.clone().into_any_element(),
             },
             Mode::Preview => {
-                let title = self.tab_title(tab);
-                let body = match &open.preview {
-                    Some(view) => view.clone().into_any_element(),
-                    None => {
-                        let text = open.editor.read(cx).body().read(cx).value();
-                        div()
-                            .id(ElementId::NamedInteger("preview".into(), u64::from(id.0)))
-                            .size_full()
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .child(
+                if let Some((_, _, plugin_preview)) = open
+                    .plugin_preview
+                    .as_ref()
+                    .filter(|_| !open.use_builtin_preview)
+                {
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "plugin-preview".into(),
+                            u64::from(id.0),
+                        ))
+                        .test_support()
+                        .size_full()
+                        .child(plugin_preview.clone())
+                        .into_any_element()
+                } else {
+                    let title = self.tab_title(tab);
+                    let body = match &open.preview {
+                        Some(view) => view.clone().into_any_element(),
+                        None => {
+                            let text = open.editor.read(cx).body().read(cx).value();
+                            div()
+                                .id(ElementId::NamedInteger("preview".into(), u64::from(id.0)))
+                                .size_full()
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .max_w(rems(READABLE))
+                                        .px_8()
+                                        .pb_8()
+                                        // Front matter shows as properties.
+                                        .children(super::properties::render(&text, false, cx))
+                                        .child(super::links::guard(super::late_fonts::markdown(
+                                            ElementId::NamedInteger(
+                                                "preview-text".into(),
+                                                u64::from(id.0),
+                                            ),
+                                            super::properties::mask(&text).into_owned(),
+                                            cx,
+                                        ))),
+                                )
+                                .into_any_element()
+                        }
+                    };
+                    // The title above the text, as in editing.
+                    v_flex()
+                        .size_full()
+                        .child(
+                            div().w_full().flex().justify_center().child(
                                 div()
                                     .w_full()
                                     .max_w(rems(READABLE))
                                     .px_8()
-                                    .pb_8()
-                                    // Front matter shows as properties.
-                                    .children(super::properties::render(&text, false, cx))
-                                    .child(super::links::guard(super::late_fonts::markdown(
-                                        ElementId::NamedInteger(
-                                            "preview-text".into(),
-                                            u64::from(id.0),
-                                        ),
-                                        super::properties::mask(&text).into_owned(),
-                                        cx,
-                                    ))),
-                            )
-                            .into_any_element()
-                    }
-                };
-                // The title above the text, as in editing.
-                v_flex()
-                    .size_full()
-                    .child(
-                        div().w_full().flex().justify_center().child(
-                            div()
-                                .w_full()
-                                .max_w(rems(READABLE))
-                                .px_8()
-                                .pt_8()
-                                .child(inline_title(title)),
-                        ),
-                    )
-                    .child(div().flex_1().min_h_0().w_full().child(body))
-                    .into_any_element()
+                                    .pt_8()
+                                    .child(inline_title(title)),
+                            ),
+                        )
+                        .child(div().flex_1().min_h_0().w_full().child(body))
+                        .into_any_element()
+                }
             }
         };
         if top.is_empty() {

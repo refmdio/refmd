@@ -947,6 +947,43 @@ pub fn editor_paste_handlers(plugins: &[PluginInfo]) -> Vec<(String, Vec<String>
         .collect()
 }
 
+/// A preview a plugin contributes for matching Markdown documents (6.12).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginPreview {
+    pub plugin: String,
+    pub id: String,
+    pub title: String,
+    pub when: DocumentMatch,
+    pub opens: bool,
+}
+
+/// The previews of the plugins that are turned on.
+pub fn previews(plugins: &[PluginInfo]) -> Vec<PluginPreview> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .previews
+                .iter()
+                .filter_map(|preview| {
+                    let id = contribution_id(&preview["id"])?;
+                    let title = localized(&preview["title"]);
+                    let when = DocumentMatch::parse(&preview["when"])?;
+                    Some(PluginPreview {
+                        plugin: plugin.id.clone(),
+                        id: id.clone(),
+                        title: if title.is_empty() { id } else { title },
+                        when,
+                        opens: preview["opens"] == Value::Bool(true),
+                    })
+                })
+        })
+        .collect()
+}
+
 /// The host of a client, if it runs plugins.
 pub type Host = Rc<dyn PluginHost>;
 
