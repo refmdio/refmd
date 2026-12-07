@@ -32,6 +32,7 @@ pub mod lists;
 pub mod manage;
 pub mod model;
 pub mod moving;
+pub mod nvim;
 pub mod panels;
 pub mod panes;
 pub mod plugins;
