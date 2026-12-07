@@ -1270,7 +1270,27 @@ impl<B: Hooks> Render for Workbench<B> {
             )
             .on_action(cx.listener(
                 |this, action: &super::editor::RunPluginCommand, window, cx| {
-                    this.run_plugin_command(&action.plugin, &action.command, window, cx)
+                    let target = if let Some(link) = &action.link {
+                        let document = this.editor.as_ref().map(|editor| {
+                            let editor = editor.read(cx);
+                            (editor.workspace(), editor.resource())
+                        });
+                        super::plugins::ui::CommandTarget::Link {
+                            document,
+                            link: link.clone(),
+                        }
+                    } else if let Some(tag) = &action.tag {
+                        super::plugins::ui::CommandTarget::Tag(tag.clone())
+                    } else {
+                        super::plugins::ui::CommandTarget::Active
+                    };
+                    this.run_plugin_command_on(
+                        &action.plugin,
+                        &action.command,
+                        target,
+                        window,
+                        cx,
+                    )
                 },
             ))
             .track_focus(&self.focus)
@@ -1308,6 +1328,9 @@ impl<B: Hooks> Render for Workbench<B> {
             // so that no other part can squeeze or cover it (themes section 8).
             .child(self.forks.clone())
             .children(self.render_link_preview(cx));
+        if let Some(fullscreen) = self.render_fullscreen(cx) {
+            return element.child(fullscreen);
+        }
         if !narrow {
             return element.child(self.render_frame(main, window, cx));
         }

@@ -1070,6 +1070,8 @@ fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
             Box::new(crate::shared::editor::RunPluginCommand {
                 plugin: SAMPLE.into(),
                 command: "stamp".into(),
+                link: None,
+                tag: None,
             }),
             cx,
         );

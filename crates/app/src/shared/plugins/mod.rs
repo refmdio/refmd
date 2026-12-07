@@ -68,6 +68,10 @@ pub enum Place {
     Right,
     /// The right sidebar, for a view.
     Sidebar,
+    /// The left sidebar, for a view.
+    Left,
+    /// Over the whole window, dismissed with Escape (section 6.18).
+    Fullscreen,
 }
 
 /// What a plugin opened in answer to the user (`workspace.open`).
@@ -153,6 +157,8 @@ impl Opening {
             "new_tab" => Place::NewTab,
             "right" => Place::Right,
             "sidebar" => Place::Sidebar,
+            "left" => Place::Left,
+            "fullscreen" => Place::Fullscreen,
             _ => return None,
         };
         match (value["document"].as_str(), value["view"].as_str()) {
@@ -339,7 +345,20 @@ pub fn commands(plugins: &[PluginInfo]) -> Vec<PluginCommand> {
                             .flatten()
                             .filter_map(Value::as_str)
                             .filter(|menu| {
-                                matches!(*menu, "file" | "folder" | "document" | "editor")
+                                matches!(
+                                    *menu,
+                                    "file"
+                                        | "folder"
+                                        | "document"
+                                        | "editor"
+                                        | "selection"
+                                        | "toolbar"
+                                        | "pane"
+                                        | "tab"
+                                        | "tag"
+                                        | "link"
+                                        | "attachment"
+                                )
                             })
                             .map(str::to_owned)
                             .collect(),
@@ -438,7 +457,7 @@ pub fn panes(plugins: &[PluginInfo]) -> Vec<EditorPane> {
 }
 
 /// A view of a plugin's own, not of a document (section 6.10): shown in a
-/// tab, or in the right sidebar with a button in its header.
+/// tab, or in the right or left sidebar with a button in its header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnView {
     pub plugin: String,
@@ -446,6 +465,7 @@ pub struct OwnView {
     pub title: String,
     pub icon: icon::PluginIcon,
     pub sidebar: bool,
+    pub left: bool,
 }
 
 /// The views of the plugins that are turned on.
@@ -461,6 +481,7 @@ pub fn own_views(plugins: &[PluginInfo]) -> Vec<OwnView> {
                     title: localized(&view["title"]),
                     icon: icon::PluginIcon::parse(&view["icon"]),
                     sidebar: view["place"] == "sidebar",
+                    left: view["place"] == "left",
                 })
             })
         })

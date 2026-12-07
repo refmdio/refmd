@@ -36,6 +36,9 @@ pub enum LeftView {
     #[default]
     Files,
     Search,
+    /// A view of a plugin's own (docs/plugins.md, section 6.10), named in
+    /// `left_plugin`.
+    Plugin,
 }
 
 /// The views of the right sidebar, of the active document.
@@ -65,6 +68,8 @@ pub struct Shell {
     pub left_open: bool,
     pub right_open: bool,
     pub left: LeftView,
+    /// The plugin's view the left sidebar shows, with [`LeftView::Plugin`].
+    pub left_plugin: Option<(String, String)>,
     pub right: RightView,
     /// The plugin's view the right sidebar shows, with
     /// [`RightView::Plugin`].
@@ -98,6 +103,7 @@ impl Default for Shell {
             left_open: true,
             right_open: false,
             left: LeftView::Files,
+            left_plugin: None,
             right: RightView::Outline,
             right_plugin: None,
             sort: SortOrder::NameAscending,
@@ -495,7 +501,7 @@ impl<B: Hooks> Workbench<B> {
 
     fn left_sidebar(&self, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let left = self.shell.left;
-        let views = vec![
+        let mut views = vec![
             (
                 Self::view_button(
                     "view-files",
@@ -523,6 +529,24 @@ impl<B: Hooks> Workbench<B> {
                 left == LeftView::Search,
             ),
         ];
+        // The plugins' views that show in the left sidebar (section 6.10).
+        for own in self.own_views().into_iter().filter(|own| own.left) {
+            let selected = left == LeftView::Plugin
+                && self.shell.left_plugin.as_ref() == Some(&(own.plugin.clone(), own.id.clone()));
+            let id = SharedString::from(format!("view-left-plugin-{}-{}", own.plugin, own.id));
+            let (label, icon) = (SharedString::from(own.title.clone()), own.icon.icon());
+            views.push((
+                Self::view_button(
+                    id,
+                    icon,
+                    label,
+                    selected,
+                    move |this, window, cx| this.open_own_view(&own, window, cx),
+                    cx,
+                ),
+                selected,
+            ));
+        }
         let header = self.sidebar_header(
             "left-views",
             views,
@@ -532,6 +556,9 @@ impl<B: Hooks> Workbench<B> {
         let body = match left {
             LeftView::Files => self.render_files(cx),
             LeftView::Search => self.render_search(cx),
+            LeftView::Plugin => self
+                .render_left_view()
+                .unwrap_or_else(|| self.render_files(cx)),
         };
         let sidebar = v_flex()
             .id("left-sidebar")
@@ -952,7 +979,7 @@ impl<B: Hooks> Workbench<B> {
                                 this.run_plugin_command_on(
                                     &command.plugin,
                                     &command.id,
-                                    target,
+                                    target.clone(),
                                     window,
                                     cx,
                                 )

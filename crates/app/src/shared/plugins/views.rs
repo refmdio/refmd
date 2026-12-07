@@ -9,7 +9,7 @@ use gpui_kit::*;
 use super::view::PluginView;
 use super::{Opening, OwnView, Place, enabled, own_views, parse_document_id};
 use crate::shared::layout::{PaneId, PluginTab, Side, Tab};
-use crate::shared::shell::RightView;
+use crate::shared::shell::{LeftView, RightView};
 use crate::shared::workbench::{Hooks, Workbench};
 
 impl<B: Hooks> Workbench<B> {
@@ -31,9 +31,11 @@ impl<B: Hooks> Workbench<B> {
         self.workspace.map(|workspace| workspace.encode())
     }
 
-    /// Opens a view in its place: the right sidebar, or a tab.
+    /// Opens a view in its place: the left or right sidebar, or a tab.
     pub fn open_own_view(&mut self, view: &OwnView, window: &mut Window, cx: &mut Context<Self>) {
-        let place = if view.sidebar {
+        let place = if view.left {
+            Place::Left
+        } else if view.sidebar {
             Place::Sidebar
         } else {
             Place::Tab
@@ -48,6 +50,36 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if place == Place::Fullscreen {
+            let Some(host) = self.plugin_host() else {
+                return;
+            };
+            let workspace = self.shown_workspace();
+            let element = format!("plugin-fullscreen-{}-{}", view.plugin, view.id);
+            let shown = cx.new(|cx| {
+                PluginView::open_own(
+                    host,
+                    view.plugin.clone(),
+                    view.id.clone(),
+                    "fullscreen",
+                    workspace,
+                    element,
+                    cx,
+                )
+            });
+            self.watch_view(&shown, cx);
+            self.plugins.fullscreen = Some(shown);
+            cx.notify();
+            return;
+        }
+        if place == Place::Left {
+            self.shell.left = LeftView::Plugin;
+            self.shell.left_plugin = Some((view.plugin.clone(), view.id.clone()));
+            self.shell.left_open = true;
+            self.sync_own_views(cx);
+            cx.notify();
+            return;
+        }
         if place == Place::Sidebar {
             self.shell.right = RightView::Plugin;
             self.shell.right_plugin = Some((view.plugin.clone(), view.id.clone()));
@@ -154,12 +186,49 @@ impl<B: Hooks> Workbench<B> {
             None if !self.shell.right_open => {}
             None => self.plugins.side_view = None,
         }
+        // The left sidebar's view, while it shows one that is offered.
+        let left_side = (self.shell.left == LeftView::Plugin && self.shell.left_open)
+            .then(|| self.shell.left_plugin.clone())
+            .flatten()
+            .filter(|(plugin, view)| {
+                offered
+                    .iter()
+                    .any(|own| &own.plugin == plugin && &own.id == view)
+            });
+        match left_side {
+            Some(key) => {
+                if self
+                    .plugins
+                    .left_view
+                    .as_ref()
+                    .is_none_or(|(shown, _)| *shown != key)
+                {
+                    let element = format!("plugin-left-{}-{}", key.0, key.1);
+                    let view = cx.new(|cx| {
+                        PluginView::open_own(
+                            host.clone(),
+                            key.0.clone(),
+                            key.1.clone(),
+                            "left",
+                            workspace.clone(),
+                            element,
+                            cx,
+                        )
+                    });
+                    self.watch_view(&view, cx);
+                    self.plugins.left_view = Some((key, view));
+                }
+            }
+            None if !self.shell.left_open => {}
+            None => self.plugins.left_view = None,
+        }
         let views: Vec<Entity<PluginView>> = self
             .plugins
             .tab_views
             .values()
             .cloned()
             .chain(self.plugins.side_view.iter().map(|(_, view)| view.clone()))
+            .chain(self.plugins.left_view.iter().map(|(_, view)| view.clone()))
             .collect();
         for view in views {
             view.update(cx, |view, cx| view.set_workspace(workspace.clone(), cx));
@@ -218,6 +287,57 @@ impl<B: Hooks> Workbench<B> {
         )
     }
 
+    /// The left sidebar's view of a plugin (section 6.10).
+    pub(crate) fn render_left_view(&self) -> Option<AnyElement> {
+        let (_, view) = self.plugins.left_view.as_ref()?;
+        Some(
+            div()
+                .id("plugin-left-view")
+                .test_support()
+                .size_full()
+                .child(view.clone())
+                .into_any_element(),
+        )
+    }
+
+    /// A plugin's full-screen view over the whole window; Escape returns to
+    /// the window (section 6.18).
+    pub(crate) fn render_fullscreen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+        let view = self.plugins.fullscreen.as_ref()?;
+        Some(
+            div()
+                .id("plugin-fullscreen")
+                .test_support()
+                .size_full()
+                .relative()
+                .bg(cx.theme().background)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.plugins.fullscreen = None;
+                        cx.notify();
+                    }
+                }))
+                .child(view.clone())
+                .child(
+                    div().absolute().top_3().right_3().child(
+                        Button::new("close-plugin-fullscreen")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .tooltip(crate::i18n::tr("common.close"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plugins.fullscreen = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Shows what plugins opened in answer to the user.
     pub(crate) fn apply_openings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(host) = self.plugin_host() else {
@@ -237,6 +357,33 @@ impl<B: Hooks> Workbench<B> {
                         self.plugins.pending_position = Some(((workspace, resource), position));
                     }
                     match place {
+                        Place::Fullscreen => {
+                            let kind = self
+                                .documents
+                                .iter()
+                                .find(|item| item.resource == resource)
+                                .map(|item| item.kind.clone());
+                            if let Some((plugin, id)) =
+                                kind.as_deref().and_then(super::parse_kind)
+                            {
+                                let view = cx.new(|cx| {
+                                    PluginView::open(
+                                        host.clone(),
+                                        plugin.to_owned(),
+                                        id.to_owned(),
+                                        "fullscreen",
+                                        Some(document.clone()),
+                                        format!("plugin-fullscreen-{plugin}-{id}"),
+                                        cx,
+                                    )
+                                });
+                                self.watch_view(&view, cx);
+                                self.plugins.fullscreen = Some(view);
+                                cx.notify();
+                            } else {
+                                self.open_item(workspace, resource, window, cx);
+                            }
+                        }
                         Place::Right if self.workspace == Some(workspace) => {
                             self.open_to_the_right(resource, window, cx)
                         }
@@ -375,6 +522,8 @@ impl<B: Hooks> Workbench<B> {
             .values()
             .cloned()
             .chain(self.plugins.side_view.iter().map(|(_, view)| view.clone()))
+            .chain(self.plugins.left_view.iter().map(|(_, view)| view.clone()))
+            .chain(self.plugins.fullscreen.iter().cloned())
             .chain(self.plugins.panes.iter().map(|(_, view)| view.clone()))
             .chain(self.plugins.status_items.iter().map(|(_, view)| view.clone()))
             .chain(

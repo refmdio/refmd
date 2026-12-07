@@ -185,7 +185,7 @@ impl<B: Hooks> Workbench<B> {
         index: usize,
         count: usize,
         menu: PopupMenu,
-        _: &mut Context<PopupMenu>,
+        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let mut menu = menu.item(tab_menu_item(
             workbench,
@@ -214,16 +214,30 @@ impl<B: Hooks> Workbench<B> {
                 move |this, window, cx| this.place_tab(pane, index, pane, index + 2, window, cx),
             ));
         }
-        menu.item(tab_menu_item(
-            workbench,
-            tr("command.split_right"),
-            move |this, window, cx| this.split_tab(pane, index, pane, Side::Right, window, cx),
-        ))
-        .item(tab_menu_item(
-            workbench,
-            tr("command.split_down"),
-            move |this, window, cx| this.split_tab(pane, index, pane, Side::Bottom, window, cx),
-        ))
+        let mut menu = menu
+            .item(tab_menu_item(
+                workbench,
+                tr("command.split_right"),
+                move |this, window, cx| this.split_tab(pane, index, pane, Side::Right, window, cx),
+            ))
+            .item(tab_menu_item(
+                workbench,
+                tr("command.split_down"),
+                move |this, window, cx| this.split_tab(pane, index, pane, Side::Bottom, window, cx),
+            ));
+        if let Some(doc) = workbench
+            .upgrade()
+            .and_then(|wb| wb.read(cx).editing.layout.pane(pane)?.tabs.get(index)?.document())
+        {
+            menu = Self::with_plugin_menu_commands(
+                workbench,
+                menu,
+                "tab",
+                super::plugins::ui::CommandTarget::Tab(doc.0, doc.1),
+                cx,
+            );
+        }
+        menu
     }
 
     /// Closes the tabs of a pane other than the one at `keep`.
@@ -736,6 +750,7 @@ impl<B: Hooks> Workbench<B> {
                 )
             })
             .children(commands)
+            .children(self.render_plugin_pane_buttons(id, cx))
             .children(view_switch)
             .children(more)
             .into_any_element()
@@ -1061,7 +1076,10 @@ impl<B: Hooks> Workbench<B> {
                 None => Self::render_missing_plugin(kind, id, cx),
             };
         }
-        let headers = self.render_document_headers((workspace, resource));
+        let mut top = self.render_document_headers((workspace, resource));
+        if tab.mode != Mode::Preview {
+            top.extend(self.render_plugin_editor_bars(&open.editor, cx));
+        }
         let main = match tab.mode {
             Mode::Source => open.editor.clone().into_any_element(),
             Mode::Rendered => match &open.rendered {
@@ -1118,12 +1136,12 @@ impl<B: Hooks> Workbench<B> {
                     .into_any_element()
             }
         };
-        if headers.is_empty() {
+        if top.is_empty() {
             main
         } else {
             v_flex()
                 .size_full()
-                .children(headers)
+                .children(top)
                 .child(div().flex_1().min_h_0().w_full().child(main))
                 .into_any_element()
         }

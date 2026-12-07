@@ -349,13 +349,20 @@ impl<B: Hooks> Workbench<B> {
                 workbench
                     .upgrade()
                     .map(|workbench| {
-                        workbench
-                            .read(cx)
-                            .plugin_commands()
-                            .into_iter()
-                            .filter(|command| command.in_menu("editor"))
-                            .map(|command| (command.plugin, command.id, command.title.into()))
-                            .collect()
+                        let mut out = Vec::new();
+                        for command in workbench.read(cx).plugin_commands() {
+                            for place in ["editor", "link", "tag"] {
+                                if command.in_menu(place) {
+                                    out.push((
+                                        command.plugin.clone(),
+                                        command.id.clone(),
+                                        command.title.clone().into(),
+                                        place,
+                                    ));
+                                }
+                            }
+                        }
+                        out
                     })
                     .unwrap_or_default()
             });

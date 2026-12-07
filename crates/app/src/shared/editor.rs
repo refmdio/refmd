@@ -36,17 +36,21 @@ pub enum EditorEvent {
 }
 
 /// A plugin's command chosen in the editor's menu, which runs on the open
-/// document and its selection.
+/// document and its selection, or on a link or tag under the caret.
 #[derive(Clone, PartialEq, serde::Deserialize, gpui_kit::Action)]
 #[action(namespace = plugins, no_json)]
 pub struct RunPluginCommand {
     pub plugin: String,
     pub command: String,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
 }
 
 /// The plugins' commands the editor's menu offers: the plugin, the command,
-/// and its title, as they are when the menu opens.
-pub type MenuCommands = Rc<dyn Fn(&App) -> Vec<(String, String, SharedString)>>;
+/// its title, and the menu placement (`"editor"`, `"link"`, or `"tag"`).
+pub type MenuCommands = Rc<dyn Fn(&App) -> Vec<(String, String, SharedString, &'static str)>>;
 
 use super::lists::Key as ListKey;
 
@@ -762,19 +766,48 @@ impl<B: Backend> Render for DocumentEditor<B> {
                                             tr("comments.add"),
                                             Box::new(super::comments_host::AddComment),
                                         );
-                                    // And plugins' commands on the text.
+                                    // And plugins' commands on the text, link, or tag under the caret.
                                     let offered = commands
                                         .as_ref()
                                         .map(|commands| commands(cx))
                                         .unwrap_or_default();
-                                    if !offered.is_empty() {
+                                    let text = body.read(cx).value().to_string();
+                                    let cursor = body.read(cx).cursor().min(text.len());
+                                    let link = link_at(&text, cursor);
+                                    let tag = tag_at(&text, cursor);
+                                    let matching: Vec<_> = offered
+                                        .into_iter()
+                                        .filter_map(|(plugin, command, title, place)| match place {
+                                            "editor" => Some((title, RunPluginCommand {
+                                                plugin,
+                                                command,
+                                                link: None,
+                                                tag: None,
+                                            })),
+                                            "link" => link.as_ref().map(|link| {
+                                                (title, RunPluginCommand {
+                                                    plugin,
+                                                    command,
+                                                    link: Some(link.clone()),
+                                                    tag: None,
+                                                })
+                                            }),
+                                            "tag" => tag.as_ref().map(|tag| {
+                                                (title, RunPluginCommand {
+                                                    plugin,
+                                                    command,
+                                                    link: None,
+                                                    tag: Some(tag.clone()),
+                                                })
+                                            }),
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    if !matching.is_empty() {
                                         menu = menu.separator();
                                     }
-                                    for (plugin, command, title) in offered {
-                                        menu = menu.menu(
-                                            title,
-                                            Box::new(RunPluginCommand { plugin, command }),
-                                        );
+                                    for (title, action) in matching {
+                                        menu = menu.menu(title, Box::new(action));
                                     }
                                     menu
                                 }
@@ -856,6 +889,86 @@ fn line_numbers(cx: &App) -> GutterStyle {
         style = style.with_line_number_font_size(size);
     }
     style
+}
+
+/// The URL or wiki target of a Markdown link covering `offset`, if any.
+fn link_at(text: &str, offset: usize) -> Option<String> {
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    let line = &text[line_start..line_end];
+    let pos = offset.saturating_sub(line_start);
+    let mut scan = 0;
+    while let Some(open) = line[scan..].find('[') {
+        let start = scan + open;
+        if let Some(mid) = line[start + 1..].find("](") {
+            let url_start = start + 1 + mid + 2;
+            if let Some(close) = line[url_start..].find(')') {
+                let end = url_start + close + 1;
+                if pos >= start && pos <= end {
+                    let url = line[url_start..url_start + close].trim();
+                    if !url.is_empty() {
+                        return Some(url.to_owned());
+                    }
+                }
+                scan = end;
+                continue;
+            }
+        }
+        scan = start + 1;
+    }
+    let mut scan = 0;
+    while let Some(open) = line[scan..].find("[[") {
+        let start = scan + open;
+        if let Some(close) = line[start + 2..].find("]]") {
+            let end = start + 2 + close + 2;
+            if pos >= start && pos <= end {
+                let inner = &line[start + 2..start + 2 + close];
+                let target = inner.split('|').next().unwrap_or(inner).trim();
+                if !target.is_empty() {
+                    return Some(target.to_owned());
+                }
+            }
+            scan = end;
+            continue;
+        }
+        scan = start + 2;
+    }
+    None
+}
+
+/// The `#tag` covering `offset`, without its `#`, if any.
+fn tag_at(text: &str, offset: usize) -> Option<String> {
+    let is_tag_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/');
+    let mut start = offset.min(text.len());
+    while start > 0 {
+        let prev = text[..start].chars().next_back()?;
+        if is_tag_char(prev) {
+            start -= prev.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if start == 0 || !text[..start].ends_with('#') {
+        return None;
+    }
+    let before_hash = start - 1;
+    if before_hash > 0 {
+        let prev = text[..before_hash].chars().next_back()?;
+        if is_tag_char(prev) || prev == '#' {
+            return None;
+        }
+    }
+    let mut end = offset.min(text.len());
+    while end < text.len() {
+        let next = text[end..].chars().next()?;
+        if is_tag_char(next) {
+            end += next.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let tag = &text[start..end];
+    (!tag.is_empty()).then(|| tag.to_owned())
 }
 
 #[cfg(test)]

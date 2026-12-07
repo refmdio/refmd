@@ -25,15 +25,29 @@ use crate::shared::model::ItemId;
 use crate::shared::workbench::{Hooks, Workbench};
 
 /// What a plugin's command is run on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandTarget {
     /// The open document and its selection, from the palette, the ribbon,
-    /// the document menu, or the editor's menu.
+    /// the document menu, the editor's menu, selection bar, toolbar, or pane.
     Active,
     /// A document of the file tree, from its menu.
     Document(ItemId),
     /// A folder of the file tree, from its menu.
     Folder(ItemId),
+    /// A tab's document, from the tab's menu.
+    Tab(ItemId, ItemId),
+    /// A tag, from its menu.
+    Tag(String),
+    /// A link in an editor, with its address and the document it is in.
+    Link {
+        document: Option<(ItemId, ItemId)>,
+        link: String,
+    },
+    /// An attachment and the document it is attached to.
+    Attachment {
+        document: (ItemId, ItemId),
+        attachment: String,
+    },
 }
 
 /// Something a plugin contributes that the user can do.
@@ -89,6 +103,12 @@ pub struct PluginUi {
         Entity<PluginView>,
     >,
     pub side_view: Option<((String, String), Entity<PluginView>)>,
+    /// The plugin view shown in the left sidebar (section 6.10).
+    pub left_view: Option<((String, String), Entity<PluginView>)>,
+    /// A view shown full screen over the window, dismissed with Escape (6.18).
+    pub fullscreen: Option<Entity<PluginView>>,
+    /// Whether the plugin editor toolbar above the editor is shown (6.1).
+    pub toolbar_open: bool,
     /// The document last said to be opened, and the documents of the
     /// workspace shown as last said to have changed (section 6.17).
     opened: Option<(ItemId, ItemId)>,
@@ -287,6 +307,35 @@ impl<B: Hooks> Workbench<B> {
                 let folder = document_id(workspace, resource);
                 params["folder"] = folder.clone().into();
                 documents.push(folder);
+            }
+            (CommandTarget::Tab(workspace, resource), _) => {
+                let document = document_id(workspace, resource);
+                params["document"] = document.clone().into();
+                documents.push(document);
+            }
+            (CommandTarget::Tag(tag), _) => {
+                params["tag"] = tag.into();
+            }
+            (CommandTarget::Link { document, link }, _) => {
+                params["link"] = link.into();
+                if let Some((workspace, resource)) = document {
+                    let doc = document_id(workspace, resource);
+                    params["document"] = doc.clone().into();
+                    documents.push(doc);
+                }
+            }
+            (
+                CommandTarget::Attachment {
+                    document: (workspace, resource),
+                    attachment,
+                },
+                _,
+            ) => {
+                let doc = document_id(workspace, resource);
+                params["document"] = doc.clone().into();
+                params["attachment"] = attachment.clone().into();
+                documents.push(doc);
+                documents.push(attachment);
             }
             _ => {}
         }
@@ -1027,5 +1076,190 @@ impl<B: Hooks> Workbench<B> {
         if let Some((workspace, resource)) = parse_document_id(document) {
             self.open_item(workspace, resource, window, cx);
         }
+    }
+
+    /// Commands of enabled plugins placed in `menu` (section 6.1).
+    pub(crate) fn plugin_commands_in(&self, menu: &str) -> Vec<PluginCommand> {
+        let Some(host) = self.plugin_host() else {
+            return Vec::new();
+        };
+        commands(&enabled(host.as_ref()))
+            .into_iter()
+            .filter(|command| command.in_menu(menu))
+            .collect()
+    }
+
+    /// Appends plugin commands declared for `menu_name` to `menu`, running
+    /// each on `target`.
+    pub(crate) fn with_plugin_menu_commands(
+        this: &WeakEntity<Self>,
+        mut menu: PopupMenu,
+        menu_name: &str,
+        target: CommandTarget,
+        cx: &App,
+    ) -> PopupMenu {
+        let commands = this
+            .upgrade()
+            .map(|wb| wb.read(cx).plugin_commands_in(menu_name))
+            .unwrap_or_default();
+        if commands.is_empty() {
+            return menu;
+        }
+        menu = menu.separator().label(tr("plugins.tools"));
+        for command in commands {
+            let label = PluginAction::Command(command.clone()).title();
+            let this = this.clone();
+            let target = target.clone();
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.run_plugin_command_on(
+                        &command.plugin,
+                        &command.id,
+                        target.clone(),
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
+            }));
+        }
+        menu
+    }
+
+    /// Buttons in the pane header for plugin commands with `menus: ["pane"]`
+    /// and a toggle for the plugin editor toolbar when any command declares
+    /// `menus: ["toolbar"]` (section 6.1).
+    pub(crate) fn render_plugin_pane_buttons(
+        &self,
+        pane: crate::shared::layout::PaneId,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::Selectable as _;
+        let mut buttons = Vec::new();
+        for (index, command) in self.plugin_commands_in("pane").into_iter().enumerate() {
+            let title = PluginAction::Command(command.clone()).title();
+            let (plugin, id) = (command.plugin.clone(), command.id.clone());
+            buttons.push(
+                Button::new(ElementId::NamedInteger(
+                    format!("pane-plugin-cmd-{}-{index}", pane.0).into(),
+                    index as u64,
+                ))
+                .ghost()
+                .small()
+                .icon(command.icon.icon())
+                .tooltip(title.clone())
+                .accessibility_label(title)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.editing.layout.focus(pane);
+                    this.run_plugin_command_on(&plugin, &id, CommandTarget::Active, window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        if !self.plugin_commands_in("toolbar").is_empty() {
+            let open = self.plugins.toolbar_open;
+            buttons.push(
+                Button::new(ElementId::NamedInteger(
+                    "toggle-plugin-toolbar".into(),
+                    u64::from(pane.0),
+                ))
+                .ghost()
+                .small()
+                .selected(open)
+                .icon(gpui_kit::component::IconName::Settings2)
+                .tooltip(tr("plugins.tools"))
+                .accessibility_label(tr("plugins.tools"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.plugins.toolbar_open = !this.plugins.toolbar_open;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        buttons
+    }
+
+    /// Plugin bars shown above a Markdown editor: the toggleable `toolbar`
+    /// and, while text is selected, the `selection` bar (section 6.1).
+    pub(crate) fn render_plugin_editor_bars(
+        &self,
+        editor: &Entity<crate::shared::editor::DocumentEditor<B>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::h_flex;
+        let mut bars = Vec::new();
+        let toolbar = self.plugin_commands_in("toolbar");
+        if self.plugins.toolbar_open && !toolbar.is_empty() {
+            bars.push(
+                h_flex()
+                    .id("plugin-editor-toolbar")
+                    .test_support()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .children(toolbar.into_iter().enumerate().map(|(index, command)| {
+                        let title = PluginAction::Command(command.clone()).title();
+                        let (plugin, id) = (command.plugin.clone(), command.id.clone());
+                        Button::new(("plugin-toolbar-cmd", index))
+                            .ghost()
+                            .small()
+                            .icon(command.icon.icon())
+                            .tooltip(title.clone())
+                            .accessibility_label(title)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_plugin_command_on(
+                                    &plugin,
+                                    &id,
+                                    CommandTarget::Active,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let selection = self.plugin_commands_in("selection");
+        let has_selection = !editor.read(cx).body().read(cx).selected_range().is_empty();
+        if has_selection && !selection.is_empty() {
+            bars.push(
+                h_flex()
+                    .id("plugin-selection-toolbar")
+                    .test_support()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary)
+                    .children(selection.into_iter().enumerate().map(|(index, command)| {
+                        let title = PluginAction::Command(command.clone()).title();
+                        let (plugin, id) = (command.plugin.clone(), command.id.clone());
+                        Button::new(("plugin-selection-cmd", index))
+                            .ghost()
+                            .small()
+                            .icon(command.icon.icon())
+                            .tooltip(title.clone())
+                            .accessibility_label(title)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_plugin_command_on(
+                                    &plugin,
+                                    &id,
+                                    CommandTarget::Active,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    }))
+                    .into_any_element(),
+            );
+        }
+        bars
     }
 }
