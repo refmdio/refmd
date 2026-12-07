@@ -16,13 +16,13 @@ defmodule Mix.Tasks.Refmd.NvimAssets do
 
   use Mix.Task
 
-  @version "v0.1.0"
+  @version "v0.1.1"
   @repo_url "https://github.com/MuNeNiCK/nvim-wasm"
   @assets [
     %{
       name: "nvim-opt.wasm",
       url: "#{@repo_url}/releases/download/#{@version}/nvim-opt.wasm",
-      sha256: "5151d96fae6e5302f4bb41c174a82f2c83f1ae047f3110196d663dcb997aff3d",
+      sha256: "80626cdc80d5eb7da65e7540047c3a18eca667f4d195797dac59c580a32ef8d4",
       gzip: true
     },
     %{

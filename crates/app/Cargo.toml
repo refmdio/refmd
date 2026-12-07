@@ -66,6 +66,13 @@ sys-locale = "0.3.2"
 refmd-protocol = { path = "../protocol" }
 serde_json = "1.0.154"
 zeroize = "1.9.2"
+# Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
+wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1"] }
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "sync"] }
+bytes = "1"
+flate2 = "1.1.11"
+tar = "0.4"
 
 [dev-dependencies]
 gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "test-support"] }

@@ -11,6 +11,7 @@ pub mod editor {
 pub mod enroll;
 pub mod manage;
 pub mod notifications;
+pub mod nvim;
 pub mod palette;
 pub mod plugins;
 pub mod preferences;
