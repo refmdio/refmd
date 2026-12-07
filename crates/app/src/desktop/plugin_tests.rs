@@ -905,7 +905,13 @@ fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) 
     run(cx, chosen);
     settle(cx, "show the notes in the sidebar", &|cx| {
         frame(cx);
-        view(cx, "notes").is_some_and(|view| cx.read(|cx| view.read(cx).tree()["text"] == "Notes"))
+        view(cx, "notes").is_some_and(|view| {
+            cx.read(|cx| {
+                view.read(cx).tree()["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Changes: "))
+            })
+        })
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1070,5 +1076,100 @@ fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
     .unwrap();
     settle(cx, "stamp the open document", &|_| {
         data(notes).as_deref() == Some("\"stamped\"")
+    });
+}
+
+/// A plugin that asks is told when a document is opened and saved, which
+/// the request gives it, and when the workspace's documents change.
+#[gpui_kit::test]
+fn plugins_are_told_of_documents_opened_saved_and_changed(cx: &mut TestAppContext) {
+    init(cx);
+    let Some(module) = sample_module() else {
+        eprintln!("the sample plugin isn't built; build plugins/ to run this test");
+        return;
+    };
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    let manager = backend.plugins();
+    manager.install(manager.inspect(module).unwrap()).unwrap();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let data = || {
+        engine
+            .lock()
+            .unwrap()
+            .plugin_data(workspace, DataPlace::Document(plan), SAMPLE)
+            .unwrap()
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        })
+    })
+    .unwrap();
+    settle(cx, "be told of the document opened", &|_| {
+        data().as_deref() == Some("\"opened\"")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let editor = workbench.read(cx).editor().unwrap().clone();
+        let body = editor.read(cx).body().clone();
+        body.update(cx, |body, cx| body.set_value("Changed", window, cx));
+        editor.update(cx, |editor, cx| editor.save_now(cx));
+    })
+    .unwrap();
+    settle(cx, "be told of the document saved", &|_| {
+        data().as_deref() == Some("\"saved\"")
+    });
+
+    // The workspace's documents change: the plugin counts it.
+    let chosen = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .plugin_actions(cx)
+            .into_iter()
+            .find(|action| action.title() == "Open Sample notes")
+            .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.run_plugin_action(chosen, window, cx)
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Later", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    backend.changed();
+    cx.update(|cx| workbench.update(cx, |workbench, cx| workbench.refresh_lists(cx)));
+    let notes =
+        |cx: &mut TestAppContext| cx.read(|cx| workbench.read(cx).own_view_entity(SAMPLE, "notes"));
+    settle(cx, "be told the documents changed", &|cx| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let Some(view) = notes(cx) else { return false };
+        cx.update(|cx| view.update(cx, |view, cx| view.reopen(cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            view.read(cx).tree()["text"]
+                .as_str()
+                .is_some_and(|text| text != "Changes: 0")
+        })
     });
 }

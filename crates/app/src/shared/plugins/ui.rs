@@ -89,6 +89,10 @@ pub struct PluginUi {
         Entity<PluginView>,
     >,
     pub side_view: Option<((String, String), Entity<PluginView>)>,
+    /// The document last said to be opened, and the documents of the
+    /// workspace shown as last said to have changed (section 5.9).
+    opened: Option<(ItemId, ItemId)>,
+    listed: Option<(ItemId, u64)>,
     /// The view a plugin's command showed last, in a dialog.
     pub dialog: Option<Entity<PluginView>>,
     /// The decorations of the active document, with the text they are for.
@@ -551,6 +555,18 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The plugins that ask are told the document opened or saved.
+        let active = self.active_document(cx).map(|(document, _)| document);
+        if saved {
+            if let Some(document) = active {
+                self.send_event("document.saved", Some(document), cx);
+            }
+        } else if active != self.plugins.opened {
+            self.plugins.opened = active;
+            if let Some(document) = active {
+                self.send_event("document.opened", Some(document), cx);
+            }
+        }
         let document = self.active_document(cx).map(|(_, document)| document);
         for (_, view) in self.plugins.panes.clone() {
             view.update(cx, |view, cx| {
@@ -562,6 +578,79 @@ impl<B: Hooks> Workbench<B> {
             });
         }
         self.redecorate(window, cx);
+    }
+
+    /// Sends an event to the plugins turned on that declare it (section
+    /// 5.9), with the workspace shown and the document it is about, which
+    /// the request gives them; what they change is sent.
+    pub(crate) fn send_event(
+        &mut self,
+        event: &str,
+        document: Option<(ItemId, ItemId)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let Some(workspace) = document.map(|(workspace, _)| workspace).or(self.workspace) else {
+            return;
+        };
+        for plugin in enabled(host.as_ref()).into_iter().filter(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .events
+                .iter()
+                .any(|own| own == event)
+        }) {
+            let mut params = json!({ "event": event, "workspace": workspace.encode() });
+            let mut documents = vec![workspace.encode()];
+            if let Some((workspace, resource)) = document {
+                let id = document_id(workspace, resource);
+                params["document"] = id.clone().into();
+                documents.push(id);
+            }
+            let reply = host.request(&plugin.id, "event", params, documents, cx);
+            let host = host.clone();
+            cx.spawn(async move |this, cx| {
+                let _ = reply.await;
+                this.update(cx, |this, cx| {
+                    if host.take_wrote() {
+                        this.plugins_wrote(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Tells the plugins that ask when the documents of the workspace shown
+    /// change: created, renamed, moved, or deleted, here or elsewhere.
+    pub(crate) fn notice_documents_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for document in &self.documents {
+            (
+                document.resource,
+                &document.title,
+                document.parent,
+                &document.kind,
+                document.trashed.is_some(),
+            )
+                .hash(&mut hasher);
+        }
+        let listed = (workspace, hasher.finish());
+        match self.plugins.listed.replace(listed) {
+            // The first list of a workspace is no change.
+            Some((before, hash)) if before == workspace && hash != listed.1 => {
+                self.send_event("documents.changed", None, cx)
+            }
+            _ => {}
+        }
     }
 
     /// Asks the plugins that decorate the editor for the decorations of the

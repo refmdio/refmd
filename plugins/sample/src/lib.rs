@@ -30,7 +30,7 @@ use refmd_plugin_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}},{"id":"board","title":{"en":"Show board","ja":"ボードを表示"}},{"id":"open-dashboard","title":{"en":"Open the dashboard","ja":"ダッシュボードを開く"},"icon":"list-tree","ribbon":true},{"id":"stamp","title":{"en":"Stamp","ja":"スタンプ"},"menus":["file","document","editor"]},{"id":"mark-folder","title":{"en":"Mark folder","ja":"フォルダに印"},"menus":["folder"]}],"views":[{"id":"dashboard","title":{"en":"Dashboard","ja":"ダッシュボード"},"icon":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='3' y='3' width='8' height='8' rx='1' fill='currentColor'/><rect x='13' y='13' width='8' height='8' rx='1' fill='currentColor'/></svg>"},{"id":"notes","title":{"en":"Sample notes","ja":"サンプルのメモ"},"icon":"tags","place":"sidebar"}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]},"style":"plugin-view[id=\"org.example.sample\"] card-title { font-weight: 600 }"}"#
+    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}},{"id":"board","title":{"en":"Show board","ja":"ボードを表示"}},{"id":"open-dashboard","title":{"en":"Open the dashboard","ja":"ダッシュボードを開く"},"icon":"list-tree","ribbon":true},{"id":"stamp","title":{"en":"Stamp","ja":"スタンプ"},"menus":["file","document","editor"]},{"id":"mark-folder","title":{"en":"Mark folder","ja":"フォルダに印"},"menus":["folder"]}],"views":[{"id":"dashboard","title":{"en":"Dashboard","ja":"ダッシュボード"},"icon":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='3' y='3' width='8' height='8' rx='1' fill='currentColor'/><rect x='13' y='13' width='8' height='8' rx='1' fill='currentColor'/></svg>"},{"id":"notes","title":{"en":"Sample notes","ja":"サンプルのメモ"},"icon":"tags","place":"sidebar"}],"events":["document.opened","document.saved","documents.changed"],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]},"style":"plugin-view[id=\"org.example.sample\"] card-title { font-weight: 600 }"}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Sample);
@@ -42,12 +42,15 @@ type Lane = (String, String, Vec<Card>);
 
 pub struct Sample {
     board: Vec<Lane>,
+    /// How many times the workspace's documents changed, as events said.
+    changes: u32,
 }
 
 impl Default for Sample {
     fn default() -> Self {
         let card = |id: &str, title: &str| (id.to_owned(), title.to_owned(), false);
         Self {
+            changes: 0,
             board: vec![
                 (
                     "todo".into(),
@@ -220,9 +223,29 @@ impl Plugin for Sample {
                 Some("counter") => counter(&params),
                 Some("outline") => outline(&params),
                 Some("dashboard") => dashboard(&params),
-                Some("notes") => Ok(json!({ "type": "text", "text": "Notes" })),
+                Some("notes") => Ok(json!({
+                    "type": "text",
+                    "text": format!("Changes: {}", self.changes),
+                })),
                 _ => Err(Error::new("not_found", "no such view")),
             },
+            // Events: the document opened or saved is marked in its plugin
+            // data, and changes to the workspace's documents are counted.
+            "event" => {
+                match params["event"].as_str() {
+                    Some(event @ ("document.opened" | "document.saved")) => {
+                        let document = text(&params["document"])?;
+                        let mark = event.trim_start_matches("document.");
+                        call::<_, Value>(
+                            "data.set",
+                            &json!({ "place": { "document": document }, "value": mark }),
+                        )?;
+                    }
+                    Some("documents.changed") => self.changes += 1,
+                    _ => {}
+                }
+                Ok(Value::Null)
+            }
             "editor.decorate" => Ok(json!({ "decorations": decorate(text(&params["text"])?) })),
             "task.run" if params["task"] == "tick" => {
                 // The workspace of the first document or folder it may use.

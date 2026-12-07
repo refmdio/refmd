@@ -1201,9 +1201,13 @@ impl<B: Hooks> Render for Workbench<B> {
             B::prepare_side_views(self, window, cx);
         }
         // Plugins' own views follow their tabs and the workspace shown, and
-        // what plugins opened in answer to the user shows.
+        // what plugins opened in answer to the user shows; those that ask
+        // are told when the workspace's documents change.
         self.sync_own_views(cx);
         self.apply_openings(window, cx);
+        if self.lists_loaded {
+            self.notice_documents_changed(cx);
+        }
         // Once the lists arrive, focus moves from the window to a control
         // (WCAG 2.4.3), unless something took it meanwhile.
         if self.land_pending && self.lists_loaded {

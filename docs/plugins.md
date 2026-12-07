@@ -75,6 +75,7 @@ its manifest declares and `plugin.activate`, and replies `not_found` to others.
 | `process.import` | `processor`, `name`, `content` (base64) | `{"documents": [{"path", "text"}]}` |
 | `process.export` | `processor`, `document`, `title`, `text` | `{"name", "content"}` (base64) |
 | `task.run` | `task` | `null` |
+| `event` | `event` (section 5.9), `workspace`, and `document`, for an event about one | `null` |
 
 Workspaces and documents are named by opaque strings that the client assigns
 and keeps stable.
@@ -474,6 +475,25 @@ which themes override ([Themes](themes.md), sections 8 and 10).
 so that images, such as diagrams, use the theme's colors. When the theme
 changes, the client renders again and sends `view.theme` with the new `theme`
 to each open view; the plugin may return an updated view.
+
+### 5.9 Events
+
+```
+"events": ["document.opened", "document.saved", "documents.changed"]
+```
+
+The client tells a plugin that declares them what happens, with `event`:
+
+- `document.opened`: another document became the active one, in the
+  focused tab;
+- `document.saved`: the active document was saved;
+- `documents.changed`: the documents of the workspace shown changed:
+  created, renamed, moved, or deleted, on this device or another.
+
+The request gives the plugin the workspace shown, and the document the
+event is about, which it may read and keep plugin data in, as for a
+document given in any request (section 3). The plugin answers `null`; what
+it changes is sent, and it opens nothing (section 2.4).
 
 ## 6. Limits
 
