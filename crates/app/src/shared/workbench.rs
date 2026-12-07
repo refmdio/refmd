@@ -1214,7 +1214,9 @@ impl<B: Hooks> Render for Workbench<B> {
         // what plugins opened in answer to the user shows; those that ask
         // are told when the workspace's documents change.
         self.sync_own_views(cx);
+        self.sync_client_calls(window, cx);
         self.apply_openings(window, cx);
+        self.apply_pending_position(window, cx);
         if self.lists_loaded {
             self.notice_documents_changed(cx);
         }

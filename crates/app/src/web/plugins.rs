@@ -147,6 +147,7 @@ pub struct WebPlugins {
     openings: RefCell<Vec<crate::shared::plugins::Opened>>,
     notices: mpsc::UnboundedSender<Notice>,
     notice_receiver: RefCell<Option<mpsc::UnboundedReceiver<Notice>>>,
+    client_calls: crate::shared::plugins::client::ClientCalls,
 }
 
 impl WebPlugins {
@@ -170,6 +171,7 @@ impl WebPlugins {
             openings: RefCell::default(),
             notices,
             notice_receiver: RefCell::new(Some(notice_receiver)),
+            client_calls: Default::default(),
         })
     }
 
@@ -203,6 +205,10 @@ impl WebPlugins {
                 .collect();
             this.registry
                 .restore(records, |hash| modules.get(hash).cloned());
+            for plugin in this.registry.plugins() {
+                this.client_calls
+                    .set_settings(&plugin.manifest.id, plugin.record.settings.clone());
+            }
             this.running.borrow_mut().clear();
         })
     }
@@ -375,13 +381,42 @@ impl WebPlugins {
         let Some(entry) = self.registry.plugin(&plugin) else {
             return failed(PluginError::new("not_found", "no such plugin"));
         };
+        if matches!(
+            method.as_str(),
+            "view.update"
+                | "workspace.tabs"
+                | "commands.list"
+                | "commands.run"
+                | "settings.get"
+                | "settings.set"
+        ) {
+            let types = entry.document_types();
+            let context: std::collections::BTreeSet<String> = context.into_iter().collect();
+            let caller = crate::shared::plugins::client::Caller {
+                plugin: &plugin,
+                types: &types,
+                workspaces: &entry.record.workspaces,
+                context: &context,
+                reads: call["params"]["reads"].as_bool().unwrap_or(false),
+            };
+            return match self
+                .client_calls
+                .call(&caller, &method, &call["params"]["params"])
+            {
+                Ok(value) => json!({ "result": value }),
+                Err(error) => failed(error),
+            };
+        }
         let Some(bridge) = self.bridge.borrow().clone() else {
             return failed(PluginError::failed("the account is closed"));
         };
+        let grants = &entry.record.grants;
         let request = refmd_web_api::Call::PluginHost {
             plugin: plugin.clone(),
             types: entry.document_types(),
             workspaces: entry.record.workspaces.iter().cloned().collect(),
+            reads: grants.allows(&refmd_plugins::capability::Capability::ReadDocuments),
+            writes: grants.allows(&refmd_plugins::capability::Capability::WriteDocuments),
             context,
             method,
             params: call["params"].to_string(),
@@ -453,6 +488,14 @@ impl PluginHost for WebPlugins {
 
     fn take_openings(&self) -> Vec<crate::shared::plugins::Opened> {
         std::mem::take(&mut self.openings.borrow_mut())
+    }
+
+    fn client_calls(&self) -> Option<crate::shared::plugins::client::ClientCalls> {
+        Some(self.client_calls.clone())
+    }
+
+    fn save_settings(&self, plugin: &str, value: Value) {
+        self.registry.keep_settings(plugin, value);
     }
 }
 

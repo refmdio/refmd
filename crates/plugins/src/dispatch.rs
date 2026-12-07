@@ -15,78 +15,30 @@ pub const MAX_CALLS_PER_REQUEST: u32 = 10_000;
 /// What the client does for plugins, after the dispatcher has checked the
 /// grants.
 pub trait Services {
-    fn documents_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError>;
-    fn document_get(&mut self, document: &str) -> Result<Value, PluginError>;
-    fn document_create(&mut self, request: &Value) -> Result<Value, PluginError>;
-    fn document_edit(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError>;
-    fn data_get(&mut self, plugin: &str, place: &Value) -> Result<Value, PluginError>;
-    fn data_set(
+    /// Performs a host function that uses the engine, which checks again
+    /// what the plugin may use (`refmd_engine::plugin_host`): documents,
+    /// folders, their metadata, search, attachments, plugin data, secrets,
+    /// and opening documents and views.
+    fn engine(&mut self, method: &str, params: &Value) -> Result<Value, PluginError>;
+
+    /// Performs a host function of the client's interface: `view.update`,
+    /// `workspace.tabs`, `commands.list`, `commands.run`, `settings.get`, and
+    /// `settings.set`. `reads` is whether `documents:read` is granted, which
+    /// decides the tabs the plugin sees.
+    fn client(
         &mut self,
-        plugin: &str,
-        place: &Value,
-        value: &Value,
-    ) -> Result<Value, PluginError>;
+        _method: &str,
+        _params: &Value,
+        _reads: bool,
+    ) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client has no interface for plugins",
+        ))
+    }
+
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError>;
-    fn credential_get(&mut self, plugin: &str, name: &str) -> Result<Value, PluginError>;
-    /// Stores a secret, or deletes it when `value` is `None`.
-    fn credential_set(
-        &mut self,
-        plugin: &str,
-        name: &str,
-        value: Option<&str>,
-    ) -> Result<Value, PluginError>;
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError>;
-
-    /// The folders of a workspace, or of every workspace the plugin may read.
-    /// Clients that do not provide folders keep this default.
-    fn folders_list(&mut self, _workspace: Option<&str>) -> Result<Value, PluginError> {
-        Err(PluginError::new(
-            "not_found",
-            "this client does not list folders",
-        ))
-    }
-
-    /// Creates a folder and returns `{"folder"}`.
-    fn folder_create(&mut self, _request: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::new(
-            "not_found",
-            "this client does not create folders",
-        ))
-    }
-
-    /// Lists the documents of the plugin's own types in the workspaces given
-    /// in the request, for a plugin without `documents:read`.
-    fn documents_list_own(&mut self, _request: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::new(
-            "not_found",
-            "this client does not list a plugin's own documents",
-        ))
-    }
-
-    /// Creates a document of one of the plugin's own types in a workspace
-    /// given in the request, for a plugin without `documents:write`.
-    fn document_create_own(&mut self, _request: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::new(
-            "not_found",
-            "this client does not create a plugin's own documents",
-        ))
-    }
-
-    /// Opens a document or one of the plugin's views, which the client
-    /// shows once the request is answered.
-    fn workspace_open(&mut self, _request: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::new("not_found", "this client opens nothing"))
-    }
-
-    /// Edits a document of one of the plugin's own types given in the
-    /// request, for a plugin without `documents:write`; the client refuses
-    /// any other document.
-    fn document_edit_own(&mut self, _document: &str, _edit: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::new(
-            "not_found",
-            "this client does not edit a plugin's own documents",
-        ))
-    }
 
     /// The local time's offset from UTC now, in minutes east of UTC. The
     /// default reads the system's time zone on native targets; the web
@@ -124,6 +76,19 @@ pub trait Services {
     }
 }
 
+/// Whether a request answers the user, in which a plugin opens documents and
+/// views and runs the client's commands (docs/plugins.md, section 2.4).
+pub fn answers_user(method: &str, params: &Value) -> bool {
+    match method {
+        "command.run" | "choice.chosen" | "view.event" | "decoration.activate" => true,
+        "event" => matches!(
+            params["event"].as_str(),
+            Some("workspace.opened" | "folder.opened")
+        ),
+        _ => false,
+    }
+}
+
 /// The checks of one plugin instance.
 pub struct Dispatcher {
     plugin: String,
@@ -131,8 +96,8 @@ pub struct Dispatcher {
     /// Documents given to the plugin in the current request, which it may
     /// read without `documents:read`.
     context: BTreeSet<String>,
-    /// Whether the current request answers the user, as a command or an
-    /// event of a view does, in which the plugin may open things.
+    /// Whether the current request answers the user, in which the plugin may
+    /// open things and run the client's commands.
     answers_user: bool,
     calls: u32,
 }
@@ -148,10 +113,16 @@ impl Dispatcher {
         }
     }
 
-    /// Starts a request of `method` that gives the plugin `documents`.
-    pub fn begin(&mut self, method: &str, documents: impl IntoIterator<Item = String>) {
+    /// Starts a request of `method` with `params` that gives the plugin
+    /// `documents`.
+    pub fn begin(
+        &mut self,
+        method: &str,
+        params: &Value,
+        documents: impl IntoIterator<Item = String>,
+    ) {
         self.context = documents.into_iter().collect();
-        self.answers_user = matches!(method, "command.run" | "view.event");
+        self.answers_user = answers_user(method, params);
         self.calls = 0;
     }
 
@@ -195,62 +166,38 @@ impl Dispatcher {
                 .ok_or_else(|| PluginError::invalid(format!("no {name}")))
         };
         let plugin = self.plugin.clone();
+        let reads = self.grants.allows(&Capability::ReadDocuments);
+        let writes = self.grants.allows(&Capability::WriteDocuments);
         match method {
-            // Without `documents:read`, the documents of the plugin's own
-            // types in a workspace given in the request.
-            "documents.list" if !self.grants.allows(&Capability::ReadDocuments) => {
-                services.documents_list_own(&params)
-            }
-            "documents.list" => {
-                services.documents_list(params.get("workspace").and_then(Value::as_str))
-            }
-            "folders.list" => {
-                self.require(&Capability::ReadDocuments)?;
-                services.folders_list(params.get("workspace").and_then(Value::as_str))
-            }
-            "folder.create" => {
-                self.require(&Capability::WriteDocuments)?;
-                text("workspace")?;
-                text("title")?;
-                services.folder_create(&params)
-            }
             "time.now" => services.time_now(),
             "time.offset" => services.time_offset(),
+            // Without `documents:read`, the engine lists and queries the
+            // documents of the plugin's own types in the workspace given.
+            "documents.list" | "documents.query" => services.engine(method, &params),
+            "folders.list" | "search" => {
+                self.require(&Capability::ReadDocuments)?;
+                if method == "search" {
+                    text("query")?;
+                }
+                services.engine(method, &params)
+            }
+            // Given, read with `documents:read`, or of the plugin's own
+            // types in the workspace given, which the engine checks.
+            "document.get" | "attachments.list" => {
+                text("document")?;
+                services.engine(method, &params)
+            }
+            "attachment.get" => {
+                text("attachment")?;
+                services.engine(method, &params)
+            }
             "document.create" => {
                 text("workspace")?;
                 text("title")?;
-                // Without `documents:write`, a document of one of the
-                // plugin's own types in a workspace given in the request.
-                if self.grants.allows(&Capability::WriteDocuments) {
-                    services.document_create(&params)
-                } else {
-                    services.document_create_own(&params)
-                }
-            }
-            "workspace.open" => {
-                if !self.answers_user {
-                    return Err(PluginError::denied(
-                        "a plugin opens documents and views only in answer to the user",
-                    ));
-                }
-                services.workspace_open(&params)
-            }
-            "document.get" => {
-                let document = text("document")?;
-                if !self.context.contains(&document) {
-                    self.require(&Capability::ReadDocuments)?;
-                }
-                services.document_get(&document)
+                services.engine(method, &params)
             }
             "document.edit" => {
-                let document = text("document")?;
-                // Without `documents:write`, only a document of the
-                // plugin's own type given in the request, which the client
-                // checks (section 6.11).
-                let own = !self.grants.allows(&Capability::WriteDocuments);
-                if own && !self.context.contains(&document) {
-                    self.require(&Capability::WriteDocuments)?;
-                }
+                text("document")?;
                 let whole = params.get("text").is_some_and(Value::is_string);
                 let range = ["start", "end"]
                     .iter()
@@ -261,18 +208,54 @@ impl Dispatcher {
                         "an edit needs text, or start, end, and insert",
                     ));
                 }
-                if own {
-                    services.document_edit_own(&document, &params)
-                } else {
-                    services.document_edit(&document, &params)
+                // Without `documents:write`, a document of the plugin's own
+                // types or its preview's, given, which the engine checks.
+                if !writes {
+                    self.given_or_own()?;
                 }
+                services.engine(method, &params)
             }
-            "data.get" => services.data_get(&plugin, params.get("place").unwrap_or(&Value::Null)),
-            "data.set" => services.data_set(
-                &plugin,
-                params.get("place").unwrap_or(&Value::Null),
-                params.get("value").unwrap_or(&Value::Null),
-            ),
+            "document.rename" => {
+                text("document")?;
+                text("title")?;
+                services.engine(method, &params)
+            }
+            "attachment.create" => {
+                text("document")?;
+                text("name")?;
+                text("content")?;
+                services.engine(method, &params)
+            }
+            // Its own documents in the workspace given, without the grant,
+            // which the engine checks.
+            "document.delete" => {
+                text("document")?;
+                services.engine(method, &params)
+            }
+            "document.move" => {
+                self.require(&Capability::WriteDocuments)?;
+                text("document")?;
+                services.engine(method, &params)
+            }
+            "folder.create" | "folder.rename" | "folder.move" | "folder.delete" => {
+                self.require(&Capability::WriteDocuments)?;
+                if method == "folder.create" {
+                    text("workspace")?;
+                    text("title")?;
+                } else {
+                    text("folder")?;
+                }
+                services.engine(method, &params)
+            }
+            "workspace.open" => {
+                if !self.answers_user {
+                    return Err(PluginError::denied(
+                        "a plugin opens documents and views only in answer to the user",
+                    ));
+                }
+                services.engine(method, &params)
+            }
+            "data.get" | "data.set" => services.engine(method, &params),
             "network.fetch" => {
                 let url = text("url")?;
                 let capability = Capability::network_for(&url)
@@ -280,24 +263,49 @@ impl Dispatcher {
                 self.require(&capability)?;
                 services.fetch(&params)
             }
-            "credentials.get" => {
+            "credentials.get" | "credentials.set" => {
                 self.require(&Capability::Credentials)?;
-                services.credential_get(&plugin, &text("name")?)
-            }
-            "credentials.set" => {
-                self.require(&Capability::Credentials)?;
-                let value = params.get("value").and_then(Value::as_str);
-                services.credential_set(&plugin, &text("name")?, value)
+                text("name")?;
+                services.engine(method, &params)
             }
             "notify" => {
                 self.require(&Capability::Notifications)?;
                 services.notify(&plugin, &params)
+            }
+            "commands.run" => {
+                if !self.answers_user {
+                    return Err(PluginError::denied(
+                        "a plugin runs the client's commands only in answer to the user",
+                    ));
+                }
+                text("command")?;
+                services.client(method, &params, reads)
+            }
+            "view.update" => {
+                text("instance")?;
+                if !params.get("updates").is_some_and(Value::is_array) {
+                    return Err(PluginError::invalid("updates is an array"));
+                }
+                services.client(method, &params, reads)
+            }
+            "workspace.tabs" | "commands.list" | "settings.get" | "settings.set" => {
+                services.client(method, &params, reads)
             }
             other => Err(PluginError::new(
                 "not_found",
                 format!("unknown method {other}"),
             )),
         }
+    }
+
+    /// For a plugin without `documents:write`: the request gives it a
+    /// document or a workspace, in which the engine lets it change its own
+    /// documents or its preview's.
+    fn given_or_own(&self) -> Result<(), PluginError> {
+        if self.context.is_empty() {
+            return Err(PluginError::denied("documents:write is not granted"));
+        }
+        Ok(())
     }
 
     fn require(&self, capability: &Capability) -> Result<(), PluginError> {
@@ -319,46 +327,20 @@ mod tests {
     use crate::capability::{Capability, Grants};
     use serde_json::{Value, json};
 
-    /// Which kind of edit reached the client.
+    /// The calls that reached the client.
     #[derive(Default)]
-    struct Edits(Vec<(&'static str, String)>);
+    struct Calls(Vec<(String, Value)>);
 
-    impl Services for Edits {
-        fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
+    impl Services for Calls {
+        fn engine(&mut self, method: &str, params: &Value) -> Result<Value, PluginError> {
+            self.0.push((method.to_owned(), params.clone()));
             Ok(Value::Null)
         }
-        fn document_get(&mut self, _: &str) -> Result<Value, PluginError> {
-            Ok(Value::Null)
-        }
-        fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
-            Ok(Value::Null)
-        }
-        fn document_edit(&mut self, document: &str, _: &Value) -> Result<Value, PluginError> {
-            self.0.push(("edit", document.to_owned()));
-            Ok(Value::Null)
-        }
-        fn document_edit_own(&mut self, document: &str, _: &Value) -> Result<Value, PluginError> {
-            self.0.push(("own", document.to_owned()));
-            Ok(Value::Null)
-        }
-        fn data_get(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-            Ok(Value::Null)
-        }
-        fn data_set(&mut self, _: &str, _: &Value, _: &Value) -> Result<Value, PluginError> {
+        fn client(&mut self, method: &str, params: &Value, _: bool) -> Result<Value, PluginError> {
+            self.0.push((method.to_owned(), params.clone()));
             Ok(Value::Null)
         }
         fn fetch(&mut self, _: &Value) -> Result<Value, PluginError> {
-            Ok(Value::Null)
-        }
-        fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
-            Ok(Value::Null)
-        }
-        fn credential_set(
-            &mut self,
-            _: &str,
-            _: &str,
-            _: Option<&str>,
-        ) -> Result<Value, PluginError> {
             Ok(Value::Null)
         }
         fn notify(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
@@ -366,87 +348,160 @@ mod tests {
         }
     }
 
-    fn edit(dispatcher: &mut Dispatcher, services: &mut Edits, document: &str) -> Value {
-        let request = json!({
-            "method": "document.edit",
-            "params": { "document": document, "start": 0, "end": 0, "insert": "x" },
-        });
+    fn call(
+        dispatcher: &mut Dispatcher,
+        services: &mut Calls,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let request = json!({ "method": method, "params": params });
         serde_json::from_slice(&dispatcher.handle(services, request.to_string().as_bytes()))
             .unwrap()
     }
 
-    /// Without `documents:write`, an edit of a document given in the request
-    /// goes to the client as an edit of the plugin's own document, which the
-    /// client checks; of any other document, it is refused. With the grant,
-    /// it is an ordinary edit.
+    /// Without `documents:write`, an edit needs a request that gives the
+    /// plugin something, in which the engine checks the document is its
+    /// own or its preview's; folders and moves need the grant.
     #[test]
-    fn edits_without_the_grant_are_of_documents_given() {
-        let mut services = Edits::default();
+    fn changes_without_the_grant_need_something_given() {
+        let mut services = Calls::default();
         let mut dispatcher = Dispatcher::new("org.example.journal", Grants::default());
-        dispatcher.begin("view.event", ["given".to_owned()]);
+        let edit = json!({ "document": "d", "start": 0, "end": 0, "insert": "x" });
+        dispatcher.begin("task.run", &Value::Null, Vec::new());
         assert_eq!(
-            edit(&mut dispatcher, &mut services, "given")["result"],
-            Value::Null
-        );
-        assert_eq!(
-            edit(&mut dispatcher, &mut services, "other")["error"]["code"],
+            call(
+                &mut dispatcher,
+                &mut services,
+                "document.edit",
+                edit.clone()
+            )["error"]["code"],
             "denied"
         );
-        let granted = Grants([Capability::WriteDocuments].into());
-        let mut dispatcher = Dispatcher::new("org.example.journal", granted);
-        dispatcher.begin("view.event", ["given".to_owned()]);
-        edit(&mut dispatcher, &mut services, "given");
-        edit(&mut dispatcher, &mut services, "other");
+        dispatcher.begin("view.event", &Value::Null, ["d".to_owned()]);
         assert_eq!(
-            services.0,
-            [
-                ("own", "given".to_owned()),
-                ("edit", "given".to_owned()),
-                ("edit", "other".to_owned())
-            ]
+            call(
+                &mut dispatcher,
+                &mut services,
+                "document.edit",
+                edit.clone()
+            )["result"],
+            Value::Null
         );
-    }
-
-    /// A plugin opens documents and views only in answer to the user: in a
-    /// command or an event of a view, not in a background task or a render.
-    #[test]
-    fn plugins_open_things_only_in_answer_to_the_user() {
-        let mut dispatcher = Dispatcher::new("org.example.board", Grants::default());
-        let request = json!({ "method": "workspace.open", "params": { "view": "board" } });
-        let answer = |dispatcher: &mut Dispatcher| -> Value {
-            serde_json::from_slice(
-                &dispatcher.handle(&mut Edits::default(), request.to_string().as_bytes()),
-            )
-            .unwrap()
-        };
-        for method in ["task.run", "render", "view.open"] {
-            dispatcher.begin(method, Vec::new());
+        for (method, params) in [
+            ("document.move", json!({ "document": "d", "parent": null })),
+            ("folder.create", json!({ "workspace": "w", "title": "t" })),
+            ("folder.delete", json!({ "folder": "f" })),
+            ("folders.list", json!({})),
+            ("search", json!({ "query": "q" })),
+        ] {
             assert_eq!(
-                answer(&mut dispatcher)["error"]["code"],
+                call(&mut dispatcher, &mut services, method, params)["error"]["code"],
                 "denied",
                 "{method}"
             );
         }
-        for method in ["command.run", "view.event"] {
-            dispatcher.begin(method, Vec::new());
-            // Past the dispatcher, to the client, which this one lacks.
+        assert_eq!(services.0.len(), 1);
+        let granted = Grants([Capability::WriteDocuments, Capability::ReadDocuments].into());
+        let mut dispatcher = Dispatcher::new("org.example.journal", granted);
+        dispatcher.begin("task.run", &Value::Null, Vec::new());
+        call(&mut dispatcher, &mut services, "document.edit", edit);
+        call(
+            &mut dispatcher,
+            &mut services,
+            "search",
+            json!({ "query": "q" }),
+        );
+        assert_eq!(services.0.len(), 3);
+    }
+
+    /// A plugin opens documents and views, and runs the client's commands,
+    /// only in answer to the user: in a command, a choice, an event of a
+    /// view, a decoration activated, or when the user opens a workspace or
+    /// a folder; not in a background task, a render, or another event.
+    #[test]
+    fn plugins_open_things_only_in_answer_to_the_user() {
+        let mut dispatcher = Dispatcher::new("org.example.board", Grants::default());
+        let mut services = Calls::default();
+        for (method, params) in [
+            ("task.run", Value::Null),
+            ("render", Value::Null),
+            ("view.open", Value::Null),
+            ("event", json!({ "event": "document.saved" })),
+        ] {
+            dispatcher.begin(method, &params, Vec::new());
+            for (call_method, call_params) in [
+                ("workspace.open", json!({ "view": "board" })),
+                ("commands.run", json!({ "command": "new_tab" })),
+            ] {
+                assert_eq!(
+                    call(&mut dispatcher, &mut services, call_method, call_params)["error"]["code"],
+                    "denied",
+                    "{method} {call_method}"
+                );
+            }
+        }
+        for (method, params) in [
+            ("command.run", Value::Null),
+            ("choice.chosen", Value::Null),
+            ("view.event", Value::Null),
+            ("decoration.activate", Value::Null),
+            ("event", json!({ "event": "workspace.opened" })),
+            ("event", json!({ "event": "folder.opened" })),
+        ] {
+            dispatcher.begin(method, &params, Vec::new());
             assert_eq!(
-                answer(&mut dispatcher)["error"]["code"],
-                "not_found",
+                call(
+                    &mut dispatcher,
+                    &mut services,
+                    "workspace.open",
+                    json!({ "view": "board" })
+                )["result"],
+                Value::Null,
                 "{method}"
             );
         }
+    }
+
+    /// View updates are an array, sent to the client's interface.
+    #[test]
+    fn view_updates_go_to_the_interface() {
+        let mut dispatcher = Dispatcher::new("org.example.board", Grants::default());
+        let mut services = Calls::default();
+        dispatcher.begin("task.run", &Value::Null, Vec::new());
+        assert_eq!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "view.update",
+                json!({ "instance": "1", "updates": {} })
+            )["error"]["code"],
+            "invalid"
+        );
+        call(
+            &mut dispatcher,
+            &mut services,
+            "view.update",
+            json!({ "instance": "1", "updates": [] }),
+        );
+        call(&mut dispatcher, &mut services, "workspace.tabs", json!({}));
+        let methods: Vec<&str> = services
+            .0
+            .iter()
+            .map(|(method, _)| method.as_str())
+            .collect();
+        assert_eq!(methods, ["view.update", "workspace.tabs"]);
     }
 
     /// The local offset is a whole number of minutes within a day.
     #[test]
     fn the_local_offset_is_in_minutes() {
         let mut dispatcher = Dispatcher::new("org.example.journal", Grants::default());
-        let request = json!({ "method": "time.offset" });
-        let answer: Value = serde_json::from_slice(
-            &dispatcher.handle(&mut Edits::default(), request.to_string().as_bytes()),
-        )
-        .unwrap();
+        let answer = call(
+            &mut dispatcher,
+            &mut Calls::default(),
+            "time.offset",
+            Value::Null,
+        );
         let minutes = answer["result"].as_i64().unwrap();
         assert!((-24 * 60..=24 * 60).contains(&minutes));
     }

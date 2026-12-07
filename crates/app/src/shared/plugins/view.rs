@@ -323,10 +323,16 @@ impl PluginView {
             "{}",
             NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
+        if let Some(calls) = host.client_calls() {
+            calls.set_view(&instance, Some(&plugin));
+        }
         // The plugin forgets the instance once it is gone.
         cx.on_release({
             let (host, plugin, instance) = (host.clone(), plugin.clone(), instance.clone());
             move |_, cx| {
+                if let Some(calls) = host.client_calls() {
+                    calls.set_view(&instance, None);
+                }
                 drop(host.request(
                     &plugin,
                     "view.close",
@@ -615,6 +621,11 @@ impl PluginView {
                 self.report.push(line);
             }
         }
+    }
+
+    /// Applies updates pushed by `view.update` (section 5.9).
+    pub fn apply_updates(&mut self, updates: Value, cx: &mut Context<Self>) {
+        self.answer(json!({ "updates": updates }), cx);
     }
 
     /// Shows a view answer (section 5.1): a whole view, or updates.

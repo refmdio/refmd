@@ -196,11 +196,11 @@ fn request(data: &JsValue) {
         .collect();
     STATE.with(|state| {
         if let Some(state) = state.borrow_mut().as_mut() {
-            let method = serde_json::from_str::<Value>(&request)
-                .ok()
-                .and_then(|request| request["method"].as_str().map(str::to_owned))
-                .unwrap_or_default();
-            state.dispatcher.begin(&method, documents);
+            let request = serde_json::from_str::<Value>(&request).unwrap_or(Value::Null);
+            let method = request["method"].as_str().unwrap_or_default();
+            state
+                .dispatcher
+                .begin(method, &request["params"], documents);
             state.services.budget = HostBudget::begin(js_sys::Date::now());
             state.services.exhausted = None;
         }
@@ -437,56 +437,14 @@ impl WorkerServices {
 }
 
 impl Services for WorkerServices {
-    fn documents_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError> {
-        self.page("documents.list", json!({ "workspace": workspace }))
+    fn engine(&mut self, method: &str, params: &Value) -> Result<Value, PluginError> {
+        self.page(method, params.clone())
     }
 
-    fn folders_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError> {
-        self.page("folders.list", json!({ "workspace": workspace }))
-    }
-
-    fn document_get(&mut self, document: &str) -> Result<Value, PluginError> {
-        self.page("document.get", json!({ "document": document }))
-    }
-
-    fn document_create(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.page("document.create", request.clone())
-    }
-
-    fn folder_create(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.page("folder.create", request.clone())
-    }
-
-    fn document_edit(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
-        let mut params = edit.clone();
-        params["document"] = document.into();
-        self.page("document.edit", params)
-    }
-
-    fn data_get(&mut self, _plugin: &str, place: &Value) -> Result<Value, PluginError> {
-        self.page("data.get", json!({ "place": place }))
-    }
-
-    fn data_set(
-        &mut self,
-        _plugin: &str,
-        place: &Value,
-        value: &Value,
-    ) -> Result<Value, PluginError> {
-        self.page("data.set", json!({ "place": place, "value": value }))
-    }
-
-    fn credential_get(&mut self, _plugin: &str, name: &str) -> Result<Value, PluginError> {
-        self.page("credentials.get", json!({ "name": name }))
-    }
-
-    fn credential_set(
-        &mut self,
-        _plugin: &str,
-        name: &str,
-        value: Option<&str>,
-    ) -> Result<Value, PluginError> {
-        self.page("credentials.set", json!({ "name": name, "value": value }))
+    /// The page performs the interface's host functions; `reads` goes with
+    /// the call, as the page does not see the plugin's grants.
+    fn client(&mut self, method: &str, params: &Value, reads: bool) -> Result<Value, PluginError> {
+        self.page(method, json!({ "params": params, "reads": reads }))
     }
 
     fn notify(&mut self, _plugin: &str, message: &Value) -> Result<Value, PluginError> {
@@ -501,24 +459,6 @@ impl Services for WorkerServices {
         // The browser gives minutes west of UTC.
         let west = js_sys::Date::new_0().get_timezone_offset();
         Ok(Value::from(-(west as i64)))
-    }
-
-    fn documents_list_own(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.page("documents.list_own", request.clone())
-    }
-
-    fn document_create_own(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.page("document.create_own", request.clone())
-    }
-
-    fn workspace_open(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.page("workspace.open", request.clone())
-    }
-
-    fn document_edit_own(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
-        let mut params = edit.clone();
-        params["document"] = document.into();
-        self.page("document.edit_own", params)
     }
 
     /// One HTTPS request by section 2.5, made synchronously, which a worker

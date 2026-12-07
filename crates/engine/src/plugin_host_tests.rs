@@ -33,6 +33,8 @@ fn plugins_read_and_change_only_what_the_user_lets_them() {
         plugin: "org.example.board".into(),
         types: vec!["board".into()],
         workspaces: BTreeSet::from([granted]),
+        reads: true,
+        writes: true,
         context: BTreeSet::new(),
     };
     let call = |engine: &mut Engine, scope: &PluginScope, method: &str, params| {
@@ -258,13 +260,13 @@ fn plugins_edit_their_own_documents_given_to_them() {
     let scope = PluginScope {
         plugin: "org.example.journal".into(),
         types: vec!["journal".into()],
-        workspaces: BTreeSet::new(),
         context: BTreeSet::from([journal.clone(), markdown.clone()]),
+        ..PluginScope::default()
     };
     let edit = |engine: &mut Engine, document: &str, insert: &str| {
         engine.plugin_host_call(
             &scope,
-            "document.edit_own",
+            "document.edit",
             &json!({ "document": document, "start": 0, "end": 0, "insert": insert }),
             4,
         )
@@ -282,19 +284,48 @@ fn plugins_edit_their_own_documents_given_to_them() {
     for document in [&other, &markdown] {
         assert_eq!(edit(&mut engine, document, "x").unwrap_err().code, "denied");
     }
-    // Nor through the edit that needs documents:write.
-    assert_eq!(
-        engine
-            .plugin_host_call(
-                &scope,
-                "document.edit",
-                &json!({ "document": journal, "text": "x" }),
-                4
-            )
-            .unwrap_err()
-            .code,
-        "denied"
-    );
+    // Nor renamed, moved, or deleted but its own document.
+    for (method, params) in [
+        (
+            "document.rename",
+            json!({ "document": markdown, "title": "x" }),
+        ),
+        ("document.delete", json!({ "document": markdown })),
+        (
+            "document.move",
+            json!({ "document": journal, "parent": null }),
+        ),
+    ] {
+        assert_eq!(
+            engine
+                .plugin_host_call(&scope, method, &params, 4)
+                .unwrap_err()
+                .code,
+            "denied",
+            "{method}"
+        );
+    }
+    engine
+        .plugin_host_call(
+            &scope,
+            "document.rename",
+            &json!({ "document": journal, "title": "Diary" }),
+            4,
+        )
+        .unwrap();
+    // A Markdown document its preview shows, it changes too.
+    let mut preview = scope.clone();
+    preview
+        .context
+        .insert(format!("{}{markdown}", super::EDITABLE));
+    engine
+        .plugin_host_call(
+            &preview,
+            "document.edit",
+            &json!({ "document": markdown, "text": "# Slides" }),
+            4,
+        )
+        .unwrap();
 }
 
 /// Given the workspace shown, a plugin with no grants lists, creates, reads,
@@ -316,27 +347,27 @@ fn plugins_use_their_own_documents_in_the_workspace_shown() {
     let scope = PluginScope {
         plugin: "org.example.board".into(),
         types: vec!["board".into()],
-        workspaces: BTreeSet::new(),
         context: BTreeSet::from([workspace_id(shown)]),
+        ..PluginScope::default()
     };
     let call = |engine: &mut Engine, method: &str, params| {
         engine.plugin_host_call(&scope, method, &params, 4)
     };
     let created = call(
         &mut engine,
-        "document.create_own",
+        "document.create",
         json!({ "workspace": workspace_id(shown), "title": "Q3", "type": "board" }),
     )
     .unwrap();
     let board = created.value["document"].as_str().unwrap().to_owned();
-    let listed = call(&mut engine, "documents.list_own", json!({}))
+    let listed = call(&mut engine, "documents.list", json!({}))
         .unwrap()
         .value;
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["document"], board.as_str());
     call(
         &mut engine,
-        "document.edit_own",
+        "document.edit",
         json!({ "document": board, "text": "lanes" }),
     )
     .unwrap();
@@ -352,7 +383,8 @@ fn plugins_use_their_own_documents_in_the_workspace_shown() {
         opened.opening,
         Some(super::Opening::Document {
             document: board.clone(),
-            place: "new_tab".into()
+            place: "new_tab".into(),
+            position: serde_json::Value::Null,
         })
     );
     // Not a Markdown document of the workspace shown, nor its own type in
@@ -378,7 +410,7 @@ fn plugins_use_their_own_documents_in_the_workspace_shown() {
     assert!(
         call(
             &mut engine,
-            "document.create_own",
+            "document.create",
             json!({ "workspace": workspace_id(shown), "title": "x", "type": "markdown" }),
         )
         .is_err()
@@ -386,9 +418,436 @@ fn plugins_use_their_own_documents_in_the_workspace_shown() {
     assert!(
         call(
             &mut engine,
-            "documents.list_own",
+            "documents.list",
             json!({ "workspace": workspace_id(other) }),
         )
         .is_err()
+    );
+    // Its own document it deletes there, and nothing else.
+    assert_eq!(
+        call(
+            &mut engine,
+            "document.delete",
+            json!({ "document": markdown })
+        )
+        .unwrap_err()
+        .code,
+        "denied"
+    );
+    call(&mut engine, "document.delete", json!({ "document": board })).unwrap();
+    assert!(
+        call(&mut engine, "documents.list", json!({}))
+            .unwrap()
+            .value
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The scope of a plugin with both grants in one workspace.
+fn granted(workspace: crate::Id) -> PluginScope {
+    PluginScope {
+        plugin: "org.example.board".into(),
+        types: vec!["board".into()],
+        workspaces: BTreeSet::from([workspace]),
+        reads: true,
+        writes: true,
+        context: BTreeSet::new(),
+    }
+}
+
+/// `documents.query` reads tags, links, headings, front matter, tasks,
+/// times, and lengths from the Markdown, and filters by tag, folder, type,
+/// and front matter.
+#[test]
+fn plugins_query_the_metadata_of_documents() {
+    let (mut engine, mut server) = engine();
+    let workspace = engine.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    let folder = engine
+        .create_document(workspace, "Projects", crate::document::KIND_FOLDER, None, 3)
+        .unwrap();
+    let target = engine
+        .create_document(workspace, "Target", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let plan = engine
+        .create_document(workspace, "Plan", KIND_MARKDOWN, Some(folder), 3)
+        .unwrap();
+    let link = crate::transfer::item_link(workspace, target);
+    let text = format!(
+        "---\nstatus: active\naliases: [Q3, roadmap]\n---\n# Plan\n\nSee [the target]({link}) and [[Missing]].\n\n## Tasks\n- [ ] write\n- [x] read\n"
+    );
+    engine
+        .set_document_text(workspace, plan, &text, 4_000)
+        .unwrap();
+    engine
+        .set_document_tags(workspace, plan, &["work".to_owned()], 4_000)
+        .unwrap();
+    let scope = granted(workspace);
+    let query = |engine: &mut Engine, params| {
+        engine
+            .plugin_host_call(&scope, "documents.query", &params, 5)
+            .unwrap()
+            .value
+    };
+    let found = query(
+        &mut engine,
+        json!({ "fields": ["tags", "links", "headings", "front_matter", "tasks", "length", "modified"],
+                "filter": { "tag": "work" } }),
+    );
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    let plan_found = &found[0];
+    assert_eq!(plan_found["title"], "Plan");
+    assert_eq!(plan_found["tags"], json!(["work"]));
+    assert_eq!(
+        plan_found["links"],
+        json!([
+            { "document": document_id(workspace, target), "text": "the target" },
+            { "document": null, "text": "Missing" },
+        ])
+    );
+    assert_eq!(plan_found["headings"][1]["text"], "Tasks");
+    assert_eq!(plan_found["headings"][1]["level"], 2);
+    assert_eq!(
+        plan_found["front_matter"],
+        json!({ "status": "active", "aliases": ["Q3", "roadmap"] })
+    );
+    assert_eq!(
+        plan_found["tasks"][1],
+        json!({
+            "text": "read", "done": true, "offset": text.find("- [x]").unwrap(), "line": 10,
+        })
+    );
+    assert_eq!(plan_found["length"], text.len());
+    assert!(
+        plan_found["modified"]
+            .as_u64()
+            .is_some_and(|time| time >= 4_000)
+    );
+    // Filters by folder, front matter, and type.
+    let by_folder = query(
+        &mut engine,
+        json!({ "filter": { "folder": document_id(workspace, folder) } }),
+    );
+    assert_eq!(by_folder.as_array().unwrap().len(), 1);
+    let by_front = query(
+        &mut engine,
+        json!({ "filter": { "front_matter": { "aliases": "Q3" } } }),
+    );
+    assert_eq!(
+        by_front[0]["document"],
+        document_id(workspace, plan).as_str()
+    );
+    let by_type = query(&mut engine, json!({ "filter": { "type": "board" } }));
+    assert!(by_type.as_array().unwrap().is_empty());
+    assert_eq!(
+        engine
+            .plugin_host_call(
+                &scope,
+                "documents.query",
+                &json!({ "fields": ["secret"] }),
+                5
+            )
+            .unwrap_err()
+            .code,
+        "invalid"
+    );
+    // Without documents:read, only its own types in the workspace given.
+    let own = PluginScope {
+        reads: false,
+        writes: false,
+        context: BTreeSet::from([workspace_id(workspace)]),
+        ..scope.clone()
+    };
+    assert!(
+        engine
+            .plugin_host_call(&own, "documents.query", &json!({}), 5)
+            .unwrap()
+            .value
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// `search` finds what the client's search finds in the workspaces the
+/// plugin reads, with excerpts; folders and documents are renamed, moved,
+/// and deleted with documents:write only.
+#[test]
+fn plugins_search_and_organize_documents() {
+    let (mut engine, mut server) = engine();
+    let workspace = engine.create_workspace("Notes", 2).unwrap();
+    let other = engine.create_workspace("Other", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    let plan = engine
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    engine
+        .set_document_text(
+            workspace,
+            plan,
+            "First line\nThe quarterly roadmap is here.\n",
+            4,
+        )
+        .unwrap();
+    let hidden = engine
+        .create_document(other, "Hidden", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    engine
+        .set_document_text(other, hidden, "quarterly secrets", 4)
+        .unwrap();
+    let scope = granted(workspace);
+    let call = |engine: &mut Engine, scope: &PluginScope, method: &str, params| {
+        engine.plugin_host_call(scope, method, &params, 5)
+    };
+    let hits = call(
+        &mut engine,
+        &scope,
+        "search",
+        json!({ "query": "quarterly" }),
+    )
+    .unwrap()
+    .value;
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+    assert_eq!(hits[0]["document"], document_id(workspace, plan).as_str());
+    assert_eq!(hits[0]["excerpt"], "The quarterly roadmap is here.");
+    let blind = PluginScope {
+        reads: false,
+        ..scope.clone()
+    };
+    assert_eq!(
+        call(
+            &mut engine,
+            &blind,
+            "search",
+            json!({ "query": "quarterly" })
+        )
+        .unwrap_err()
+        .code,
+        "denied"
+    );
+
+    // Organizing.
+    let folder = call(
+        &mut engine,
+        &scope,
+        "folder.create",
+        json!({ "workspace": workspace_id(workspace), "title": "Archive" }),
+    )
+    .unwrap()
+    .value["folder"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let plan_id = document_id(workspace, plan);
+    call(
+        &mut engine,
+        &scope,
+        "document.move",
+        json!({ "document": plan_id, "parent": folder }),
+    )
+    .unwrap();
+    call(
+        &mut engine,
+        &scope,
+        "document.rename",
+        json!({ "document": plan_id, "title": "Old plan" }),
+    )
+    .unwrap();
+    call(
+        &mut engine,
+        &scope,
+        "folder.rename",
+        json!({ "folder": folder, "title": "Past" }),
+    )
+    .unwrap();
+    let listed = call(&mut engine, &scope, "documents.list", json!({}))
+        .unwrap()
+        .value;
+    assert_eq!(listed[0]["path"], "Past/Old plan");
+    // A document is not a folder, nor a folder a document.
+    assert_eq!(
+        call(
+            &mut engine,
+            &scope,
+            "folder.delete",
+            json!({ "folder": plan_id })
+        )
+        .unwrap_err()
+        .code,
+        "invalid"
+    );
+    assert_eq!(
+        call(
+            &mut engine,
+            &scope,
+            "document.delete",
+            json!({ "document": folder })
+        )
+        .unwrap_err()
+        .code,
+        "invalid"
+    );
+    // Without documents:write, nothing moves.
+    let reader = PluginScope {
+        writes: false,
+        ..scope.clone()
+    };
+    assert_eq!(
+        call(
+            &mut engine,
+            &reader,
+            "document.move",
+            json!({ "document": plan_id, "parent": null })
+        )
+        .unwrap_err()
+        .code,
+        "denied"
+    );
+    call(
+        &mut engine,
+        &scope,
+        "folder.delete",
+        json!({ "folder": folder }),
+    )
+    .unwrap();
+    assert!(
+        call(&mut engine, &scope, "documents.list", json!({}))
+            .unwrap()
+            .value
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "the folder's contents go to the trash with it"
+    );
+}
+
+/// Attachments: added with Markdown to embed them, listed from the text
+/// that refers to them, and read back.
+#[test]
+fn plugins_attach_and_read_files() {
+    let (mut engine, mut server) = engine();
+    let workspace = engine.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    let plan = engine
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    server.sync(&mut engine).unwrap();
+    let scope = granted(workspace);
+    let plan_id = document_id(workspace, plan);
+    use base64ct::{Base64, Encoding as _};
+    let created = engine
+        .plugin_host_call(
+            &scope,
+            "attachment.create",
+            &json!({ "document": plan_id, "name": "chart [1].png", "type": "image/png",
+                     "content": Base64::encode_string(b"\x89PNG data") }),
+            5,
+        )
+        .unwrap();
+    assert!(created.wrote);
+    let link = created.value["link"].as_str().unwrap().to_owned();
+    assert!(
+        link.starts_with("![chart \\[1\\].png](attachment:"),
+        "{link}"
+    );
+    let attachment = created.value["attachment"].as_str().unwrap().to_owned();
+    // Not listed until the text refers to it.
+    let list = |engine: &mut Engine| {
+        engine
+            .plugin_host_call(
+                &scope,
+                "attachments.list",
+                &json!({ "document": plan_id }),
+                6,
+            )
+            .unwrap()
+            .value
+    };
+    assert_eq!(list(&mut engine), json!([]));
+    engine
+        .set_document_text(workspace, plan, &format!("A chart: {link}\n"), 6)
+        .unwrap();
+    let listed = list(&mut engine);
+    assert_eq!(listed[0]["attachment"], attachment.as_str());
+    assert_eq!(listed[0]["name"], "chart [1].png");
+    assert_eq!(listed[0]["type"], "image/png");
+    let got = engine
+        .plugin_host_call(
+            &scope,
+            "attachment.get",
+            &json!({ "attachment": attachment }),
+            6,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(got["content"], Base64::encode_string(b"\x89PNG data"));
+    // Another plugin without access reads nothing.
+    let stranger = PluginScope {
+        reads: false,
+        writes: false,
+        ..scope.clone()
+    };
+    assert_eq!(
+        engine
+            .plugin_host_call(
+                &stranger,
+                "attachment.get",
+                &json!({ "attachment": attachment }),
+                6
+            )
+            .unwrap_err()
+            .code,
+        "denied"
+    );
+}
+
+/// Documents open at a heading, a line, or an offset, in the places a
+/// plugin may name.
+#[test]
+fn plugins_open_documents_at_positions() {
+    let (mut engine, mut server) = engine();
+    let workspace = engine.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    let plan = engine
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let scope = granted(workspace);
+    let open =
+        |engine: &mut Engine, params| engine.plugin_host_call(&scope, "workspace.open", &params, 5);
+    let plan_id = document_id(workspace, plan);
+    let opened = open(
+        &mut engine,
+        json!({ "document": plan_id, "place": "right",
+                "position": { "line": 3, "select": { "start": 10, "end": 12 } } }),
+    )
+    .unwrap();
+    assert_eq!(
+        opened.opening,
+        Some(super::Opening::Document {
+            document: plan_id.clone(),
+            place: "right".into(),
+            position: json!({ "line": 3, "select": { "start": 10, "end": 12 } }),
+        })
+    );
+    for bad in [
+        json!({ "document": plan_id, "position": { "line": 1, "offset": 2 } }),
+        json!({ "document": plan_id, "position": { "line": "x" } }),
+        json!({ "document": plan_id, "place": "sidebar" }),
+        json!({ "view": "board", "place": "window" }),
+    ] {
+        assert_eq!(
+            open(&mut engine, bad.clone()).unwrap_err().code,
+            "invalid",
+            "{bad}"
+        );
+    }
+    assert!(
+        open(
+            &mut engine,
+            json!({ "view": "board", "place": "fullscreen" })
+        )
+        .is_ok()
     );
 }

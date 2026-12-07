@@ -553,6 +553,11 @@ pub enum Call {
         types: Vec<String>,
         /// The workspaces whose documents the user lets the plugin use.
         workspaces: Vec<String>,
+        /// Whether `documents:read` and `documents:write` are granted.
+        #[serde(default)]
+        reads: bool,
+        #[serde(default)]
+        writes: bool,
         /// The documents given to the plugin in the request.
         context: Vec<String>,
         method: String,

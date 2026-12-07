@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 getrandom = "0.4.3"
 loro = "1.19.1"
+# Front matter, headings, and tasks for plugins' queries of metadata.
+refmd-markdown = { path = "../markdown", default-features = false }
 refmd-protocol = { path = "../protocol" }
 # The rows of the audit log that both clients show.
 refmd-web-api = { path = "../web-api" }

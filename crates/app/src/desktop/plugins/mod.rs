@@ -125,6 +125,8 @@ pub struct PluginManager {
     /// Text plugins inserted in documents given to them.
     insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
     openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
+    /// What the interface shares with plugins' host functions.
+    client_calls: crate::shared::plugins::client::ClientCalls,
 }
 
 impl std::ops::Deref for PluginManager {
@@ -174,6 +176,10 @@ impl PluginManager {
                 .ok()
                 .flatten()
         });
+        let client_calls = crate::shared::plugins::client::ClientCalls::default();
+        for plugin in registry.plugins() {
+            client_calls.set_settings(&plugin.manifest.id, plugin.record.settings.clone());
+        }
         Self {
             engine,
             registry,
@@ -184,6 +190,7 @@ impl PluginManager {
             wrote: Arc::new(AtomicBool::new(false)),
             insertions: Arc::default(),
             openings: Arc::default(),
+            client_calls,
         }
     }
 
@@ -260,10 +267,13 @@ impl PluginManager {
         let wrote = self.wrote.clone();
         let insertions = self.insertions.clone();
         let openings = self.openings.clone();
+        let client_calls = self.client_calls.clone();
         let id = plugin.manifest.id.clone();
         let types = plugin.document_types();
         let module = plugin.module.clone().unwrap_or_default();
         let record = plugin.record.clone();
+        client_calls.set_settings(&id, record.settings.clone());
+        let grants = record.grants.clone();
         let workspaces: BTreeSet<Id> = record
             .workspaces
             .iter()
@@ -288,8 +298,10 @@ impl PluginManager {
                             .for_plugin(
                                 &id,
                                 types.clone(),
+                                &grants,
                                 insertions.clone(),
                                 openings.clone(),
+                                client_calls.clone(),
                             ),
                         );
                         match started {
@@ -455,6 +467,14 @@ impl crate::shared::plugins::PluginHost for PluginManager {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         )
+    }
+
+    fn client_calls(&self) -> Option<crate::shared::plugins::client::ClientCalls> {
+        Some(self.client_calls.clone())
+    }
+
+    fn save_settings(&self, plugin: &str, value: Value) {
+        self.registry.keep_settings(plugin, value);
     }
 }
 

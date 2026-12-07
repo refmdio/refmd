@@ -201,36 +201,10 @@ mod tests {
 
         struct Clock;
         impl Services for Clock {
-            fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
-                unreachable!()
-            }
-            fn document_get(&mut self, _: &str) -> Result<Value, PluginError> {
-                unreachable!()
-            }
-            fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
-                unreachable!()
-            }
-            fn document_edit(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-                unreachable!()
-            }
-            fn data_get(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-                unreachable!()
-            }
-            fn data_set(&mut self, _: &str, _: &Value, _: &Value) -> Result<Value, PluginError> {
+            fn engine(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
                 unreachable!()
             }
             fn fetch(&mut self, _: &Value) -> Result<Value, PluginError> {
-                unreachable!()
-            }
-            fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
-                unreachable!()
-            }
-            fn credential_set(
-                &mut self,
-                _: &str,
-                _: &str,
-                _: Option<&str>,
-            ) -> Result<Value, PluginError> {
                 unreachable!()
             }
             fn notify(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
@@ -238,7 +212,7 @@ mod tests {
             }
         }
         let mut dispatcher = Dispatcher::new("org.example.clock", Grants::default());
-        dispatcher.begin("render", Vec::new());
+        dispatcher.begin("render", &Value::Null, Vec::new());
         let call = br#"{"method":"time.now","params":{}}"#;
         for _ in 0..MAX_CALLS_PER_REQUEST {
             dispatcher.handle(&mut Clock, call);
@@ -246,7 +220,7 @@ mod tests {
         assert!(!dispatcher.exhausted());
         dispatcher.handle(&mut Clock, call);
         assert!(dispatcher.exhausted());
-        dispatcher.begin("render", Vec::new());
+        dispatcher.begin("render", &Value::Null, Vec::new());
         assert!(!dispatcher.exhausted());
     }
 

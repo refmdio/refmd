@@ -225,10 +225,17 @@ impl<B: Hooks> Workbench<B> {
         };
         for opened in host.take_openings() {
             match opened.opening {
-                Opening::Document { document, place } => {
+                Opening::Document {
+                    document,
+                    place,
+                    position,
+                } => {
                     let Some((workspace, resource)) = parse_document_id(&document) else {
                         continue;
                     };
+                    if let Some(position) = position {
+                        self.plugins.pending_position = Some(((workspace, resource), position));
+                    }
                     match place {
                         Place::Right if self.workspace == Some(workspace) => {
                             self.open_to_the_right(resource, window, cx)
@@ -247,6 +254,136 @@ impl<B: Hooks> Workbench<B> {
                 }
             }
         }
+    }
+
+    /// Places the caret where a plugin opened a document, once its editor
+    /// shows it.
+    pub(crate) fn apply_pending_position(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((document, _)) = &self.plugins.pending_position else {
+            return;
+        };
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let shown = {
+            let editor = editor.read(cx);
+            (editor.workspace(), editor.resource())
+        };
+        if shown != *document {
+            return;
+        }
+        if let Some((_, position)) = self.plugins.pending_position.take() {
+            editor.update(cx, |editor, cx| editor.reveal_position(&position, window, cx));
+        }
+    }
+
+    /// Keeps the tabs plugins read current, starts the task that wakes when
+    /// plugins ask something of the interface, and applies what they asked.
+    pub(crate) fn sync_client_calls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let Some(calls) = host.client_calls() else {
+            return;
+        };
+        if self.plugins.client_calls.is_none()
+            && let Some(mut woken) = calls.take_woken()
+        {
+            self.plugins.client_calls = Some(cx.spawn_in(window, async move |this, cx| {
+                use futures::StreamExt as _;
+                while woken.next().await.is_some() {
+                    if this
+                        .update_in(cx, |this, window, cx| this.apply_client_calls(window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        let focused = self.editing.layout.focused;
+        let mut tabs = Vec::new();
+        for pane in self.editing.layout.panes() {
+            for (index, tab) in pane.tabs.iter().enumerate() {
+                let document = tab.document().map(|(workspace, resource)| {
+                    let kind = if self.workspace == Some(workspace) {
+                        self.documents
+                            .iter()
+                            .find(|item| item.resource == resource)
+                            .map(|item| item.kind.clone())
+                            .unwrap_or_else(|| "markdown".to_owned())
+                    } else {
+                        "markdown".to_owned()
+                    };
+                    (
+                        super::document_id(workspace, resource),
+                        workspace.encode(),
+                        kind,
+                    )
+                });
+                let view = tab
+                    .plugin_view
+                    .as_ref()
+                    .map(|view| (view.plugin.clone(), view.view.clone()));
+                tabs.push(super::client::ShownTab {
+                    pane: pane.id.0.to_string(),
+                    document,
+                    view,
+                    title: self.tab_title(tab),
+                    active: pane.id == focused && index == pane.active,
+                });
+            }
+        }
+        calls.set_tabs(tabs);
+        self.apply_client_calls(window, cx);
+    }
+
+    /// Performs what plugins asked of the interface (`view.update`,
+    /// `commands.run`, `settings.set`).
+    pub(crate) fn apply_client_calls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let Some(calls) = host.client_calls() else {
+            return;
+        };
+        for asked in calls.take_asked() {
+            match asked {
+                super::client::Asked::Update { instance, updates } => {
+                    let view = self
+                        .all_plugin_views()
+                        .into_iter()
+                        .find(|view| view.read(cx).instance() == instance);
+                    if let Some(view) = view {
+                        view.update(cx, |view, cx| view.apply_updates(updates, cx));
+                    }
+                }
+                super::client::Asked::Run { command, .. } => {
+                    self.run_command(command, window, cx);
+                }
+                super::client::Asked::Settings { plugin, value } => {
+                    host.save_settings(&plugin, value);
+                }
+            }
+        }
+    }
+
+    /// Every plugin view currently shown in the workbench.
+    fn all_plugin_views(&self) -> Vec<Entity<PluginView>> {
+        self.plugins
+            .tab_views
+            .values()
+            .cloned()
+            .chain(self.plugins.side_view.iter().map(|(_, view)| view.clone()))
+            .chain(self.plugins.panes.iter().map(|(_, view)| view.clone()))
+            .chain(self.plugins.dialog.iter().cloned())
+            .chain(
+                self.editing
+                    .open
+                    .values()
+                    .filter_map(|open| open.view.clone()),
+            )
+            .collect()
     }
 
     /// The entity of a plugin's view shown in a tab or the sidebar.

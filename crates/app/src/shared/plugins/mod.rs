@@ -4,6 +4,7 @@
 //! processing of documents. Each client runs plugins its own way, the desktop
 //! in Wasmtime and the web client in the browser, behind [`PluginHost`].
 
+pub mod client;
 pub mod decorations;
 pub mod icon;
 pub mod manager;
@@ -70,8 +71,69 @@ pub enum Place {
 /// What a plugin opened in answer to the user (`workspace.open`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opening {
-    Document { document: String, place: Place },
-    View { view: String, place: Place },
+    Document {
+        document: String,
+        place: Place,
+        position: Option<Position>,
+    },
+    View {
+        view: String,
+        place: Place,
+    },
+}
+
+/// Where in a document a plugin opens it, and what it selects there, as
+/// UTF-8 byte offsets (section 2.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub at: At,
+    pub select: Option<(usize, usize)>,
+}
+
+/// A place in a document's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum At {
+    Heading(String),
+    /// A line, from 0.
+    Line(usize),
+    Offset(usize),
+}
+
+impl Position {
+    fn from_json(value: &Value) -> Option<Self> {
+        let at = if let Some(heading) = value["heading"].as_str() {
+            At::Heading(heading.to_owned())
+        } else if let Some(line) = value["line"].as_u64() {
+            At::Line(line as usize)
+        } else {
+            At::Offset(value["offset"].as_u64()? as usize)
+        };
+        let select = value
+            .get("select")
+            .and_then(|select| Some((select["start"].as_u64()? as usize, select["end"].as_u64()? as usize)));
+        Some(Self { at, select })
+    }
+
+    /// The byte offset in `text` it names, at a character boundary.
+    pub fn offset_in(&self, text: &str) -> usize {
+        let offset = match &self.at {
+            At::Offset(offset) => *offset,
+            At::Line(line) => text
+                .split_inclusive('\n')
+                .take(*line)
+                .map(str::len)
+                .sum(),
+            At::Heading(heading) => refmd_markdown::outline::headings(text)
+                .into_iter()
+                .find(|found| found.text.eq_ignore_ascii_case(heading.trim()))
+                .map_or(0, |found| found.offset),
+        };
+        let mut offset = offset.min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
 }
 
 /// An opening, and the plugin that asked for it.
@@ -95,6 +157,7 @@ impl Opening {
             (Some(document), None) => Some(Self::Document {
                 document: document.to_owned(),
                 place,
+                position: Position::from_json(&value["position"]),
             }),
             (None, Some(view)) => Some(Self::View {
                 view: view.to_owned(),
@@ -135,6 +198,16 @@ pub trait PluginHost {
     fn take_openings(&self) -> Vec<Opened> {
         Vec::new()
     }
+
+    /// What the interface shares with plugins' host functions, for a
+    /// client that provides them (`client.rs`).
+    fn client_calls(&self) -> Option<client::ClientCalls> {
+        None
+    }
+
+    /// Keeps settings a running plugin set itself (`settings.set`),
+    /// without restarting it.
+    fn save_settings(&self, _plugin: &str, _value: Value) {}
 }
 
 /// The plugins that are turned on.

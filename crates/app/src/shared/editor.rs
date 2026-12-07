@@ -318,6 +318,33 @@ impl<B: Backend> DocumentEditor<B> {
         (!range.is_empty()).then_some(range)
     }
 
+    /// Places the caret where a plugin opened the document (docs/plugins.md,
+    /// section 2.4), selecting what it asked, and scrolls it into view.
+    pub fn reveal_position(
+        &mut self,
+        position: &crate::shared::plugins::Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.body.update(cx, |body, cx| {
+            let text = body.value().to_string();
+            let caret = position.offset_in(&text);
+            let (line, column) = crate::shared::text::line_and_column(&text, caret);
+            body.set_cursor_position(Position::new(line, column), window, cx);
+            if let Some((start, end)) = position.select {
+                let bound = |offset: usize| {
+                    let mut offset = offset.min(text.len());
+                    while !text.is_char_boundary(offset) {
+                        offset -= 1;
+                    }
+                    offset
+                };
+                let (start, end) = (bound(start), bound(end));
+                body.set_selected_range(start.min(end)..start.max(end), cx);
+            }
+        });
+    }
+
     /// Selects the characters `range` of the text and scrolls them into
     /// view, without taking focus.
     pub fn reveal(

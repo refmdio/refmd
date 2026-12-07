@@ -25,6 +25,7 @@ icu_plurals = { version = "2.4.0", default-features = false, features = ["compil
 # Sanitizing of images in content (src/shared/links.rs), and on the desktop
 # the official renderer plugins in Wasmtime.
 refmd-plugins = { path = "../plugins" }
+refmd-markdown = { path = "../markdown", default-features = false }
 # Plugin requests carry files in base64 (src/shared/plugins).
 base64ct = { version = "1.8.3", features = ["alloc"] }
 # Theme packages: ZIP entries stored or deflated, checked by CRC-32, and

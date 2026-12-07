@@ -744,6 +744,8 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             plugin,
             types,
             workspaces,
+            reads,
+            writes,
             context,
             method,
             params,
@@ -755,6 +757,8 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                     .iter()
                     .map(|workspace| id(workspace))
                     .collect::<Result<_, _>>()?,
+                reads,
+                writes,
                 context: context.into_iter().collect(),
             };
             let params: serde_json::Value =

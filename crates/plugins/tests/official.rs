@@ -14,31 +14,14 @@ use serde_json::{Value, json};
 struct NoServices;
 
 impl Services for NoServices {
-    fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
-        Ok(Value::Array(vec![]))
-    }
-    fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
-        Ok(Value::Null)
-    }
-    fn document_get(&mut self, _: &str) -> Result<Value, PluginError> {
-        Err(PluginError::denied("none"))
-    }
-    fn document_edit(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::denied("none"))
-    }
-    fn data_get(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-        Ok(Value::Null)
-    }
-    fn data_set(&mut self, _: &str, _: &Value, _: &Value) -> Result<Value, PluginError> {
-        Ok(Value::Null)
+    fn engine(&mut self, method: &str, _: &Value) -> Result<Value, PluginError> {
+        match method {
+            "documents.list" => Ok(Value::Array(vec![])),
+            "document.create" | "data.get" | "data.set" => Ok(Value::Null),
+            _ => Err(PluginError::denied("none")),
+        }
     }
     fn fetch(&mut self, _: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::denied("none"))
-    }
-    fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
-        Err(PluginError::denied("none"))
-    }
-    fn credential_set(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<Value, PluginError> {
         Err(PluginError::denied("none"))
     }
     fn notify(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {

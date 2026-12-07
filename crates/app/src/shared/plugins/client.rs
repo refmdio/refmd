@@ -1,0 +1,358 @@
+//! The host functions the client's interface performs for plugins
+//! (docs/plugins.md, section 2.4): `view.update`, `workspace.tabs`,
+//! `commands.list`, `commands.run`, `settings.get`, and `settings.set`.
+//! Plugins call them while the interface is busy elsewhere, from their own
+//! threads on the desktop and from the page between their requests on the
+//! web. The interface keeps what they read current here, and performs what
+//! they ask for as soon as it is woken.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use refmd_plugins::PluginError;
+use serde_json::{Value, json};
+
+use crate::shared::commands::Command;
+
+/// A tab the interface shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownTab {
+    /// The pane, by a name that stays while the client runs.
+    pub pane: String,
+    /// The document, as plugins name it, its workspace, and its type.
+    pub document: Option<(String, String, String)>,
+    /// Or a plugin's own view: the plugin and the view.
+    pub view: Option<(String, String)>,
+    pub title: String,
+    pub active: bool,
+}
+
+/// What a plugin asked the interface to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Asked {
+    /// Updates of one of its views shown (section 5.9).
+    Update { instance: String, updates: Value },
+    /// A command of the client's, in answer to the user.
+    Run { plugin: String, command: Command },
+    /// Its settings on the device, to keep.
+    Settings { plugin: String, value: Value },
+}
+
+/// What the client knows of the plugin calling.
+pub struct Caller<'a> {
+    pub plugin: &'a str,
+    /// Its document types.
+    pub types: &'a [String],
+    /// The workspaces the user chose for it, as plugins name them.
+    pub workspaces: &'a BTreeSet<String>,
+    /// The documents and workspace given in the request.
+    pub context: &'a BTreeSet<String>,
+    /// Whether `documents:read` is granted.
+    pub reads: bool,
+}
+
+impl Caller<'_> {
+    /// Whether the plugin may read a document of `workspace` and `kind`.
+    fn may_read(&self, document: &str, workspace: &str, kind: &str) -> bool {
+        let own = refmd_engine_kind(kind)
+            .is_some_and(|(plugin, id)| plugin == self.plugin && self.types.iter().any(|t| t == id));
+        self.context.contains(document)
+            || (self.reads && self.workspaces.contains(workspace))
+            || (own && self.context.contains(workspace))
+    }
+}
+
+/// The plugin and type of a plugin-defined document type, `plugin/type`.
+fn refmd_engine_kind(kind: &str) -> Option<(&str, &str)> {
+    let (plugin, id) = kind.split_once('/')?;
+    (!plugin.is_empty() && !id.is_empty() && !id.contains('/')).then_some((plugin, id))
+}
+
+#[derive(Default)]
+struct State {
+    tabs: Vec<ShownTab>,
+    /// The views shown, by instance, with their plugins.
+    views: BTreeMap<String, String>,
+    /// Each plugin's settings on the device.
+    settings: BTreeMap<String, Value>,
+    asked: Vec<Asked>,
+}
+
+/// What the interface shares with plugins' host functions.
+#[derive(Clone)]
+pub struct ClientCalls {
+    state: Arc<Mutex<State>>,
+    wake: UnboundedSender<()>,
+    woken: Arc<Mutex<Option<UnboundedReceiver<()>>>>,
+}
+
+impl Default for ClientCalls {
+    fn default() -> Self {
+        let (wake, woken) = unbounded();
+        Self {
+            state: Arc::default(),
+            wake,
+            woken: Arc::new(Mutex::new(Some(woken))),
+        }
+    }
+}
+
+impl ClientCalls {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// What wakes the interface when a plugin asks something of it, once.
+    pub fn take_woken(&self) -> Option<UnboundedReceiver<()>> {
+        self.woken
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    fn ask(&self, asked: Asked) {
+        self.state().asked.push(asked);
+        let _ = self.wake.unbounded_send(());
+    }
+
+    /// What plugins asked since the last call.
+    pub fn take_asked(&self) -> Vec<Asked> {
+        std::mem::take(&mut self.state().asked)
+    }
+
+    /// The tabs the interface shows now.
+    pub fn set_tabs(&self, tabs: Vec<ShownTab>) {
+        let mut state = self.state();
+        if state.tabs != tabs {
+            state.tabs = tabs;
+        }
+    }
+
+    /// A view instance of `plugin` shown, or gone with `None`.
+    pub fn set_view(&self, instance: &str, plugin: Option<&str>) {
+        let mut state = self.state();
+        match plugin {
+            Some(plugin) => state.views.insert(instance.to_owned(), plugin.to_owned()),
+            None => state.views.remove(instance),
+        };
+    }
+
+    /// A plugin's settings on the device, as the interface knows them.
+    pub fn set_settings(&self, plugin: &str, value: Value) {
+        self.state().settings.insert(plugin.to_owned(), value);
+    }
+
+    /// Performs a host function for `caller`, after the dispatcher checked
+    /// its grants and that `commands.run` answers the user.
+    pub fn call(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value, PluginError> {
+        match method {
+            "view.update" => {
+                let instance = params["instance"].as_str().unwrap_or_default();
+                if self.state().views.get(instance).map(String::as_str) != Some(caller.plugin) {
+                    return Err(PluginError::denied(
+                        "the instance is not a view of the plugin's that is shown",
+                    ));
+                }
+                self.ask(Asked::Update {
+                    instance: instance.to_owned(),
+                    updates: params["updates"].clone(),
+                });
+                Ok(Value::Null)
+            }
+            "workspace.tabs" => {
+                let state = self.state();
+                let tabs: Vec<Value> = state
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| {
+                        let document = match (&tab.document, &tab.view) {
+                            (Some((document, workspace, kind)), _) => {
+                                if !caller.may_read(document, workspace, kind) {
+                                    return None;
+                                }
+                                Some(document.clone())
+                            }
+                            (None, Some((plugin, _))) if plugin == caller.plugin => None,
+                            _ => return None,
+                        };
+                        Some(json!({
+                            "pane": tab.pane,
+                            "document": document,
+                            "view": tab.view.as_ref().map(|(_, view)| view.clone()),
+                            "title": tab.title,
+                            "active": tab.active,
+                        }))
+                    })
+                    .collect();
+                Ok(Value::Array(tabs))
+            }
+            "commands.list" => Ok(Value::Array(
+                Command::ALL
+                    .into_iter()
+                    .map(|command| json!({ "command": command.id(), "title": command.title() }))
+                    .collect(),
+            )),
+            "commands.run" => {
+                let id = params["command"].as_str().unwrap_or_default();
+                let command = Command::from_id(id)
+                    .ok_or_else(|| PluginError::new("not_found", format!("no command {id}")))?;
+                self.ask(Asked::Run {
+                    plugin: caller.plugin.to_owned(),
+                    command,
+                });
+                Ok(Value::Null)
+            }
+            "settings.get" => Ok(self
+                .state()
+                .settings
+                .get(caller.plugin)
+                .cloned()
+                .unwrap_or(Value::Null)),
+            "settings.set" => {
+                let value = params["value"].clone();
+                if value.to_string().len() > 1024 * 1024 {
+                    return Err(PluginError::limit("settings larger than 1 MiB"));
+                }
+                self.set_settings(caller.plugin, value.clone());
+                self.ask(Asked::Settings {
+                    plugin: caller.plugin.to_owned(),
+                    value,
+                });
+                Ok(Value::Null)
+            }
+            other => Err(PluginError::new(
+                "not_found",
+                format!("unknown method {other}"),
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use futures::StreamExt as _;
+    use serde_json::json;
+
+    use super::{Asked, Caller, ClientCalls, ShownTab};
+    use crate::shared::commands::Command;
+
+    fn tab(document: &str, workspace: &str, kind: &str, active: bool) -> ShownTab {
+        ShownTab {
+            pane: "1".into(),
+            document: Some((document.into(), workspace.into(), kind.into())),
+            view: None,
+            title: document.into(),
+            active,
+        }
+    }
+
+    #[test]
+    fn plugins_see_the_tabs_they_may_read_and_ask_the_interface() {
+        let calls = ClientCalls::default();
+        let mut woken = calls.take_woken().unwrap();
+        calls.set_tabs(vec![
+            tab("w1.a", "w1", "markdown", true),
+            tab("w2.b", "w2", "markdown", false),
+            tab("w2.c", "w2", "org.example.board/board", false),
+            ShownTab {
+                pane: "1".into(),
+                document: None,
+                view: Some(("org.example.board".into(), "dashboard".into())),
+                title: "Dashboard".into(),
+                active: false,
+            },
+            ShownTab {
+                pane: "1".into(),
+                document: None,
+                view: Some(("org.other".into(), "x".into())),
+                title: "Other".into(),
+                active: false,
+            },
+        ]);
+        let workspaces = BTreeSet::from(["w1".to_owned()]);
+        let context = BTreeSet::from(["w2".to_owned()]);
+        let types = vec!["board".to_owned()];
+        let caller = Caller {
+            plugin: "org.example.board",
+            types: &types,
+            workspaces: &workspaces,
+            context: &context,
+            reads: true,
+        };
+        let tabs = calls.call(&caller, "workspace.tabs", &json!({})).unwrap();
+        let titles: Vec<&str> = tabs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tab| tab["title"].as_str().unwrap())
+            .collect();
+        // The chosen workspace's document, its own type in the workspace
+        // given, and its own view.
+        assert_eq!(titles, ["w1.a", "w2.c", "Dashboard"]);
+        assert_eq!(tabs[2]["view"], "dashboard");
+
+        // Updates only of its own views shown.
+        calls.set_view("7", Some("org.example.board"));
+        calls.set_view("8", Some("org.other"));
+        assert!(
+            calls
+                .call(&caller, "view.update", &json!({ "instance": "7", "updates": [] }))
+                .is_ok()
+        );
+        assert_eq!(
+            calls
+                .call(&caller, "view.update", &json!({ "instance": "8", "updates": [] }))
+                .unwrap_err()
+                .code,
+            "denied"
+        );
+        calls
+            .call(&caller, "commands.run", &json!({ "command": "new_tab" }))
+            .unwrap();
+        assert_eq!(
+            calls
+                .call(&caller, "commands.run", &json!({ "command": "format_disk" }))
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        calls
+            .call(&caller, "settings.set", &json!({ "value": { "zoom": 2 } }))
+            .unwrap();
+        assert_eq!(
+            calls.call(&caller, "settings.get", &json!({})).unwrap(),
+            json!({ "zoom": 2 })
+        );
+        assert_eq!(
+            calls.take_asked(),
+            vec![
+                Asked::Update {
+                    instance: "7".into(),
+                    updates: json!([]),
+                },
+                Asked::Run {
+                    plugin: "org.example.board".into(),
+                    command: Command::NewTab,
+                },
+                Asked::Settings {
+                    plugin: "org.example.board".into(),
+                    value: json!({ "zoom": 2 }),
+                },
+            ]
+        );
+        assert!(futures::executor::block_on(woken.next()).is_some());
+        let listed = calls.call(&caller, "commands.list", &json!({})).unwrap();
+        assert!(
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|command| command["command"] == "new_tab")
+        );
+    }
+}

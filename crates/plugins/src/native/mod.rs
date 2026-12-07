@@ -205,7 +205,10 @@ impl<S: Services + 'static> Instance<S> {
         documents: Vec<String>,
         time_limit: Duration,
     ) -> Result<Value, PluginError> {
-        self.store.data_mut().dispatcher.begin(method, documents);
+        self.store
+            .data_mut()
+            .dispatcher
+            .begin(method, &params, documents);
         let request =
             serde_json::to_vec(&json!({ "method": method, "params": params })).expect("JSON");
         let state = self.store.data_mut();

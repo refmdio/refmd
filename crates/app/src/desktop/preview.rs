@@ -253,32 +253,14 @@ fn render(
 struct NoServices;
 
 impl Services for NoServices {
-    fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no documents"))
+    fn engine(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::denied("no host services"))
     }
-    fn document_get(&mut self, _: &str) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no documents"))
-    }
-    fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no documents"))
-    }
-    fn document_edit(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no documents"))
-    }
-    fn data_get(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no data"))
-    }
-    fn data_set(&mut self, _: &str, _: &Value, _: &Value) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no data"))
+    fn client(&mut self, _: &str, _: &Value, _: bool) -> Result<Value, PluginError> {
+        Err(PluginError::denied("no host services"))
     }
     fn fetch(&mut self, _: &Value) -> Result<Value, PluginError> {
         Err(PluginError::denied("no network"))
-    }
-    fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no credentials"))
-    }
-    fn credential_set(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<Value, PluginError> {
-        Err(PluginError::denied("no credentials"))
     }
     fn notify(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
         Err(PluginError::denied("no notifications"))

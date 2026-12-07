@@ -98,6 +98,10 @@ pub struct PluginUi {
     /// The decorations of the active document, with the text they are for.
     pub decorations: Option<((ItemId, ItemId), String, Vec<Decoration>)>,
     decorating: Option<Task<()>>,
+    /// Where a plugin opened a document, once it shows.
+    pub pending_position: Option<((ItemId, ItemId), super::Position)>,
+    /// Applies what plugins ask of the interface as soon as they ask.
+    pub client_calls: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -353,7 +357,8 @@ impl<B: Hooks> Workbench<B> {
         let Some(host) = self.plugin_host() else {
             return;
         };
-        // What the plugin opened shows now.
+        // What the plugin opened or asked of the interface shows now.
+        self.apply_client_calls(window, cx);
         self.apply_openings(window, cx);
         let insertions = host.take_insertions();
         if host.take_wrote() {

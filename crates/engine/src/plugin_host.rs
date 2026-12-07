@@ -1,32 +1,39 @@
 //! The host functions of plugins that use the engine (docs/plugins.md,
-//! section 2.4): documents and folders, plugin data, and plugin secrets, with
-//! the rules both clients apply, after the dispatcher of the plugin crate has
-//! checked the plugin's grants. The desktop calls them from a plugin's
-//! thread, the web client's engine worker for the page.
+//! section 2.4): documents, folders, their metadata, search, attachments,
+//! plugin data, plugin secrets, and opening documents and views. The engine
+//! checks every rule here, once for both clients, after the dispatcher of
+//! the plugin crate has checked the plugin's grants. The desktop calls them
+//! from a plugin's thread, the web client's engine worker for the page.
 //!
 //! Workspaces and documents are named by the base64url form of their
 //! identifiers, `{workspace}` and `{workspace}.{resource}`, which are the same
-//! on every device. Requests and results are the JSON of section 2.4:
-//!
-//! - `documents.list` and `folders.list`: `{"workspace"}`, optional;
-//! - `document.get`: `{"document"}`;
-//! - `document.create` and `folder.create`: `{"workspace", "parent", "title",
-//!   "type", "text"}`;
-//! - `document.edit`: `{"document"}` and either `{"text"}` or `{"start",
-//!   "end", "insert"}` in UTF-8 bytes;
-//! - `data.get` and `data.set`: `{"place"}`, and `{"value"}` to set;
-//! - `credentials.get` and `credentials.set`: `{"name"}`, and `{"value"}` to
-//!   set, `null` deleting it.
+//! on every device; attachments by `{workspace}.{resource}.{attachment}`,
+//! with the document that refers to them. Requests and results are the JSON
+//! of section 2.4.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use base64ct::{Base64UrlUnpadded, Encoding as _};
+use base64ct::{Base64, Base64UrlUnpadded, Encoding as _};
 use refmd_protocol::wire::{Id, Timestamp};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use crate::attachments::MAX_ATTACHMENT;
 use crate::document::{KIND_FOLDER, KIND_MARKDOWN};
 use crate::plugins::DataPlace;
+use crate::transfer::markdown::{Link, rewrite_links};
+use crate::transfer::{attachment_reference, item_reference};
 use crate::{DocumentSummary, Engine, Error};
+
+/// The prefix that marks a document given in a request as one the plugin
+/// may also change, as its preview's document (docs/plugins.md, section
+/// 6.12): the client names it in the request's documents both as itself and
+/// with this prefix.
+pub const EDITABLE: &str = "editable:";
+
+/// The most results of a search.
+const MAX_SEARCH: usize = 1000;
+/// The characters of a search result's excerpt.
+const EXCERPT: usize = 160;
 
 /// What a plugin may use during one request.
 #[derive(Clone, Debug, Default)]
@@ -35,29 +42,46 @@ pub struct PluginScope {
     pub plugin: String,
     /// The identifiers of the plugin's document types.
     pub types: Vec<String>,
-    /// The workspaces whose documents the user lets the plugin read and
-    /// change.
+    /// The workspaces the user chose for the plugin, whose documents it reads
+    /// with `reads` and changes with `writes`, and in which it keeps data.
     pub workspaces: BTreeSet<Id>,
+    /// Whether `documents:read` and `documents:write` are granted.
+    pub reads: bool,
+    pub writes: bool,
     /// The documents given to the plugin in the request, and the workspace
     /// shown, by its identifier, in which the plugin may use documents of
-    /// its own types.
+    /// its own types; documents it may also change are named again with
+    /// [`EDITABLE`] before them.
     pub context: BTreeSet<String>,
 }
 
 /// What a plugin opened in answer to the user, which the client shows once
-/// the request is answered: a document, or one of the plugin's views, and
-/// where (docs/plugins.md, section 2.4).
+/// the request is answered: a document, at a position, or one of the
+/// plugin's views, and where (docs/plugins.md, section 2.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opening {
-    Document { document: String, place: String },
-    View { view: String, place: String },
+    Document {
+        document: String,
+        place: String,
+        /// `{"heading"}`, `{"line"}`, or `{"offset"}`, with `select`, or
+        /// `null`.
+        position: Value,
+    },
+    View {
+        view: String,
+        place: String,
+    },
 }
 
 impl Opening {
     /// As the web client's worker passes it to the page.
     pub fn to_json(&self) -> Value {
         match self {
-            Self::Document { document, place } => json!({ "document": document, "place": place }),
+            Self::Document {
+                document,
+                place,
+                position,
+            } => json!({ "document": document, "place": place, "position": position }),
             Self::View { view, place } => json!({ "view": view, "place": place }),
         }
     }
@@ -68,6 +92,7 @@ impl Opening {
             (Some(document), None) => Some(Self::Document {
                 document: document.to_owned(),
                 place,
+                position: value["position"].clone(),
             }),
             (None, Some(view)) => Some(Self::View {
                 view: view.to_owned(),
@@ -144,6 +169,7 @@ impl From<Error> for HostError {
         match error {
             Error::NoWorkspace => Self::not_found(error.to_string()),
             Error::Refused("forbidden") => Self::denied(error.to_string()),
+            Error::Refused("too_large") => Self::new("limit", error.to_string()),
             error => Self::new("failed", error.to_string()),
         }
     }
@@ -155,6 +181,16 @@ pub fn document_id(workspace: Id, resource: Id) -> String {
         "{}.{}",
         Base64UrlUnpadded::encode_string(&workspace.0),
         Base64UrlUnpadded::encode_string(&resource.0)
+    )
+}
+
+/// The identifier of an attachment for plugins: with the document that
+/// refers to it.
+pub fn attachment_id(workspace: Id, resource: Id, attachment: Id) -> String {
+    format!(
+        "{}.{}",
+        document_id(workspace, resource),
+        Base64UrlUnpadded::encode_string(&attachment.0)
     )
 }
 
@@ -175,6 +211,16 @@ pub fn parse_document(text: &str) -> Result<(Id, Id), HostError> {
     text.split_once('.')
         .and_then(|(workspace, resource)| Some((decode(workspace)?, decode(resource)?)))
         .ok_or_else(|| HostError::not_found(format!("no document {text}")))
+}
+
+/// The document and attachment of a plugin's attachment identifier.
+fn parse_attachment(text: &str) -> Result<(String, Id), HostError> {
+    text.rsplit_once('.')
+        .and_then(|(document, attachment)| {
+            parse_document(document).ok()?;
+            Some((document.to_owned(), decode(attachment)?))
+        })
+        .ok_or_else(|| HostError::not_found(format!("no attachment {text}")))
 }
 
 fn parse_workspace(text: &str) -> Result<Id, HostError> {
@@ -210,6 +256,27 @@ fn path(documents: &BTreeMap<Id, DocumentSummary>, document: &DocumentSummary) -
     parts.join("/")
 }
 
+/// Whether `document` is beneath the folder `folder`, at any depth.
+fn beneath(
+    documents: &BTreeMap<Id, DocumentSummary>,
+    document: &DocumentSummary,
+    folder: Id,
+) -> bool {
+    let mut parent = document.parent;
+    let mut steps = 0;
+    while let Some(id) = parent {
+        if id == folder {
+            return true;
+        }
+        parent = documents.get(&id).and_then(|folder| folder.parent);
+        steps += 1;
+        if steps > 64 {
+            break;
+        }
+    }
+    false
+}
+
 fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str, HostError> {
     params[name]
         .as_str()
@@ -217,7 +284,7 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str, HostError> {
 }
 
 impl PluginScope {
-    /// A workspace whose documents the plugin may use.
+    /// A workspace the user chose for the plugin.
     fn allowed(&self, workspace: Id) -> Result<Id, HostError> {
         if self.workspaces.contains(&workspace) {
             Ok(workspace)
@@ -228,22 +295,48 @@ impl PluginScope {
         }
     }
 
-    /// The workspaces a listing covers.
-    fn listed(&self, workspace: Option<&str>) -> Result<Vec<Id>, HostError> {
-        match workspace {
-            Some(text) => Ok(vec![self.allowed(parse_workspace(text)?)?]),
-            None => Ok(self.workspaces.iter().copied().collect()),
-        }
-    }
-
     /// Whether the request gives the workspace, as the one shown.
     fn given_workspace(&self, workspace: Id) -> bool {
         self.context.contains(&workspace_id(workspace))
     }
 
-    /// A document the plugin may use: given in the request, or in a
-    /// workspace the user chose.
-    fn document(&self, text: &str) -> Result<(Id, Id), HostError> {
+    /// Whether the plugin's type is `kind`.
+    fn owns(&self, kind: &str) -> bool {
+        parse_plugin_kind(kind).is_some_and(|(plugin, id)| {
+            plugin == self.plugin && self.types.iter().any(|own| own == id)
+        })
+    }
+
+    /// The workspaces a listing covers, and whether it covers only the
+    /// plugin's own types: with `documents:read`, the workspaces the user
+    /// chose; without, those given in the request.
+    fn listed(&self, workspace: Option<&str>) -> Result<(Vec<Id>, bool), HostError> {
+        if self.reads {
+            return Ok(match workspace {
+                Some(text) => (vec![self.allowed(parse_workspace(text)?)?], false),
+                None => (self.workspaces.iter().copied().collect(), false),
+            });
+        }
+        let given = match workspace {
+            Some(text) => {
+                let workspace = parse_workspace(text)?;
+                if !self.given_workspace(workspace) {
+                    return Err(HostError::denied("documents:read is not granted"));
+                }
+                vec![workspace]
+            }
+            None => self
+                .context
+                .iter()
+                .filter_map(|text| parse_workspace(text).ok())
+                .collect(),
+        };
+        Ok((given, true))
+    }
+
+    /// A document named in a place of plugin data: given in the request, or
+    /// in a workspace the user chose.
+    fn data_document(&self, text: &str) -> Result<(Id, Id), HostError> {
         let (workspace, resource) = parse_document(text)?;
         if !self.context.contains(text) {
             self.allowed(workspace)?;
@@ -253,7 +346,7 @@ impl PluginScope {
 
     /// The type of a document the plugin creates: Markdown, or one of its
     /// own types, by its identifier or with the plugin's prefix.
-    fn own_kind(&self, requested: &str) -> Result<String, HostError> {
+    fn kind_to_create(&self, requested: &str) -> Result<String, HostError> {
         if requested == KIND_MARKDOWN {
             return Ok(KIND_MARKDOWN.to_owned());
         }
@@ -271,8 +364,8 @@ impl PluginScope {
         }
     }
 
-    /// The folder a plugin creates something in: a folder of the same
-    /// workspace.
+    /// The folder a request names in `parent`: a folder of `workspace`, or
+    /// `None` for the top.
     fn parent(&self, params: &Value, workspace: Id) -> Result<Option<Id>, HostError> {
         match params.get("parent").and_then(Value::as_str) {
             Some(text) => {
@@ -298,31 +391,54 @@ impl Engine {
     ) -> Result<HostAnswer, HostError> {
         match method {
             "documents.list" => self.plugin_list(scope, params, false),
-            "documents.list_own" => self.plugin_list_own(scope, params),
-            "document.create_own" => self.plugin_create_own(scope, params, created),
-            "workspace.open" => self.plugin_open(scope, params),
-            "folders.list" => self.plugin_list(scope, params, true),
+            "folders.list" => {
+                if !scope.reads {
+                    return Err(HostError::denied("documents:read is not granted"));
+                }
+                self.plugin_list(scope, params, true)
+            }
+            "documents.query" => self.plugin_query(scope, params),
+            "search" => self.plugin_search(scope, params),
             "document.get" => self.plugin_document_get(scope, text(params, "document")?),
             "document.create" => self.plugin_create(scope, params, false, created),
             "folder.create" => self.plugin_create(scope, params, true, created),
-            "document.edit" => {
-                let (workspace, _) = parse_document(text(params, "document")?)?;
-                scope.allowed(workspace)?;
-                self.plugin_edit(scope, params, created)
-            }
-            // A plugin without `documents:write` edits only a document of
-            // one of its own types given in the request.
-            "document.edit_own" => {
-                let document = text(params, "document")?;
-                let (workspace, resource) = parse_document(document)?;
-                let given = scope.context.contains(document) || scope.given_workspace(workspace);
-                if !given || !self.own_kind(scope, workspace, resource)? {
-                    return Err(HostError::denied(
-                        "documents:write is not granted for this document",
-                    ));
+            "document.edit" => self.plugin_edit(scope, params, created),
+            "document.rename" | "folder.rename" => {
+                let folder = method == "folder.rename";
+                let (workspace, resource) = self.plugin_item(scope, params, folder)?;
+                if folder {
+                    self.organizable(scope, workspace)?;
+                } else {
+                    self.writable(scope, &document_id(workspace, resource))?;
                 }
-                self.plugin_edit(scope, params, created)
+                self.rename_document(workspace, resource, text(params, "title")?, created)?;
+                Ok(HostAnswer::written(Value::Null))
             }
+            "document.move" | "folder.move" => {
+                let (workspace, resource) =
+                    self.plugin_item(scope, params, method == "folder.move")?;
+                self.organizable(scope, workspace)?;
+                let parent = match params.get("parent") {
+                    Some(Value::String(_)) => scope.parent(params, workspace)?,
+                    Some(Value::Null) | None => None,
+                    Some(_) => return Err(HostError::invalid("parent is a folder or null")),
+                };
+                self.move_document(workspace, resource, parent, created)?;
+                Ok(HostAnswer::written(Value::Null))
+            }
+            "document.delete" | "folder.delete" => {
+                let folder = method == "folder.delete";
+                let (workspace, resource) = self.plugin_item(scope, params, folder)?;
+                if folder || !self.own_document(scope, workspace, resource)? {
+                    self.organizable(scope, workspace)?;
+                }
+                self.trash_document(workspace, resource, created)?;
+                Ok(HostAnswer::written(Value::Null))
+            }
+            "attachments.list" => self.plugin_attachments(scope, text(params, "document")?),
+            "attachment.get" => self.plugin_attachment_get(scope, text(params, "attachment")?),
+            "attachment.create" => self.plugin_attachment_create(scope, params, created),
+            "workspace.open" => self.plugin_open(scope, params),
             "data.get" => {
                 let (workspace, place) = self.plugin_place(scope, &params["place"])?;
                 let stored = self.plugin_data(workspace, place, &scope.plugin)?;
@@ -361,44 +477,302 @@ impl Engine {
             .ok_or_else(|| HostError::not_found("no such document"))
     }
 
+    /// The documents of a workspace by their resources.
+    fn plugin_documents(&self, workspace: Id) -> Result<BTreeMap<Id, DocumentSummary>, HostError> {
+        Ok(self
+            .documents(workspace)?
+            .into_iter()
+            .map(|document| (document.resource, document))
+            .collect())
+    }
+
+    /// Whether a document is of one of the plugin's own types.
+    fn own_document(
+        &self,
+        scope: &PluginScope,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<bool, HostError> {
+        Ok(scope.owns(&self.plugin_summary(workspace, resource)?.kind))
+    }
+
+    /// A document the plugin may read: given in the request, in a workspace
+    /// the user chose with `documents:read`, or of one of its own types in
+    /// the workspace given.
+    fn readable(&self, scope: &PluginScope, document: &str) -> Result<(Id, Id), HostError> {
+        let (workspace, resource) = parse_document(document)?;
+        if scope.context.contains(document)
+            || (scope.reads && scope.workspaces.contains(&workspace))
+            || (scope.given_workspace(workspace)
+                && self.own_document(scope, workspace, resource)?)
+        {
+            return Ok((workspace, resource));
+        }
+        Err(HostError::denied(if scope.reads {
+            "the plugin may not use the documents of this workspace"
+        } else {
+            "documents:read is not granted for this document"
+        }))
+    }
+
+    /// A document whose text the plugin may change: in a workspace the user
+    /// chose with `documents:write`, or given in the request, or in the
+    /// workspace given, and of one of its own types or shown in its preview.
+    fn writable(&self, scope: &PluginScope, document: &str) -> Result<(Id, Id), HostError> {
+        let (workspace, resource) = parse_document(document)?;
+        if scope.writes && scope.workspaces.contains(&workspace) {
+            return Ok((workspace, resource));
+        }
+        let given = scope.context.contains(document) || scope.given_workspace(workspace);
+        let preview = scope.context.contains(&format!("{EDITABLE}{document}"));
+        if given && (preview || self.own_document(scope, workspace, resource)?) {
+            return Ok((workspace, resource));
+        }
+        Err(HostError::denied(if scope.writes {
+            "the plugin may not use the documents of this workspace"
+        } else {
+            "documents:write is not granted for this document"
+        }))
+    }
+
+    /// A workspace whose folders and documents the plugin may organize: one
+    /// the user chose, with `documents:write`.
+    fn organizable(&self, scope: &PluginScope, workspace: Id) -> Result<Id, HostError> {
+        if !scope.writes {
+            return Err(HostError::denied("documents:write is not granted"));
+        }
+        scope.allowed(workspace)
+    }
+
+    /// The document or folder a request names, checked to be one or the
+    /// other.
+    fn plugin_item(
+        &self,
+        _scope: &PluginScope,
+        params: &Value,
+        folder: bool,
+    ) -> Result<(Id, Id), HostError> {
+        let name = if folder { "folder" } else { "document" };
+        let (workspace, resource) = parse_document(text(params, name)?)?;
+        let kind = self.plugin_summary(workspace, resource)?.kind;
+        if (kind == KIND_FOLDER) != folder {
+            return Err(HostError::invalid(if folder {
+                "not a folder"
+            } else {
+                "a folder, not a document"
+            }));
+        }
+        Ok((workspace, resource))
+    }
+
     fn plugin_list(
         &self,
         scope: &PluginScope,
         params: &Value,
         folders: bool,
     ) -> Result<HostAnswer, HostError> {
+        let (workspaces, own) = scope.listed(params.get("workspace").and_then(Value::as_str))?;
         let mut out = Vec::new();
-        for workspace in scope.listed(params.get("workspace").and_then(Value::as_str))? {
-            let documents: BTreeMap<Id, DocumentSummary> = self
-                .documents(workspace)?
-                .into_iter()
-                .map(|document| (document.resource, document))
-                .collect();
-            for document in documents
-                .values()
-                .filter(|document| (document.kind == KIND_FOLDER) == folders)
-            {
-                let parent = document.parent.map(|parent| document_id(workspace, parent));
-                let id = document_id(workspace, document.resource);
-                out.push(if folders {
-                    json!({
-                        "workspace": workspace_id(workspace),
-                        "folder": id,
-                        "parent": parent,
-                        "path": path(&documents, document),
-                        "title": document.title,
-                    })
-                } else {
-                    json!({
-                        "workspace": workspace_id(workspace),
-                        "document": id,
-                        "parent": parent,
-                        "path": path(&documents, document),
-                        "title": document.title,
-                        "type": document.kind,
-                    })
-                });
+        for workspace in workspaces {
+            let documents = self.plugin_documents(workspace)?;
+            for document in documents.values().filter(|document| {
+                (document.kind == KIND_FOLDER) == folders && (!own || scope.owns(&document.kind))
+            }) {
+                out.push(listed(&documents, workspace, document, folders));
             }
+        }
+        Ok(HostAnswer::read(Value::Array(out)))
+    }
+
+    /// `documents.query` (section 2.6): the documents of `documents.list`
+    /// that pass the filter, each with the fields asked for.
+    fn plugin_query(&self, scope: &PluginScope, params: &Value) -> Result<HostAnswer, HostError> {
+        let (workspaces, own) = scope.listed(params.get("workspace").and_then(Value::as_str))?;
+        let fields: BTreeSet<&str> = params["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for field in &fields {
+            if !matches!(
+                *field,
+                "tags"
+                    | "links"
+                    | "headings"
+                    | "front_matter"
+                    | "tasks"
+                    | "created"
+                    | "modified"
+                    | "length"
+            ) {
+                return Err(HostError::invalid(format!("no field {field}")));
+            }
+        }
+        let filter = &params["filter"];
+        let filter_tag = filter["tag"]
+            .as_str()
+            .map(|tag| tag.trim_start_matches('#'));
+        let filter_type = filter["type"].as_str();
+        let filter_folder = filter["folder"].as_str().map(parse_document).transpose()?;
+        let filter_front: Option<&Map<String, Value>> = filter["front_matter"].as_object();
+        let needs_text = fields.iter().any(|field| {
+            matches!(
+                *field,
+                "links" | "headings" | "front_matter" | "tasks" | "length"
+            )
+        }) || filter_front.is_some();
+        let needs_document = needs_text
+            || filter_tag.is_some()
+            || fields
+                .iter()
+                .any(|field| matches!(*field, "tags" | "created" | "modified"));
+        let (_, certificate, _, _) = self.identity()?;
+        let mut out = Vec::new();
+        for workspace in workspaces {
+            let documents = self.plugin_documents(workspace)?;
+            let titles: BTreeMap<String, Id> = documents
+                .values()
+                .filter(|document| document.kind != KIND_FOLDER)
+                .map(|document| (document.title.to_lowercase(), document.resource))
+                .collect();
+            for document in documents.values() {
+                if document.kind == KIND_FOLDER || (own && !scope.owns(&document.kind)) {
+                    continue;
+                }
+                if filter_type.is_some_and(|kind| kind != document.kind) {
+                    continue;
+                }
+                if let Some((folder_workspace, folder)) = filter_folder
+                    && (folder_workspace != workspace || !beneath(&documents, document, folder))
+                {
+                    continue;
+                }
+                let mut entry = listed(&documents, workspace, document, false);
+                if !needs_document {
+                    out.push(entry);
+                    continue;
+                }
+                let loaded = crate::document::load(
+                    self.store().connection(),
+                    workspace,
+                    document.resource,
+                    &certificate,
+                )?;
+                let tags = loaded.tags();
+                if filter_tag.is_some_and(|wanted| !tags.iter().any(|tag| tag == wanted)) {
+                    continue;
+                }
+                let body = if needs_text {
+                    loaded.body().to_string()
+                } else {
+                    String::new()
+                };
+                let front = front_matter_json(&body);
+                if let Some(wanted) = filter_front
+                    && !wanted
+                        .iter()
+                        .all(|(key, value)| matches_value(&front[key], value))
+                {
+                    continue;
+                }
+                let times = || {
+                    let stamps: Vec<i64> = loaded
+                        .changes()
+                        .into_iter()
+                        .map(|(_, _, timestamp, _)| timestamp)
+                        .filter(|timestamp| *timestamp > 0)
+                        .collect();
+                    (
+                        stamps.iter().min().map(|time| *time as u64 * 1000),
+                        stamps.iter().max().map(|time| *time as u64 * 1000),
+                    )
+                };
+                for field in &fields {
+                    let value = match *field {
+                        "tags" => json!(tags),
+                        "links" => links_json(&body, workspace, &documents, &titles),
+                        "headings" => Value::Array(
+                            refmd_markdown::outline::headings(&body)
+                                .into_iter()
+                                .map(|heading| {
+                                    json!({ "level": heading.level, "text": heading.text, "offset": heading.offset })
+                                })
+                                .collect(),
+                        ),
+                        "front_matter" => front.clone(),
+                        "tasks" => Value::Array(
+                            refmd_markdown::outline::tasks(&body)
+                                .into_iter()
+                                .map(|task| {
+                                    json!({ "text": task.text, "done": task.done, "offset": task.offset, "line": task.line })
+                                })
+                                .collect(),
+                        ),
+                        "created" => json!(times().0),
+                        "modified" => json!(times().1),
+                        "length" => json!(body.len()),
+                        _ => Value::Null,
+                    };
+                    entry[*field] = value;
+                }
+                out.push(entry);
+            }
+        }
+        Ok(HostAnswer::read(Value::Array(out)))
+    }
+
+    /// `search`: the documents the client's search finds, best first, in
+    /// the workspaces the plugin may read, with an excerpt of each.
+    fn plugin_search(&self, scope: &PluginScope, params: &Value) -> Result<HostAnswer, HostError> {
+        if !scope.reads {
+            return Err(HostError::denied("documents:read is not granted"));
+        }
+        let query = text(params, "query")?.trim();
+        let limit = params["limit"]
+            .as_u64()
+            .map_or(50, |limit| limit as usize)
+            .min(MAX_SEARCH);
+        let only = params
+            .get("workspace")
+            .and_then(Value::as_str)
+            .map(|workspace| scope.allowed(parse_workspace(workspace)?))
+            .transpose()?;
+        if query.is_empty() {
+            return Ok(HostAnswer::read(json!([])));
+        }
+        let mut documents: BTreeMap<Id, BTreeMap<Id, DocumentSummary>> = BTreeMap::new();
+        let mut out = Vec::new();
+        for hit in self.search(query)? {
+            if out.len() >= limit {
+                break;
+            }
+            if !scope.workspaces.contains(&hit.workspace)
+                || only.is_some_and(|only| only != hit.workspace)
+            {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                documents.entry(hit.workspace)
+            {
+                entry.insert(self.plugin_documents(hit.workspace)?);
+            }
+            let Some(document) = documents[&hit.workspace].get(&hit.resource) else {
+                continue;
+            };
+            let body = if document.kind == KIND_FOLDER {
+                String::new()
+            } else {
+                self.document_text(hit.workspace, hit.resource)
+                    .unwrap_or_default()
+            };
+            out.push(json!({
+                "workspace": workspace_id(hit.workspace),
+                "document": document_id(hit.workspace, hit.resource),
+                "title": hit.title,
+                "path": path(&documents[&hit.workspace], document),
+                "excerpt": excerpt(&body, query),
+            }));
         }
         Ok(HostAnswer::read(Value::Array(out)))
     }
@@ -408,7 +782,7 @@ impl Engine {
         scope: &PluginScope,
         document: &str,
     ) -> Result<HostAnswer, HostError> {
-        let (workspace, resource) = self.usable(scope, document)?;
+        let (workspace, resource) = self.readable(scope, document)?;
         let summary = self.plugin_summary(workspace, resource)?;
         if summary.kind == KIND_FOLDER {
             return Err(HostError::not_found("a folder has no text"));
@@ -423,6 +797,9 @@ impl Engine {
         })))
     }
 
+    /// Creates a document or folder: with `documents:write`, anywhere in a
+    /// workspace the user chose; without, a document of one of the plugin's
+    /// own types at the top of the workspace given.
     fn plugin_create(
         &mut self,
         scope: &PluginScope,
@@ -430,15 +807,26 @@ impl Engine {
         folder: bool,
         created: Timestamp,
     ) -> Result<HostAnswer, HostError> {
-        let workspace = scope.allowed(parse_workspace(
-            params["workspace"].as_str().unwrap_or_default(),
-        )?)?;
+        let workspace = parse_workspace(params["workspace"].as_str().unwrap_or_default())?;
         let kind = if folder {
             KIND_FOLDER.to_owned()
         } else {
-            scope.own_kind(params["type"].as_str().unwrap_or(KIND_MARKDOWN))?
+            scope.kind_to_create(params["type"].as_str().unwrap_or(KIND_MARKDOWN))?
         };
-        let parent = scope.parent(params, workspace)?;
+        let parent = if scope.writes {
+            scope.allowed(workspace)?;
+            scope.parent(params, workspace)?
+        } else {
+            if folder || !scope.given_workspace(workspace) {
+                return Err(HostError::denied("documents:write is not granted"));
+            }
+            if kind == KIND_MARKDOWN {
+                return Err(HostError::denied(
+                    "without documents:write, a plugin creates only documents of its own types",
+                ));
+            }
+            None
+        };
         let title = params["title"].as_str().unwrap_or_default();
         let resource = self.create_document(workspace, title, &kind, parent, created)?;
         if folder {
@@ -461,7 +849,7 @@ impl Engine {
         created: Timestamp,
     ) -> Result<HostAnswer, HostError> {
         let document = text(params, "document")?;
-        let (workspace, resource) = parse_document(document)?;
+        let (workspace, resource) = self.writable(scope, document)?;
         let summary = self.plugin_summary(workspace, resource)?;
         if summary.kind == KIND_FOLDER {
             return Err(HostError::invalid("a folder has no text"));
@@ -500,106 +888,127 @@ impl Engine {
         })
     }
 
-    /// A document the plugin may use: given in the request, in a workspace
-    /// the user chose, or of one of its own types in the workspace shown.
-    fn usable(&self, scope: &PluginScope, document: &str) -> Result<(Id, Id), HostError> {
-        let (workspace, resource) = parse_document(document)?;
-        if scope.given_workspace(workspace)
-            && !scope.workspaces.contains(&workspace)
-            && !scope.context.contains(document)
-        {
-            return if self.own_kind(scope, workspace, resource)? {
-                Ok((workspace, resource))
-            } else {
-                Err(HostError::denied(
-                    "the plugin may use only documents of its own types here",
-                ))
-            };
-        }
-        scope.document(document)
+    /// The attachments a document's text refers to, once each.
+    fn attached(&self, workspace: Id, resource: Id) -> Result<Vec<(Id, String)>, HostError> {
+        let text = self.document_text(workspace, resource)?;
+        let mut found: Vec<(Id, String)> = Vec::new();
+        rewrite_links(&text, |link| {
+            if let Link::Markdown { text, url, .. } = link
+                && let Some(attachment) = attachment_reference(url)
+                && !found.iter().any(|(known, _)| *known == attachment)
+            {
+                found.push((attachment, unescape(text)));
+            }
+            None
+        });
+        Ok(found)
     }
 
-    /// The documents of the plugin's own types in the workspaces given in
-    /// the request, or in the one named, which must be given.
-    fn plugin_list_own(
+    fn plugin_attachments(
         &self,
         scope: &PluginScope,
-        params: &Value,
+        document: &str,
     ) -> Result<HostAnswer, HostError> {
-        let given: Vec<Id> = match params.get("workspace").and_then(Value::as_str) {
-            Some(text) => {
-                let workspace = parse_workspace(text)?;
-                if !scope.given_workspace(workspace) {
-                    return Err(HostError::denied("documents:read is not granted"));
-                }
-                vec![workspace]
-            }
-            None => scope
-                .context
-                .iter()
-                .filter_map(|text| parse_workspace(text).ok())
-                .collect(),
-        };
+        let (workspace, resource) = self.readable(scope, document)?;
         let mut out = Vec::new();
-        for workspace in given {
-            let documents: BTreeMap<Id, DocumentSummary> = self
-                .documents(workspace)?
-                .into_iter()
-                .map(|document| (document.resource, document))
-                .collect();
-            for document in documents.values().filter(|document| {
-                parse_plugin_kind(&document.kind).is_some_and(|(plugin, id)| {
-                    plugin == scope.plugin && scope.types.iter().any(|own| own == id)
-                })
-            }) {
-                out.push(json!({
-                    "workspace": workspace_id(workspace),
-                    "document": document_id(workspace, document.resource),
-                    "parent": document.parent.map(|parent| document_id(workspace, parent)),
-                    "path": path(&documents, document),
-                    "title": document.title,
-                    "type": document.kind,
-                }));
-            }
+        for (attachment, name) in self.attached(workspace, resource)? {
+            let size = self
+                .attachment_status(workspace, attachment)
+                .ok()
+                .flatten()
+                .and_then(|status| status.size);
+            out.push(json!({
+                "attachment": attachment_id(workspace, resource, attachment),
+                "name": name,
+                "type": refmd_markdown::media::media_type(&name),
+                "size": size,
+            }));
         }
         Ok(HostAnswer::read(Value::Array(out)))
     }
 
-    /// Creates a document of one of the plugin's own types at the top of a
-    /// workspace given in the request.
-    fn plugin_create_own(
+    /// The contents of an attachment the plugin may read, once this device
+    /// holds them; the client downloads an attachment before it opens it in
+    /// a viewer (section 6.19).
+    fn plugin_attachment_get(
+        &self,
+        scope: &PluginScope,
+        attachment: &str,
+    ) -> Result<HostAnswer, HostError> {
+        let (document, wanted) = parse_attachment(attachment)?;
+        let (workspace, resource) = self.readable(scope, &document)?;
+        let name = self
+            .attached(workspace, resource)?
+            .into_iter()
+            .find(|(known, _)| *known == wanted)
+            .map(|(_, name)| name)
+            .ok_or_else(|| HostError::not_found("the document does not refer to the attachment"))?;
+        let data = self
+            .attachment_data(workspace, wanted)?
+            .ok_or_else(|| HostError::new("failed", "the attachment is not on this device yet"))?;
+        Ok(HostAnswer::read(json!({
+            "name": name,
+            "type": refmd_markdown::media::media_type(&name),
+            "content": Base64::encode_string(&data),
+        })))
+    }
+
+    /// Attaches a file to a document whose text the plugin may change, and
+    /// returns Markdown that embeds it, which the plugin puts in the text.
+    fn plugin_attachment_create(
         &mut self,
         scope: &PluginScope,
         params: &Value,
         created: Timestamp,
     ) -> Result<HostAnswer, HostError> {
-        let workspace = parse_workspace(params["workspace"].as_str().unwrap_or_default())?;
-        if !scope.given_workspace(workspace) {
-            return Err(HostError::denied("documents:write is not granted"));
+        let document = text(params, "document")?;
+        let (workspace, resource) = self.writable(scope, document)?;
+        let name = text(params, "name")?.trim();
+        if name.is_empty() || name.len() > 255 || name.contains(['\n', '\r', '/', '\\']) {
+            return Err(HostError::invalid("a name of one line, without slashes"));
         }
-        let kind = scope.own_kind(params["type"].as_str().unwrap_or_default())?;
-        if kind == KIND_MARKDOWN {
-            return Err(HostError::denied(
-                "without documents:write, a plugin creates only documents of its own types",
+        let content = text(params, "content")?;
+        if content.len() > MAX_ATTACHMENT / 3 * 4 + 4 {
+            return Err(HostError::new(
+                "limit",
+                "the attachment is larger than 100 MiB",
             ));
         }
-        let title = params["title"].as_str().unwrap_or_default();
-        let resource = self.create_document(workspace, title, &kind, None, created)?;
-        if let Some(text) = params["text"].as_str().filter(|text| !text.is_empty()) {
-            self.set_document_text(workspace, resource, text, created)?;
-        }
-        Ok(HostAnswer::written(
-            json!({ "document": document_id(workspace, resource) }),
-        ))
+        let data = Base64::decode_vec(content)
+            .map_err(|_| HostError::invalid("the content is not base64"))?;
+        let attachment = self.add_attachment(workspace, resource, &data, created)?;
+        let kind = params["type"]
+            .as_str()
+            .unwrap_or_else(|| refmd_markdown::media::media_type(name));
+        let label = name
+            .replace('\\', "\\\\")
+            .replace('[', "\\[")
+            .replace(']', "\\]");
+        let url = format!(
+            "attachment:{}",
+            Base64UrlUnpadded::encode_string(&attachment.0)
+        );
+        let link = if kind.starts_with("image/") {
+            format!("![{label}]({url})")
+        } else {
+            format!("[{label}]({url})")
+        };
+        Ok(HostAnswer::written(json!({
+            "attachment": attachment_id(workspace, resource, attachment),
+            "link": link,
+        })))
     }
 
-    /// Opens a document the plugin may use, or one of its views: where the
-    /// client shows it once the request is answered.
+    /// Opens a document the plugin may read, or one of its views: where and
+    /// at what position the client shows it once the request is answered.
     fn plugin_open(&self, scope: &PluginScope, params: &Value) -> Result<HostAnswer, HostError> {
         let place = params["place"].as_str().unwrap_or("tab");
-        if !matches!(place, "tab" | "new_tab" | "right" | "sidebar") {
+        if !matches!(
+            place,
+            "tab" | "new_tab" | "right" | "sidebar" | "left" | "fullscreen"
+        ) {
             return Err(HostError::invalid(
-                "a place is tab, new_tab, right, or sidebar",
+                "a place is tab, new_tab, right, sidebar, left, or fullscreen",
             ));
         }
         let opening = match (
@@ -607,16 +1016,23 @@ impl Engine {
             params.get("view").and_then(Value::as_str),
         ) {
             (Some(document), None) => {
-                let (workspace, resource) = self.usable(scope, document)?;
+                let (workspace, resource) = self.readable(scope, document)?;
                 if self.plugin_summary(workspace, resource)?.kind == KIND_FOLDER {
                     return Err(HostError::invalid("a folder does not open"));
                 }
                 if place == "sidebar" {
                     return Err(HostError::invalid("a document opens in a tab"));
                 }
+                let position = params.get("position").cloned().unwrap_or(Value::Null);
+                if !position.is_null() && !valid_position(&position) {
+                    return Err(HostError::invalid(
+                        "a position is {heading}, {line}, or {offset}, with an optional select",
+                    ));
+                }
                 Opening::Document {
                     document: document.to_owned(),
                     place: place.to_owned(),
+                    position,
                 }
             }
             (None, Some(view)) if !view.is_empty() => Opening::View {
@@ -631,19 +1047,6 @@ impl Engine {
             insertion: None,
             opening: Some(opening),
         })
-    }
-
-    /// Whether a document is of one of the plugin's own types.
-    fn own_kind(
-        &self,
-        scope: &PluginScope,
-        workspace: Id,
-        resource: Id,
-    ) -> Result<bool, HostError> {
-        let kind = self.plugin_summary(workspace, resource)?.kind;
-        Ok(parse_plugin_kind(&kind).is_some_and(|(plugin, id)| {
-            plugin == scope.plugin && scope.types.iter().any(|own| own == id)
-        }))
     }
 
     /// The place of plugin data a request names: the data resource of a
@@ -663,8 +1066,8 @@ impl Engine {
         if let Some(document) = place.get("type_document").and_then(Value::as_str) {
             // The collaborative state of a document of one of the plugin's
             // own types.
-            let (workspace, resource) = self.usable(scope, document)?;
-            if !self.own_kind(scope, workspace, resource)? {
+            let (workspace, resource) = self.readable(scope, document)?;
+            if !self.own_document(scope, workspace, resource)? {
                 return Err(HostError::invalid(
                     "the document is not of one of the plugin's types",
                 ));
@@ -675,9 +1078,181 @@ impl Engine {
             .get("document")
             .and_then(Value::as_str)
             .ok_or_else(|| HostError::invalid("a place names a workspace or a document"))?;
-        let (workspace, resource) = scope.document(document)?;
+        let (workspace, resource) = scope.data_document(document)?;
         Ok((workspace, DataPlace::Document(resource)))
     }
+}
+
+/// A document or folder as `documents.list` and `folders.list` give it.
+fn listed(
+    documents: &BTreeMap<Id, DocumentSummary>,
+    workspace: Id,
+    document: &DocumentSummary,
+    folder: bool,
+) -> Value {
+    let parent = document.parent.map(|parent| document_id(workspace, parent));
+    let id = document_id(workspace, document.resource);
+    if folder {
+        json!({
+            "workspace": workspace_id(workspace),
+            "folder": id,
+            "parent": parent,
+            "path": path(documents, document),
+            "title": document.title,
+        })
+    } else {
+        json!({
+            "workspace": workspace_id(workspace),
+            "document": id,
+            "parent": parent,
+            "path": path(documents, document),
+            "title": document.title,
+            "type": document.kind,
+        })
+    }
+}
+
+/// The front matter of a text as a JSON object, or `null` without one:
+/// text as strings, lists as arrays of strings, `true` and `false` as
+/// booleans, and empty values as `null`.
+fn front_matter_json(text: &str) -> Value {
+    use refmd_markdown::front_matter::{Value as Property, of};
+    let Some(properties) = of(text) else {
+        return Value::Null;
+    };
+    let mut object = Map::new();
+    for property in properties
+        .into_iter()
+        .filter(|property| !property.key.is_empty())
+    {
+        object.insert(
+            property.key,
+            match property.value {
+                Property::Text(text) => Value::String(text),
+                Property::List(items) => json!(items),
+                Property::Flag(flag) => Value::Bool(flag),
+                Property::Empty => Value::Null,
+            },
+        );
+    }
+    Value::Object(object)
+}
+
+/// Whether a front matter value matches a filter's: equal, or a list that
+/// holds it; text compares with numbers and booleans as written.
+fn matches_value(value: &Value, wanted: &Value) -> bool {
+    let text = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    };
+    match (value, wanted) {
+        (Value::Array(items), wanted) if !wanted.is_array() => items
+            .iter()
+            .any(|item| text(item).is_some() && text(item) == text(wanted)),
+        (value, wanted) if value == wanted => true,
+        (value, wanted) => text(value).is_some() && text(value) == text(wanted),
+    }
+}
+
+/// The links of a text to documents, with `null` for a link to a document
+/// the workspace does not have: links by address, and `[[title]]` links by
+/// title.
+fn links_json(
+    text: &str,
+    workspace: Id,
+    documents: &BTreeMap<Id, DocumentSummary>,
+    titles: &BTreeMap<String, Id>,
+) -> Value {
+    let mut out = Vec::new();
+    rewrite_links(text, |link| {
+        match link {
+            Link::Markdown {
+                image: false,
+                text,
+                url,
+                ..
+            } => {
+                if let Some((linked, item)) = item_reference(url) {
+                    let known = linked == workspace && documents.contains_key(&item);
+                    out.push(json!({
+                        "document": known.then(|| document_id(workspace, item)),
+                        "text": text,
+                    }));
+                }
+            }
+            Link::Wiki {
+                embed: false,
+                target,
+                label,
+            } => {
+                let title = target.split(['#', '|']).next().unwrap_or(target).trim();
+                out.push(json!({
+                    "document": titles.get(&title.to_lowercase()).map(|item| document_id(workspace, *item)),
+                    "text": label.unwrap_or(target),
+                }));
+            }
+            _ => {}
+        }
+        None
+    });
+    Value::Array(out)
+}
+
+/// The line around the first match of `query` in `text`, at most
+/// [`EXCERPT`] characters, or the text's start without a match.
+fn excerpt(text: &str, query: &str) -> String {
+    let body = refmd_markdown::front_matter::split(text).1;
+    let lower = body.to_lowercase();
+    let at = if lower.len() == body.len() {
+        lower.find(&query.to_lowercase()).unwrap_or(0)
+    } else {
+        body.find(query).unwrap_or(0)
+    };
+    let line_start = body[..at].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = body[at..].find('\n').map_or(body.len(), |index| at + index);
+    let line = &body[line_start..line_end];
+    let offset = body[line_start..at].chars().count();
+    let skip = offset.saturating_sub(EXCERPT / 3);
+    let mut out: String = line.chars().skip(skip).take(EXCERPT).collect();
+    if skip > 0 {
+        out.insert(0, '…');
+    }
+    if line.chars().count() > skip + EXCERPT {
+        out.push('…');
+    }
+    out.trim().to_owned()
+}
+
+/// Markdown text without the backslashes that escape punctuation.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\\', Some(next)) if next.is_ascii_punctuation() => {
+                out.push(*next);
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether a position of `workspace.open` is well formed.
+fn valid_position(position: &Value) -> bool {
+    let Some(object) = position.as_object() else {
+        return false;
+    };
+    let named = usize::from(object.get("heading").is_some_and(Value::is_string))
+        + usize::from(object.get("line").is_some_and(Value::is_u64))
+        + usize::from(object.get("offset").is_some_and(Value::is_u64));
+    let select = object
+        .get("select")
+        .is_none_or(|select| select["start"].is_u64() && select["end"].is_u64());
+    named == 1 && select && object.len() <= 2
 }
 
 #[cfg(test)]

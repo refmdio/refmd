@@ -59,32 +59,15 @@ struct Recorder {
 }
 
 impl Services for Recorder {
-    fn documents_list(&mut self, _: Option<&str>) -> Result<Value, PluginError> {
-        Ok(Value::Array(vec![]))
-    }
-    fn document_create(&mut self, _: &Value) -> Result<Value, PluginError> {
-        Ok(Value::Null)
-    }
-    fn document_get(&mut self, document: &str) -> Result<Value, PluginError> {
-        Ok(json!({ "document": document, "text": "# Notes" }))
-    }
-    fn document_edit(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-        Ok(Value::Null)
-    }
-    fn data_get(&mut self, _: &str, _: &Value) -> Result<Value, PluginError> {
-        Ok(Value::Null)
-    }
-    fn data_set(&mut self, _: &str, _: &Value, _: &Value) -> Result<Value, PluginError> {
-        Ok(Value::Null)
+    fn engine(&mut self, method: &str, params: &Value) -> Result<Value, PluginError> {
+        Ok(match method {
+            "documents.list" => Value::Array(vec![]),
+            "document.get" => json!({ "document": params["document"], "text": "# Notes" }),
+            _ => Value::Null,
+        })
     }
     fn fetch(&mut self, _: &Value) -> Result<Value, PluginError> {
         Ok(json!({ "status": 200 }))
-    }
-    fn credential_get(&mut self, _: &str, _: &str) -> Result<Value, PluginError> {
-        Ok(Value::Null)
-    }
-    fn credential_set(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<Value, PluginError> {
-        Ok(Value::Null)
     }
     fn notify(&mut self, _: &str, message: &Value) -> Result<Value, PluginError> {
         std::thread::sleep(self.delay);
@@ -132,7 +115,8 @@ fn requests_reach_the_host_only_with_the_granted_capability() {
             .contains("network:https://example.com is not granted")
     );
 
-    // A document given in the request is readable without documents:read.
+    // A document given in the request reaches the engine, which decides
+    // what the plugin reads (`refmd_engine::plugin_host`).
     let given = instance.request(
         "document.get",
         json!({ "document": "d1" }),
@@ -140,13 +124,6 @@ fn requests_reach_the_host_only_with_the_granted_capability() {
         Duration::from_secs(2),
     );
     assert_eq!(given.unwrap()["text"], json!("# Notes"));
-    let other = instance.request(
-        "document.get",
-        json!({ "document": "d2" }),
-        vec!["d1".into()],
-        Duration::from_secs(2),
-    );
-    assert!(other.is_err());
 }
 
 #[test]
@@ -263,10 +240,9 @@ fn the_time_and_folders_are_available_to_plugins() {
     assert!(denied.message.contains("documents:read is not granted"));
     let grants = Grants([Capability::ReadDocuments, Capability::WriteDocuments].into());
     let mut instance = Instance::new(&runtime, &plugin, grants, Recorder::default()).unwrap();
-    let missing = instance
+    instance
         .request("folders.list", json!({}), vec![], Duration::from_secs(2))
-        .unwrap_err();
-    assert!(missing.message.contains("does not list folders"));
+        .unwrap();
     let invalid = instance
         .request(
             "folder.create",

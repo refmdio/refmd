@@ -277,7 +277,7 @@ impl Client {
     }
 }
 
-impl Services for Client {
+impl Client {
     fn documents_list(&mut self, _workspace: Option<&str>) -> Result<Value, PluginError> {
         Ok(Value::Array(
             self.documents
@@ -370,7 +370,7 @@ impl Services for Client {
         Ok(Value::Null)
     }
 
-    fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
+    fn http_fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
         let url = request["url"].as_str().unwrap();
         let path = url
             .strip_prefix(ORIGIN)
@@ -424,12 +424,39 @@ impl Services for Client {
         Ok(Value::Null)
     }
 
-    fn notify(&mut self, _plugin: &str, message: &Value) -> Result<Value, PluginError> {
+    fn record_notification(&mut self, message: &Value) -> Result<Value, PluginError> {
         self.notifications.push((
             message["title"].as_str().unwrap_or_default().into(),
             message["body"].as_str().unwrap_or_default().into(),
         ));
         Ok(Value::Null)
+    }
+}
+
+impl Services for Client {
+    fn engine(&mut self, method: &str, params: &Value) -> Result<Value, PluginError> {
+        let text = |name: &str| params[name].as_str().unwrap_or_default().to_owned();
+        match method {
+            "documents.list" => self.documents_list(params["workspace"].as_str()),
+            "document.get" => self.document_get(&text("document")),
+            "document.create" => self.document_create(params),
+            "folders.list" => self.folders_list(params["workspace"].as_str()),
+            "folder.create" => self.folder_create(params),
+            "document.edit" => self.document_edit(&text("document"), params),
+            "data.get" => self.data_get("", &params["place"]),
+            "data.set" => self.data_set("", &params["place"], &params["value"]),
+            "credentials.get" => self.credential_get("", &text("name")),
+            "credentials.set" => self.credential_set("", &text("name"), params["value"].as_str()),
+            other => Err(PluginError::new("not_found", other)),
+        }
+    }
+
+    fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.http_fetch(request)
+    }
+
+    fn notify(&mut self, _plugin: &str, message: &Value) -> Result<Value, PluginError> {
+        self.record_notification(message)
     }
 }
 

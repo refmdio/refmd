@@ -354,6 +354,20 @@ impl Registry {
         self.update(id, |record| record.settings = settings);
     }
 
+    /// Keeps the settings a running plugin set itself (`settings.set`),
+    /// without restarting it.
+    pub fn keep_settings(&self, id: &str, settings: Value) {
+        if let Some(plugin) = self
+            .plugins
+            .borrow_mut()
+            .iter_mut()
+            .find(|plugin| plugin.manifest.id == id)
+        {
+            plugin.record.settings = settings;
+        }
+        self.save();
+    }
+
     /// Reads a module the user chose to install, for confirmation.
     pub fn inspect(&self, module: Vec<u8>) -> Result<Candidate, String> {
         let manifest = Manifest::from_module(&module).map_err(|error| error.message)?;

@@ -50,6 +50,12 @@ pub struct HostServices {
     insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
     /// What it opened in answer to the user.
     openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
+    /// Whether `documents:read` and `documents:write` are granted, which
+    /// the engine checks again.
+    reads: bool,
+    writes: bool,
+    /// What the interface shares with plugins.
+    client_calls: crate::shared::plugins::client::ClientCalls,
 }
 
 fn host_error(error: HostError) -> PluginError {
@@ -73,22 +79,31 @@ impl HostServices {
             types: Vec::new(),
             insertions: Arc::default(),
             openings: Arc::default(),
+            reads: false,
+            writes: false,
+            client_calls: Default::default(),
         }
     }
 
-    /// The services of one plugin, with its document types and where its
-    /// insertions are recorded.
+    /// The services of one plugin, with its document types, its document
+    /// capabilities, and where what it does for the interface goes.
     pub fn for_plugin(
         mut self,
         plugin: &str,
         types: Vec<String>,
+        grants: &refmd_plugins::capability::Grants,
         insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
         openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
+        client_calls: crate::shared::plugins::client::ClientCalls,
     ) -> Self {
+        use refmd_plugins::capability::Capability;
         self.plugin = plugin.to_owned();
         self.types = types;
+        self.reads = grants.allows(&Capability::ReadDocuments);
+        self.writes = grants.allows(&Capability::WriteDocuments);
         self.insertions = insertions;
         self.openings = openings;
+        self.client_calls = client_calls;
         self
     }
 
@@ -102,6 +117,8 @@ impl HostServices {
             plugin: plugin.to_owned(),
             types: self.types.clone(),
             workspaces: self.workspaces.clone(),
+            reads: self.reads,
+            writes: self.writes,
             context: self.context.clone(),
         };
         let answer = engine
@@ -139,77 +156,24 @@ impl HostServices {
 }
 
 impl Services for HostServices {
-    fn documents_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError> {
-        self.call(
-            &self.plugin.clone(),
-            "documents.list",
-            json!({ "workspace": workspace }),
-        )
+    fn engine(&mut self, method: &str, params: &Value) -> Result<Value, PluginError> {
+        self.call(&self.plugin.clone(), method, params.clone())
     }
 
-    fn folders_list(&mut self, workspace: Option<&str>) -> Result<Value, PluginError> {
-        self.call(
-            &self.plugin.clone(),
-            "folders.list",
-            json!({ "workspace": workspace }),
-        )
-    }
-
-    fn document_get(&mut self, document: &str) -> Result<Value, PluginError> {
-        self.call(
-            &self.plugin.clone(),
-            "document.get",
-            json!({ "document": document }),
-        )
-    }
-
-    fn document_create(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.call(&self.plugin.clone(), "document.create", request.clone())
-    }
-
-    fn folder_create(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.call(&self.plugin.clone(), "folder.create", request.clone())
-    }
-
-    fn document_edit(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
-        let mut params = edit.clone();
-        params["document"] = document.into();
-        self.call(&self.plugin.clone(), "document.edit", params)
-    }
-
-    fn documents_list_own(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.call(&self.plugin.clone(), "documents.list_own", request.clone())
-    }
-
-    fn document_create_own(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.call(&self.plugin.clone(), "document.create_own", request.clone())
-    }
-
-    fn workspace_open(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.call(&self.plugin.clone(), "workspace.open", request.clone())
-    }
-
-    fn document_edit_own(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
-        let mut params = edit.clone();
-        params["document"] = document.into();
-        self.call(&self.plugin.clone(), "document.edit_own", params)
-    }
-
-    fn data_get(&mut self, plugin: &str, place: &Value) -> Result<Value, PluginError> {
-        self.call(plugin, "data.get", json!({ "place": place }))
-    }
-
-    fn data_set(
-        &mut self,
-        plugin: &str,
-        place: &Value,
-        value: &Value,
-    ) -> Result<Value, PluginError> {
-        self.call(
-            plugin,
-            "data.set",
-            json!({ "place": place, "value": value }),
-        )
+    fn client(&mut self, method: &str, params: &Value, reads: bool) -> Result<Value, PluginError> {
+        let workspaces: BTreeSet<String> = self
+            .workspaces
+            .iter()
+            .map(refmd_engine::session::auth::encode_id)
+            .collect();
+        let caller = crate::shared::plugins::client::Caller {
+            plugin: &self.plugin,
+            types: &self.types,
+            workspaces: &workspaces,
+            context: &self.context,
+            reads,
+        };
+        self.client_calls.call(&caller, method, params)
     }
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
@@ -267,23 +231,6 @@ impl Services for HostServices {
         }))
     }
 
-    fn credential_get(&mut self, plugin: &str, name: &str) -> Result<Value, PluginError> {
-        self.call(plugin, "credentials.get", json!({ "name": name }))
-    }
-
-    fn credential_set(
-        &mut self,
-        plugin: &str,
-        name: &str,
-        value: Option<&str>,
-    ) -> Result<Value, PluginError> {
-        self.call(
-            plugin,
-            "credentials.set",
-            json!({ "name": name, "value": value }),
-        )
-    }
-
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError> {
         let text = |name: &str| crate::shared::plugins::localized(&message[name]);
         let _ = self.notices.unbounded_send(Notice {
@@ -328,21 +275,31 @@ mod tests {
         server.sync(&mut engine).unwrap();
         let engine = Arc::new(Mutex::new(engine));
         let (notices, _) = futures::channel::mpsc::unbounded();
+        let plugin = "org.example.board";
         let mut services = HostServices::new(
             Arc::downgrade(&engine),
             BTreeSet::from([granted]),
             notices,
             Arc::new(AtomicBool::new(false)),
+        )
+        .for_plugin(
+            plugin,
+            Vec::new(),
+            &refmd_plugins::capability::Grants::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
         );
-        let plugin = "org.example.board";
 
         // The chosen workspace's data resource.
         let place = json!({ "workspace": encode_id(&granted) });
         services
-            .data_set(plugin, &place, &json!({ "a": 1 }))
+            .engine("data.set", &json!({ "place": place, "value": { "a": 1 } }))
             .unwrap();
         assert_eq!(
-            services.data_get(plugin, &place).unwrap(),
+            services
+                .engine("data.get", &json!({ "place": place }))
+                .unwrap(),
             json!({ "a": 1 })
         );
 
@@ -350,20 +307,23 @@ mod tests {
         let place = json!({ "workspace": encode_id(&other) });
         assert_eq!(
             services
-                .data_set(plugin, &place, &json!("copied"))
+                .engine("data.set", &json!({ "place": place, "value": "copied" }))
                 .unwrap_err()
                 .code,
             "denied"
         );
         assert_eq!(
-            services.data_get(plugin, &place).unwrap_err().code,
+            services
+                .engine("data.get", &json!({ "place": place }))
+                .unwrap_err()
+                .code,
             "denied"
         );
         let document = document_id(other, elsewhere);
         let place = json!({ "document": document });
         assert_eq!(
             services
-                .data_set(plugin, &place, &json!("copied"))
+                .engine("data.set", &json!({ "place": place, "value": "copied" }))
                 .unwrap_err()
                 .code,
             "denied"
@@ -371,8 +331,15 @@ mod tests {
 
         // Unless the document was given in the request.
         services.context = BTreeSet::from([document]);
-        services.data_set(plugin, &place, &json!("noted")).unwrap();
-        assert_eq!(services.data_get(plugin, &place).unwrap(), json!("noted"));
+        services
+            .engine("data.set", &json!({ "place": place, "value": "noted" }))
+            .unwrap();
+        assert_eq!(
+            services
+                .engine("data.get", &json!({ "place": place }))
+                .unwrap(),
+            json!("noted")
+        );
     }
 
     #[test]
@@ -393,6 +360,13 @@ mod tests {
         let (notices, _) = futures::channel::mpsc::unbounded();
         let insertions = Arc::new(Mutex::new(Vec::new()));
         let plugin = "org.example.kanban";
+        let grants = refmd_plugins::capability::Grants(
+            [
+                refmd_plugins::capability::Capability::ReadDocuments,
+                refmd_plugins::capability::Capability::WriteDocuments,
+            ]
+            .into(),
+        );
         let mut services = HostServices::new(
             Arc::downgrade(&engine),
             BTreeSet::from([workspace]),
@@ -402,14 +376,19 @@ mod tests {
         .for_plugin(
             plugin,
             vec!["board".to_owned()],
+            &grants,
             insertions.clone(),
+            Default::default(),
             Default::default(),
         );
         let ws = encode_id(&workspace);
 
         // Its own type, by its identifier or with its prefix; nothing else.
         let created = services
-            .document_create(&json!({ "workspace": ws, "title": "Q3", "type": "board" }))
+            .engine(
+                "document.create",
+                &json!({ "workspace": ws, "title": "Q3", "type": "board" }),
+            )
             .unwrap();
         let board = created["document"].as_str().unwrap().to_owned();
         let kinds: Vec<String> = engine
@@ -426,7 +405,10 @@ mod tests {
         );
         assert!(
             services
-                .document_create(&json!({ "workspace": ws, "type": "org.example.kanban/board" }))
+                .engine(
+                    "document.create",
+                    &json!({ "workspace": ws, "type": "org.example.kanban/board" }),
+                )
                 .is_ok()
         );
         for kind in [
@@ -438,7 +420,7 @@ mod tests {
         ] {
             assert_eq!(
                 services
-                    .document_create(&json!({ "workspace": ws, "type": kind }))
+                    .engine("document.create", &json!({ "workspace": ws, "type": kind }))
                     .unwrap_err()
                     .code,
                 "invalid",
@@ -448,11 +430,21 @@ mod tests {
 
         // Data in the state of documents of its own types only.
         let place = json!({ "type_document": board });
-        services.data_set(plugin, &place, &json!(3)).unwrap();
-        assert_eq!(services.data_get(plugin, &place).unwrap(), json!(3));
+        services
+            .engine("data.set", &json!({ "place": place, "value": 3 }))
+            .unwrap();
+        assert_eq!(
+            services
+                .engine("data.get", &json!({ "place": place }))
+                .unwrap(),
+            json!(3)
+        );
         let not_own = json!({ "type_document": document_id(workspace, plan) });
         assert_eq!(
-            services.data_get(plugin, &not_own).unwrap_err().code,
+            services
+                .engine("data.get", &json!({ "place": not_own }))
+                .unwrap_err()
+                .code,
             "invalid"
         );
 
@@ -460,12 +452,18 @@ mod tests {
         // insertion, whose end is recorded for the caret; others are not.
         let document = document_id(workspace, plan);
         services
-            .document_edit(&document, &json!({ "start": 1, "end": 1, "insert": "XYZ" }))
+            .engine(
+                "document.edit",
+                &json!({ "document": document, "start": 1, "end": 1, "insert": "XYZ" }),
+            )
             .unwrap();
         assert!(insertions.lock().unwrap().is_empty());
         services.context = BTreeSet::from([document.clone()]);
         services
-            .document_edit(&document, &json!({ "start": 0, "end": 1, "insert": "é" }))
+            .engine(
+                "document.edit",
+                &json!({ "document": document, "start": 0, "end": 1, "insert": "é" }),
+            )
             .unwrap();
         assert_eq!(
             *insertions.lock().unwrap(),
