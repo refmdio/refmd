@@ -44,7 +44,10 @@ product does and the qualities it must have.
 - **F-ORG-3** Documents can link to each other, and each document lists the
   documents that link to it. Typing `[[` in the Markdown source suggests the
   workspace's documents, narrowed by what follows, and puts in a link to the
-  chosen one.
+  chosen one. Resting the pointer on a link to a document, in the view or in
+  rendered editing, shows the document in a preview beside it, which stays
+  while the pointer is on the link or the preview; on a link to an address,
+  it shows the address.
 - **F-ORG-4** Full-text search covers titles, bodies, and tags. Search indexes
   are built and queried on the client.
 - **F-ORG-5** Deleted documents and folders move to a trash, from which they can

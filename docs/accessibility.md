@@ -78,7 +78,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 1.4.10 Reflow | Pass at 320 and 640 pixels | Pass at 320 CSS pixels and 200 % | Pass |
 | 1.4.11 Non-text Contrast | Pass: input edges and focus ring 3:1 | Pass | Pass |
 | 1.4.12 Text Spacing | N/A: no user style sheets in native software | N/A: canvas text has no style properties | Pass |
-| 1.4.13 Content on Hover or Focus | NV: GPUI Kit tooltips dismiss on press | NV | N/A |
+| 1.4.13 Content on Hover or Focus | NV: GPUI Kit tooltips dismiss on press; a preview of a linked document stays while the pointer is on the link or the preview, and closes on Escape, as a test checks | NV | N/A |
 | 2.1.1 Keyboard | Pass: every function, including the sidebar's trees, panes, and sizes (4.1) | Pass for the same interface | Pass |
 | 2.1.2 No Keyboard Trap | Pass: Escape leaves the text | Pass | Pass |
 | 2.1.4 Character Key Shortcuts | Pass: shortcuts need a modifier | Pass | N/A |

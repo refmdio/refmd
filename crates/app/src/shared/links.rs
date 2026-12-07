@@ -11,6 +11,8 @@
 //! - A link to an attachment, `attachment:{id}`, shows the file with its
 //!   actions, which ask before writing it without encryption.
 //! - Every other link, such as `javascript:`, `file:`, or `data:`, is refused.
+//! - Resting the pointer on a link to a document shows a preview of it
+//!   ([`on_document_hover`]); on an address, the address itself.
 //! - Images are drawn only from `data:` URLs: SVG images after sanitizing,
 //!   raster images only when their header shows a bounded size. Images on
 //!   other servers are not fetched, since fetching them would tell those
@@ -149,6 +151,64 @@ pub fn on_document_link(
         .insert(id, Rc::new(open));
 }
 
+/// What resting the pointer on a link to a document does in a window: told
+/// the document and where the pointer is, in each frame while it is there.
+type HoverDocument = Rc<dyn Fn(ItemId, ItemId, Point<Pixels>, &mut Window, &mut App)>;
+
+#[derive(Default)]
+struct DocumentHovers(HashMap<WindowId, HoverDocument>);
+
+impl Global for DocumentHovers {}
+
+/// Lets resting the pointer on document links in `window` preview the
+/// documents through `hover`.
+pub fn on_document_hover(
+    window: &Window,
+    cx: &mut App,
+    hover: impl Fn(ItemId, ItemId, Point<Pixels>, &mut Window, &mut App) + 'static,
+) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<DocumentHovers>()
+        .0
+        .insert(id, Rc::new(hover));
+}
+
+/// What a text view shows while the pointer rests on a link: for a link to
+/// a document, nothing of its own, but it tells the window, whose preview
+/// card stays while the pointer is on the link or the card, unlike a
+/// tooltip (WCAG 1.4.13); for an address, the address, so that the user
+/// sees where it leads.
+fn hover_tooltip(url: &SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    match classify(url) {
+        LinkTarget::Document { workspace, item } => {
+            cx.new(|_| HoverReporter(Some((workspace, item)))).into()
+        }
+        LinkTarget::External(url) => {
+            gpui_kit::component::tooltip::Tooltip::new(url).build(window, cx)
+        }
+        LinkTarget::Attachment(_) | LinkTarget::Refused => cx.new(|_| HoverReporter(None)).into(),
+    }
+}
+
+/// Tells the window the document whose link the pointer rests on, each time
+/// the text view draws its tooltip.
+struct HoverReporter(Option<(ItemId, ItemId)>);
+
+impl Render for HoverReporter {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((workspace, item)) = self.0 {
+            let id = window.window_handle().window_id();
+            if let Some(hover) = cx
+                .try_global::<DocumentHovers>()
+                .and_then(|hovers| hovers.0.get(&id).cloned())
+            {
+                hover(workspace, item, window.mouse_position(), window, cx);
+            }
+        }
+        div()
+    }
+}
+
 /// Does what clicking `url` in content does.
 pub fn activate(url: &str, window: &mut Window, cx: &mut App) {
     if let LinkTarget::Attachment(attachment) = classify(url) {
@@ -216,6 +276,7 @@ fn confirm(url: String, window: &mut Window, cx: &mut App) {
 pub fn guard(view: TextView) -> TextView {
     view.on_link_click(|url, _, window, cx| activate(url, window, cx))
         .image_source(image_source)
+        .link_tooltip(hover_tooltip)
 }
 
 /// Applies the policy to a plugin's view, which may open only addresses that
@@ -230,6 +291,7 @@ pub fn guard_with(
         activate_with(url, move |url| allowed(url), window, cx)
     })
     .image_source(image_source)
+    .link_tooltip(hover_tooltip)
 }
 
 /// The image drawn for an image in content: only images carried in `data:`

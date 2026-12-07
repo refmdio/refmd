@@ -346,6 +346,8 @@ pub struct Workbench<B: Hooks> {
     /// The request whose prompt the user closed without deciding, which is
     /// not shown again; a newer request is.
     dismissed_prompt: Option<String>,
+    /// The preview of a linked document the pointer rests on.
+    pub link_preview: Option<super::link_preview::LinkPreview>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -424,6 +426,7 @@ impl<B: Hooks> Workbench<B> {
             subscriptions,
             enrollment_prompt: None,
             dismissed_prompt: None,
+            link_preview: None,
         };
         workbench.refresh_lists(cx);
         window.focus(&workbench.focus, cx);
@@ -432,6 +435,13 @@ impl<B: Hooks> Workbench<B> {
         super::links::on_document_link(window, cx, move |workspace, item, window, cx| {
             this.update(cx, |this, cx| this.open_item(workspace, item, window, cx))
                 .ok();
+        });
+        let this = cx.entity().downgrade();
+        super::links::on_document_hover(window, cx, move |workspace, item, pointer, window, cx| {
+            this.update(cx, |this, cx| {
+                this.link_hovered(workspace, item, pointer, window, cx)
+            })
+            .ok();
         });
         super::attachments::register(window, cx);
         workbench
@@ -1230,6 +1240,9 @@ impl<B: Hooks> Render for Workbench<B> {
         self.end_drag(cx);
         let element = v_flex()
             .id("workbench")
+            .capture_key_down(
+                cx.listener(|this, event: &KeyDownEvent, _, cx| this.link_preview_key(event, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &super::comments_host::AddComment, window, cx| {
                     this.add_comment(window, cx)
@@ -1273,7 +1286,8 @@ impl<B: Hooks> Render for Workbench<B> {
             // The warning that history has forked spans the window above
             // everything else, which the window's own rules cannot rearrange,
             // so that no other part can squeeze or cover it (themes section 8).
-            .child(self.forks.clone());
+            .child(self.forks.clone())
+            .children(self.render_link_preview(cx));
         if !narrow {
             return element.child(self.render_frame(main, window, cx));
         }

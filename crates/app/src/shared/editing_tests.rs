@@ -1330,3 +1330,114 @@ fn a_document_open_already_keeps_how_it_shows(cx: &mut TestAppContext) {
         assert_eq!(wb.layout().focused_pane().tabs.len(), 2);
     });
 }
+
+/// Resting the pointer on a link to a document in the view shows the
+/// document in a card under it, which stays while the pointer moves onto
+/// it, and closes on Escape, or once the pointer has left the link and the
+/// card (F-ORG-3, WCAG 1.4.13).
+#[gpui_kit::test]
+fn resting_on_a_document_link_previews_the_document(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestEventExt as _;
+    use gpui_kit::{point, px};
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let link = super::links::document_link(WORKSPACE, BETA);
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        format!("[Beta link]({link}) and more words after it"),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Preview, window, cx);
+    });
+    let rest = |cx: &mut TestAppContext, at| {
+        cx.update_window(handle, |_, window, cx| window.pointer_move(at, None, cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .link_preview
+                .as_ref()
+                .is_some_and(|preview| preview.shown && preview.target == (WORKSPACE, BETA))
+        })
+    };
+    let wait = |cx: &mut TestAppContext, millis| {
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+
+    // Where the link is: the pointer sweeps the pane until it rests on it.
+    let pane = cx.read(|cx| workbench.read(cx).layout().focused);
+    let area = cx
+        .update_window(handle, |_, window, cx| {
+            use gpui_kit::test::TestWindowExt as _;
+            window.render_frame(cx);
+            window
+                .find(ElementId::NamedInteger("pane".into(), u64::from(pane.0)))
+                .bounds()
+        })
+        .unwrap();
+    let pending = |cx: &mut TestAppContext| cx.read(|cx| workbench.read(cx).link_preview.is_some());
+    let mut on_link = None;
+    'sweep: for dy in (0..400).step_by(6) {
+        for dx in (0..240).step_by(12) {
+            let at = point(area.left() + px(dx as f32), area.top() + px(dy as f32));
+            rest(cx, at);
+            if pending(cx) {
+                on_link = Some(at);
+                break 'sweep;
+            }
+        }
+    }
+    let on_link = on_link.expect("a point on the link");
+    rest(cx, on_link + point(px(1.), px(0.)));
+    assert!(!shown(cx), "not before the pointer has rested");
+    wait(cx, 500);
+    assert!(shown(cx), "the preview shows after a rest on the link");
+    let card = cx
+        .update_window(handle, |_, window, _| {
+            use gpui_kit::test::TestWindowExt as _;
+            window.find("link-preview").bounds()
+        })
+        .unwrap();
+    assert!(card.top() > on_link.y, "the card is under the link");
+    let loaded = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .link_preview
+            .as_ref()
+            .is_some_and(|preview| preview.loaded())
+    });
+    assert!(loaded, "the card shows the linked document");
+
+    // The pointer moves onto the card, and the card stays.
+    rest(cx, card.center());
+    wait(cx, 500);
+    assert!(shown(cx), "the card stays while the pointer is on it");
+
+    // Escape closes it.
+    cx.update_window(handle, |_, window, cx| window.key_down("escape", false, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!shown(cx), "Escape closes the card");
+
+    // Shown again, it closes once the pointer has left the link and the card.
+    rest(cx, on_link);
+    rest(cx, on_link + point(px(1.), px(0.)));
+    wait(cx, 500);
+    assert!(shown(cx));
+    rest(cx, point(px(5.), px(5.)));
+    wait(cx, 100);
+    assert!(
+        shown(cx),
+        "not at once: the pointer may be on its way to the card"
+    );
+    wait(cx, 400);
+    assert!(!shown(cx), "closed once the pointer stayed away");
+}

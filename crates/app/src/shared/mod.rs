@@ -26,6 +26,7 @@ pub mod incompatible;
 pub mod install_ui;
 pub mod late_fonts;
 pub mod layout;
+pub mod link_preview;
 pub mod links;
 pub mod lists;
 pub mod manage;
