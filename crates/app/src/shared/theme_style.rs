@@ -21,8 +21,8 @@ use gpui_kit::component::{Theme, ThemeColor};
 
 use super::theme_values::{
     Align, Background, BorderStyle, Cursor, Display, FlexDirection, FlexWrap, FontFamily, Length,
-    LineHeight, Longhand, Overflow, Position, Property, Shadow, TextAlign, TextDecoration, css_hex,
-    parse_value,
+    LineHeight, ListStyle, Longhand, Overflow, Position, Property, Shadow, TextAlign,
+    TextDecoration, css_hex, parse_value,
 };
 
 /// The most rules, selectors of a rule, and parts of a selector.
@@ -53,7 +53,7 @@ impl Budget {
 
 /// The states a part can be in (themes section 4.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct States(u8);
+pub struct States(u16);
 
 impl States {
     pub const NONE: Self = Self(0);
@@ -64,6 +64,12 @@ impl States {
     pub const SELECTED: Self = Self(1 << 4);
     pub const DISABLED: Self = Self(1 << 5);
     pub const CHECKED: Self = Self(1 << 6);
+    /// The focus is in the part, in plugin views.
+    pub const FOCUS_WITHIN: Self = Self(1 << 7);
+    pub const FIRST_CHILD: Self = Self(1 << 8);
+    pub const LAST_CHILD: Self = Self(1 << 9);
+    /// The part has no content.
+    pub const EMPTY: Self = Self(1 << 10);
 
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
@@ -74,6 +80,10 @@ impl States {
             "selected" => Self::SELECTED,
             "disabled" => Self::DISABLED,
             "checked" => Self::CHECKED,
+            "focus-within" => Self::FOCUS_WITHIN,
+            "first-child" => Self::FIRST_CHILD,
+            "last-child" => Self::LAST_CHILD,
+            "empty" => Self::EMPTY,
             _ => return None,
         })
     }
@@ -215,6 +225,32 @@ enum Scheme {
     Dark,
 }
 
+/// What a `@media` block selects its rules by: the appearance, and, in a
+/// plugin's stylesheet, the width of the view, in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Media {
+    scheme: Option<Scheme>,
+    min_width: Option<f32>,
+    max_width: Option<f32>,
+}
+
+impl Media {
+    fn applies(&self, dark: bool, width: Option<f32>) -> bool {
+        let scheme = match self.scheme {
+            None => true,
+            Some(Scheme::Dark) => dark,
+            Some(Scheme::Light) => !dark,
+        };
+        scheme
+            && self
+                .min_width
+                .is_none_or(|min| width.is_some_and(|width| width >= min))
+            && self
+                .max_width
+                .is_none_or(|max| width.is_some_and(|width| width <= max))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Combinator {
     Descendant,
@@ -223,19 +259,45 @@ enum Combinator {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Compound {
+    /// The part's name, or empty for any part, as in `.entry` inside a
+    /// plugin's view.
     name: String,
     states: States,
     attributes: Vec<(String, String)>,
+    /// Attributes the part has, whatever their values: `[draggable]`.
+    present: Vec<String>,
+    /// Words of the part's `class` attribute: `.entry`.
+    classes: Vec<String>,
+    /// The part's `id` attribute: `#entries`.
+    id: Option<String>,
 }
 
 impl Compound {
     fn matches(&self, part: &Part) -> bool {
-        self.name == part.name
+        (self.name.is_empty() || self.name == part.name)
             && part.states.contains(self.states)
             && self
                 .attributes
                 .iter()
                 .all(|(name, value)| part.attribute(name) == Some(value.as_str()))
+            && self
+                .present
+                .iter()
+                .all(|name| part.attribute(name).is_some())
+            && self
+                .id
+                .as_ref()
+                .is_none_or(|id| part.attribute("id") == Some(id.as_str()))
+            && (self.classes.is_empty() || {
+                let words: Vec<&str> = part
+                    .attribute("class")
+                    .unwrap_or_default()
+                    .split_ascii_whitespace()
+                    .collect();
+                self.classes
+                    .iter()
+                    .all(|class| words.contains(&class.as_str()))
+            })
     }
 }
 
@@ -295,7 +357,7 @@ enum Declaration {
 #[derive(Clone, Debug)]
 struct Rule {
     selectors: Vec<Selector>,
-    scheme: Option<Scheme>,
+    media: Media,
     declarations: Vec<Declaration>,
 }
 
@@ -335,6 +397,9 @@ impl StyleReport {
 pub struct Stylesheet {
     /// Distinguishes stylesheets, for caches of computed styles.
     id: u64,
+    /// Whether it is a plugin's, which takes lengths relative to the font
+    /// size and the view.
+    plugin: bool,
     rules: Vec<Rule>,
     /// Rules by the name of the part their selectors style: (rule,
     /// selector).
@@ -391,6 +456,9 @@ pub struct PartStyle {
     pub align_content: Option<Align>,
     pub justify_content: Option<Align>,
     pub cursor: Option<Cursor>,
+    /// A font size relative to the parent's, in plugin views.
+    pub font_size_em: Option<f32>,
+    pub list_style: Option<ListStyle>,
 }
 
 impl PartStyle {
@@ -469,7 +537,10 @@ impl PartStyle {
             Longhand::Background(value) => self.background = Some(value),
             Longhand::Color(value) => self.color = Some(value),
             Longhand::FontFamily(value) => self.font_family = Some(value),
-            Longhand::FontSize(value) => self.font_size = Some(value),
+            Longhand::FontSize(value) => {
+                self.font_size = Some(value);
+                self.font_size_em = None;
+            }
             Longhand::FontWeight(value) => self.font_weight = Some(value),
             Longhand::Italic(value) => self.italic = Some(value),
             Longhand::LineHeight(value) => self.line_height = Some(value),
@@ -511,6 +582,11 @@ impl PartStyle {
             Longhand::AlignContent(value) => self.align_content = Some(value),
             Longhand::JustifyContent(value) => self.justify_content = Some(value),
             Longhand::Cursor(value) => self.cursor = Some(value),
+            Longhand::FontSizeEm(value) => {
+                self.font_size_em = Some(value);
+                self.font_size = None;
+            }
+            Longhand::ListStyle(value) => self.list_style = Some(value),
         }
     }
 }
@@ -773,10 +849,10 @@ impl Stylesheet {
         Self::parse_scoped(text, vocabulary, None)
     }
 
-    /// Parses a plugin's stylesheet (themes section 10): every selector must
-    /// begin with exactly `plugin-view[id="<plugin>"]`, the plugin's own
-    /// views; rules with any other selector are left out and reported, so
-    /// that a plugin cannot restyle or imitate the client's interface.
+    /// Parses a plugin's stylesheet (plugins, section 5.6): its selectors
+    /// name the elements of its views and apply inside them only, as if each
+    /// began with `plugin-view[id="<plugin>"]`, so that a plugin cannot
+    /// restyle the client's interface.
     pub fn parse_for_plugin(text: &str, vocabulary: &Vocabulary, plugin: &str) -> Self {
         Self::parse_scoped(text, vocabulary, Some(plugin))
     }
@@ -786,7 +862,7 @@ impl Stylesheet {
         let mut rules_parser = Rules {
             vocabulary,
             plugin,
-            scheme: None,
+            media: Media::default(),
             report: StyleReport::default(),
             rules: Vec::new(),
         };
@@ -816,6 +892,7 @@ impl Stylesheet {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            plugin: plugin.is_some(),
             rules,
             by_name,
             report,
@@ -843,21 +920,21 @@ impl Stylesheet {
 
     /// The rules that apply to the last part of `chain`, in cascade order:
     /// by specificity, then by their order in the stylesheet.
-    fn matching(&self, chain: &[Part], dark: bool) -> Vec<usize> {
+    fn matching(&self, chain: &[Part], dark: bool, width: Option<f32>) -> Vec<usize> {
         let Some(last) = chain.last() else {
             return Vec::new();
         };
-        let Some(candidates) = self.by_name.get(last.name) else {
-            return Vec::new();
-        };
+        // The rules for its name, and those for any part, as `.entry`.
+        let candidates = self
+            .by_name
+            .get(last.name)
+            .into_iter()
+            .chain(self.by_name.get(""))
+            .flatten();
         let mut matched: Vec<((u16, u16), usize)> = Vec::new();
         for &(rule_index, selector_index) in candidates {
             let rule = &self.rules[rule_index];
-            let applies = match rule.scheme {
-                None => true,
-                Some(Scheme::Dark) => dark,
-                Some(Scheme::Light) => !dark,
-            };
+            let applies = rule.media.applies(dark, width);
             let selector = &rule.selectors[selector_index];
             if applies && selector.matches(chain) {
                 // A rule that matches through several selectors counts with
@@ -881,13 +958,14 @@ impl Stylesheet {
         &self,
         chain: &[Part],
         dark: bool,
+        width: Option<f32>,
         variables: &Variables,
         budget: &mut Budget,
     ) -> HashMap<String, String> {
         let mut computed: HashMap<String, String> = variables.tokens.clone();
         for end in 1..=chain.len() {
             let mut declared: Vec<(&String, &String)> = Vec::new();
-            for rule in self.matching(&chain[..end], dark) {
+            for rule in self.matching(&chain[..end], dark, width) {
                 for declaration in &self.rules[rule].declarations {
                     if let Declaration::Custom { name, text } = declaration {
                         declared.retain(|(known, _)| *known != name);
@@ -928,8 +1006,20 @@ impl Stylesheet {
 
     /// The style of the last part of `chain`.
     pub fn style(&self, chain: &[Part], dark: bool, variables: &Variables) -> PartStyle {
+        self.style_at(chain, dark, None, variables)
+    }
+
+    /// The style of the last part of `chain` in a view `width` pixels wide,
+    /// which a plugin's `@media` rules select by.
+    pub fn style_at(
+        &self,
+        chain: &[Part],
+        dark: bool,
+        width: Option<f32>,
+        variables: &Variables,
+    ) -> PartStyle {
         let mut style = PartStyle::default();
-        let matching = self.matching(chain, dark);
+        let matching = self.matching(chain, dark, width);
         if matching.is_empty() {
             return style;
         }
@@ -945,12 +1035,13 @@ impl Stylesheet {
                     }
                     Declaration::Deferred { property, text } => {
                         let custom = custom.get_or_insert_with(|| {
-                            self.custom_properties(chain, dark, variables, &mut budget)
+                            self.custom_properties(chain, dark, width, variables, &mut budget)
                         });
                         // Invalid once substituted: the declaration does
                         // nothing.
                         if let Some(text) = substitute(text, custom, &mut budget)
                             && let Ok(parsed) = parse_value(*property, &text)
+                            && (self.plugin || !parsed.longhands.iter().any(Longhand::is_relative))
                         {
                             for longhand in &parsed.longhands {
                                 style.set(longhand);
@@ -1093,8 +1184,8 @@ struct Rules<'a> {
     /// The plugin whose stylesheet this is, which may style only its own
     /// views.
     plugin: Option<&'a str>,
-    /// The appearance of the `@media` block being parsed.
-    scheme: Option<Scheme>,
+    /// What the `@media` block being parsed selects by.
+    media: Media,
     report: StyleReport,
     rules: Vec<Rule>,
 }
@@ -1113,18 +1204,35 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
         let selectors = selector_list(input);
         let text = first_line(input.slice_from(start));
         match selectors {
-            Ok(selectors) => {
-                if let Some(plugin) = self.plugin {
-                    let scoped = selectors.iter().all(|selector| {
-                        let first = &selector.compounds[0];
-                        selector.compounds.len() > 1
-                            && first.name == PLUGIN_VIEW
-                            && first.states == States::NONE
-                            && first.attributes == [("id".to_owned(), plugin.to_owned())]
+            Ok(mut selectors) => {
+                // Outside plugin views, a theme's selectors name parts.
+                let nameless = self.plugin.is_none()
+                    && selectors.iter().any(|selector| {
+                        selector
+                            .compounds
+                            .iter()
+                            .take_while(|compound| compound.name != PLUGIN_VIEW)
+                            .any(|compound| compound.name.is_empty())
                     });
-                    if !scoped {
-                        self.report.issues.push((line, Issue::Outside(text)));
-                        return Ok(None);
+                if nameless {
+                    self.report.issues.push((line, Issue::Selector(text)));
+                    return Ok(None);
+                }
+                if let Some(plugin) = self.plugin {
+                    // Inside the plugin's own views.
+                    for selector in &mut selectors {
+                        selector.compounds.insert(
+                            0,
+                            Compound {
+                                name: PLUGIN_VIEW.to_owned(),
+                                states: States::NONE,
+                                attributes: vec![("id".to_owned(), plugin.to_owned())],
+                                present: Vec::new(),
+                                classes: Vec::new(),
+                                id: None,
+                            },
+                        );
+                        selector.combinators.insert(0, Combinator::Descendant);
                     }
                 }
                 // Names after `plugin-view` are the plugin's.
@@ -1169,6 +1277,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
         let mut body = Declarations {
             report: &mut self.report,
             declarations: Vec::new(),
+            plugin: self.plugin.is_some(),
         };
         let results: Vec<_> = RuleBodyParser::new(input, &mut body).collect();
         for result in results {
@@ -1185,7 +1294,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
         if self.rules.len() < MAX_RULES && !declarations.is_empty() {
             self.rules.push(Rule {
                 selectors,
-                scheme: self.scheme,
+                media: self.media,
                 declarations,
             });
         }
@@ -1194,7 +1303,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
 }
 
 impl<'i> AtRuleParser<'i> for Rules<'_> {
-    type Prelude = Option<Scheme>;
+    type Prelude = Option<Media>;
     type AtRule = ();
     type Error = ();
 
@@ -1205,35 +1314,24 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
     ) -> Result<Self::Prelude, ParseError<()>> {
         let line = input.current_source_location().line + 1;
         let start = input.position();
-        let scheme = if name.eq_ignore_ascii_case("media") && self.scheme.is_none() {
+        let plugin = self.plugin.is_some();
+        let nested = self.media != Media::default();
+        let media = if name.eq_ignore_ascii_case("media") && !nested {
             input
-                .try_parse(|input| {
-                    input.expect_parenthesis_block()?;
-                    input.parse_nested_block(|input| {
-                        input.expect_ident_matching("prefers-color-scheme")?;
-                        input.expect_colon()?;
-                        let value = input.expect_ident_cloned()?;
-                        input.expect_exhausted()?;
-                        match &*value.to_ascii_lowercase() {
-                            "dark" => Ok(Scheme::Dark),
-                            "light" => Ok(Scheme::Light),
-                            _ => Err(ParseError::<()>::custom(())),
-                        }
-                    })
-                })
+                .try_parse(|input| media_query(input, plugin))
                 .ok()
                 .filter(|_| input.is_exhausted())
         } else {
             None
         };
-        if scheme.is_none() {
+        if media.is_none() {
             while input.next().is_ok() {}
             let text = format!("@{name} {}", first_line(input.slice_from(start)));
             self.report
                 .issues
                 .push((line, Issue::AtRule(text.trim().to_owned())));
         }
-        Ok(scheme)
+        Ok(media)
     }
 
     fn rule_without_block(
@@ -1250,13 +1348,13 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
         _start: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<(), ParseError<()>> {
-        let Some(scheme) = prelude else {
+        let Some(media) = prelude else {
             while input.next().is_ok() {}
             return Ok(());
         };
-        self.scheme = Some(scheme);
+        self.media = media;
         let results: Vec<_> = StyleSheetParser::new(input, self).collect();
-        self.scheme = None;
+        self.media = Media::default();
         for result in results {
             if let Err((_, slice, location)) = result {
                 let text = first_line(slice);
@@ -1271,10 +1369,60 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
     }
 }
 
+/// A media query: features in parentheses joined by `and`, of
+/// `prefers-color-scheme`, and, in a plugin's stylesheet, `min-width` and
+/// `max-width` in pixels or `rem`.
+fn media_query(input: &mut Parser, plugin: bool) -> Result<Media, ParseError<()>> {
+    let mut media = Media::default();
+    loop {
+        input.expect_parenthesis_block()?;
+        input.parse_nested_block(|input| {
+            let feature = input.expect_ident_cloned()?.to_ascii_lowercase();
+            input.expect_colon()?;
+            match &*feature {
+                "prefers-color-scheme" => {
+                    let value = input.expect_ident_cloned()?;
+                    media.scheme = Some(match &*value.to_ascii_lowercase() {
+                        "dark" => Scheme::Dark,
+                        "light" => Scheme::Light,
+                        _ => return Err(ParseError::<()>::custom(())),
+                    });
+                }
+                "min-width" | "max-width" if plugin => {
+                    let pixels = match input.next()?.clone() {
+                        Token::Dimension { value, unit, .. } => match &*unit.to_ascii_lowercase() {
+                            "px" => value,
+                            "rem" => value * 16.,
+                            _ => return Err(ParseError::<()>::custom(())),
+                        },
+                        Token::Number { value: 0., .. } => 0.,
+                        _ => return Err(ParseError::<()>::custom(())),
+                    };
+                    if feature == "min-width" {
+                        media.min_width = Some(pixels);
+                    } else {
+                        media.max_width = Some(pixels);
+                    }
+                }
+                _ => return Err(ParseError::<()>::custom(())),
+            }
+            input.expect_exhausted()?;
+            Ok(())
+        })?;
+        if input.is_exhausted() {
+            return Ok(media);
+        }
+        input.expect_ident_matching("and")?;
+    }
+}
+
 /// The parser of a rule's declarations.
 struct Declarations<'a> {
     report: &'a mut StyleReport,
     declarations: Vec<Declaration>,
+    /// Whether the stylesheet is a plugin's, which takes lengths relative
+    /// to the font size and the view.
+    plugin: bool,
 }
 
 impl<'i> DeclarationParser<'i> for Declarations<'_> {
@@ -1317,6 +1465,12 @@ impl<'i> DeclarationParser<'i> for Declarations<'_> {
             return Ok(());
         }
         match parse_value(property, text) {
+            Ok(parsed) if !self.plugin && parsed.longhands.iter().any(Longhand::is_relative) => {
+                self.report.issues.push((
+                    line,
+                    Issue::Value(format!("{lowered}: {}", first_line(text))),
+                ))
+            }
             Ok(parsed) => self
                 .declarations
                 .push(Declaration::Parsed(parsed.longhands)),
@@ -1423,10 +1577,17 @@ fn selector(input: &mut Parser) -> Result<Selector, Refused> {
         }
         combinators.push(combinator.ok_or(Refused)?);
     }
+    // Identifiers outweigh classes, attributes, and states, which outweigh
+    // names, as in CSS.
     let specificity = compounds.iter().fold((0, 0), |(classes, names), compound| {
         (
-            classes + compound.states.count() + compound.attributes.len() as u16,
-            names + 1,
+            classes
+                + 100 * u16::from(compound.id.is_some())
+                + compound.states.count()
+                + compound.attributes.len() as u16
+                + compound.present.len() as u16
+                + compound.classes.len() as u16,
+            names + u16::from(!compound.name.is_empty()),
         )
     });
     Ok(Selector {
@@ -1436,16 +1597,27 @@ fn selector(input: &mut Parser) -> Result<Selector, Refused> {
     })
 }
 
-/// A name followed by attributes and states, with no whitespace between.
+/// A name followed by attributes, classes, an identifier, and states, with
+/// no whitespace between; the name may be left out before the others.
 fn compound(input: &mut Parser) -> Result<Compound, Refused> {
+    let start = input.state();
     let name = match input.next_including_whitespace() {
         Ok(Token::Ident(name)) => name.to_ascii_lowercase(),
+        Ok(Token::Delim('.') | Token::Colon)
+        | Ok(Token::IDHash(_))
+        | Ok(Token::SquareBracketBlock) => {
+            input.reset(&start);
+            String::new()
+        }
         _ => return Err(Refused),
     };
     let mut compound = Compound {
         name,
         states: States::NONE,
         attributes: Vec::new(),
+        present: Vec::new(),
+        classes: Vec::new(),
+        id: None,
     };
     loop {
         let state = input.state();
@@ -1454,6 +1626,9 @@ fn compound(input: &mut Parser) -> Result<Compound, Refused> {
                 let attribute = input
                     .parse_nested_block(|input| {
                         let name = input.expect_ident_cloned()?.to_ascii_lowercase();
+                        if input.is_exhausted() {
+                            return Ok((name, None));
+                        }
                         input.expect_delim('=')?;
                         let value = match input.next()?.clone() {
                             Token::Ident(value) | Token::QuotedString(value) => value.to_string(),
@@ -1464,10 +1639,22 @@ fn compound(input: &mut Parser) -> Result<Compound, Refused> {
                             _ => return Err(ParseError::<()>::custom(())),
                         };
                         input.expect_exhausted()?;
-                        Ok((name, value))
+                        Ok((name, Some(value)))
                     })
                     .map_err(|_| Refused)?;
-                compound.attributes.push(attribute);
+                match attribute {
+                    (name, Some(value)) => compound.attributes.push((name, value)),
+                    (name, None) => compound.present.push(name),
+                }
+            }
+            Ok(Token::Delim('.')) => match input.next_including_whitespace() {
+                Ok(Token::Ident(class)) => compound.classes.push(class.to_string()),
+                _ => return Err(Refused),
+            },
+            Ok(Token::IDHash(id)) => {
+                if compound.id.replace(id.to_string()).is_some() {
+                    return Err(Refused);
+                }
             }
             Ok(Token::Colon) => match input.next_including_whitespace() {
                 Ok(Token::Ident(state_name)) => {
@@ -1477,7 +1664,7 @@ fn compound(input: &mut Parser) -> Result<Compound, Refused> {
                 }
                 _ => return Err(Refused),
             },
-            Ok(Token::Delim('*' | '.' | '|')) | Ok(Token::IDHash(_)) | Ok(Token::Hash(_)) => {
+            Ok(Token::Delim('*' | '|')) | Ok(Token::Hash(_)) => {
                 return Err(Refused);
             }
             _ => {
@@ -1840,40 +2027,81 @@ mod tests {
     #[test]
     fn plugin_stylesheets_style_only_their_own_views() {
         let text = r#"
-            plugin-view[id="org.example.kanban"] card { color: #010101 }
-            plugin-view[id="org.example.kanban"] > lane-title { color: #020202 }
-            plugin-view[id="org.example.other"] card { color: #ff0000 }
-            plugin-view card { color: #ff0000 }
-            plugin-view[id="org.example.kanban"] { color: #ff0000 }
-            plugin-view[id="org.example.kanban"]:hover card { color: #ff0000 }
-            sidebar { display: none }
-            window plugin-view[id="org.example.kanban"] card { color: #ff0000 }
-            plugin-view[id="org.example.kanban"] card, banner { color: #ff0000 }
+            .card { color: #010101 }
+            li > .title { color: #020202 }
+            #entries [draggable] { color: #030303 }
+            .card:first-child { padding: 1em }
+            @media (min-width: 600px) { .side { display: flex } }
+            @media (max-width: 599px) and (prefers-color-scheme: dark) { .side { display: none } }
         "#;
         let stylesheet =
             Stylesheet::parse_for_plugin(text, &Vocabulary::version(1), "org.example.kanban");
-        let outside = stylesheet
-            .report()
-            .issues
-            .iter()
-            .filter(|(_, issue)| matches!(issue, Issue::Outside(_)))
-            .count();
-        assert_eq!(outside, 7, "{:?}", stylesheet.report());
+        assert!(
+            stylesheet.report().issues.is_empty(),
+            "{:?}",
+            stylesheet.report()
+        );
         let none = Variables::new();
         let own = [("id", "org.example.kanban")];
-        let card = [Part::new("plugin-view").attributes(&own), Part::new("card")];
+        let card_class = [("class", "card done")];
+        let view = Part::new("plugin-view").attributes(&own);
+        let card = [view, Part::new("div").attributes(&card_class)];
         assert_eq!(hex(stylesheet.style(&card, false, &none).color), "#010101");
+        // Outside the plugin's views, and in another plugin's, nothing.
+        assert!(stylesheet.style(&card[1..], false, &none).is_empty());
+        let other = [("id", "org.example.other")];
+        let foreign = [Part::new("plugin-view").attributes(&other), card[1]];
+        assert!(stylesheet.style(&foreign, false, &none).is_empty());
+        // Children, identifiers, attributes, and structural states.
+        let title_class = [("class", "title")];
+        let title = [
+            view,
+            Part::new("li"),
+            Part::new("span").attributes(&title_class),
+        ];
+        assert_eq!(hex(stylesheet.style(&title, false, &none).color), "#020202");
+        let entries = [("id", "entries")];
+        let dragged = [("draggable", "true")];
+        let item = [
+            view,
+            Part::new("ul").attributes(&entries),
+            Part::new("li").attributes(&dragged),
+        ];
+        assert_eq!(hex(stylesheet.style(&item, false, &none).color), "#030303");
+        let first = [
+            view,
+            Part::new("div")
+                .attributes(&card_class)
+                .states(States::FIRST_CHILD),
+        ];
+        assert_eq!(
+            stylesheet.style(&first, false, &none).padding[0],
+            Some(Length::Em(1.))
+        );
+        // Media queries on the view's width.
+        let side_class = [("class", "side")];
+        let side = [view, Part::new("aside").attributes(&side_class)];
+        assert_eq!(
+            stylesheet.style_at(&side, false, Some(800.), &none).display,
+            Some(Display::Flex)
+        );
+        assert_eq!(
+            stylesheet.style_at(&side, false, Some(400.), &none).display,
+            None
+        );
+        assert_eq!(
+            stylesheet.style_at(&side, true, Some(400.), &none).display,
+            Some(Display::None)
+        );
+        // Themes take no relative lengths or width queries.
+        let theme =
+            sheet("sidebar { padding: 1em } @media (min-width: 600px) { sidebar { color: red } }");
         assert!(
-            stylesheet
+            theme
                 .style(&[Part::new("sidebar")], false, &none)
                 .is_empty()
         );
-        let other = [("id", "org.example.other")];
-        let foreign = [
-            Part::new("plugin-view").attributes(&other),
-            Part::new("card"),
-        ];
-        assert!(stylesheet.style(&foreign, false, &none).is_empty());
+        assert_eq!(theme.report().issues.len(), 2, "{:?}", theme.report());
     }
 
     #[test]

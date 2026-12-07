@@ -156,6 +156,9 @@ and its contents also match `[mode="source"]`, `[mode="rendered"]`, or
 `[mode="preview"]`. Specificity and order decide between rules as in CSS. The
 universal selector, sibling combinators, and other pseudo-classes and
 pseudo-elements are not supported; a rule that uses them is ignored.
+Inside plugin views, selectors may also name classes (`.card`) and
+identifiers (`#entries`), test that an attribute is present (`[draggable]`),
+and leave out the name before them (section 10).
 
 `@media (prefers-color-scheme: dark)` and `light` select rules by the
 appearance in use; other media queries, nested `@media`, other at-rules such

@@ -533,11 +533,14 @@ fn font_available(name: &str, cx: &App) -> bool {
 }
 
 /// A length as GPUI takes it.
+/// Lengths relative to the font size or the view are resolved before, in
+/// plugin views, the only parts that take them.
 fn gpui_length(length: Length) -> gpui_kit::Length {
     match length {
         Length::Px(value) => px(value).into(),
         Length::Fraction(value) => relative(value).into(),
-        Length::Auto => auto(),
+        Length::Auto | Length::ViewWidth(_) | Length::ViewHeight(_) => auto(),
+        Length::Em(value) => px(value * 16.).into(),
     }
 }
 
@@ -546,7 +549,8 @@ fn gpui_definite(length: Length) -> DefiniteLength {
     match length {
         Length::Px(value) => px(value).into(),
         Length::Fraction(value) => relative(value),
-        Length::Auto => px(0.).into(),
+        Length::Auto | Length::ViewWidth(_) | Length::ViewHeight(_) => px(0.).into(),
+        Length::Em(value) => px(value * 16.).into(),
     }
 }
 
@@ -1936,7 +1940,7 @@ mod tests {
         )
         .await;
         let plugin = Stylesheet::parse_for_plugin(
-            r#"plugin-view[id="org.example.kanban"] card[variant="badge"] { border-radius: 9px; color: #654321 }
+            r#"card[variant="badge"] { border-radius: 9px; color: #654321 }
                sidebar { display: none }"#,
             &Vocabulary::version(1),
             "org.example.kanban",

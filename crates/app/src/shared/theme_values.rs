@@ -63,6 +63,7 @@ pub enum Property {
     AlignContent,
     JustifyContent,
     Cursor,
+    ListStyleType,
 }
 
 /// A side of a box.
@@ -168,6 +169,7 @@ impl Property {
             "align-content" => Self::AlignContent,
             "justify-content" => Self::JustifyContent,
             "cursor" => Self::Cursor,
+            "list-style-type" | "list-style" => Self::ListStyleType,
             _ => return None,
         })
     }
@@ -177,13 +179,48 @@ impl Property {
 const REM: f32 = 16.;
 
 /// A length: pixels, a percentage of the parent's size, or automatic.
-/// `rem` is taken as 16 pixels.
+/// `rem` is taken as 16 pixels. Plugin views also take lengths relative to
+/// the font size and to the view (plugins, section 5.6), which they resolve
+/// where they draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
     /// A fraction of the parent's size, from a percentage.
     Fraction(f32),
     Auto,
+    /// Times the element's font size.
+    Em(f32),
+    /// Hundredths of the view's width.
+    ViewWidth(f32),
+    /// Hundredths of the view's height.
+    ViewHeight(f32),
+}
+
+impl Length {
+    /// Whether the length is relative to the font size or the view, which
+    /// only plugin views resolve.
+    pub fn is_relative(self) -> bool {
+        matches!(self, Self::Em(_) | Self::ViewWidth(_) | Self::ViewHeight(_))
+    }
+
+    /// The length in pixels where the font size is `em` and the view is
+    /// `view` large; percentages and `auto` stay as they are.
+    pub fn resolve(self, em: f32, view: (f32, f32)) -> Self {
+        match self {
+            Self::Em(value) => Self::Px(value * em),
+            Self::ViewWidth(value) => Self::Px(value / 100. * view.0),
+            Self::ViewHeight(value) => Self::Px(value / 100. * view.1),
+            other => other,
+        }
+    }
+}
+
+/// The marker of list items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListStyle {
+    None,
+    Disc,
+    Decimal,
 }
 
 /// How a background image fills its area (themes section 7).
@@ -340,6 +377,8 @@ pub enum Longhand {
     Color(Hsla),
     FontFamily(Vec<FontFamily>),
     FontSize(f32),
+    /// A font size relative to the parent's, from `em`, in plugin views.
+    FontSizeEm(f32),
     FontWeight(f32),
     Italic(bool),
     LineHeight(LineHeight),
@@ -385,6 +424,30 @@ pub enum Longhand {
     AlignContent(Align),
     JustifyContent(Align),
     Cursor(Cursor),
+    ListStyle(ListStyle),
+}
+
+impl Longhand {
+    /// Whether the longhand uses lengths relative to the font size or the
+    /// view, which only plugin views resolve.
+    pub fn is_relative(&self) -> bool {
+        match self {
+            Self::FontSizeEm(_) => true,
+            Self::Padding(_, length)
+            | Self::Margin(_, length)
+            | Self::ColumnGap(length)
+            | Self::RowGap(length)
+            | Self::Inset(_, length)
+            | Self::Width(length)
+            | Self::Height(length)
+            | Self::MinWidth(length)
+            | Self::MinHeight(length)
+            | Self::MaxWidth(length)
+            | Self::MaxHeight(length)
+            | Self::FlexBasis(length) => length.is_relative(),
+            _ => false,
+        }
+    }
 }
 
 /// A parsed value: the longhands it sets.
@@ -463,13 +526,11 @@ fn parse_longhands(property: Property, input: &mut Parser) -> Result<Vec<Longhan
         Property::Background => vec![Longhand::Background(background(input)?)],
         Property::Color => vec![Longhand::Color(color(input)?)],
         Property::FontFamily => vec![Longhand::FontFamily(font_family(input)?)],
-        Property::FontSize => {
-            let size = absolute(input)?;
-            if size < 0. {
-                return Err(());
-            }
-            vec![Longhand::FontSize(size)]
-        }
+        Property::FontSize => match length(input)? {
+            Length::Em(em) if em >= 0. => vec![Longhand::FontSizeEm(em)],
+            Length::Px(size) if size >= 0. => vec![Longhand::FontSize(size)],
+            _ => return Err(()),
+        },
         Property::FontWeight => {
             let weight = match input.next().map_err(drop)?.clone() {
                 Token::Number { value, .. } if (1. ..=1000.).contains(&value) => value,
@@ -719,6 +780,14 @@ fn parse_longhands(property: Property, input: &mut Parser) -> Result<Vec<Longhan
                 ("alias", Cursor::Alias),
             ],
         )?)],
+        Property::ListStyleType => vec![Longhand::ListStyle(keyword(
+            input,
+            &[
+                ("none", ListStyle::None),
+                ("disc", ListStyle::Disc),
+                ("decimal", ListStyle::Decimal),
+            ],
+        )?)],
     })
 }
 
@@ -735,7 +804,8 @@ fn absolute(input: &mut Parser) -> Result<f32, Fail> {
     }
 }
 
-/// A length: absolute, a percentage, or `auto`.
+/// A length: absolute, a percentage, `auto`, or relative to the font size
+/// or the view.
 fn length(input: &mut Parser) -> Result<Length, Fail> {
     if let Ok(pixels) = input.try_parse(absolute) {
         return Ok(Length::Px(pixels));
@@ -743,6 +813,12 @@ fn length(input: &mut Parser) -> Result<Length, Fail> {
     match input.next().map_err(drop)?.clone() {
         Token::Percentage { unit_value, .. } => Ok(Length::Fraction(unit_value)),
         Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Ok(Length::Auto),
+        Token::Dimension { value, unit, .. } => match &*unit.to_ascii_lowercase() {
+            "em" => Ok(Length::Em(value)),
+            "vw" => Ok(Length::ViewWidth(value)),
+            "vh" => Ok(Length::ViewHeight(value)),
+            _ => Err(()),
+        },
         _ => Err(()),
     }
 }
@@ -750,7 +826,15 @@ fn length(input: &mut Parser) -> Result<Length, Fail> {
 /// A length that cannot be negative or automatic, as of padding and gaps.
 fn definite_non_negative(input: &mut Parser) -> Result<Length, Fail> {
     match length(input)? {
-        Length::Px(value) | Length::Fraction(value) if value < 0. => Err(()),
+        Length::Px(value)
+        | Length::Fraction(value)
+        | Length::Em(value)
+        | Length::ViewWidth(value)
+        | Length::ViewHeight(value)
+            if value < 0. =>
+        {
+            Err(())
+        }
         Length::Auto => Err(()),
         length => Ok(length),
     }
@@ -759,7 +843,15 @@ fn definite_non_negative(input: &mut Parser) -> Result<Length, Fail> {
 /// A size: a length that cannot be negative.
 fn size(input: &mut Parser) -> Result<Length, Fail> {
     match length(input)? {
-        Length::Px(value) | Length::Fraction(value) if value < 0. => Err(()),
+        Length::Px(value)
+        | Length::Fraction(value)
+        | Length::Em(value)
+        | Length::ViewWidth(value)
+        | Length::ViewHeight(value)
+            if value < 0. =>
+        {
+            Err(())
+        }
         length => Ok(length),
     }
 }
@@ -1516,7 +1608,7 @@ mod tests {
             ("width", "-10px"),
             ("font-weight", "0"),
             ("font-size", "12pt"),
-            ("padding", "1em"),
+            ("padding", "1ex"),
         ] {
             assert!(parse(property, text).is_err(), "{property}: {text}");
         }
