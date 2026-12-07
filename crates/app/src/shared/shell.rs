@@ -1545,7 +1545,7 @@ impl<B: Hooks> Workbench<B> {
         });
         let nvim_item = self.editor.as_ref().and_then(|editor| {
             let editor = editor.read(cx);
-            let (ready, state) = editor.nvim_status()?;
+            let (ready, mode, line, col) = editor.nvim_status(cx)?;
             if !ready {
                 return Some(
                     h_flex()
@@ -1561,7 +1561,7 @@ impl<B: Hooks> Workbench<B> {
                         .into_any_element(),
                 );
             }
-            let color = match state.mode {
+            let color = match mode {
                 super::nvim::NvimMode::Insert => cx.theme().success,
                 super::nvim::NvimMode::Visual
                 | super::nvim::NvimMode::VisualLine
@@ -1582,9 +1582,9 @@ impl<B: Hooks> Workbench<B> {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color)
-                            .child(state.mode.label()),
+                            .child(mode.label()),
                     )
-                    .child(format!("Ln {}, Col {}", state.line + 1, state.col + 1))
+                    .child(format!("Ln {}, Col {}", line + 1, col + 1))
                     .into_any_element(),
             )
         });

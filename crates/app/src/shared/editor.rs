@@ -152,9 +152,23 @@ impl<B: Backend> DocumentEditor<B> {
         cx.notify();
     }
 
-    /// Current Neovim readiness and UI state for the workbench status bar.
-    pub fn nvim_status(&self) -> Option<(bool, &super::nvim::NvimState)> {
-        self.nvim.as_ref().map(|_| (self.nvim_ready, &self.nvim_state))
+    /// Current Neovim readiness, mode, and live cursor `(line, col)` for the
+    /// workbench status bar.
+    pub fn nvim_status(&self, cx: &App) -> Option<(bool, super::nvim::NvimMode, usize, usize)> {
+        self.nvim.as_ref()?;
+        if !self.nvim_ready {
+            return Some((false, self.nvim_state.mode, 0, 0));
+        }
+        let (line, col) = if matches!(
+            self.nvim_state.mode,
+            super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+        ) {
+            let body = self.body.read(cx);
+            super::nvim::byte_offset_to_nvim_pos(body.value().as_ref(), body.cursor())
+        } else {
+            (self.nvim_state.line, self.nvim_state.col)
+        };
+        Some((true, self.nvim_state.mode, line, col))
     }
 
     fn nvim_is_non_insert(&self) -> bool {
@@ -190,21 +204,24 @@ impl<B: Backend> DocumentEditor<B> {
                     self.nvim_state.col,
                 )
             {
-                let underline = matches!(mode, super::nvim::NvimMode::Replace).then(|| {
-                    gpui_kit::UnderlineStyle {
-                        thickness: px(2.),
-                        color: Some(primary),
-                        wavy: false,
-                    }
-                });
-                decorations.push(TextDecoration::new(
-                    range,
+                let style = if matches!(mode, super::nvim::NvimMode::Replace) {
                     gpui_kit::HighlightStyle {
-                        background_color: Some(primary.opacity(0.42)),
-                        underline,
+                        background_color: Some(primary.opacity(0.28)),
+                        underline: Some(gpui_kit::UnderlineStyle {
+                            thickness: px(2.),
+                            color: Some(primary),
+                            wavy: false,
+                        }),
                         ..Default::default()
-                    },
-                ));
+                    }
+                } else {
+                    gpui_kit::HighlightStyle {
+                        color: Some(cx.theme().primary_foreground),
+                        background_color: Some(primary),
+                        ..Default::default()
+                    }
+                };
+                decorations.push(TextDecoration::new(range, style));
             }
         }
         let layer = self.nvim_marks.take();
@@ -261,7 +278,8 @@ impl<B: Backend> DocumentEditor<B> {
                     if focused {
                         self.sync_nvim_buffer(cx);
                         self.nvim_was_focused = true;
-                        if self.nvim_is_non_insert() && self.body.focus_handle(cx).is_focused(window)
+                        if self.nvim_is_non_insert()
+                            && self.body.focus_handle(cx).is_focused(window)
                         {
                             window.focus(&self.focus, cx);
                         }
@@ -351,11 +369,12 @@ impl<B: Backend> DocumentEditor<B> {
             super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
         );
         if is_insert {
-            let is_escape = ks.key == "escape"
-                || (ks.modifiers.control && (ks.key == "[" || ks.key == "c"));
+            let is_escape =
+                ks.key == "escape" || (ks.modifiers.control && (ks.key == "[" || ks.key == "c"));
             if !is_escape {
                 return;
             }
+            self.nvim_state.message = None;
             self.sync_nvim_buffer(cx);
             rt.send_input("<Esc>");
             window.prevent_default();
@@ -371,11 +390,54 @@ impl<B: Backend> DocumentEditor<B> {
             ks.modifiers.platform,
             ks.modifiers.shift,
         ) {
+            if !matches!(self.nvim_state.mode, super::nvim::NvimMode::Command) {
+                self.nvim_state.message = None;
+            }
             rt.send_input(&keys);
             window.prevent_default();
             cx.stop_propagation();
             self.poll_nvim(window, cx);
         }
+    }
+
+    /// Block cursor overlay shown on empty lines (where no character exists to
+    /// highlight via `TextDecoration`) in Normal / Visual / Command modes.
+    fn render_empty_line_nvim_cursor(&self, cx: &App) -> Option<AnyElement> {
+        self.nvim.as_ref()?;
+        if !self.nvim_ready || matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert) {
+            return None;
+        }
+        let body = self.body.read(cx);
+        let text = body.value();
+        if super::nvim::block_cursor_byte_range(
+            text.as_ref(),
+            self.nvim_state.line,
+            self.nvim_state.col,
+        )
+        .is_some()
+        {
+            return None;
+        }
+        let (mut caret, line_height) = body.cursor_layout()?;
+        caret.origin.y += body.scroll_offset().y;
+        let viewport = body.input_bounds();
+        if caret.top() < viewport.top() - px(1.) || caret.bottom() > viewport.bottom() + px(1.) {
+            return None;
+        }
+        let left = caret.origin.x - viewport.origin.x;
+        let top = caret.origin.y - viewport.origin.y;
+        Some(
+            div()
+                .id("nvim-empty-cursor")
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(px(8.))
+                .h(line_height)
+                .bg(cx.theme().primary)
+                .rounded(px(1.))
+                .into_any_element(),
+        )
     }
 
     /// Floating command-line pill shown only while typing `:`, `/`, or `?` in
@@ -1071,6 +1133,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         cx.stop_propagation();
                         this.save_now(cx);
                         if this.nvim_is_non_insert() {
+                            this.nvim_state.message = None;
                             window.focus(&this.focus, cx);
                         } else {
                             this.body.update(cx, |body, cx| body.focus(window, cx));
@@ -1080,6 +1143,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
             )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .on_mouse_up(
@@ -1088,6 +1152,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             if this.nvim_is_non_insert()
                                 && let Some(rt) = this.nvim.clone()
                             {
+                                this.nvim_state.message = None;
                                 let text = this.body.read(cx).value().to_string();
                                 let cursor = this.body.read(cx).cursor();
                                 let (line, col) =
@@ -1098,6 +1163,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             }
                         }),
                     )
+                    .children(self.render_empty_line_nvim_cursor(cx))
                     .child(
                         Editor::new(&self.body)
                             .gutter_style(line_numbers(cx))
@@ -1130,27 +1196,36 @@ impl<B: Backend> Render for DocumentEditor<B> {
                                     let matching: Vec<_> = offered
                                         .into_iter()
                                         .filter_map(|(plugin, command, title, place)| match place {
-                                            "editor" => Some((title, RunPluginCommand {
-                                                plugin,
-                                                command,
-                                                link: None,
-                                                tag: None,
-                                            })),
-                                            "link" => link.as_ref().map(|link| {
-                                                (title, RunPluginCommand {
-                                                    plugin,
-                                                    command,
-                                                    link: Some(link.clone()),
-                                                    tag: None,
-                                                })
-                                            }),
-                                            "tag" => tag.as_ref().map(|tag| {
-                                                (title, RunPluginCommand {
+                                            "editor" => Some((
+                                                title,
+                                                RunPluginCommand {
                                                     plugin,
                                                     command,
                                                     link: None,
-                                                    tag: Some(tag.clone()),
-                                                })
+                                                    tag: None,
+                                                },
+                                            )),
+                                            "link" => link.as_ref().map(|link| {
+                                                (
+                                                    title,
+                                                    RunPluginCommand {
+                                                        plugin,
+                                                        command,
+                                                        link: Some(link.clone()),
+                                                        tag: None,
+                                                    },
+                                                )
+                                            }),
+                                            "tag" => tag.as_ref().map(|tag| {
+                                                (
+                                                    title,
+                                                    RunPluginCommand {
+                                                        plugin,
+                                                        command,
+                                                        link: None,
+                                                        tag: Some(tag.clone()),
+                                                    },
+                                                )
                                             }),
                                             _ => None,
                                         })
