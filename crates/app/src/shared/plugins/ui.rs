@@ -568,8 +568,6 @@ impl<B: Hooks> Workbench<B> {
             return None;
         }
         let (plugin, id) = (plugin.to_owned(), id.to_owned());
-        let label = self.backend.label().to_string();
-        let author = (!label.trim().is_empty()).then_some(label);
         let editable = self.can_edit_in(document.0);
         let view = cx.new(|cx| {
             PluginView::open_document(
@@ -577,11 +575,18 @@ impl<B: Hooks> Workbench<B> {
                 plugin,
                 id,
                 document_id(document.0, document.1),
-                author,
+                None,
                 editable,
                 "plugin-document-view",
                 cx,
             )
+        });
+        let name_reply = self.backend.own_display_name();
+        let target = view.clone();
+        crate::shared::backend::settle(self, cx, name_reply, move |_, result, cx| {
+            if let Ok(name) = result {
+                target.update(cx, |view, _| view.set_author(name));
+            }
         });
         self.watch_view(&view, cx);
         Some(view)

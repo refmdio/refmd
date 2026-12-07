@@ -588,6 +588,15 @@ pub(crate) mod shared_backend {
             Box::pin(ready(result))
         }
 
+        fn own_display_name(&self) -> Reply<Option<String>> {
+            let name = self
+                .engine
+                .lock()
+                .ok()
+                .and_then(|engine| engine.own_display_name().ok().flatten());
+            Box::pin(ready(Ok(name)))
+        }
+
         fn changed_locally(&self) {
             self.changed();
         }

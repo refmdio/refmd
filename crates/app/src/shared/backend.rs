@@ -144,6 +144,11 @@ pub trait Backend: 'static {
         unsupported()
     }
 
+    /// The display name the signed-in user set for themselves, if any.
+    fn own_display_name(&self) -> Reply<Option<String>> {
+        Box::pin(futures::future::ready(Ok(None)))
+    }
+
     /// Something other than these methods changed documents or data, such
     /// as a plugin through its host functions; sends the changes.
     fn changed_locally(&self) {}

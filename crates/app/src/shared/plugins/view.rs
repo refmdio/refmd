@@ -500,6 +500,11 @@ impl PluginView {
         this
     }
 
+    /// Updates the signed-in user's display name once loaded from the backend.
+    pub fn set_author(&mut self, author: Option<String>) {
+        self.author = author.filter(|a| !a.trim().is_empty());
+    }
+
     /// An attachment viewer tab (section 6.19), given both the document and
     /// the attachment so `attachment.get` works without `documents:read`.
     pub fn open_attachment(

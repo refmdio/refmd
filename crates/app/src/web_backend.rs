@@ -516,6 +516,13 @@ impl<T: Transport> Backend for WebBackend<T> {
         })
     }
 
+    fn own_display_name(&self) -> Reply<Option<String>> {
+        self.ask(Call::MemberDisplayName, |answer| match answer {
+            Answer::MemberDisplayName { name } => Some(name),
+            _ => None,
+        })
+    }
+
     fn plugin_host(&self) -> Option<crate::shared::plugins::Host> {
         self.plugins.borrow().clone()
     }
