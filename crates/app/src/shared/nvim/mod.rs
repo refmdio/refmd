@@ -242,6 +242,42 @@ impl NvimBridge {
             }
             RpcMessage::Request { .. } => return events,
             RpcMessage::Notification { method, params } => match method.as_str() {
+                "refmd_lines" => {
+                    // [firstline, lastline, linedata] emitted only for genuine
+                    // Neovim edits (host-initiated apply_diff calls are
+                    // suppressed synchronously inside Lua).
+                    if let Some(payload) = params.first().and_then(Value::as_array)
+                        && payload.len() >= 3
+                        && let (Some(first), Some(last), Some(linedata)) = (
+                            payload[0].as_i64(),
+                            payload[1].as_i64(),
+                            payload[2].as_array(),
+                        )
+                    {
+                        let replacement: Vec<String> = linedata
+                            .iter()
+                            .map(|v| v.as_str().unwrap_or_default().to_owned())
+                            .collect();
+                        let start = (first.max(0) as usize).min(self.lines.len());
+                        let end = if last < 0 {
+                            self.lines.len()
+                        } else {
+                            (last as usize).min(self.lines.len())
+                        };
+                        let end = end.max(start);
+                        self.lines.splice(start..end, replacement);
+                        events.push(NvimEvent::BufferTextChanged(self.text()));
+                    }
+                }
+                "refmd_error" => {
+                    if let Some(msg) = params
+                        .first()
+                        .and_then(|map| map.get("message"))
+                        .and_then(Value::as_str)
+                    {
+                        events.push(NvimEvent::Error(msg.to_owned()));
+                    }
+                }
                 "refmd_synced_tick" => {
                     if let Some(tick) = params
                         .first()

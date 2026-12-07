@@ -230,8 +230,26 @@ local function notify_state()
   })
 end
 
+_G.__refmd_applying = false
+
+vim.api.nvim_buf_attach(0, false, {
+  on_lines = function(_, buf, _, first, last, new_last)
+    if _G.__refmd_applying then
+      return
+    end
+    local lines = vim.api.nvim_buf_get_lines(buf, first, new_last, false)
+    vim.rpcnotify(0, "refmd_lines", { first, last, lines })
+  end,
+})
+
 _G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor)
-  vim.api.nvim_buf_set_lines(0, start_line, end_line, false, replacement)
+  _G.__refmd_applying = true
+  local ok, err = pcall(vim.api.nvim_buf_set_lines, 0, start_line, end_line, false, replacement)
+  _G.__refmd_applying = false
+  if not ok then
+    vim.rpcnotify(0, "refmd_error", { message = tostring(err) })
+    return nil
+  end
   if cursor ~= nil then
     local total = vim.api.nvim_buf_line_count(0)
     local row = math.max(1, math.min(cursor[1] + 1, total))
@@ -239,10 +257,8 @@ _G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor)
     local col = math.max(0, math.min(cursor[2], #line_text))
     pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
   end
-  local tick = vim.api.nvim_buf_get_changedtick(0)
-  vim.rpcnotify(0, "refmd_synced_tick", { tick = tick })
   notify_state()
-  return tick
+  return vim.api.nvim_buf_get_changedtick(0)
 end
 
 local grp = vim.api.nvim_create_augroup("RefmdBridge", { clear = true })

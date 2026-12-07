@@ -60,12 +60,11 @@ impl WebNvim {
         let mut bridge = NvimBridge::new();
         let id1 = bridge.next_id();
         let id2 = bridge.next_id();
-        let id3 = bridge.next_id();
 
         let shared = Rc::new(RefCell::new(Shared {
             bridge,
             buf: Vec::new(),
-            bootstrap_id: id3,
+            bootstrap_id: id2,
             ready_sent: false,
             events: VecDeque::new(),
         }));
@@ -148,8 +147,7 @@ impl WebNvim {
             _on_message: on_message,
         };
         instance.write_stdin(&protocol::encode_ui_attach(id1, 120, 40));
-        instance.write_stdin(&protocol::encode_buf_attach(id2));
-        instance.write_stdin(&protocol::encode_exec_lua(id3, BOOTSTRAP_LUA, Vec::new()));
+        instance.write_stdin(&protocol::encode_exec_lua(id2, BOOTSTRAP_LUA, Vec::new()));
         Ok(instance)
     }
 

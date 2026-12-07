@@ -79,11 +79,9 @@ impl DesktopNvim {
             let mut b = bridge.lock().map_err(|_| "bridge lock poisoned")?;
             let id1 = b.next_id();
             let id2 = b.next_id();
-            let id3 = b.next_id();
-            bootstrap_id = id3;
+            bootstrap_id = id2;
             stdin.push(&protocol::encode_ui_attach(id1, 120, 40));
-            stdin.push(&protocol::encode_buf_attach(id2));
-            stdin.push(&protocol::encode_exec_lua(id3, BOOTSTRAP_LUA, Vec::new()));
+            stdin.push(&protocol::encode_exec_lua(id2, BOOTSTRAP_LUA, Vec::new()));
         }
 
         let stdin_for_guest = stdin.clone();
@@ -529,15 +527,29 @@ mod tests {
         }
         assert!(ready, "nvim-wasm did not become ready");
 
-        // Type in Insert mode, yank line, paste, and substitute via Ex command!
-        nvim.send_input("ihello world<Esc>yyp:%s/hello/refmd/g<CR>");
+        // Sync an existing multi-line document from RefMD into Neovim and verify
+        // it is NOT echoed back or duplicated.
+        nvim.sync_text("line one\nline two\nline three", Some((0, 0)));
+        let settle_deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < settle_deadline {
+            match nvim.recv_event(Duration::from_millis(100)) {
+                Some(NvimEvent::BufferTextChanged(text)) => {
+                    panic!("sync_text echoed back / duplicated buffer: {text:?}");
+                }
+                Some(NvimEvent::Error(err)) => panic!("nvim error: {err}"),
+                _ => {}
+            }
+        }
+
+        // Delete first line (`dd`) and substitute `two` -> `refmd`.
+        nvim.send_input("dd:%s/two/refmd/g<CR>");
         let mut latest_text = String::new();
         let edit_deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < edit_deadline {
             match nvim.recv_event(Duration::from_millis(200)) {
                 Some(NvimEvent::BufferTextChanged(text)) => {
                     latest_text = text;
-                    if latest_text == "refmd world\nrefmd world" {
+                    if latest_text == "line refmd\nline three" {
                         break;
                     }
                 }
@@ -546,6 +558,6 @@ mod tests {
                 None => {}
             }
         }
-        assert_eq!(latest_text, "refmd world\nrefmd world");
+        assert_eq!(latest_text, "line refmd\nline three");
     }
 }
