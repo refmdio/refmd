@@ -49,23 +49,16 @@ pub fn t(en: impl Into<String>, ja: impl Into<String>) -> Value {
     json!({ "en": en.into(), "ja": ja.into() })
 }
 
-const WEEKDAYS_EN: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const WEEKDAYS_JA: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-
-/// How a day is named over its entries: Today, Yesterday, or its date and
-/// day of the week.
-fn day_label(date: &str, today: i64) -> Value {
-    match clock::days(date) {
-        Some(day) if day == today => t("Today", "今日"),
-        Some(day) if day == today - 1 => t("Yesterday", "昨日"),
-        Some(day) => {
-            let weekday = clock::weekday(day);
-            t(
-                format!("{date} {}", WEEKDAYS_EN[weekday]),
-                format!("{date}（{}）", WEEKDAYS_JA[weekday]),
-            )
-        }
-        None => Value::String(date.to_owned()),
+/// When an entry was written, as its card's header says: the time today,
+/// Yesterday and the time, or the date and the time.
+fn when(entry: &Entry, today: i64) -> Value {
+    match clock::days(&entry.date) {
+        Some(day) if day == today => Value::String(entry.time.clone()),
+        Some(day) if day == today - 1 => t(
+            format!("Yesterday {}", entry.time),
+            format!("昨日 {}", entry.time),
+        ),
+        _ => Value::String(format!("{} {}", entry.date, entry.time)),
     }
 }
 
@@ -86,13 +79,13 @@ fn color<'a>(theme: &'a Value, name: &str, fallback: &'a str) -> &'a str {
         .unwrap_or(fallback)
 }
 
-/// The activity of the last weeks as an image: a square for each day, the
-/// fuller the more entries it has, the weeks from left to right ending with
-/// this one.
+/// The activity of the last weeks as an image: a rounded square for each
+/// day, the fuller the more entries it has, the weeks from left to right
+/// ending with this one, in the theme's colors.
 pub fn activity(counts: &BTreeMap<i64, usize>, today: i64, theme: &Value) -> String {
-    const CELL: i64 = 10;
-    const STEP: i64 = 12;
-    let accent = color(theme, "accent", "#5e81ac");
+    const CELL: i64 = 11;
+    const STEP: i64 = 14;
+    let fill = color(theme, "success", color(theme, "accent", "#5e81ac"));
     let empty = color(theme, "border", "#d0d4da");
     let first = today - clock::weekday(today) as i64 - (WEEKS - 1) * 7;
     let (width, height) = (WEEKS * STEP - (STEP - CELL), 7 * STEP - (STEP - CELL));
@@ -103,13 +96,13 @@ pub fn activity(counts: &BTreeMap<i64, usize>, today: i64, theme: &Value) -> Str
         let (column, row) = ((day - first) / 7, (day - first) % 7);
         let count = counts.get(&day).copied().unwrap_or(0);
         let (fill, opacity) = match count {
-            0 => (empty, 1.0),
-            1 => (accent, 0.4),
-            2 | 3 => (accent, 0.7),
-            _ => (accent, 1.0),
+            0 => (empty, 0.6),
+            1 => (fill, 0.35),
+            2 | 3 => (fill, 0.65),
+            _ => (fill, 1.0),
         };
         svg.push_str(&format!(
-            r#"<rect x="{}" y="{}" width="{CELL}" height="{CELL}" rx="2" fill="{fill}" fill-opacity="{opacity}"/>"#,
+            r#"<rect x="{}" y="{}" width="{CELL}" height="{CELL}" rx="3" fill="{fill}" fill-opacity="{opacity}"/>"#,
             column * STEP,
             row * STEP
         ));
@@ -118,17 +111,35 @@ pub fn activity(counts: &BTreeMap<i64, usize>, today: i64, theme: &Value) -> Str
     svg
 }
 
-/// The view of a journal whose text is `text`, on the local day `today`.
+/// A number and what it counts, side by side with the others.
+fn stat(value: usize, label: Value) -> Value {
+    json!({
+        "type": "column",
+        "spacing": "small",
+        "name": "journal-stat",
+        "children": [
+            { "type": "heading", "name": "journal-stat-value", "text": value.to_string() },
+            { "type": "text", "name": "journal-stat-label", "emphasis": "muted", "text": label },
+        ],
+    })
+}
+
+/// The view of a journal whose text is `text`, on the local day `today`:
+/// the box to write in, how much has been written, the filters, and the
+/// entries, newest first, each in a card.
 pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
     let days = entries::parse(text);
     let timeline = entries::timeline(&days);
     let total = timeline.len();
 
-    // The entries per day, for the activity and the summary.
     let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut tags: BTreeMap<String, usize> = BTreeMap::new();
     for entry in &timeline {
         if let Some(day) = clock::days(&entry.date) {
             *counts.entry(day).or_default() += 1;
+        }
+        for tag in entry.tags() {
+            *tags.entry(tag).or_default() += 1;
         }
     }
     let recent: usize = counts
@@ -140,8 +151,17 @@ pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
     if total > 0 {
         children.push(json!({
             "type": "column",
-            "spacing": "small",
+            "name": "journal-overview",
             "children": [
+                {
+                    "type": "row",
+                    "name": "journal-stats",
+                    "children": [
+                        stat(total, t("entries", "メモ")),
+                        stat(tags.len(), t("tags", "タグ")),
+                        stat(counts.len(), t("days", "日")),
+                    ],
+                },
                 {
                     "type": "image",
                     "name": "journal-activity",
@@ -151,22 +171,9 @@ pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
                         format!("直近 {WEEKS} 週間のメモ：{recent} 件"),
                     ),
                 },
-                {
-                    "type": "text",
-                    "emphasis": "muted",
-                    "text": t(
-                        format!(
-                            "{total} {} on {} {}",
-                            if total == 1 { "entry" } else { "entries" },
-                            counts.len(),
-                            if counts.len() == 1 { "day" } else { "days" },
-                        ),
-                        format!("{} 日で {total} 件", counts.len()),
-                    ),
-                },
             ],
         }));
-        children.push(filters(&timeline, state));
+        children.push(filters(&tags, state));
     }
 
     let matching: Vec<&Entry> = timeline
@@ -174,10 +181,10 @@ pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
         .copied()
         .filter(|entry| shown(entry, state))
         .collect();
-    let filtered = state.tag.is_some() || !state.search.trim().is_empty();
-    if filtered {
+    if state.tag.is_some() || !state.search.trim().is_empty() {
         children.push(json!({
             "type": "text",
+            "name": "journal-count",
             "emphasis": "muted",
             "text": t(
                 format!("{} of {total} entries", matching.len()),
@@ -188,6 +195,7 @@ pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
     if total == 0 {
         children.push(json!({
             "type": "text",
+            "name": "journal-empty",
             "emphasis": "muted",
             "text": t(
                 "No entries yet. Write the first one above.",
@@ -195,21 +203,12 @@ pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
             ),
         }));
     }
-
-    // The entries, by day.
-    let mut current: Option<&str> = None;
-    for entry in matching.iter().take(state.limit) {
-        if current != Some(entry.date.as_str()) {
-            current = Some(entry.date.as_str());
-            children.push(json!({
-                "type": "text",
-                "emphasis": "strong",
-                "name": "journal-day",
-                "text": day_label(&entry.date, today),
-            }));
-        }
-        children.push(entry_card(entry, state));
-    }
+    children.extend(
+        matching
+            .iter()
+            .take(state.limit)
+            .map(|entry| entry_card(entry, state, today)),
+    );
     if matching.len() > state.limit {
         children.push(json!({
             "type": "row",
@@ -223,24 +222,31 @@ pub fn render(text: &str, state: &State, today: i64, theme: &Value) -> Value {
             }],
         }));
     }
-    json!({ "type": "column", "spacing": "large", "children": children })
+    json!({ "type": "column", "name": "journal", "spacing": "large", "children": children })
 }
 
-/// The box a new entry is written in.
+/// The box a new entry is written in, with what to do below it.
 fn composer(state: &State) -> Value {
-    let mut actions = vec![json!({
-        "type": "button",
-        "id": "add",
-        "label": t("Add entry", "書き留める"),
-        "primary": true,
+    let mut bar = vec![json!({
+        "type": "text",
+        "name": "journal-hint",
+        "emphasis": "muted",
+        "text": t("Markdown and #tags", "Markdown と #タグ が使えます"),
     })];
     if let Some((message, failed)) = &state.message {
-        actions.push(json!({
+        bar[0] = json!({
             "type": "text",
+            "name": "journal-hint",
             "emphasis": if *failed { "error" } else { "muted" },
             "text": message,
-        }));
+        });
     }
+    bar.push(json!({
+        "type": "button",
+        "id": "add",
+        "label": t("Save", "保存"),
+        "primary": true,
+    }));
     json!({
         "type": "column",
         "spacing": "small",
@@ -250,68 +256,80 @@ fn composer(state: &State) -> Value {
                 "type": "input",
                 "id": "draft",
                 "label": t("New entry", "新しいメモ"),
+                "label_hidden": true,
                 "value": state.draft,
-                "placeholder": t(
-                    "What's on your mind? #tags work too",
-                    "いま考えていること。#タグ も使えます",
-                ),
+                "placeholder": t("What's on your mind?", "いま考えていること"),
                 "multiline": true,
+                "rows": 3,
             },
-            { "type": "row", "children": actions },
+            { "type": "row", "name": "journal-composer-bar", "children": bar },
         ],
     })
 }
 
-/// The tag and the text the entries are filtered by.
-fn filters(timeline: &[&Entry], state: &State) -> Value {
-    let mut tags: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in timeline {
-        for tag in entry.tags() {
-            *tags.entry(tag).or_default() += 1;
-        }
-    }
-    let mut options = vec![json!({ "value": "", "label": t("All tags", "すべてのタグ") })];
+/// The text and the tag the entries are filtered by.
+fn filters(tags: &BTreeMap<String, usize>, state: &State) -> Value {
+    let mut options = vec![json!({ "value": "", "label": t("All", "すべて") })];
     options.extend(
         tags.iter()
-            .map(|(tag, count)| json!({ "value": tag, "label": format!("#{tag} ({count})") })),
+            .map(|(tag, count)| json!({ "value": tag, "label": format!("#{tag} {count}") })),
     );
-    let mut children = vec![
-        json!({
-            "type": "input",
-            "id": "search",
-            "label": t("Search entries", "メモを検索"),
-            "value": state.search,
-            "placeholder": t("Words in the entries", "メモに含まれる言葉"),
-        }),
-        json!({
+    let mut children = vec![json!({
+        "type": "input",
+        "id": "search",
+        "label": t("Search entries", "メモを検索"),
+        "label_hidden": true,
+        "value": state.search,
+        "placeholder": t("Search entries", "メモを検索"),
+    })];
+    if !tags.is_empty() {
+        children.push(json!({
             "type": "select",
             "id": "tag",
             "label": t("Tag", "タグ"),
+            "label_hidden": true,
             "value": state.tag.clone().unwrap_or_default(),
             "options": options,
-        }),
-    ];
+        }));
+    }
     if state.tag.is_some() || !state.search.trim().is_empty() {
         children.push(json!({
-            "type": "button",
-            "id": "clear",
-            "label": t("Clear filters", "絞り込みを解除"),
+            "type": "row",
+            "children": [{
+                "type": "button",
+                "id": "clear",
+                "label": t("Clear filters", "絞り込みを解除"),
+            }],
         }));
     }
     json!({ "type": "column", "spacing": "small", "name": "journal-filters", "children": children })
 }
 
-/// An entry: when it was written, its text as Markdown, and its actions;
-/// or, while it is edited, a box with its text.
-fn entry_card(entry: &Entry, state: &State) -> Value {
+/// An entry's card: when it was written and its menu, over its text as
+/// Markdown; or, while it is edited, a box with its text.
+fn entry_card(entry: &Entry, state: &State, today: i64) -> Value {
+    let header = |end: Value| {
+        json!({
+            "type": "row",
+            "name": "journal-entry-header",
+            "children": [
+                {
+                    "type": "text",
+                    "name": "journal-entry-time",
+                    "emphasis": "muted",
+                    "text": when(entry, today),
+                },
+                end,
+            ],
+        })
+    };
     if state.editing.as_deref() == Some(entry.id.as_str()) {
         return json!({
             "type": "column",
-            "variant": "card",
             "name": "journal-entry",
             "spacing": "small",
             "children": [
-                { "type": "text", "emphasis": "muted", "text": entry.time },
+                header(json!({ "type": "row", "children": [] })),
                 {
                     "type": "input",
                     "id": "edit-text",
@@ -319,14 +337,17 @@ fn entry_card(entry: &Entry, state: &State) -> Value {
                         format!("Entry of {} {}", entry.date, entry.time),
                         format!("{} {} のメモ", entry.date, entry.time),
                     ),
+                    "label_hidden": true,
                     "value": state.edit_text,
                     "multiline": true,
+                    "rows": 4,
                 },
                 {
                     "type": "row",
+                    "name": "journal-entry-actions",
                     "children": [
-                        { "type": "button", "id": "save-edit", "label": t("Save", "保存"), "primary": true },
                         { "type": "button", "id": "cancel-edit", "label": t("Cancel", "キャンセル") },
+                        { "type": "button", "id": "save-edit", "label": t("Save", "保存"), "primary": true },
                     ],
                 },
             ],
@@ -334,29 +355,22 @@ fn entry_card(entry: &Entry, state: &State) -> Value {
     }
     json!({
         "type": "column",
-        "variant": "card",
         "name": "journal-entry",
         "spacing": "small",
         "children": [
-            {
-                "type": "row",
-                "children": [
-                    { "type": "text", "emphasis": "muted", "text": entry.time },
-                    {
-                        "type": "menu",
-                        "icon": "more",
-                        "id": format!("entry:{}", entry.id),
-                        "label": t(
-                            format!("Actions for {}", entry.time),
-                            format!("{} の操作", entry.time),
-                        ),
-                        "items": [
-                            { "id": "edit", "label": t("Edit", "編集") },
-                            { "id": "delete", "label": t("Delete", "削除") },
-                        ],
-                    },
+            header(json!({
+                "type": "menu",
+                "icon": "more",
+                "id": format!("entry:{}", entry.id),
+                "label": t(
+                    format!("Actions for the entry of {} {}", entry.date, entry.time),
+                    format!("{} {} のメモの操作", entry.date, entry.time),
+                ),
+                "items": [
+                    { "id": "edit", "label": t("Edit", "編集") },
+                    { "id": "delete", "label": t("Delete", "削除") },
                 ],
-            },
+            })),
             { "type": "markdown", "text": entry.text },
         ],
     })
@@ -407,17 +421,23 @@ mod tests {
     }
 
     #[test]
-    fn entries_show_by_day_newest_first() {
+    fn entries_show_newest_first_in_cards() {
         let view = render(JOURNAL, &State::default(), today(), &Value::Null);
         let texts = all(&view);
         let at = |text: &str| texts.iter().position(|found| found == text).unwrap();
-        assert!(at("Today") < at("Newest #idea"));
-        assert!(at("Newest #idea") < at("Earlier"));
-        assert!(at("Earlier") < at("2026-12-05 Sat"));
-        assert!(at("2026-12-05 Sat") < at("Older #idea #work"));
-        assert!(texts.contains(&"3 entries on 2 days".to_owned()));
-        assert!(texts.contains(&"#idea (2)".to_owned()));
+        assert!(at("10:31") < at("Newest #idea"));
+        assert!(at("Newest #idea") < at("09:12"));
+        assert!(at("09:12") < at("Earlier"));
+        assert!(at("Earlier") < at("2026-12-05 18:40"));
+        assert!(at("2026-12-05 18:40") < at("Older #idea #work"));
+        // Entries, tags, and days.
+        assert!(at("3") < at("entries") && at("entries") < at("tags") && at("tags") < at("days"));
+        assert!(texts.contains(&"#idea 2".to_owned()));
         assert!(texts.contains(&"Entries in the last 15 weeks: 3".to_owned()));
+        // Yesterday is named so.
+        let yesterday = "## 2026-12-06\n\n- 21:00 Late\n";
+        let texts = all(&render(yesterday, &State::default(), today(), &Value::Null));
+        assert!(texts.contains(&"Yesterday 21:00".to_owned()));
     }
 
     #[test]
@@ -459,7 +479,7 @@ mod tests {
         // Monday: the weeks before, and this week's Sunday and Monday.
         assert_eq!(svg.matches("<rect").count(), (WEEKS as usize - 1) * 7 + 2);
         assert!(svg.contains(r##"fill="#112233" fill-opacity="1""##));
-        assert!(svg.contains(r##"fill="#112233" fill-opacity="0.4""##));
+        assert!(svg.contains(r##"fill="#112233" fill-opacity="0.35""##));
         assert!(svg.contains(r##"fill="#445566""##));
     }
 }

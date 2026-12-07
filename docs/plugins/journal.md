@@ -20,17 +20,17 @@ folder's menu in the file tree, at the top of the workspace from the
 tree's menu below its rows, and in the folder shown from a new, empty tab
 or the command palette. It opens in the journal's view:
 
-- A box to write an entry in, and **Add entry**, which adds it with the
-  date and time on the device's clock. An entry may have several lines and
+- A box to write an entry in, and **Save**, which adds it with the date
+  and time on the device's clock. An entry may have several lines and
   Markdown, and words such as `#idea` are its tags.
-- The activity of the last 15 weeks, a square a day, the fuller the more
-  entries it has, in the theme's colors, and how many entries there are on
-  how many days.
-- A choice of tag and a search field, which narrow the entries shown.
-- The entries, newest first, under their days: Today, Yesterday, then the
-  date and the day of the week. Each entry's menu edits it, keeping its
-  time, or deletes it. The view shows 200 entries at first and more on
-  request.
+- How many entries, tags, and days there are, over the activity of the
+  last 15 weeks, a square a day, the fuller the more entries it has, in
+  the theme's colors.
+- A search field and the tags, which narrow the entries shown.
+- The entries, newest first, each in a card with the time it was written,
+  Yesterday and the time, or the date and the time, and a menu that edits
+  it, keeping its time, or deletes it. The view shows 200 entries at
+  first and more on request.
 
 ## 3. Format
 
