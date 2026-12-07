@@ -7,9 +7,11 @@
 pub mod decorations;
 pub mod icon;
 pub mod manager;
+pub mod markup;
 pub mod panel;
 pub mod processing;
 pub mod recommend;
+pub mod template;
 pub mod ui;
 pub mod view;
 pub mod views;

@@ -1,0 +1,564 @@
+//! The markup of plugin views (docs/plugins.md, sections 5.3 and 5.9): a
+//! filled template read as browsers read HTML, kept as a tree of the
+//! elements the client draws, with what it left out reported, and changed by
+//! updates that name elements by their identifiers.
+
+use std::cell::RefCell;
+
+use html5ever::tendril::TendrilSink as _;
+use html5ever::{QualName, local_name, ns, parse_fragment};
+use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
+
+/// A node of a view's markup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    Element(Element),
+    Text(String),
+}
+
+/// An element: its name, its attributes, and its content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Element {
+    pub tag: String,
+    pub attributes: Vec<(String, String)>,
+    pub children: Vec<Node>,
+}
+
+impl Element {
+    pub fn attribute(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(own, _)| own == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        self.attribute("id")
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.attribute(name).is_some()
+    }
+
+    /// The words of a space-separated attribute, such as `class`.
+    pub fn words(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.attribute(name)
+            .unwrap_or_default()
+            .split_ascii_whitespace()
+    }
+
+    /// The text of the element's content.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        collect_text(&self.children, &mut out);
+        out
+    }
+
+    fn set_attribute(&mut self, name: &str, value: Option<String>) {
+        self.attributes.retain(|(own, _)| own != name);
+        if let Some(value) = value {
+            self.attributes.push((name.to_owned(), value));
+        }
+    }
+}
+
+fn collect_text(nodes: &[Node], out: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Text(text) => out.push_str(text),
+            Node::Element(element) => collect_text(&element.children, out),
+        }
+    }
+}
+
+/// The elements the client draws, besides `svg` (section 5.3).
+const ELEMENTS: &[&str] = &[
+    "div",
+    "section",
+    "article",
+    "aside",
+    "header",
+    "footer",
+    "main",
+    "nav",
+    "form",
+    "figure",
+    "figcaption",
+    "p",
+    "span",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "strong",
+    "b",
+    "em",
+    "i",
+    "u",
+    "s",
+    "code",
+    "pre",
+    "small",
+    "mark",
+    "blockquote",
+    "label",
+    "time",
+    "br",
+    "hr",
+    "ul",
+    "ol",
+    "li",
+    "button",
+    "input",
+    "textarea",
+    "select",
+    "option",
+    "details",
+    "summary",
+    "a",
+    "img",
+    "refmd-menu",
+    "refmd-icon",
+    "refmd-markdown",
+    "refmd-list",
+    "refmd-editor",
+    "refmd-timer",
+    "refmd-clock",
+    "refmd-canvas",
+];
+
+/// Elements left out with their content.
+const DROPPED: &[&str] = &[
+    "script", "style", "iframe", "object", "embed", "video", "audio", "canvas", "template",
+    "noscript", "link", "meta", "title", "head", "frame", "frameset",
+];
+
+/// The attributes every element takes.
+const GLOBAL: &[&str] = &[
+    "id",
+    "class",
+    "style",
+    "hidden",
+    "title",
+    "lang",
+    "dir",
+    "tabindex",
+    "role",
+    "draggable",
+    "popover",
+    "popovertarget",
+];
+
+const ARIA: &[&str] = &[
+    "label",
+    "labelledby",
+    "describedby",
+    "expanded",
+    "pressed",
+    "selected",
+    "checked",
+    "current",
+    "live",
+    "hidden",
+    "level",
+    "setsize",
+    "posinset",
+];
+
+/// The attributes of particular elements.
+fn takes(tag: &str, attribute: &str) -> bool {
+    let own: &[&str] = match tag {
+        "input" => &[
+            "value",
+            "checked",
+            "disabled",
+            "placeholder",
+            "type",
+            "name",
+            "min",
+            "max",
+            "step",
+        ],
+        "textarea" => &["value", "disabled", "placeholder", "name", "rows"],
+        "select" => &["value", "disabled", "name"],
+        "option" => &["value", "selected", "disabled"],
+        "button" => &["disabled", "type", "value", "name"],
+        "label" => &["for"],
+        "a" => &["href"],
+        "img" => &["src", "alt", "width", "height"],
+        "details" => &["open"],
+        "time" => &["datetime"],
+        "refmd-icon" => &["name", "label"],
+        "refmd-markdown" => &["document", "marks", "mark-class"],
+        "refmd-list" => &["items", "template", "key"],
+        "refmd-editor" => &["document", "value"],
+        "refmd-timer" => &["from", "until", "format"],
+        "refmd-clock" => &["format"],
+        "refmd-canvas" => &["shapes", "tools"],
+        _ => &[],
+    };
+    own.contains(&attribute)
+}
+
+/// Whether an identifier is one events and updates can name.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Reads markup as a browser reads the content of an element, and keeps
+/// the elements and attributes the client draws; what it left out is added
+/// to `report`.
+pub fn parse(html: &str, report: &mut Vec<String>) -> Vec<Node> {
+    let dom = parse_fragment(
+        RcDom::default(),
+        Default::default(),
+        QualName::new(None, ns!(html), local_name!("div")),
+        Vec::new(),
+        false,
+    )
+    .one(html);
+    // The fragment's nodes are the children of its `html` element.
+    let root = dom.document.children.borrow().first().cloned();
+    let children = root
+        .map(|root| root.children.borrow().clone())
+        .unwrap_or_default();
+    convert(&children, report)
+}
+
+fn convert(handles: &[Handle], report: &mut Vec<String>) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    for handle in handles {
+        match &handle.data {
+            NodeData::Text { contents } => {
+                let text = contents.borrow().to_string();
+                match nodes.last_mut() {
+                    Some(Node::Text(previous)) => previous.push_str(&text),
+                    _ => nodes.push(Node::Text(text)),
+                }
+            }
+            NodeData::Element { name, attrs, .. } => {
+                let tag = name.local.to_string();
+                if name.ns == ns!(svg) && tag == "svg" {
+                    nodes.push(Node::Element(svg(handle)));
+                } else if DROPPED.contains(&tag.as_str()) || name.ns != ns!(html) {
+                    report.push(format!("left out <{tag}> and its content"));
+                } else if ELEMENTS.contains(&tag.as_str()) {
+                    nodes.push(Node::Element(element(&tag, attrs, handle, report)));
+                } else {
+                    report.push(format!("drew <{tag}> as its content"));
+                    nodes.extend(convert(&handle.children.borrow(), report));
+                }
+            }
+            _ => {}
+        }
+    }
+    nodes
+}
+
+fn element(
+    tag: &str,
+    attrs: &RefCell<Vec<html5ever::Attribute>>,
+    handle: &Handle,
+    report: &mut Vec<String>,
+) -> Element {
+    let mut attributes = Vec::new();
+    for attribute in attrs.borrow().iter() {
+        let name = attribute.name.local.to_string();
+        let value = attribute.value.to_string();
+        let kept = GLOBAL.contains(&name.as_str())
+            || name.starts_with("data-")
+            || name
+                .strip_prefix("aria-")
+                .is_some_and(|aria| ARIA.contains(&aria))
+            || takes(tag, &name);
+        if !kept {
+            report.push(format!("left out the attribute {name} of <{tag}>"));
+        } else if name == "id" && !valid_id(&value) {
+            report.push(format!(
+                "left out the identifier {value:?}, which events cannot name"
+            ));
+        } else {
+            attributes.push((name, value));
+        }
+    }
+    let mut children = convert(&handle.children.borrow(), report);
+    // A field's text is its value.
+    if tag == "textarea" && !attributes.iter().any(|(name, _)| name == "value") {
+        let mut text = String::new();
+        collect_text(&children, &mut text);
+        attributes.push(("value".into(), text));
+        children.clear();
+    }
+    Element {
+        tag: tag.to_owned(),
+        attributes,
+        children,
+    }
+}
+
+/// An inline SVG image, kept as its markup, which is sanitized where it is
+/// drawn.
+fn svg(handle: &Handle) -> Element {
+    let mut markup = Vec::new();
+    let serializable: SerializableHandle = handle.clone().into();
+    let _ = html5ever::serialize(&mut markup, &serializable, Default::default());
+    let mut element = Element {
+        tag: "svg".into(),
+        attributes: vec![(
+            "markup".into(),
+            String::from_utf8_lossy(&markup).into_owned(),
+        )],
+        children: Vec::new(),
+    };
+    if let NodeData::Element { attrs, .. } = &handle.data {
+        for attribute in attrs.borrow().iter() {
+            let name = attribute.name.local.to_string();
+            if matches!(
+                name.as_str(),
+                "id" | "class" | "role" | "aria-label" | "aria-hidden"
+            ) {
+                element.attributes.push((name, attribute.value.to_string()));
+            }
+        }
+    }
+    element
+}
+
+/// An update of a view (section 5.9), with its markup, if it has any,
+/// already read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Update {
+    Replace(String, Vec<Node>),
+    Content(String, Vec<Node>),
+    Append(String, Vec<Node>),
+    Prepend(String, Vec<Node>),
+    Before(String, Vec<Node>),
+    After(String, Vec<Node>),
+    Remove(String),
+    Attributes(String, Vec<(String, Option<String>)>),
+    Scroll(String),
+    Focus(String),
+}
+
+impl Update {
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Replace(target, _)
+            | Self::Content(target, _)
+            | Self::Append(target, _)
+            | Self::Prepend(target, _)
+            | Self::Before(target, _)
+            | Self::After(target, _)
+            | Self::Remove(target)
+            | Self::Attributes(target, _)
+            | Self::Scroll(target)
+            | Self::Focus(target) => target,
+        }
+    }
+}
+
+/// Applies an update to `nodes`; `false` when its target is missing. Scroll
+/// and focus change nothing in the markup.
+pub fn apply(nodes: &mut Vec<Node>, update: Update) -> bool {
+    let target = update.target().to_owned();
+    let Some((path, index)) = find(nodes, &target) else {
+        return false;
+    };
+    let siblings = siblings_mut(nodes, &path);
+    match update {
+        Update::Replace(_, markup) => {
+            siblings.splice(index..=index, markup);
+        }
+        Update::Before(_, markup) => {
+            siblings.splice(index..index, markup);
+        }
+        Update::After(_, markup) => {
+            siblings.splice(index + 1..index + 1, markup);
+        }
+        Update::Remove(_) => {
+            siblings.remove(index);
+        }
+        Update::Content(_, markup) => {
+            if let Node::Element(element) = &mut siblings[index] {
+                element.children = markup;
+            }
+        }
+        Update::Append(_, markup) => {
+            if let Node::Element(element) = &mut siblings[index] {
+                element.children.extend(markup);
+            }
+        }
+        Update::Prepend(_, markup) => {
+            if let Node::Element(element) = &mut siblings[index] {
+                element.children.splice(0..0, markup);
+            }
+        }
+        Update::Attributes(_, attributes) => {
+            if let Node::Element(element) = &mut siblings[index] {
+                for (name, value) in attributes {
+                    element.set_attribute(&name, value);
+                }
+            }
+        }
+        Update::Scroll(_) | Update::Focus(_) => {}
+    }
+    true
+}
+
+/// Where the element with `id` is: the indices of its ancestors, and its
+/// index among its siblings.
+fn find(nodes: &[Node], id: &str) -> Option<(Vec<usize>, usize)> {
+    for (index, node) in nodes.iter().enumerate() {
+        let Node::Element(element) = node else {
+            continue;
+        };
+        if element.id() == Some(id) {
+            return Some((Vec::new(), index));
+        }
+        if let Some((mut path, found)) = find(&element.children, id) {
+            path.insert(0, index);
+            return Some((path, found));
+        }
+    }
+    None
+}
+
+fn siblings_mut<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> &'a mut Vec<Node> {
+    let mut siblings = nodes;
+    for index in path {
+        siblings = match &mut siblings[*index] {
+            Node::Element(element) => &mut element.children,
+            Node::Text(_) => unreachable!("a path goes through elements"),
+        };
+    }
+    siblings
+}
+
+/// The element with `id`, if the markup has one.
+pub fn element_by_id<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Element> {
+    let (path, index) = find(nodes, id)?;
+    let mut siblings = nodes;
+    for step in path {
+        siblings = match &siblings[step] {
+            Node::Element(element) => &element.children,
+            Node::Text(_) => return None,
+        };
+    }
+    match &siblings[index] {
+        Node::Element(element) => Some(element),
+        Node::Text(_) => None,
+    }
+}
+
+/// How many elements the markup has.
+pub fn count(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::Element(element) => 1 + count(&element.children),
+            Node::Text(_) => 0,
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(nodes: &[Node], index: usize) -> &Element {
+        match &nodes[index] {
+            Node::Element(element) => element,
+            Node::Text(text) => panic!("text {text:?}"),
+        }
+    }
+
+    #[test]
+    fn keeps_what_the_client_draws_and_reports_the_rest() {
+        let mut report = Vec::new();
+        let nodes = parse(
+            r#"<div id="entries" class="list" onclick="x()" data-drop="card"><p>One <b>two</b><script>alert(1)</script></p><marquee>three</marquee><iframe src="x"></iframe><textarea id="draft">Hi</textarea><svg viewBox="0 0 1 1"><rect width="1" height="1"/></svg><li id="bad id">x</li></div>"#,
+            &mut report,
+        );
+        let list = element(&nodes, 0);
+        assert_eq!(list.tag, "div");
+        assert_eq!(list.id(), Some("entries"));
+        assert_eq!(list.words("class").collect::<Vec<_>>(), ["list"]);
+        assert_eq!(list.attribute("data-drop"), Some("card"));
+        assert!(!list.has("onclick"));
+        let paragraph = element(&list.children, 0);
+        assert_eq!(paragraph.text(), "One two");
+        // An unknown element is its content.
+        assert_eq!(list.children[1], Node::Text("three".into()));
+        let draft = element(&list.children, 2);
+        assert_eq!(draft.attribute("value"), Some("Hi"));
+        let image = element(&list.children, 3);
+        assert_eq!(image.tag, "svg");
+        assert!(image.attribute("markup").unwrap().contains("<rect"));
+        assert!(!element(&list.children, 4).has("id"));
+        for left in ["onclick", "<script>", "<marquee>", "<iframe>", "bad id"] {
+            assert!(
+                report.iter().any(|line| line.contains(left)),
+                "{left}: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_markup_as_a_browser_does() {
+        let mut report = Vec::new();
+        // Unclosed items and paragraphs close as a browser closes them.
+        let nodes = parse("<ul><li>a<li>b</ul><p>one<p>two", &mut report);
+        let list = element(&nodes, 0);
+        assert_eq!(list.children.len(), 2);
+        assert_eq!(nodes.len(), 3);
+    }
+
+    #[test]
+    fn updates_name_elements_by_identifier() {
+        let mut report = Vec::new();
+        let mut nodes = parse(
+            r#"<ul id="entries"><li id="e1">one</li><li id="e2">two</li></ul>"#,
+            &mut report,
+        );
+        let markup = |html: &str| parse(html, &mut Vec::new());
+        assert!(apply(
+            &mut nodes,
+            Update::Prepend("entries".into(), markup(r#"<li id="e0">zero</li>"#))
+        ));
+        assert!(apply(
+            &mut nodes,
+            Update::Replace("e2".into(), markup(r#"<li id="e2">TWO</li>"#))
+        ));
+        assert!(apply(&mut nodes, Update::Remove("e1".into())));
+        assert!(apply(
+            &mut nodes,
+            Update::After("e2".into(), markup(r#"<li id="e3">three</li>"#))
+        ));
+        assert!(apply(
+            &mut nodes,
+            Update::Attributes("e3".into(), vec![("class".into(), Some("done".into()))])
+        ));
+        assert!(!apply(&mut nodes, Update::Remove("missing".into())));
+        let list = element(&nodes, 0);
+        let texts: Vec<String> = list
+            .children
+            .iter()
+            .map(|node| match node {
+                Node::Element(element) => element.text(),
+                Node::Text(text) => text.clone(),
+            })
+            .collect();
+        assert_eq!(texts, ["zero", "TWO", "three"]);
+        assert_eq!(
+            element_by_id(&nodes, "e3").unwrap().attribute("class"),
+            Some("done")
+        );
+        assert_eq!(count(&nodes), 4);
+    }
+}
