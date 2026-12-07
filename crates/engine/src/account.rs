@@ -52,6 +52,18 @@ pub fn create_account_named(
     description: &str,
     created: Timestamp,
 ) -> Result<CreatedAccount, Error> {
+    let recovery = RecoveryKey::generate()?;
+    create_account_with_recovery(store, description, recovery, created)
+}
+
+/// Creates an account using a caller-generated `recovery` key so the user can
+/// copy or download it before committing the account.
+pub fn create_account_with_recovery(
+    store: &mut Store,
+    description: &str,
+    recovery: RecoveryKey,
+    created: Timestamp,
+) -> Result<CreatedAccount, Error> {
     if secrets::get(store.connection(), name::ACCOUNT_ID)?.is_some() {
         return Err(Error::AccountExists);
     }
@@ -59,7 +71,6 @@ pub fn create_account_named(
     let identity = signature::SigningKey::generate(SIGNATURE)?;
     let certification = signature::SigningKey::generate(SIGNATURE)?;
     let encryption = kem::DecapsulationKey::generate(KEM)?;
-    let recovery = RecoveryKey::generate()?;
     let recovery_pair = recovery.key_pair(account)?;
     let device = DeviceKeys {
         device: Id::random()?,

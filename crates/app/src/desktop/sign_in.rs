@@ -39,7 +39,11 @@ enum Step {
         url: String,
     },
     /// Signed in to a user without an account.
-    CreateAccount(Rc<RefCell<Option<SignedIn>>>),
+    CreateAccount {
+        signed_in: Rc<RefCell<Option<SignedIn>>>,
+        recovery_key: Zeroizing<String>,
+        saved: bool,
+    },
     /// The account exists; the recovery key is shown once.
     RecoveryKey {
         key: Zeroizing<String>,
@@ -215,8 +219,24 @@ impl SignInView {
             }
         };
         if signed_in.account().is_none() {
-            self.refocus = true;
-            self.step = Step::CreateAccount(Rc::new(RefCell::new(Some(signed_in))));
+            match refmd_protocol::account::RecoveryKey::generate() {
+                Ok(key) => {
+                    self.refocus = true;
+                    self.step = Step::CreateAccount {
+                        signed_in: Rc::new(RefCell::new(Some(signed_in))),
+                        recovery_key: key.to_text(),
+                        saved: false,
+                    };
+                }
+                Err(error) => {
+                    self.refocus = true;
+                    self.step = Step::Server;
+                    self.error = Some(tr_with(
+                        "sign_in.create_failed",
+                        &[("error", &error.to_string())],
+                    ));
+                }
+            }
         } else if signed_in.has_account_here() {
             let profile = signed_in.profile();
             match signed_in.open() {
@@ -270,8 +290,44 @@ impl SignInView {
         cx.notify();
     }
 
+    fn mark_recovery_saved(&mut self, cx: &mut Context<Self>) {
+        if let Step::CreateAccount { saved, .. } = &mut self.step {
+            *saved = true;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn download_recovery_key(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let path = cx.prompt_for_new_path(&directory, Some("refmd-recovery-key.txt"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let result = std::fs::write(&path, format!("{key}\n"));
+            this.update(cx, |this, cx| match result {
+                Ok(()) => this.mark_recovery_saved(cx),
+                Err(error) => {
+                    this.error = Some(error.to_string().into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn create_account(&mut self, cx: &mut Context<Self>) {
-        let Step::CreateAccount(signed_in) = &self.step else {
+        let Step::CreateAccount {
+            signed_in,
+            recovery_key,
+            saved,
+        } = &self.step
+        else {
             return;
         };
         let display_name = self.display_name.read(cx).value().trim().to_owned();
@@ -280,21 +336,33 @@ impl SignInView {
             cx.notify();
             return;
         }
+        if !*saved {
+            self.error = Some(tr("sign_in.recovery_action_hint"));
+            cx.notify();
+            return;
+        }
+        let recovery = match refmd_protocol::account::RecoveryKey::from_text(recovery_key)
+        {
+            Ok(recovery) => recovery,
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                cx.notify();
+                return;
+            }
+        };
         let Some(signed_in) = signed_in.borrow_mut().take() else {
             return;
         };
         self.busy = true;
         cx.notify();
         let workspace = tr("sign_in.default_workspace");
-        match signed_in.create_account_with_profile(&display_name, &workspace, now()) {
-            Ok((session, key)) => {
-                self.refocus = true;
-                self.step = Step::RecoveryKey {
-                    key,
-                    session: Rc::new(RefCell::new(Some(session))),
-                    stored: false,
-                };
+        match signed_in.create_account_with_profile(&display_name, &workspace, Some(recovery), now())
+        {
+            Ok((session, _)) => {
+                self.busy = false;
                 self.error = None;
+                cx.emit(SignInEvent::Ready(Rc::new(RefCell::new(Some(session)))));
+                return;
             }
             Err(error) => {
                 self.refocus = true;
@@ -377,8 +445,11 @@ impl SignInView {
             .into_any_element()
     }
 
-    fn render_create(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_create(&self, recovery_key: &str, saved: bool, cx: &mut Context<Self>) -> AnyElement {
         let empty = self.display_name.read(cx).value().trim().is_empty();
+        let copy_key = recovery_key.to_owned();
+        let download_key = recovery_key.to_owned();
+        let display_key: SharedString = recovery_key.to_owned().into();
         v_flex()
             .gap_4()
             .child(heading(tr("sign_in.setup_title")))
@@ -395,16 +466,87 @@ impl SignInView {
                                     .aria_label(tr("account.your_name")),
                             ),
                     )
+                    .child(
+                        Field::new()
+                            .label(tr("common.recovery_key"))
+                            .description(tr("sign_in.recovery_hint"))
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(
+                                        protected_surface(false, cx)
+                                            .p_3()
+                                            .rounded(cx.theme().radius)
+                                            .border_1()
+                                            .font_family(PINNED_MONO)
+                                            .text_sm()
+                                            .child(
+                                                div()
+                                                    .id("recovery-key")
+                                                    .aria_label(tr("common.recovery_key"))
+                                                    .child(display_key),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .child(
+                                                Button::new("copy-recovery-key")
+                                                    .label(tr("common.copy"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                copy_key.clone(),
+                                                            ),
+                                                        );
+                                                        this.mark_recovery_saved(cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("download-recovery-key")
+                                                    .label(tr("common.download"))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.download_recovery_key(
+                                                                download_key.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        safe_text(
+                                            if saved {
+                                                tr("sign_in.recovery_saved")
+                                            } else {
+                                                tr("sign_in.recovery_action_hint")
+                                            },
+                                            if saved {
+                                                SafeTone::Normal
+                                            } else {
+                                                SafeTone::Muted
+                                            },
+                                            cx,
+                                        )
+                                        .text_sm(),
+                                    ),
+                            ),
+                    )
                     .when_some(self.error.clone(), |form, error| {
                         form.child(Field::new().child(message(error, IconName::CircleAlert, cx)))
                     })
                     .footer(
-                        Button::new("create-account")
-                            .primary()
-                            .label(tr("sign_in.create_account"))
-                            .loading(self.busy)
-                            .disabled(self.busy || empty)
-                            .on_click(cx.listener(|this, _, _, cx| this.create_account(cx))),
+                        h_flex().child(
+                            Button::new("create-account")
+                                .primary()
+                                .label(tr("common.done"))
+                                .loading(self.busy)
+                                .disabled(self.busy || empty || !saved)
+                                .on_click(cx.listener(|this, _, _, cx| this.create_account(cx))),
+                        ),
                     ),
             )
             .into_any_element()
@@ -500,7 +642,7 @@ fn step_announcement(step: &Step) -> SharedString {
     let (title, hint) = match step {
         Step::Server => ("sign_in.title", "sign_in.encrypted"),
         Step::Browser { .. } => ("sign_in.browser_title", "sign_in.browser_hint"),
-        Step::CreateAccount(_) => ("sign_in.setup_title", "sign_in.setup_hint"),
+        Step::CreateAccount { .. } => ("sign_in.setup_title", "sign_in.setup_hint"),
         Step::RecoveryKey { .. } => ("sign_in.recovery_title", "sign_in.recovery_hint"),
     };
     format!("{}. {}", tr(title), tr(hint)).into()
@@ -539,7 +681,7 @@ impl Render for SignInView {
                 Step::Server => self
                     .server
                     .update(cx, |server, cx| server.focus(window, cx)),
-                Step::CreateAccount(_) => self
+                Step::CreateAccount { .. } => self
                     .display_name
                     .update(cx, |name, cx| name.focus(window, cx)),
                 Step::RecoveryKey { .. } => window.focus(&self.recovery_focus, cx),
@@ -549,7 +691,14 @@ impl Render for SignInView {
         let content = match &self.step {
             Step::Server => self.render_server(cx),
             Step::Browser { url } => self.render_browser(&url.clone(), cx),
-            Step::CreateAccount(_) => self.render_create(cx),
+            Step::CreateAccount {
+                recovery_key,
+                saved,
+                ..
+            } => {
+                let (key, saved) = (recovery_key.to_string(), *saved);
+                self.render_create(&key, saved, cx)
+            }
             Step::RecoveryKey { key, stored, .. } => {
                 let (key, stored) = (key.to_string(), *stored);
                 self.render_recovery(&key, stored, cx)

@@ -253,7 +253,19 @@ impl Engine {
         description: &str,
         created: Timestamp,
     ) -> Result<account::CreatedAccount, Error> {
-        let created = account::create_account_named(&mut self.store, description, created)?;
+        let recovery = refmd_protocol::account::RecoveryKey::generate()?;
+        self.create_account_with_recovery(description, recovery, created)
+    }
+
+    /// Creates an account using a pre-generated `recovery` key.
+    pub fn create_account_with_recovery(
+        &mut self,
+        description: &str,
+        recovery: refmd_protocol::account::RecoveryKey,
+        created: Timestamp,
+    ) -> Result<account::CreatedAccount, Error> {
+        let created =
+            account::create_account_with_recovery(&mut self.store, description, recovery, created)?;
         let records: Vec<AccountRecord> = created
             .submission
             .objects

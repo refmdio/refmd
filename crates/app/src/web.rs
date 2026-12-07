@@ -63,6 +63,8 @@ enum Screen {
     SignedOut,
     NeedsAccount {
         creating: bool,
+        recovery_key: SharedString,
+        saved: bool,
     },
     RecoveryKey(SharedString),
     OtherDevice,
@@ -117,7 +119,14 @@ impl WebShell {
             window,
             |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
-                    if matches!(this.screen, Screen::NeedsAccount { creating: false }) {
+                    if matches!(
+                        this.screen,
+                        Screen::NeedsAccount {
+                            creating: false,
+                            saved: true,
+                            ..
+                        }
+                    ) {
                         this.create_account(window, cx);
                     }
                 }
@@ -329,11 +338,15 @@ impl WebShell {
                         Screen::SignedOut
                     }
                     Ok(Reply::Started {
-                        start: Start::NeedsAccount,
+                        start: Start::NeedsAccount { recovery_key },
                     }) => {
                         this.display_name
                             .update(cx, |input, cx| input.focus(window, cx));
-                        Screen::NeedsAccount { creating: false }
+                        Screen::NeedsAccount {
+                            creating: false,
+                            recovery_key: recovery_key.into(),
+                            saved: false,
+                        }
                     }
                     Ok(Reply::Started {
                         start: Start::OtherDevice,
@@ -418,31 +431,59 @@ impl WebShell {
         }));
     }
 
+    fn mark_recovery_saved(&mut self, cx: &mut Context<Self>) {
+        if let Screen::NeedsAccount { saved, .. } = &mut self.screen {
+            *saved = true;
+            cx.notify();
+        }
+    }
+
     fn create_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge() else {
             return;
+        };
+        let (recovery_key, saved) = match &self.screen {
+            Screen::NeedsAccount {
+                creating: false,
+                recovery_key,
+                saved,
+            } => (recovery_key.clone(), *saved),
+            _ => return,
         };
         let display_name = self.display_name.read(cx).value().trim().to_owned();
         if display_name.is_empty() {
             window.push_notification(tr("account.name_required").to_string(), cx);
             return;
         }
-        self.screen = Screen::NeedsAccount { creating: true };
+        if !saved {
+            window.push_notification(tr("sign_in.recovery_action_hint").to_string(), cx);
+            return;
+        }
+        self.screen = Screen::NeedsAccount {
+            creating: true,
+            recovery_key: recovery_key.clone(),
+            saved: true,
+        };
         cx.notify();
         let request = bridge.call(Call::CreateAccount {
             display_name,
             default_workspace: tr("sign_in.default_workspace").to_string(),
+            recovery_key: recovery_key.to_string(),
         });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Reply::AccountCreated { recovery_key, .. }) => {
-                        this.screen = Screen::RecoveryKey(recovery_key.into());
+                    Ok(Reply::AccountCreated { .. }) => {
+                        this.show_workbench(window, cx);
                     }
                     Ok(_) => this.screen = Screen::Failed(tr("web.unexpected")),
                     Err(error) => {
-                        this.screen = Screen::NeedsAccount { creating: false };
+                        this.screen = Screen::NeedsAccount {
+                            creating: false,
+                            recovery_key,
+                            saved: true,
+                        };
                         window.push_notification(failure(&error), cx);
                     }
                 }
@@ -774,35 +815,135 @@ impl Render for WebShell {
                 .bg(cx.theme().background)
                 .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
                 .into_any_element(),
-            Screen::NeedsAccount { creating } => {
+            Screen::NeedsAccount {
+                creating,
+                recovery_key,
+                saved,
+            } => {
                 let empty = self.display_name.read(cx).value().trim().is_empty();
-                panel(&tr("web.create_title"), &tr("web.create_hint"), cx)
+                let copy_key = recovery_key.to_string();
+                let download_key = recovery_key.to_string();
+                let display_key = recovery_key.clone();
+                let saved = *saved;
+                let creating = *creating;
+                panel(&tr("sign_in.setup_title"), &tr("web.create_hint"), cx)
                     .child(
-                        Form::new()
-                            .child(
-                                Field::new()
-                                    .label(tr("account.your_name"))
-                                    .description(tr("account.name_hint"))
-                                    .child(
-                                        Input::new(&self.display_name)
-                                            .id("setup-display-name")
-                                            .aria_label(tr("account.your_name")),
+                        div().w(px(440.)).max_w_full().child(
+                            Form::new()
+                                .child(
+                                    Field::new()
+                                        .label(tr("account.your_name"))
+                                        .description(tr("account.name_hint"))
+                                        .child(
+                                            Input::new(&self.display_name)
+                                                .id("setup-display-name")
+                                                .aria_label(tr("account.your_name")),
+                                        ),
+                                )
+                                .child(
+                                    Field::new()
+                                        .label(tr("common.recovery_key"))
+                                        .description(tr("web.recovery_hint"))
+                                        .child(
+                                            v_flex()
+                                                .gap_2()
+                                                .child(
+                                                    protected_surface(false, cx)
+                                                        .p_3()
+                                                        .rounded(cx.theme().radius)
+                                                        .border_1()
+                                                        .font_family(PINNED_MONO)
+                                                        .text_sm()
+                                                        .child(
+                                                            div()
+                                                                .id("recovery-key")
+                                                                .aria_label(tr(
+                                                                    "common.recovery_key",
+                                                                ))
+                                                                .child(display_key),
+                                                        ),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .gap_2()
+                                                        .flex_wrap()
+                                                        .child(
+                                                            Button::new("copy-recovery-key")
+                                                                .label(tr("common.copy"))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        cx.write_to_clipboard(
+                                                                            ClipboardItem::new_string(
+                                                                                copy_key.clone(),
+                                                                            ),
+                                                                        );
+                                                                        this.mark_recovery_saved(
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            Button::new("download-recovery-key")
+                                                                .label(tr("common.download"))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        let content = format!(
+                                                                            "{download_key}\n"
+                                                                        );
+                                                                        match crate::web_backend::transfer::picker::download(
+                                                                            "refmd-recovery-key.txt",
+                                                                            content.as_bytes(),
+                                                                        ) {
+                                                                            Ok(()) => {
+                                                                                this.mark_recovery_saved(cx);
+                                                                            }
+                                                                            Err(error) => {
+                                                                                window.push_notification(
+                                                                                    failure(&error),
+                                                                                    cx,
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    safe_text(
+                                                        if saved {
+                                                            tr("sign_in.recovery_saved")
+                                                        } else {
+                                                            tr("sign_in.recovery_action_hint")
+                                                        },
+                                                        if saved {
+                                                            SafeTone::Normal
+                                                        } else {
+                                                            SafeTone::Muted
+                                                        },
+                                                        cx,
+                                                    )
+                                                    .text_sm(),
+                                                ),
+                                        ),
+                                )
+                                .footer(
+                                    h_flex().child(
+                                        Button::new("create-account")
+                                            .primary()
+                                            .label(if creating {
+                                                tr("web.creating_account")
+                                            } else {
+                                                tr("common.done")
+                                            })
+                                            .loading(creating)
+                                            .disabled(creating || empty || !saved)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.create_account(window, cx)
+                                            })),
                                     ),
-                            )
-                            .footer(
-                                Button::new("create-account")
-                                    .primary()
-                                    .label(if *creating {
-                                        tr("web.creating_account")
-                                    } else {
-                                        tr("sign_in.create_account")
-                                    })
-                                    .loading(*creating)
-                                    .disabled(*creating || empty)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.create_account(window, cx)
-                                    })),
-                            ),
+                                ),
+                        ),
                     )
                     .into_any_element()
             }

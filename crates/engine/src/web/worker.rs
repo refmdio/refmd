@@ -197,7 +197,8 @@ async fn answer(call: Call) -> Result<Reply, String> {
         Call::CreateAccount {
             display_name,
             default_workspace,
-        } => create_account(display_name, default_workspace).await,
+            recovery_key,
+        } => create_account(display_name, default_workspace, recovery_key).await,
         Call::RemoveLocalData { account } => {
             let account = decode_id(&account).ok_or("invalid account")?;
             remove_local_data(account).await.map(|()| Reply::Done)
@@ -385,7 +386,7 @@ async fn start_session(wait: bool) -> Result<Start, String> {
             // local data is never opened.
             None => match owned_local_account(&token.user).await? {
                 Some(account) => (account, Some(token.user)),
-                None => return Ok(Start::NeedsAccount),
+                None => return needs_account(),
             },
         },
         Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
@@ -461,7 +462,7 @@ async fn add_this_device() -> Result<Start, String> {
     let (account, user) = match http::socket_token().await {
         Ok(token) => match token.account {
             Some(account) => (account, token.user),
-            None => return Ok(Start::NeedsAccount),
+            None => return needs_account(),
         },
         Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
         Err(error) => return Err(error.to_string()),
@@ -493,6 +494,17 @@ async fn add_this_device() -> Result<Start, String> {
     Ok(Start::Open {
         account: encode_id(&account),
         enrolled: false,
+    })
+}
+
+/// Generates a fresh recovery key to show on the one-screen setup before
+/// creating the account.
+fn needs_account() -> Result<Start, String> {
+    let key = refmd_protocol::account::RecoveryKey::generate()
+        .map_err(|error| error.to_string())?
+        .to_text();
+    Ok(Start::NeedsAccount {
+        recovery_key: key.to_string(),
     })
 }
 
@@ -573,11 +585,17 @@ fn open(engine: Engine, account: Id) {
 }
 
 /// Creates the user's account in this browser, as its first device.
-async fn create_account(display_name: String, default_workspace: String) -> Result<Reply, String> {
+async fn create_account(
+    display_name: String,
+    default_workspace: String,
+    recovery_key: String,
+) -> Result<Reply, String> {
     let display_name = display_name.trim().to_owned();
     if display_name.is_empty() {
         return Err("display name is required".into());
     }
+    let recovery = refmd_protocol::account::RecoveryKey::from_text(&recovery_key)
+        .map_err(|_| "invalid recovery key".to_owned())?;
     if SESSION.with(|session| session.borrow().is_some()) {
         return Err(Error::AccountExists.to_string());
     }
@@ -592,7 +610,7 @@ async fn create_account(display_name: String, default_workspace: String) -> Resu
         Ok(token) => token.user,
         Err(error) => return Err(error.to_string()),
     };
-    new_account(false, &user, &display_name, &default_workspace).await
+    new_account(false, &user, &display_name, &default_workspace, Some(recovery)).await
 }
 
 /// Starts over with a new account for the signed-in user, who lost every
@@ -619,7 +637,7 @@ async fn reset_account(display_name: String, default_workspace: String) -> Resul
     };
     let previous = stop_session(session).await;
     delete_account_files(previous).await?;
-    new_account(true, &user, &display_name, &default_workspace).await
+    new_account(true, &user, &display_name, &default_workspace, None).await
 }
 
 /// Creates an account in this browser and opens its session; `reset` marks
@@ -629,6 +647,7 @@ async fn new_account(
     user: &str,
     display_name: &str,
     default_workspace: &str,
+    recovery: Option<refmd_protocol::account::RecoveryKey>,
 ) -> Result<Reply, String> {
     // The account's identifier names its database, so the account is created
     // in memory first and then written to its file.
@@ -637,9 +656,15 @@ async fn new_account(
         Engine::open(Store::open_in_memory(&memory).map_err(|error| error.to_string())?)
             .map_err(engine_error)?;
     let timestamp = now();
-    let created = engine
-        .create_account_named(&super::session::browser_description(), timestamp)
-        .map_err(engine_error)?;
+    let description = super::session::browser_description();
+    let created = match recovery {
+        Some(recovery) => engine
+            .create_account_with_recovery(&description, recovery, timestamp)
+            .map_err(engine_error)?,
+        None => engine
+            .create_account_named(&description, timestamp)
+            .map_err(engine_error)?,
+    };
     let workspace_name = default_workspace.trim();
     let workspace_name = if workspace_name.is_empty() {
         "Personal"

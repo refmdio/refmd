@@ -402,15 +402,17 @@ impl SignedIn {
         self,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
-        self.create_account_inner(None, None, created)
+        self.create_account_inner(None, None, None, created)
     }
 
-    /// Creates the user's account on this device with a required display name
-    /// and an initial personal workspace, and opens its session.
+    /// Creates the user's account on this device with a required display name,
+    /// an initial personal workspace, and an optional pre-generated recovery
+    /// key, and opens its session.
     pub fn create_account_with_profile(
         self,
         display_name: &str,
         default_workspace: &str,
+        recovery_key: Option<refmd_protocol::account::RecoveryKey>,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
         let display_name = display_name.trim();
@@ -425,13 +427,14 @@ impl SignedIn {
         } else {
             workspace
         };
-        self.create_account_inner(Some(display_name), Some(workspace), created)
+        self.create_account_inner(Some(display_name), Some(workspace), recovery_key, created)
     }
 
     fn create_account_inner(
         self,
         display_name: Option<&str>,
         default_workspace: Option<&str>,
+        recovery_key: Option<refmd_protocol::account::RecoveryKey>,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
         if let Some(account) = self.account {
@@ -440,8 +443,13 @@ impl SignedIn {
         // The account's identifier names its database, so the account is
         // created in memory first and then written to its file.
         let mut engine = Engine::open(Store::open_in_memory(&DatabaseKey::generate()?)?)?;
-        let created_account =
-            engine.create_account_named(&device_description(self.options.client), created)?;
+        let description = device_description(self.options.client);
+        let created_account = match recovery_key {
+            Some(recovery) => {
+                engine.create_account_with_recovery(&description, recovery, created)?
+            }
+            None => engine.create_account_named(&description, created)?,
+        };
         if let Some(workspace_name) = default_workspace {
             engine.create_workspace(workspace_name, created)?;
         }

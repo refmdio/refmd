@@ -82,11 +82,13 @@ pub enum Call {
     /// account.
     Start,
     /// Creates the signed-in user's account in this browser, as its first
-    /// device, with the user's display name and an initial personal workspace,
-    /// and opens its session.
+    /// device, with the user's display name, an initial personal workspace,
+    /// and the recovery key already copied or downloaded by the user, and
+    /// opens its session.
     CreateAccount {
         display_name: String,
         default_workspace: String,
+        recovery_key: String,
     },
     /// Starts over with a new account for the signed-in user, who lost every
     /// device and the recovery key, from a browser waiting to be added; the
@@ -843,7 +845,9 @@ pub enum Start {
     /// The browser has no session with the server.
     SignedOut,
     /// The user has no account yet; this browser can create it.
-    NeedsAccount,
+    NeedsAccount {
+        recovery_key: String,
+    },
     /// The user's account was created on another device, which must add this
     /// browser.
     OtherDevice,

@@ -1321,7 +1321,7 @@ mod audit;
 mod palette;
 mod panels;
 mod references;
-mod transfer;
+pub(crate) mod transfer;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use transfer::picker::pick_file;
