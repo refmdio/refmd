@@ -757,6 +757,9 @@ impl<B: Hooks> Workbench<B> {
         if document.is_folder() {
             self.folder = Some(resource);
             B::folder_selected(self, resource, window, cx);
+            if let Some(workspace) = self.workspace {
+                self.notify_folder_opened(workspace, resource, window, cx);
+            }
             cx.notify();
             return;
         }
@@ -1056,6 +1059,13 @@ impl<B: Hooks> Workbench<B> {
         for document in entries {
             let folder = document.is_folder();
             let resource = document.resource;
+            let decoration = self
+                .workspace
+                .and_then(|workspace| self.tree_decoration(workspace, resource))
+                .cloned();
+            if decoration.as_ref().is_some_and(|dec| dec.hidden) {
+                continue;
+            }
             let active = if folder {
                 self.folder == Some(resource) && selected.is_none()
             } else {
@@ -1071,7 +1081,12 @@ impl<B: Hooks> Workbench<B> {
                 folder,
                 selected: active,
                 theme: Some(within(&chain(&["window", "sidebar", "tree"]), part)),
-                detail: None,
+                detail: decoration
+                    .as_ref()
+                    .and_then(|dec| dec.badge.clone())
+                    .map(SharedString::from),
+                icon: decoration.as_ref().and_then(|dec| dec.icon.clone()),
+                color: decoration.and_then(|dec| dec.color),
             });
             if folder {
                 self.tree(Some(resource), selected, depth + 1, rows);
@@ -1214,6 +1229,9 @@ impl<B: Hooks> Render for Workbench<B> {
         // what plugins opened in answer to the user shows; those that ask
         // are told when the workspace's documents change.
         self.sync_own_views(cx);
+        self.sync_status_items(cx);
+        self.sync_document_headers(cx);
+        self.sync_tree_decorations(cx);
         self.sync_client_calls(window, cx);
         self.apply_openings(window, cx);
         self.apply_pending_position(window, cx);

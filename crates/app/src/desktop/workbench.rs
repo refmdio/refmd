@@ -590,9 +590,15 @@ impl Workbench {
             let panel =
                 cx.new(|cx| crate::shared::plugins::panel::PluginsPanel::new(admin, window, cx));
             let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-                let crate::shared::plugins::panel::PluginsEvent::RunCommand { plugin, command } =
-                    event;
-                this.run_plugin_command(plugin, command, window, cx);
+                use crate::shared::plugins::panel::PluginsEvent;
+                match event {
+                    PluginsEvent::RunCommand { plugin, command } => {
+                        this.run_plugin_command(plugin, command, window, cx);
+                    }
+                    PluginsEvent::OpenSettings { plugin } => {
+                        this.open_plugin_settings(plugin, window, cx);
+                    }
+                }
             });
             self.subscriptions.push(subscription);
             self.extra.plugins = Some(panel);

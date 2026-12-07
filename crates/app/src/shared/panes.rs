@@ -305,6 +305,18 @@ impl<B: Hooks> Workbench<B> {
             };
             // A short line between two tabs neither of which is shown.
             let separated = !selected && index + 1 < count && index + 1 != active;
+            let decoration = pane
+                .tabs
+                .get(index)
+                .and_then(|tab| tab.document())
+                .and_then(|(ws, res)| self.tree_decoration(ws, res))
+                .cloned();
+            let tab_color = decoration
+                .as_ref()
+                .and_then(|dec| dec.color.as_ref())
+                .map(|color| color.resolve(cx));
+            let tab_icon = decoration.as_ref().and_then(|dec| dec.icon.clone());
+            let tab_badge = decoration.and_then(|dec| dec.badge);
             let label: SharedString = title.clone().into();
             let part = PartName::new("tab").state(States::SELECTED, selected);
             let close = Button::new(ElementId::NamedInteger(
@@ -369,7 +381,31 @@ impl<B: Hooks> Workbench<B> {
                     )
                 })
                 .themed(&within(&bar_chain, part), cx)
-                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                .when_some(tab_icon, |this, icon| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .when_some(tab_color, |this, color| this.text_color(color))
+                            .child(icon.icon().xsmall()),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when_some(tab_color, |this, color| this.text_color(color))
+                        .child(label.clone()),
+                )
+                .when_some(tab_badge, |this, badge| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(badge),
+                    )
+                })
                 .when(!empty, |this| this.child(close))
                 .when(insert_before, |this| this.child(insertion(true)))
                 .when(insert_after, |this| this.child(insertion(false)))
@@ -1025,7 +1061,8 @@ impl<B: Hooks> Workbench<B> {
                 None => Self::render_missing_plugin(kind, id, cx),
             };
         }
-        match tab.mode {
+        let headers = self.render_document_headers((workspace, resource));
+        let main = match tab.mode {
             Mode::Source => open.editor.clone().into_any_element(),
             Mode::Rendered => match &open.rendered {
                 Some(rendered) => rendered.clone().into_any_element(),
@@ -1080,6 +1117,15 @@ impl<B: Hooks> Workbench<B> {
                     .child(div().flex_1().min_h_0().w_full().child(body))
                     .into_any_element()
             }
+        };
+        if headers.is_empty() {
+            main
+        } else {
+            v_flex()
+                .size_full()
+                .children(headers)
+                .child(div().flex_1().min_h_0().w_full().child(main))
+                .into_any_element()
         }
     }
 }

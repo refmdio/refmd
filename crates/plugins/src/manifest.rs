@@ -60,21 +60,45 @@ pub struct Contributions {
     pub commands: Vec<serde_json::Value>,
     #[serde(default)]
     pub renderers: Vec<Renderer>,
+    /// Inline parts drawn inside Markdown text (section 6.4).
+    #[serde(default)]
+    pub inline: Vec<serde_json::Value>,
     #[serde(default)]
     pub document_types: Vec<serde_json::Value>,
     #[serde(default)]
     pub editor: Option<serde_json::Value>,
+    /// Completion providers in the editors (section 6.6).
+    #[serde(default)]
+    pub completion: Vec<serde_json::Value>,
     #[serde(default)]
     pub processing: Vec<serde_json::Value>,
     #[serde(default)]
     pub tasks: Vec<Task>,
-    /// Views of the plugin's own, not of a document, shown in a tab or the
-    /// right sidebar (section 6.10).
+    /// Views of the plugin's own, not of a document, shown in a tab or a
+    /// sidebar (section 6.10).
     #[serde(default)]
     pub views: Vec<serde_json::Value>,
+    /// Previews that replace Markdown rendering for matching documents (6.12).
+    #[serde(default)]
+    pub previews: Vec<serde_json::Value>,
+    /// Status bar items (section 6.13).
+    #[serde(default)]
+    pub status_bar: Vec<serde_json::Value>,
+    /// Views above matching Markdown documents (section 6.14).
+    #[serde(default)]
+    pub headers: Vec<serde_json::Value>,
+    /// File tree and tab decorations and folder clicks (section 6.15).
+    #[serde(default)]
+    pub file_tree: Option<serde_json::Value>,
+    /// Whether the plugin has a settings view (section 6.16).
+    #[serde(default)]
+    pub settings: bool,
     /// The events the client sends the plugin (section 6.17).
     #[serde(default)]
     pub events: Vec<String>,
+    /// Viewers of attached files by media type (section 6.19).
+    #[serde(default)]
+    pub viewers: Vec<serde_json::Value>,
 }
 
 /// A renderer of fenced code blocks.

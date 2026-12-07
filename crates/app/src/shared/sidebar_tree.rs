@@ -52,6 +52,9 @@ pub struct TreeRow {
     pub theme: Option<Chain>,
     /// Text shown after the title, such as that it is not synced yet.
     pub detail: Option<SharedString>,
+    /// Optional icon and text color from a file-tree decorating plugin (6.15).
+    pub icon: Option<super::plugins::icon::PluginIcon>,
+    pub color: Option<super::plugins::chrome::TreeColor>,
 }
 
 type Open = Rc<dyn Fn(ItemId, &mut Window, &mut App)>;
@@ -430,9 +433,20 @@ impl RenderOnce for KeyboardTree {
                                     .flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap_2()
+                                    .items_center()
+                                    .gap_1p5()
                                     .justify_between()
                                     .overflow_x_hidden()
+                                    .when_some(row.icon.clone(), |this, icon| {
+                                        this.child(
+                                            div()
+                                                .flex_none()
+                                                .when_some(row.color.clone(), |this, color| {
+                                                    this.text_color(color.resolve(cx))
+                                                })
+                                                .child(icon.icon().xsmall()),
+                                        )
+                                    })
                                     .map(|this| match field {
                                         Some(input) => {
                                             let cancel = self.cancel.clone();
@@ -452,9 +466,16 @@ impl RenderOnce for KeyboardTree {
                                                     .child(Input::new(&input).xsmall()),
                                             )
                                         }
-                                        None => {
-                                            this.child(div().truncate().child(row.title.clone()))
-                                        }
+                                        None => this.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .when_some(row.color.clone(), |this, color| {
+                                                    this.text_color(color.resolve(cx))
+                                                })
+                                                .child(row.title.clone()),
+                                        ),
                                     })
                                     .when_some(row.detail.clone(), |this, detail| {
                                         this.child(
@@ -570,6 +591,8 @@ mod tests {
             selected: false,
             theme: None,
             detail: None,
+            icon: None,
+            color: None,
         }
     }
 

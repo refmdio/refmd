@@ -1534,6 +1534,7 @@ impl<B: Hooks> Workbench<B> {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .themed(&chain(&["window", "status-bar"]), cx)
+            .children(self.render_status_items())
             .when_some(counts, |this, (words, characters)| {
                 this.child(div().id("document-counts").test_support().child(format!(
                     "{} {}",

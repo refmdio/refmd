@@ -296,6 +296,13 @@ pub struct PluginView {
     focused_field: Option<String>,
     /// The scrolling of a view that fills its place.
     scroll: ScrollHandle,
+    /// Throttled `view.text` updates for previews and selection-following
+    /// status bar items (sections 6.12 and 6.13).
+    pending_text: Option<(Option<String>, (usize, usize))>,
+    sending_text: bool,
+    last_text_sent: Option<std::time::Instant>,
+    last_text: Option<String>,
+    last_selection: Option<(usize, usize)>,
 }
 
 impl EventEmitter<PluginViewEvent> for PluginView {}
@@ -379,6 +386,11 @@ impl PluginView {
             markdowns: RefCell::default(),
             focused_field: None,
             scroll: ScrollHandle::new(),
+            pending_text: None,
+            sending_text: false,
+            last_text_sent: None,
+            last_text: None,
+            last_selection: None,
         }
     }
 
@@ -626,6 +638,88 @@ impl PluginView {
     /// Applies updates pushed by `view.update` (section 5.9).
     pub fn apply_updates(&mut self, updates: Value, cx: &mut Context<Self>) {
         self.answer(json!({ "updates": updates }), cx);
+    }
+
+    /// Sends `view.text` with the active document's text and selection, at
+    /// most every 50 ms and only the latest while busy (sections 6.12, 6.13).
+    pub fn send_text(&mut self, text: &str, selection: (usize, usize), cx: &mut Context<Self>) {
+        let text_changed = self.last_text.as_deref() != Some(text);
+        let selection_changed = self.last_selection != Some(selection);
+        if !text_changed && !selection_changed {
+            return;
+        }
+        let next_text = if text_changed {
+            self.last_text = Some(text.to_owned());
+            Some(text.to_owned())
+        } else {
+            None
+        };
+        self.last_selection = Some(selection);
+        self.pending_text = match self.pending_text.take() {
+            Some((Some(prev), _)) if next_text.is_none() => Some((Some(prev), selection)),
+            _ => Some((next_text, selection)),
+        };
+        if self.sending_text {
+            return;
+        }
+        self.sending_text = true;
+        let delay = self.last_text_sent.and_then(|last| {
+            std::time::Duration::from_millis(50).checked_sub(last.elapsed())
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(delay) = delay {
+                cx.background_executor().timer(delay).await;
+            }
+            loop {
+                let request = this
+                    .update(cx, |this, cx| {
+                        let Some((text, (start, end))) = this.pending_text.take() else {
+                            this.sending_text = false;
+                            return None;
+                        };
+                        this.last_text_sent = Some(std::time::Instant::now());
+                        let mut params = json!({
+                            "instance": this.instance,
+                            "view": this.view,
+                            "selection": { "start": start, "end": end },
+                        });
+                        if let Some(text) = text {
+                            params["text"] = text.into();
+                        }
+                        this.give(&mut params);
+                        let reply =
+                            this.host
+                                .request(&this.plugin, "view.text", params, this.context(), cx);
+                        Some((this.host.clone(), reply))
+                    })
+                    .ok()
+                    .flatten();
+                let Some((host, reply)) = request else {
+                    return;
+                };
+                let result = reply.await;
+                let wrote = host.take_wrote();
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if wrote {
+                            cx.emit(PluginViewEvent::Wrote);
+                        }
+                        if let Ok(answer) = result {
+                            this.answer(answer, cx);
+                        }
+                        let more = this.pending_text.is_some();
+                        if !more {
+                            this.sending_text = false;
+                        }
+                        more
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Shows a view answer (section 5.1): a whole view, or updates.
@@ -3074,12 +3168,13 @@ impl Render for PluginView {
         // Views that fill their place scroll in it, and are measured by it.
         let fills = matches!(
             self.place,
-            "document" | "tab" | "sidebar" | "left" | "preview"
+            "document" | "tab" | "sidebar" | "left" | "preview" | "fullscreen" | "attachment"
         );
+        let inline_place = matches!(self.place, "status" | "widget" | "inline");
         div()
             .id(self.id.clone())
             .test_support()
-            .w_full()
+            .when(!inline_place, |this| this.w_full())
             .when(fills, |this| {
                 this.size_full()
                     .overflow_y_scroll()
@@ -3099,7 +3194,7 @@ impl Render for PluginView {
             .relative()
             .child(
                 div()
-                    .w_full()
+                    .when(!inline_place, |this| this.w_full())
                     .when(fills, |this| this.min_h_full())
                     .children(children),
             )

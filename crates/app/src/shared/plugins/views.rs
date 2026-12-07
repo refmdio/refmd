@@ -376,6 +376,14 @@ impl<B: Hooks> Workbench<B> {
             .cloned()
             .chain(self.plugins.side_view.iter().map(|(_, view)| view.clone()))
             .chain(self.plugins.panes.iter().map(|(_, view)| view.clone()))
+            .chain(self.plugins.status_items.iter().map(|(_, view)| view.clone()))
+            .chain(
+                self.plugins
+                    .doc_headers
+                    .values()
+                    .flatten()
+                    .map(|(_, _, view)| view.clone()),
+            )
             .chain(self.plugins.dialog.iter().cloned())
             .chain(
                 self.editing

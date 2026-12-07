@@ -192,3 +192,61 @@ fn checks_what_processors_return() {
     assert_eq!(file.name, "Plan.pdf");
     assert!(read_exported(&json!({ "name": "Plan.pdf", "content": "%%" }), "pdf").is_err());
 }
+
+#[test]
+fn matches_documents_and_reads_chrome_and_choice_contributions() {
+    let contributes = json!({
+        "status_bar": [{ "id": "words", "title": "Words", "follows": "selection" }],
+        "headers": [{ "id": "banner", "when": { "front_matter": { "banner": "*" } } }],
+        "file_tree": { "decorations": true, "folders": true },
+        "settings": true,
+    });
+    let on = [plugin(contributes, true)];
+    let status = status_bar_items(&on);
+    assert_eq!(status.len(), 1);
+    assert!(status[0].follows_selection);
+    let headers = document_headers(&on);
+    assert_eq!(headers.len(), 1);
+    let matcher = headers[0].when.as_ref().unwrap();
+    assert!(matcher.matches("---\nbanner: cover.png\n---\n# Hi\n", &[]));
+    assert!(!matcher.matches("# No banner\n", &[]));
+
+    let tagged = DocumentMatch::parse(&json!({
+        "front_matter": { "slides": true },
+        "tag": "#deck"
+    }))
+    .unwrap();
+    assert!(tagged.matches("---\nslides: true\ntags: [deck]\n---\n", &[]));
+    assert!(tagged.matches("---\nslides: true\n---\n", &["deck".into()]));
+    assert!(!tagged.matches("---\nslides: false\ntags: [deck]\n---\n", &[]));
+
+    assert_eq!(tree_decorators(&on), vec!["org.example.kanban"]);
+    assert_eq!(folder_listeners(&on), vec!["org.example.kanban"]);
+    assert!(has_settings(&on[0]));
+
+    let choice = super::choice::Choice::parse(&json!({
+        "choice": {
+            "id": "template",
+            "placeholder": "Pick one",
+            "search": "dynamic",
+            "text": true,
+            "items": [{ "id": "daily", "label": "Daily", "detail": "Templates" }]
+        }
+    }))
+    .unwrap();
+    assert_eq!(choice.id, "template");
+    assert!(choice.dynamic);
+    assert!(choice.text);
+    assert_eq!(choice.items.len(), 1);
+    assert_eq!(choice.items[0].detail.as_deref(), Some("Templates"));
+
+    assert_eq!(
+        super::chrome::TreeColor::parse("accent"),
+        Some(super::chrome::TreeColor::Accent)
+    );
+    assert!(matches!(
+        super::chrome::TreeColor::parse("#336699"),
+        Some(super::chrome::TreeColor::Hex(_))
+    ));
+    assert_eq!(super::chrome::TreeColor::parse("nope"), None);
+}

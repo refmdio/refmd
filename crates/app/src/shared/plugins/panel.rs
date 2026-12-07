@@ -55,6 +55,8 @@ pub trait PluginAdmin {
 pub enum PluginsEvent {
     /// Run a plugin's command for the active workspace and document.
     RunCommand { plugin: String, command: String },
+    /// Open a plugin's settings view (section 6.16).
+    OpenSettings { plugin: String },
 }
 
 pub struct PluginsPanel {
@@ -768,6 +770,8 @@ impl PluginsPanel {
                 || !plugin.official);
         let open = enabled && expanded;
         let details_id = id.clone();
+        let settings_id = id.clone();
+        let has_settings_view = enabled && plugin.manifest.contributes.settings;
         v_flex()
             .id(("plugin", index))
             .gap_2()
@@ -778,6 +782,7 @@ impl PluginsPanel {
             .child(
                 h_flex()
                     .gap_2()
+                    .items_center()
                     .child(
                         v_flex()
                             .flex_1()
@@ -798,6 +803,19 @@ impl PluginsPanel {
                                 .text_color(muted),
                             ),
                     )
+                    .when(has_settings_view, |this| {
+                        this.child(
+                            Button::new(SharedString::from(format!("plugin-settings-{index}")))
+                                .ghost()
+                                .small()
+                                .label(tr("plugins.settings"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(PluginsEvent::OpenSettings {
+                                        plugin: settings_id.clone(),
+                                    });
+                                })),
+                        )
+                    })
                     .child(
                         Switch::new(SharedString::from(format!("plugin-enabled-{index}")))
                             .accessibility_label(tr_with(

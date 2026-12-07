@@ -102,6 +102,15 @@ pub struct PluginUi {
     pub pending_position: Option<((ItemId, ItemId), super::Position)>,
     /// Applies what plugins ask of the interface as soon as they ask.
     pub client_calls: Option<Task<()>>,
+    /// Status bar items contributed by enabled plugins (section 6.13).
+    pub status_items: Vec<(super::StatusBarItem, Entity<PluginView>)>,
+    /// Document headers above open Markdown documents (section 6.14).
+    #[allow(clippy::type_complexity)]
+    pub doc_headers:
+        std::collections::HashMap<(ItemId, ItemId), Vec<(String, String, Entity<PluginView>)>>,
+    /// File tree and tab decorations by document or folder id (section 6.15).
+    pub tree_decorations: std::collections::HashMap<String, super::chrome::TreeDecoration>,
+    pub tree_decorations_key: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -286,27 +295,16 @@ impl<B: Hooks> Workbench<B> {
             .find(|found| found.plugin == plugin && found.id == command)
             .map(|found| PluginAction::Command(found).title())
             .unwrap_or_else(|| command.to_owned());
-        let reply = host.request(plugin, "command.run", params, documents, cx);
+        let reply = host.request(plugin, "command.run", params, documents.clone(), cx);
         let (plugin, command) = (plugin.to_owned(), command.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let result = reply.await;
             this.update_in(cx, |this, window, cx| {
                 this.after_plugin_request(window, cx);
                 match result {
-                    Ok(view) if view.is_object() => {
-                        let shown = cx.new(|cx| {
-                            PluginView::new(host.clone(), plugin, command, view, window, cx)
-                        });
-                        this.watch_view(&shown, cx);
-                        this.plugins.dialog = Some(shown.clone());
-                        window.open_dialog(
-                            cx,
-                            dialog_part(move |dialog, _, _| {
-                                dialog.title(title.clone()).w(px(520.)).child(shown.clone())
-                            }),
-                        );
+                    Ok(answer) => {
+                        this.handle_command_answer(host, plugin, command, title, answer, documents, window, cx)
                     }
-                    Ok(_) => {}
                     Err(error) => crate::shared::workbench::notify(
                         window,
                         tr_with(
@@ -320,6 +318,76 @@ impl<B: Hooks> Workbench<B> {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows what a command or choice returned: a choice dialog (section 6.2),
+    /// a view in a dialog, or nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_command_answer(
+        &mut self,
+        host: Host,
+        plugin: String,
+        view_id: String,
+        title: String,
+        answer: serde_json::Value,
+        documents: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(choice) = super::choice::Choice::parse(&answer) {
+            self.show_choice(host, plugin, title, choice, documents, window, cx);
+            return;
+        }
+        if answer.is_object() {
+            let shown =
+                cx.new(|cx| PluginView::new(host.clone(), plugin, view_id, answer, window, cx));
+            self.watch_view(&shown, cx);
+            self.plugins.dialog = Some(shown.clone());
+            window.open_dialog(
+                cx,
+                dialog_part(move |dialog, _, _| {
+                    dialog.title(title.clone()).w(px(520.)).child(shown.clone())
+                }),
+            );
+        }
+    }
+
+    /// Opens a plugin's settings view in a dialog (section 6.16).
+    pub fn open_plugin_settings(
+        &mut self,
+        plugin: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let Some(info) = enabled(host.as_ref())
+            .into_iter()
+            .find(|info| info.id == plugin && super::has_settings(info))
+        else {
+            return;
+        };
+        let title = format!("{} — {}", info.name(), tr("plugins.settings"));
+        let shown = cx.new(|cx| {
+            PluginView::open(
+                host.clone(),
+                plugin.to_owned(),
+                "settings",
+                "settings",
+                None,
+                format!("plugin-settings-{plugin}"),
+                cx,
+            )
+        });
+        self.watch_view(&shown, cx);
+        self.plugins.dialog = Some(shown.clone());
+        window.open_dialog(
+            cx,
+            dialog_part(move |dialog, _, _| {
+                dialog.title(title.clone()).w(px(560.)).child(shown.clone())
+            }),
+        );
     }
 
     /// Follows a plugin view's changes to documents and data.

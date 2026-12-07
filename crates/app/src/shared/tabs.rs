@@ -1479,7 +1479,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Gives focus back to what had it before a dialog opened, or to the
     /// workbench, so that the keyboard goes on from there (WCAG 2.4.3).
-    fn return_focus(
+    pub(crate) fn return_focus(
         &mut self,
         previous: Option<FocusHandle>,
         window: &mut Window,

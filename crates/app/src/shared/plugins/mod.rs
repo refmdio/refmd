@@ -4,6 +4,8 @@
 //! processing of documents. Each client runs plugins its own way, the desktop
 //! in Wasmtime and the web client in the browser, behind [`PluginHost`].
 
+pub mod choice;
+pub mod chrome;
 pub mod client;
 pub mod decorations;
 pub mod icon;
@@ -579,6 +581,204 @@ pub fn processors(plugins: &[PluginInfo]) -> Vec<Processor> {
                 })
         })
         .collect()
+}
+
+/// Matches a Markdown document by its front matter or tags (sections 6.12
+/// and 6.14).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentMatch {
+    /// Front-matter keys and expected values; `"*"` matches any value.
+    pub front_matter: Vec<(String, Value)>,
+    /// A tag the document must carry.
+    pub tag: Option<String>,
+}
+
+impl DocumentMatch {
+    pub fn parse(value: &Value) -> Option<Self> {
+        let map = value.as_object()?;
+        let front_matter = map
+            .get("front_matter")
+            .and_then(Value::as_object)
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tag = map
+            .get("tag")
+            .and_then(Value::as_str)
+            .map(|tag| tag.trim_start_matches('#').to_ascii_lowercase())
+            .filter(|tag| !tag.is_empty());
+        Some(Self { front_matter, tag })
+    }
+
+    /// Whether a document with `text` and `tags` matches.
+    pub fn matches(&self, text: &str, tags: &[String]) -> bool {
+        let properties = refmd_markdown::front_matter::of(text);
+        if let Some(wanted) = &self.tag {
+            let in_tags = tags
+                .iter()
+                .any(|tag| tag.trim_start_matches('#').eq_ignore_ascii_case(wanted));
+            let in_front_matter = properties.as_ref().is_some_and(|props| {
+                props.iter().any(|prop| {
+                    prop.key.eq_ignore_ascii_case("tags")
+                        && match &prop.value {
+                            refmd_markdown::front_matter::Value::List(list) => list
+                                .iter()
+                                .any(|tag| tag.trim_start_matches('#').eq_ignore_ascii_case(wanted)),
+                            refmd_markdown::front_matter::Value::Text(tag) => {
+                                tag.trim_start_matches('#').eq_ignore_ascii_case(wanted)
+                            }
+                            _ => false,
+                        }
+                })
+            });
+            if !in_tags && !in_front_matter {
+                return false;
+            }
+        }
+        if self.front_matter.is_empty() {
+            return true;
+        }
+        let Some(properties) = properties else {
+            return false;
+        };
+        for (key, expected) in &self.front_matter {
+            let Some(property) = properties.iter().find(|property| property.key == *key) else {
+                return false;
+            };
+            if expected.as_str() == Some("*") {
+                continue;
+            }
+            if !front_matter_equals(&property.value, expected) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn front_matter_equals(actual: &refmd_markdown::front_matter::Value, expected: &Value) -> bool {
+    use refmd_markdown::front_matter::Value as Fm;
+    match (actual, expected) {
+        (Fm::Flag(a), Value::Bool(b)) => a == b,
+        (Fm::Text(a), Value::String(b)) => a == b,
+        (Fm::Text(a), Value::Number(b)) => a == &b.to_string(),
+        (Fm::List(items), Value::String(b)) => items.iter().any(|item| item == b),
+        (Fm::List(items), Value::Array(expected)) => {
+            items.len() == expected.len()
+                && items
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| b.as_str() == Some(a.as_str()))
+        }
+        (Fm::Empty, Value::Null) => true,
+        _ => false,
+    }
+}
+
+/// A status bar item a plugin contributes (section 6.13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusBarItem {
+    pub plugin: String,
+    pub id: String,
+    pub title: String,
+    pub follows_selection: bool,
+}
+
+/// The status bar items of the plugins that are turned on.
+pub fn status_bar_items(plugins: &[PluginInfo]) -> Vec<StatusBarItem> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .status_bar
+                .iter()
+                .filter_map(|item| {
+                    Some(StatusBarItem {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&item["id"])?,
+                        title: localized(&item["title"]),
+                        follows_selection: item["follows"].as_str() == Some("selection"),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// A document header view a plugin contributes (section 6.14).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentHeader {
+    pub plugin: String,
+    pub id: String,
+    pub when: Option<DocumentMatch>,
+}
+
+/// The document headers of the plugins that are turned on.
+pub fn document_headers(plugins: &[PluginInfo]) -> Vec<DocumentHeader> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .headers
+                .iter()
+                .filter_map(|header| {
+                    Some(DocumentHeader {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&header["id"])?,
+                        when: DocumentMatch::parse(&header["when"]),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// The plugins that are turned on and decorate the file tree and tabs
+/// (section 6.15).
+pub fn tree_decorators(plugins: &[PluginInfo]) -> Vec<String> {
+    plugins
+        .iter()
+        .filter(|plugin| {
+            plugin.enabled
+                && plugin
+                    .manifest
+                    .contributes
+                    .file_tree
+                    .as_ref()
+                    .is_some_and(|tree| tree["decorations"] == Value::Bool(true))
+        })
+        .map(|plugin| plugin.id.clone())
+        .collect()
+}
+
+/// The plugins that are turned on and listen to folder clicks (section 6.15).
+pub fn folder_listeners(plugins: &[PluginInfo]) -> Vec<String> {
+    plugins
+        .iter()
+        .filter(|plugin| {
+            plugin.enabled
+                && plugin
+                    .manifest
+                    .contributes
+                    .file_tree
+                    .as_ref()
+                    .is_some_and(|tree| tree["folders"] == Value::Bool(true))
+        })
+        .map(|plugin| plugin.id.clone())
+        .collect()
+}
+
+/// Whether an installed plugin contributes a settings view (section 6.16).
+pub fn has_settings(plugin: &PluginInfo) -> bool {
+    plugin.enabled && plugin.manifest.contributes.settings
 }
 
 /// The host of a client, if it runs plugins.
