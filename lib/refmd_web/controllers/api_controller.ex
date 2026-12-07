@@ -20,6 +20,7 @@ defmodule RefmdWeb.ApiController do
 
     json(conn, %{
       token: RefmdWeb.SocketToken.issue(user),
+      user: user.id,
       account: encode_id(user.account_id),
       expires_in: RefmdWeb.SocketToken.max_age()
     })

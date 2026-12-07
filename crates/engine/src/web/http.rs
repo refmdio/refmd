@@ -18,6 +18,8 @@ use super::messages::{decode_id, encode_id};
 /// A credential for the server's socket.
 pub struct SocketToken {
     pub token: Zeroizing<String>,
+    /// The server-side user identifier of the signed-in session.
+    pub user: String,
     /// The account bound to the user, if the user has created one.
     pub account: Option<Id>,
 }
@@ -153,12 +155,17 @@ pub async fn socket_token() -> Result<SocketToken, TokenError> {
         .filter(|_| status == 200)
         .ok_or(TokenError::Server(status))?;
     let token = json["token"].as_str().ok_or(TokenError::Server(status))?;
+    let user = json["user"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or(TokenError::Server(status))?;
     let account = match json["account"].as_str() {
         Some(text) => Some(decode_id(text).ok_or(TokenError::Server(status))?),
         None => None,
     };
     Ok(SocketToken {
         token: Zeroizing::new(token.to_owned()),
+        user: user.to_owned(),
         account,
     })
 }

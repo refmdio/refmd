@@ -376,14 +376,16 @@ async fn start_session(wait: bool) -> Result<Start, String> {
         return Ok(Start::OpenElsewhere);
     }
     opfs::install().await?;
-    let account = match http::socket_token().await {
+    let (account, owner_user) = match http::socket_token().await {
         Ok(token) => match token.account {
-            Some(account) => account,
+            Some(account) => (account, Some(token.user)),
             // An account created here whose first submission has not been
-            // stored yet is not bound to the user; its session binds it.
-            None => match local_accounts().await?.as_slice() {
-                [account] => *account,
-                _ => return Ok(Start::NeedsAccount),
+            // stored yet is not bound to the user; only open one recorded as
+            // belonging to this signed-in user so another user's leftover
+            // local data is never opened.
+            None => match owned_local_account(&token.user).await? {
+                Some(account) => (account, Some(token.user)),
+                None => return Ok(Start::NeedsAccount),
             },
         },
         Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
@@ -398,7 +400,7 @@ async fn start_session(wait: bool) -> Result<Start, String> {
                 .flatten()
                 .and_then(|last| decode_id(&last));
             match super::offline::offline_account(&local_accounts().await?, last) {
-                Some(account) => account,
+                Some(account) => (account, None),
                 None => return Err(error.to_string()),
             }
         }
@@ -428,6 +430,9 @@ async fn start_session(wait: bool) -> Result<Start, String> {
         Err(Error::Store(StoreError::Incompatible)) => return Ok(incompatible()),
         Err(error) => return Err(engine_error(error)),
     };
+    if let Some(user) = owner_user {
+        let _ = keys::set_owner(&encode_id(&account), &user).await;
+    }
     open(engine, account);
     Ok(Start::Open {
         account: encode_id(&account),
@@ -453,9 +458,9 @@ async fn add_this_device() -> Result<Start, String> {
         return Ok(Start::OpenElsewhere);
     }
     opfs::install().await?;
-    let account = match http::socket_token().await {
+    let (account, user) = match http::socket_token().await {
         Ok(token) => match token.account {
-            Some(account) => account,
+            Some(account) => (account, token.user),
             None => return Ok(Start::NeedsAccount),
         },
         Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
@@ -483,6 +488,7 @@ async fn add_this_device() -> Result<Start, String> {
     drop(engine);
     let store = Store::open(&path, &key).map_err(|error| error.to_string())?;
     let engine = Engine::open(store).map_err(engine_error)?;
+    let _ = keys::set_owner(&encode_id(&account), &user).await;
     open(engine, account);
     Ok(Start::Open {
         account: encode_id(&account),
@@ -497,6 +503,26 @@ async fn local_accounts() -> Result<Vec<Id>, String> {
         .filter_map(|name| name.strip_prefix('/')?.strip_suffix(".db"))
         .filter_map(decode_id)
         .collect())
+}
+
+/// The single local account recorded as owned by `user`, if any.
+async fn owned_local_account(user: &str) -> Result<Option<Id>, String> {
+    let mut matched = None;
+    for account in local_accounts().await? {
+        let encoded = encode_id(&account);
+        if keys::owner(&encoded)
+            .await
+            .map_err(|error| error.to_string())?
+            .as_deref()
+            == Some(user)
+        {
+            if matched.is_some() {
+                return Ok(None);
+            }
+            matched = Some(account);
+        }
+    }
+    Ok(matched)
 }
 
 fn opfs_names() -> Result<Vec<String>, String> {
@@ -559,14 +585,14 @@ async fn create_account(display_name: String, default_workspace: String) -> Resu
         return Err("your notes are open in another tab".into());
     }
     opfs::install().await?;
-    match http::socket_token().await {
+    let user = match http::socket_token().await {
         Ok(token) if token.account.is_some() => {
             return Err("this user's account was created on another device".into());
         }
-        Ok(_) => {}
+        Ok(token) => token.user,
         Err(error) => return Err(error.to_string()),
-    }
-    new_account(false, Some(display_name), default_workspace).await
+    };
+    new_account(false, &user, Some(display_name), default_workspace).await
 }
 
 /// Starts over with a new account for the signed-in user, who lost every
@@ -583,23 +609,23 @@ async fn reset_account(
     if !waiting {
         return Err("this browser holds the account".into());
     }
+    let user = http::socket_token()
+        .await
+        .map_err(|error| error.to_string())?
+        .user;
     let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
         return Err(Error::NoAccount.to_string());
     };
-    let previous = session.account();
-    session.stop();
-    drop(session);
-    opfs::remove(&database(&previous))?;
-    keys::delete(&key_name(&previous))
-        .await
-        .map_err(|error| error.to_string())?;
-    new_account(true, display_name, default_workspace).await
+    let previous = stop_session(session).await;
+    delete_account_files(previous).await?;
+    new_account(true, &user, display_name, default_workspace).await
 }
 
 /// Creates an account in this browser and opens its session; `reset` marks
 /// it as replacing the user's previous account.
 async fn new_account(
     reset: bool,
+    user: &str,
     display_name: Option<String>,
     default_workspace: String,
 ) -> Result<Reply, String> {
@@ -647,11 +673,47 @@ async fn new_account(
     drop(engine);
     let store = Store::open(&path, &key).map_err(|error| error.to_string())?;
     let engine = Engine::open(store).map_err(engine_error)?;
+    keys::set_owner(&encode_id(&account), user)
+        .await
+        .map_err(|error| error.to_string())?;
     open(engine, account);
     Ok(Reply::AccountCreated {
         account: encode_id(&account),
         recovery_key: created.recovery_key.to_string(),
     })
+}
+
+/// Stops `session` and waits until the synchronization loop releases the
+/// engine so its database file can be deleted.
+async fn stop_session(session: WebSession) -> Id {
+    let account = session.account();
+    let engine = session.engine().clone();
+    session.stop();
+    drop(session);
+    for _ in 0..50 {
+        if Rc::strong_count(&engine) == 1 {
+            break;
+        }
+        gloo_timers::future::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    drop(engine);
+    account
+}
+
+/// Deletes this browser's database, key, owner record, and last-account entry
+/// for `account`.
+async fn delete_account_files(account: Id) -> Result<(), String> {
+    opfs::remove(&database(&account))?;
+    let encoded = encode_id(&account);
+    keys::delete(&key_name(&account))
+        .await
+        .map_err(|error| error.to_string())?;
+    keys::delete_owner(&encoded)
+        .await
+        .map_err(|error| error.to_string())?;
+    keys::clear_last(&encoded)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Deletes this browser's data and key of an account whose data cannot be
@@ -662,10 +724,7 @@ async fn remove_local_data(account: Id) -> Result<(), String> {
     {
         return Err("the account is open".to_owned());
     }
-    opfs::remove(&database(&account))?;
-    keys::delete(&key_name(&account))
-        .await
-        .map_err(|error| error.to_string())
+    delete_account_files(account).await
 }
 
 /// Stops synchronizing and deletes this browser's data and key of the
@@ -674,23 +733,8 @@ async fn sign_out() -> Result<(), String> {
     let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
         return Ok(());
     };
-    let account = session.account();
-    let engine = session.engine().clone();
-    session.stop();
-    drop(session);
-    // The synchronization loop holds the engine until it notices the stop,
-    // and its database file can be deleted only once it is closed.
-    for _ in 0..50 {
-        if Rc::strong_count(&engine) == 1 {
-            break;
-        }
-        gloo_timers::future::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    drop(engine);
-    opfs::remove(&database(&account))?;
-    keys::delete(&key_name(&account))
-        .await
-        .map_err(|error| error.to_string())?;
+    let account = stop_session(session).await;
+    delete_account_files(account).await?;
     post(&WorkerMessage::Status {
         status: Status::SignedOut,
     });

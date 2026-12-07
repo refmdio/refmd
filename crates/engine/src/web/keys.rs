@@ -254,6 +254,46 @@ pub async fn last() -> Result<Option<String>, WebKeyError> {
     Ok(get(&database, LAST_ACCOUNT).await?.as_string())
 }
 
+/// Clears the last-account record if it names `account`.
+pub async fn clear_last(account: &str) -> Result<(), WebKeyError> {
+    let database = open().await?;
+    if get(&database, LAST_ACCOUNT).await?.as_string().as_deref() == Some(account) {
+        let store = store(&database, IdbTransactionMode::Readwrite)?;
+        request(&store.delete(&JsValue::from_str(LAST_ACCOUNT))?).await?;
+    }
+    Ok(())
+}
+
+fn owner_entry(account: &str) -> String {
+    format!("owner:{account}")
+}
+
+/// Records which server-side user owns this browser's local data for `account`.
+pub async fn set_owner(account: &str, user: &str) -> Result<(), WebKeyError> {
+    let database = open().await?;
+    let store = store(&database, IdbTransactionMode::Readwrite)?;
+    request(&store.put_with_key(
+        &JsValue::from_str(user),
+        &JsValue::from_str(&owner_entry(account)),
+    )?)
+    .await?;
+    Ok(())
+}
+
+/// The server-side user recorded as the owner of `account`, if any.
+pub async fn owner(account: &str) -> Result<Option<String>, WebKeyError> {
+    let database = open().await?;
+    Ok(get(&database, &owner_entry(account)).await?.as_string())
+}
+
+/// Deletes the recorded owner for `account`.
+pub async fn delete_owner(account: &str) -> Result<(), WebKeyError> {
+    let database = open().await?;
+    let store = store(&database, IdbTransactionMode::Readwrite)?;
+    request(&store.delete(&JsValue::from_str(&owner_entry(account)))?).await?;
+    Ok(())
+}
+
 /// Deletes the key stored under `name`.
 pub async fn delete(name: &str) -> Result<(), WebKeyError> {
     let database = open().await?;

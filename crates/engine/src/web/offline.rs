@@ -24,14 +24,12 @@ pub const RETRY_DELAYS: [Duration; 6] = [
 pub const OFFLINE_CHECK: Duration = Duration::from_secs(60);
 
 /// The account to open when the server cannot say whose session this is:
-/// the one opened last, if this browser still holds it, or the only one it
-/// holds. Its data and key are this browser's own; the session that opens
-/// it asks the server again when it is reached, and ends if the user is
-/// signed out.
+/// only the one opened last, if this browser still holds it. Never falls back
+/// to an unrelated local account, so signing out leaves no other user's data
+/// accessible offline.
 pub fn offline_account(local: &[Id], last: Option<Id>) -> Option<Id> {
-    match (last, local) {
-        (Some(last), _) if local.contains(&last) => Some(last),
-        (_, [only]) => Some(*only),
+    match last {
+        Some(last) if local.contains(&last) => Some(last),
         _ => None,
     }
 }
@@ -85,14 +83,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_last_or_only_account_opens_without_the_server() {
+    fn only_the_last_opened_account_opens_without_the_server() {
         let (a, b) = (Id([1; 16]), Id([2; 16]));
         assert_eq!(offline_account(&[a, b], Some(b)), Some(b));
-        assert_eq!(offline_account(&[a], None), Some(a));
+        assert_eq!(offline_account(&[a], Some(a)), Some(a));
+        assert_eq!(offline_account(&[a], None), None, "signed out or unknown");
         assert_eq!(
             offline_account(&[a], Some(b)),
-            Some(a),
-            "the last one is gone"
+            None,
+            "never fall back to another account when the last one is gone"
         );
         assert_eq!(offline_account(&[a, b], None), None, "which one is unknown");
         assert_eq!(offline_account(&[], Some(a)), None);
