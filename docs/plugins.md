@@ -91,7 +91,7 @@ A view answer is defined in section 5.1, and a choice in section 6.2.
 | `editor.paste` | `document`, `selection`, `items`; `drop`, a boolean | `{"handled"}`, with `insert` and `attachments` when handled |
 | `decoration.activate` | `document`, `decoration`, the identifier of a decoration | `null`, a view answer to show beside it, or a choice |
 | `completion.query` | `document`, `completion`, `trigger`, `query`, `position` | `{"items"}` (section 6.6) |
-| `view.open` | `instance`; `view`; `place` (section 5.1); `document`, `workspace`, `text`, and `selection` where the place has them; `theme`; `language` | A view answer |
+| `view.open` | `instance`; `view`; `place` (section 5.1); `document`, `workspace`, `attachment`, `text`, and `selection` where the place has them; `theme`; `language` | A view answer |
 | `view.event` | `instance`, `view`, and `event` (section 5.4); `document`, for a view of a document or a part of one | `null`, or a view answer |
 | `view.text` | `instance`, `document`; `text`, when it changed; `selection` | `null`, or a view answer |
 | `view.theme` | `instance`, `theme` | `null`, or a view answer |
@@ -325,6 +325,7 @@ in the pane's header, which send `click` events with their `id`.
 | `status` | A status bar item | 6.13 |
 | `header` | A header above a document | 6.14 |
 | `settings` | The plugin's settings | 6.16 |
+| `attachment` | An attachment the plugin views | 6.19 |
 | `fullscreen` | A view shown over the window | 6.18 |
 
 ### 5.2 Templates
@@ -1037,6 +1038,21 @@ a document of its type, or a preview over the whole window, as slides being
 presented; Escape returns to the window. Keys reach the view through
 `data-keys` (section 5.4), as the arrow keys that move between slides.
 
+### 6.19 Attachment viewers
+
+```
+"viewers": [{ "id": "pdf", "title": "PDF", "types": ["application/pdf"] }]
+```
+
+A viewer shows attachments of the media types it lists, as the pages of a
+PDF file. Opening such an attachment, from a link to it or from the
+document's attachments, shows it in a tab with the view the plugin returns
+for `view.open` with `view`, the viewer's identifier, `place` `attachment`,
+`attachment`, and `document`, the document it is attached to; the view's
+requests give the plugin both, so that it reads the attachment with
+`attachment.get` without `documents:read`. The attachment's menu still
+offers to save it or open it in another application.
+
 ## 7. Limits
 
 | Resource | Limit | Desktop | Web |
@@ -1053,8 +1069,8 @@ presented; Escape returns to the window. Keys reach the view through
 
 - **Official plugins** are bundled with the clients, installed and enabled by
   default where the requirements say so, such as the Mermaid and mathematics
-  renderers (F-EDIT-6) and the journal ([Journal](plugins/journal.md),
-  F-EXT-7), and updated with the client. The desktop client
+  renderers (F-EDIT-6), the PDF viewer (F-HIST-2), and the journal
+  ([Journal](plugins/journal.md), F-EXT-7), and updated with the client. The desktop client
   embeds the modules built in `plugins/` (`cargo build --release --target
   wasm32-unknown-unknown`) when they exist at build time. Otherwise, and
   when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
@@ -1232,7 +1248,8 @@ named beside it.
 | Time blocks of the day from tasks, with a line for the current time | A view, dragging, `documents.query`, background tasks |
 | Slides: Markdown on the left, slides on the right, presented in full screen, exported to PDF | A preview, `fullscreen`, `data-keys`, an export format |
 | Mind maps of a document | A preview |
-| Annotating PDF attachments | `attachment.get`, a document type; drawing PDF pages is the plugin's |
+| Viewing PDF attachments | An attachment viewer, as the official PDF viewer does |
+| Annotating PDF attachments | An attachment viewer, plugin data for the annotations |
 | Commands placed in menus and toolbars, and macros of commands | Commands in `menus`, `commands.list`, `commands.run` |
 | Word and character counts of the selection | A status bar item that follows the selection |
 | Reviewing flash cards from documents | A view with `data-keys`, plugin data |

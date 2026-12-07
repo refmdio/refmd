@@ -55,7 +55,8 @@ product does and the qualities it must have.
 - **F-HIST-1** Each document keeps a history of versions. Users can view a past
   version and restore it.
 - **F-HIST-2** Documents can embed attachments, such as images. Attachments are
-  encrypted like content.
+  encrypted like content. PDF attachments are shown in the application, by
+  an official plugin that is installed and enabled by default.
 - **F-HIST-3** Users can import Markdown files and folders, including Obsidian
   vaults, and export documents as Markdown files. Export produces plaintext and
   is an explicit action.
@@ -288,7 +289,8 @@ RefMD is under development. These requirements are not met yet:
   tree decorations, settings, full screen, and the drawing surface, and the
   host functions for metadata, search, attachments, renaming, moving,
   deleting, and the client's commands. The kit for Rust does not embed
-  templates and stylesheets or type the host functions yet.
+  templates and stylesheets or type the host functions yet, and the official
+  PDF viewer (F-HIST-2), an attachment viewer, waits for them.
 - **Platforms** (section 2.1). The desktop client has been tested on Linux
   only: its macOS and Windows packages are built by the release workflow but
   have not been run on those systems. The web client has been tested in
