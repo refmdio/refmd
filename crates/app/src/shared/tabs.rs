@@ -272,6 +272,14 @@ impl<B: Hooks> Workbench<B> {
             OpenMode::Split if self.shell.narrow || typed => OpenMode::Plain,
             mode => mode,
         };
+        // How documents open applies to a document the pane has no tab of
+        // yet; one it has shows as it was left.
+        let open_already = self
+            .editing
+            .layout
+            .focused_pane()
+            .position((workspace, resource))
+            .is_some();
         let mut tab = Tab::new(workspace, resource, title);
         tab.mode = open_mode.mode();
         if std::mem::take(&mut self.editing.new_tab) {
@@ -279,12 +287,13 @@ impl<B: Hooks> Workbench<B> {
         } else {
             self.editing.layout.navigate(tab);
         }
-        // A document open already shows as documents open, too.
-        let pane = self.editing.layout.focused_pane();
-        let (id, index) = (pane.id, pane.active);
-        self.editing.layout.set_mode(id, index, open_mode.mode());
-        if open_mode == OpenMode::Split {
-            self.ensure_view_pane();
+        if !open_already {
+            let pane = self.editing.layout.focused_pane();
+            let (id, index) = (pane.id, pane.active);
+            self.editing.layout.set_mode(id, index, open_mode.mode());
+            if open_mode == OpenMode::Split {
+                self.ensure_view_pane();
+            }
         }
         self.forget_hidden_tabs(cx);
         self.place = Place::Nothing;

@@ -1299,3 +1299,34 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// How documents open applies to a document opened anew: one the pane has
+/// a tab of shows as it was left when it is opened again, as from the
+/// file tree or a link.
+#[gpui_kit::test]
+fn a_document_open_already_keeps_how_it_shows(cx: &mut TestAppContext) {
+    use super::layout::OpenMode;
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(OpenMode::Plain, cx);
+        wb.open_document(ALPHA, window, cx);
+        wb.set_mode(Mode::Preview, window, cx);
+        wb.new_tab(window, cx);
+        wb.open_document(BETA, window, cx);
+    });
+    cx.read(|cx| assert_eq!(workbench.read(cx).mode(), Some(Mode::Source)));
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+    });
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(
+            wb.layout().active_tab().and_then(|tab| tab.document()),
+            Some((WORKSPACE, ALPHA))
+        );
+        assert_eq!(wb.mode(), Some(Mode::Preview), "ALPHA shows as it was left");
+        assert_eq!(wb.layout().focused_pane().tabs.len(), 2);
+    });
+}

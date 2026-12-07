@@ -202,7 +202,7 @@ impl Pane {
         self.tabs.get(self.active)
     }
 
-    fn position(&self, document: (ItemId, ItemId)) -> Option<usize> {
+    pub fn position(&self, document: (ItemId, ItemId)) -> Option<usize> {
         self.tabs
             .iter()
             .position(|tab| tab.document() == Some(document))

@@ -20,7 +20,9 @@ product does and the qualities it must have.
   is chosen per tab. A split view shows plain Markdown with the view in a
   pane beside it, which shows the text as it is typed and follows the
   documents the plain pane shows. How documents open, in one of these or as
-  a split view, is a setting of the device.
+  a split view, is a setting of the device; it applies to a document opened
+  anew, and a document the pane has a tab of shows as it was left. A
+  document of a plugin's type shows in its plugin's view, in one pane.
 - **F-EDIT-3** Documents open in tabs, and the window can be split into
   multiple panes. The layout is restored when the application restarts.
 - **F-EDIT-4** A command palette lists every command. Users can change keyboard
