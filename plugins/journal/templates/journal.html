@@ -14,6 +14,7 @@
       <refmd-icon name="search"></refmd-icon>
       <input id="search" type="search" value="{{ search }}" placeholder="{{ t('search') }}" aria-label="{{ t('search') }}" data-events="input">
     </div>
+    {% if editable %}
     <form id="composer" class="composer" data-keys="Ctrl+Enter Meta+Enter">
       <textarea id="draft" rows="3" placeholder="{{ t('placeholder') }}" aria-label="{{ t('new-entry') }}">{{ draft }}</textarea>
       <div class="composer-bar">
@@ -23,6 +24,7 @@
         <button id="add" class="save" type="submit">{{ t("save") }}</button>
       </div>
     </form>
+    {% endif %}
     {% if message %}<p id="message" class="message{% if message.failed %} failed{% endif %}" role="status">{{ t(message.key) }}</p>{% endif %}
     {% if filtering %}
     <div class="filter-bar">

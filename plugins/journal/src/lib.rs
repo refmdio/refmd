@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use view::{PAGE, State};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.journal","name":{"en":"Journal","ja":"ジャーナル"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Short entries with the time they were written, in a timeline, with tags and the activity of the last weeks.","ja":"日時付きの短いメモをタイムラインに書き留めます。タグで絞り込め、書いた日を一覧できます。"},"format":1,"contributes":{"document_types":[{"id":"journal","name":{"en":"Journal","ja":"ジャーナル"},"icon":"notebook-pen"}]},"messages":{"en":{"entries":"Entries","tags":"Tags","days":"Days","today":"Today","activity":"Activity","search":"Search entries","placeholder":"What's on your mind?","new-entry":"New entry","insert-tag":"Insert a tag","insert-task":"Insert a task","save":"Save","clear":"Clear","more":"Show more","previous-month":"Previous month","next-month":"Next month","frequent-tags":"Tags","actions":"Actions","edit":"Edit","delete":"Delete","cancel":"Cancel","empty":"No entries yet. Write the first one above.","no-matches":"No entries match.","write-first":"Write something to add first.","cannot-empty":"An entry needs some text. Delete it from its menu instead.","changed-elsewhere":"The entry was changed elsewhere meanwhile. It shows as it is now."},"ja":{"entries":"メモ","tags":"タグ","days":"日数","today":"今日","activity":"アクティビティ","search":"メモを検索","placeholder":"いま考えていること","new-entry":"新しいメモ","insert-tag":"タグを挿入","insert-task":"タスクを挿入","save":"保存","clear":"解除","more":"さらに表示","previous-month":"前の月","next-month":"次の月","frequent-tags":"よく使うタグ","actions":"操作","edit":"編集","delete":"削除","cancel":"キャンセル","empty":"まだメモはありません。上の欄に書き留めてみましょう。","no-matches":"一致するメモはありません。","write-first":"書き留める内容を入力してください。","cannot-empty":"メモは空にできません。消すときはメニューから削除してください。","changed-elsewhere":"このメモは他の場所で変更されていました。今の内容を表示しています。"}}}"#
+    r#"{"id":"org.refmd.journal","name":{"en":"Journal","ja":"ジャーナル"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Short entries with the time they were written, in a timeline, with tags and the activity of the last weeks.","ja":"日時付きの短いメモをタイムラインに書き留めます。タグで絞り込め、書いた日を一覧できます。"},"format":1,"contributes":{"document_types":[{"id":"journal","name":{"en":"Journal","ja":"ジャーナル"},"icon":"notebook-pen"}]},"messages":{"en":{"entries":"Entries","tags":"Tags","days":"Days","today":"Today","activity":"Activity","search":"Search entries","placeholder":"What's on your mind?","new-entry":"New entry","insert-tag":"Insert a tag","insert-task":"Insert a task","save":"Save","clear":"Clear","more":"Show more","previous-month":"Previous month","next-month":"Next month","frequent-tags":"Tags","actions":"Actions","edit":"Edit","delete":"Delete","cancel":"Cancel","reply":"Reply","reply-placeholder":"Write a reply…","send-reply":"Reply","delete-reply":"Delete reply","write-reply":"Write a reply first.","empty":"No entries yet. Write the first one above.","no-matches":"No entries match.","write-first":"Write something to add first.","cannot-empty":"An entry needs some text. Delete it from its menu instead.","changed-elsewhere":"The entry was changed elsewhere meanwhile. It shows as it is now."},"ja":{"entries":"メモ","tags":"タグ","days":"日数","today":"今日","activity":"アクティビティ","search":"メモを検索","placeholder":"いま考えていること","new-entry":"新しいメモ","insert-tag":"タグを挿入","insert-task":"タスクを挿入","save":"保存","clear":"解除","more":"さらに表示","previous-month":"前の月","next-month":"次の月","frequent-tags":"よく使うタグ","actions":"操作","edit":"編集","delete":"削除","cancel":"キャンセル","reply":"返信","reply-placeholder":"返信を書く…","send-reply":"返信","delete-reply":"返信を削除","write-reply":"返信内容を入力してください。","empty":"まだメモはありません。上の欄に書き留めてみましょう。","no-matches":"一致するメモはありません。","write-first":"書き留める内容を入力してください。","cannot-empty":"メモは空にできません。消すときはメニューから削除してください。","changed-elsewhere":"このメモは他の場所で変更されていました。今の内容を表示しています。"}}}"#
 );
 
 refmd_plugin_sdk::templates! {
@@ -68,6 +68,28 @@ fn apply(document: &str, edit: entries::Edit) -> Result<(), Error> {
     Ok(())
 }
 
+/// Reads the journal's collaborative metadata (`authors`, `replies`) from
+/// `type_document` plugin data.
+fn read_meta(document: &str) -> view::Meta {
+    call::<_, Value>(
+        "data.get",
+        &json!({ "place": { "type_document": document } }),
+    )
+    .map(|value| view::Meta::from_json(&value))
+    .unwrap_or_default()
+}
+
+/// Saves the journal's collaborative metadata to `type_document` plugin data.
+fn write_meta(document: &str, meta: &view::Meta) {
+    let _ = call::<_, Value>(
+        "data.set",
+        &json!({
+            "place": { "type_document": document },
+            "value": meta.to_json(),
+        }),
+    );
+}
+
 /// The local time now, from the client's clock and time zone.
 fn now() -> Result<clock::Local, Error> {
     let milliseconds: i64 = call("time.now", &Value::Null)?;
@@ -87,6 +109,7 @@ impl Journal {
                     "draft" => state.draft = text_of(value),
                     "search" => state.search = text_of(value),
                     "edit-text" => state.edit_text = text_of(value),
+                    "reply-text" => state.reply_text = text_of(value),
                     _ => {}
                 }
             }
@@ -97,12 +120,30 @@ impl Journal {
             ("search", "input" | "change") => state.search = text_of(value),
             ("draft", "change") => state.draft = text_of(value),
             ("edit-text", "change") => state.edit_text = text_of(value),
-            ("add", "click") | ("composer", "submit" | "key") => {
+            ("reply-text", "change") => state.reply_text = text_of(value),
+            ("add", "click") | ("composer", "submit" | "key") if state.editable => {
                 let local = now()?;
                 let text = read(document)?;
+                let before_ids: std::collections::HashSet<String> = entries::parse(&text)
+                    .into_iter()
+                    .flat_map(|day| day.entries)
+                    .map(|entry| entry.id)
+                    .collect();
                 match entries::add(&text, &local.date(), &local.time(), &state.draft) {
                     Some(edit) => {
                         apply(document, edit)?;
+                        if let Some(author) = state.author.clone() {
+                            let updated = read(document)?;
+                            if let Some(added) = entries::parse(&updated)
+                                .into_iter()
+                                .flat_map(|day| day.entries)
+                                .find(|entry| !before_ids.contains(&entry.id))
+                            {
+                                let mut meta = read_meta(document);
+                                meta.authors.insert(added.id, author);
+                                write_meta(document, &meta);
+                            }
+                        }
                         state.draft.clear();
                         state.message = None;
                         state.day = None;
@@ -110,13 +151,13 @@ impl Journal {
                     None => state.message = Some(("write-first", true)),
                 }
             }
-            ("insert-tag", _) => {
+            ("insert-tag", _) if state.editable => {
                 if !state.draft.is_empty() && !state.draft.ends_with([' ', '\n']) {
                     state.draft.push(' ');
                 }
                 state.draft.push('#');
             }
-            ("insert-task", _) => {
+            ("insert-task", _) if state.editable => {
                 if !state.draft.is_empty() && !state.draft.ends_with('\n') {
                     state.draft.push('\n');
                 }
@@ -131,14 +172,63 @@ impl Journal {
             ("month-prev", _) => state.month -= 1,
             ("month-next", _) => state.month += 1,
             ("cancel-edit", _) => state.editing = None,
-            ("save-edit", _) => {
+            ("cancel-reply", _) => {
+                state.replying = None;
+                state.reply_text.clear();
+            }
+            ("send-reply", "click") | ("reply-form", "submit" | "key") if state.editable => {
+                let Some(entry_id) = state.replying.clone() else {
+                    return Ok(());
+                };
+                let body = state.reply_text.trim().to_owned();
+                if body.is_empty() {
+                    state.message = Some(("write-reply", true));
+                    return Ok(());
+                }
+                let local = now()?;
+                let mut meta = read_meta(document);
+                let list = meta.replies.entry(entry_id).or_default();
+                let reply_id = format!(
+                    "r-{}-{}-{}",
+                    local.date(),
+                    local.time().replace(':', ""),
+                    list.len() + 1
+                );
+                list.push(view::Reply {
+                    id: reply_id,
+                    author: state.author.clone(),
+                    date: local.date(),
+                    time: local.time(),
+                    text: body,
+                });
+                write_meta(document, &meta);
+                state.reply_text.clear();
+                state.replying = None;
+                state.message = None;
+            }
+            ("save-edit", _) if state.editable => {
                 let Some(id) = state.editing.clone() else {
                     return Ok(());
                 };
                 let text = read(document)?;
+                let before_ids: std::collections::HashSet<String> = entries::parse(&text)
+                    .into_iter()
+                    .flat_map(|day| day.entries)
+                    .map(|entry| entry.id)
+                    .collect();
                 match entries::replace(&text, &id, &state.edit_text) {
                     Some(edit) => {
                         apply(document, edit)?;
+                        let updated = read(document)?;
+                        if let Some(renamed) = entries::parse(&updated)
+                            .into_iter()
+                            .flat_map(|day| day.entries)
+                            .find(|entry| !before_ids.contains(&entry.id))
+                        {
+                            let mut meta = read_meta(document);
+                            meta.rename_entry(&id, &renamed.id);
+                            write_meta(document, &meta);
+                        }
                         state.editing = None;
                         state.message = None;
                     }
@@ -165,7 +255,32 @@ impl Journal {
                     if !tag.is_empty() {
                         state.tag = Some(tag);
                     }
-                } else if let Some(id) = target.strip_prefix("edit:") {
+                } else if let Some(id) = target.strip_prefix("reply:")
+                    && state.editable
+                {
+                    if state.replying.as_deref() == Some(id) {
+                        state.replying = None;
+                        state.reply_text.clear();
+                    } else {
+                        state.replying = Some(id.to_owned());
+                        state.reply_text.clear();
+                        state.message = None;
+                    }
+                } else if let Some(rest) = target.strip_prefix("delete-reply:")
+                    && state.editable
+                    && let Some((entry_id, reply_id)) = rest.split_once('|')
+                {
+                    let mut meta = read_meta(document);
+                    if let Some(list) = meta.replies.get_mut(entry_id) {
+                        list.retain(|reply| reply.id != reply_id);
+                        if list.is_empty() {
+                            meta.replies.remove(entry_id);
+                        }
+                        write_meta(document, &meta);
+                    }
+                } else if let Some(id) = target.strip_prefix("edit:")
+                    && state.editable
+                {
                     let text = read(document)?;
                     let found = entries::parse(&text)
                         .into_iter()
@@ -176,10 +291,15 @@ impl Journal {
                         state.editing = Some(entry.id);
                         state.message = None;
                     }
-                } else if let Some(id) = target.strip_prefix("delete:") {
+                } else if let Some(id) = target.strip_prefix("delete:")
+                    && state.editable
+                {
                     let text = read(document)?;
                     if let Some(edit) = entries::remove(&text, id) {
                         apply(document, edit)?;
+                        let mut meta = read_meta(document);
+                        meta.remove_entry(id);
+                        write_meta(document, &meta);
                         state.message = None;
                     }
                 }
@@ -188,14 +308,25 @@ impl Journal {
         Ok(())
     }
 
+    fn sync_user(&mut self, document: &str, params: &Value) {
+        let state = self.views.entry(document.to_owned()).or_default();
+        if let Some(author) = params["author"].as_str().filter(|a| !a.trim().is_empty()) {
+            state.author = Some(author.to_owned());
+        }
+        if let Some(editable) = params["editable"].as_bool() {
+            state.editable = editable;
+        }
+    }
+
     /// The view of `document` as it is now.
     fn view(&self, document: &str, theme: &Value) -> Result<Value, Error> {
         let text = read(document)?;
+        let meta = read_meta(document);
         let today = now()?.days;
         let state = self.views.get(document).cloned().unwrap_or_default();
         Ok(json!({
             "template": "journal",
-            "data": view::data(&text, &state, today, theme, &self.language),
+            "data": view::data_with_meta(&text, &state, &meta, today, theme, &self.language),
         }))
     }
 }
@@ -212,9 +343,11 @@ impl Plugin for Journal {
                 if let Some(language) = params["language"].as_str() {
                     self.language = language.to_owned();
                 }
+                self.sync_user(&document, &params);
                 self.view(&document, &params["theme"])
             }
             "view.event" if params["view"] == "journal" => {
+                self.sync_user(&document, &params);
                 self.event(&document, &params["event"])?;
                 self.view(&document, &params["theme"])
             }

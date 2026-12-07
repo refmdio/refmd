@@ -17,6 +17,135 @@ pub const WEEKS: i64 = 15;
 /// How many entries the timeline shows at first, and more at a time.
 pub const PAGE: usize = 200;
 
+/// One reply attached to a journal entry, stored in `type_document` plugin data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub id: String,
+    pub author: Option<String>,
+    pub date: String,
+    pub time: String,
+    pub text: String,
+}
+
+impl Reply {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let id = value["id"].as_str()?.to_owned();
+        let text = value["text"].as_str()?.to_owned();
+        if id.is_empty() || text.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            id,
+            author: value["author"]
+                .as_str()
+                .filter(|a| !a.trim().is_empty())
+                .map(str::to_owned),
+            date: value["date"].as_str().unwrap_or_default().to_owned(),
+            time: value["time"].as_str().unwrap_or_default().to_owned(),
+            text,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "author": self.author,
+            "date": self.date,
+            "time": self.time,
+            "text": self.text,
+        })
+    }
+}
+
+/// Collaborative metadata stored beside the journal's Markdown in
+/// `type_document` plugin data: authors per entry and threaded replies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Meta {
+    pub authors: BTreeMap<String, String>,
+    pub replies: BTreeMap<String, Vec<Reply>>,
+}
+
+impl Meta {
+    pub fn from_json(value: &Value) -> Self {
+        let mut meta = Self::default();
+        if let Some(authors) = value["authors"].as_object() {
+            for (id, name) in authors {
+                if let Some(name) = name.as_str().filter(|n| !n.trim().is_empty()) {
+                    meta.authors.insert(id.clone(), name.to_owned());
+                }
+            }
+        }
+        if let Some(replies) = value["replies"].as_object() {
+            for (id, list) in replies {
+                let parsed: Vec<Reply> = list
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Reply::from_json)
+                    .collect();
+                if !parsed.is_empty() {
+                    meta.replies.insert(id.clone(), parsed);
+                }
+            }
+        }
+        meta
+    }
+
+    pub fn to_json(&self) -> Value {
+        let replies: BTreeMap<&String, Vec<Value>> = self
+            .replies
+            .iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(id, list)| (id, list.iter().map(Reply::to_json).collect()))
+            .collect();
+        json!({
+            "authors": self.authors,
+            "replies": replies,
+        })
+    }
+
+    /// Shows author labels on entry cards only when more than one author
+    /// appears, or someone other than the current user wrote an entry.
+    pub fn show_authors(&self, current_author: Option<&str>) -> bool {
+        let mut first: Option<&str> = None;
+        for author in self.authors.values() {
+            if let Some(current) = current_author
+                && author != current
+            {
+                return true;
+            }
+            match first {
+                None => first = Some(author.as_str()),
+                Some(prev) if prev != author => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Moves an entry's author and replies when editing changes its id.
+    pub fn rename_entry(&mut self, old_id: &str, new_id: &str) {
+        if old_id == new_id {
+            return;
+        }
+        if let Some(author) = self.authors.remove(old_id) {
+            self.authors.insert(new_id.to_owned(), author);
+        }
+        if let Some(replies) = self.replies.remove(old_id) {
+            self.replies
+                .entry(new_id.to_owned())
+                .or_default()
+                .extend(replies);
+        }
+    }
+
+    /// Removes an entry's metadata when the entry is deleted.
+    pub fn remove_entry(&mut self, id: &str) {
+        self.authors.remove(id);
+        self.replies.remove(id);
+    }
+}
+
 /// What the reader has done in the view of one journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
@@ -31,6 +160,12 @@ pub struct State {
     /// The entry being edited, and its text as typed.
     pub editing: Option<String>,
     pub edit_text: String,
+    /// The entry whose reply box is open, and the reply draft.
+    pub replying: Option<String>,
+    pub reply_text: String,
+    /// Current user's display label and whether this journal is editable.
+    pub author: Option<String>,
+    pub editable: bool,
     /// How many entries the timeline shows.
     pub limit: usize,
     /// The key of what the last action said, and whether it failed.
@@ -47,6 +182,10 @@ impl Default for State {
             month: 0,
             editing: None,
             edit_text: String::new(),
+            replying: None,
+            reply_text: String::new(),
+            author: None,
+            editable: true,
             limit: PAGE,
             message: None,
         }
@@ -198,10 +337,22 @@ fn calendar(
 /// The data of the journal's view, whose text is `text`, on the local day
 /// `today`, in `language`.
 pub fn data(text: &str, state: &State, today: i64, theme: &Value, language: &str) -> Value {
+    data_with_meta(text, state, &Meta::default(), today, theme, language)
+}
+
+pub fn data_with_meta(
+    text: &str,
+    state: &State,
+    meta: &Meta,
+    today: i64,
+    theme: &Value,
+    language: &str,
+) -> Value {
     let japanese = language.starts_with("ja");
     let days = entries::parse(text);
     let timeline = entries::timeline(&days);
     let total = timeline.len();
+    let show_authors = meta.show_authors(state.author.as_deref());
 
     let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
     let mut tags: BTreeMap<String, usize> = BTreeMap::new();
@@ -229,11 +380,33 @@ pub fn data(text: &str, state: &State, today: i64, theme: &Value, language: &str
         .iter()
         .take(state.limit)
         .map(|entry| {
+            let author = show_authors
+                .then(|| meta.authors.get(&entry.id).cloned())
+                .flatten();
+            let replies: Vec<Value> = meta
+                .replies
+                .get(&entry.id)
+                .into_iter()
+                .flatten()
+                .map(|reply| {
+                    json!({
+                        "id": reply.id,
+                        "author": reply.author,
+                        "when": format!("{} {}", reply.date.replace('-', "/"), reply.time),
+                        "text": reply.text,
+                    })
+                })
+                .collect();
+            let reply_count = replies.len();
             json!({
                 "id": entry.id,
                 "when": format!("{} {}", entry.date.replace('-', "/"), entry.time),
+                "author": author,
                 "text": entry.text,
-                "editing": state.editing.as_deref() == Some(entry.id.as_str()),
+                "editing": state.editable && state.editing.as_deref() == Some(entry.id.as_str()),
+                "replying": state.editable && state.replying.as_deref() == Some(entry.id.as_str()),
+                "replies": replies,
+                "reply_count": reply_count,
                 "label": if japanese {
                     format!("{} {} のメモ", entry.date, entry.time)
                 } else {
@@ -260,6 +433,8 @@ pub fn data(text: &str, state: &State, today: i64, theme: &Value, language: &str
         "draft": state.draft,
         "search": state.search,
         "edit_text": state.edit_text,
+        "reply_text": state.reply_text,
+        "editable": state.editable,
         "message": state.message.map(|(key, failed)| json!({ "key": key, "failed": failed })),
         "entries": entries,
         "total": total,
@@ -418,5 +593,63 @@ mod tests {
             (WEEKS * 7 - 6 + clock::weekday(today()) as i64) as usize
         );
         assert_eq!(data_url("ab"), "data:image/svg+xml;base64,YWI=");
+    }
+
+    #[test]
+    fn collaborative_authors_replies_and_read_only_mode() {
+        let days = entries::parse(JOURNAL);
+        let first_id = days[0].entries[0].id.clone();
+        let second_id = days[0].entries[1].id.clone();
+
+        // Single author: author labels stay hidden.
+        let mut meta = Meta::default();
+        meta.authors.insert(first_id.clone(), "Alice".into());
+        let state = State {
+            author: Some("Alice".into()),
+            ..State::default()
+        };
+        let solo = data_with_meta(JOURNAL, &state, &meta, today(), &Value::Null, "en");
+        assert!(solo["entries"][0]["author"].is_null());
+        assert_eq!(solo["editable"], true);
+
+        // Multiple authors + replies: author labels and replies show.
+        meta.authors.insert(second_id.clone(), "Bob".into());
+        meta.replies.insert(
+            first_id.clone(),
+            vec![Reply {
+                id: "r-1".into(),
+                author: Some("Bob".into()),
+                date: "2026-12-07".into(),
+                time: "11:00".into(),
+                text: "Looks good!".into(),
+            }],
+        );
+        let shared = data_with_meta(JOURNAL, &state, &meta, today(), &Value::Null, "en");
+        assert_eq!(shared["entries"][0]["author"], "Alice");
+        assert_eq!(shared["entries"][1]["author"], "Bob");
+        assert_eq!(shared["entries"][0]["reply_count"], 1);
+        assert_eq!(shared["entries"][0]["replies"][0]["author"], "Bob");
+        assert_eq!(shared["entries"][0]["replies"][0]["text"], "Looks good!");
+
+        // Editing migrates author and replies to the new id.
+        let mut migrated = meta.clone();
+        migrated.rename_entry(&first_id, "new-id");
+        assert_eq!(
+            migrated.authors.get("new-id").map(String::as_str),
+            Some("Alice")
+        );
+        assert_eq!(migrated.replies.get("new-id").map(Vec::len), Some(1));
+
+        // Read-only mode hides composer/editing/replying.
+        let readonly = State {
+            editable: false,
+            editing: Some(first_id.clone()),
+            replying: Some(first_id),
+            ..state
+        };
+        let view = data_with_meta(JOURNAL, &readonly, &meta, today(), &Value::Null, "en");
+        assert_eq!(view["editable"], false);
+        assert_eq!(view["entries"][0]["editing"], false);
+        assert_eq!(view["entries"][0]["replying"], false);
     }
 }

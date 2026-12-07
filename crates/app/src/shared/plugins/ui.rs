@@ -568,13 +568,17 @@ impl<B: Hooks> Workbench<B> {
             return None;
         }
         let (plugin, id) = (plugin.to_owned(), id.to_owned());
+        let label = self.backend.label().to_string();
+        let author = (!label.trim().is_empty()).then_some(label);
+        let editable = self.can_edit_in(document.0);
         let view = cx.new(|cx| {
-            PluginView::open(
+            PluginView::open_document(
                 host,
                 plugin,
                 id,
-                "document",
-                Some(document_id(document.0, document.1)),
+                document_id(document.0, document.1),
+                author,
+                editable,
                 "plugin-document-view",
                 cx,
             )

@@ -32,10 +32,26 @@
 .entry { display: flex; flex-direction: column; padding: 12px 18px; border: 1px solid transparent; border-radius: 8px; background: var(--background) }
 .entry:hover { border-color: var(--border) }
 .entry-top { display: flex; align-items: center; justify-content: space-between; height: 24px; margin-bottom: 8px }
+.entry-head { display: flex; align-items: center; column-gap: 6px }
 .time { font-size: 12px; color: var(--muted-foreground) }
+.author { font-size: 12px; color: var(--muted-foreground); font-weight: 500 }
 .entry-menu { padding: 2px 4px; border-radius: 4px; border-color: transparent; background: transparent; color: var(--muted-foreground) }
 .content { font-size: 15px; line-height: 24px }
 .tag { color: var(--link); background: var(--accent-background) }
+.entry-foot { display: flex; align-items: center; margin-top: 8px }
+.reply-toggle { display: flex; align-items: center; column-gap: 4px; padding: 2px 6px; border-radius: 4px; border-color: transparent; background: transparent; font-size: 12px; color: var(--muted-foreground) }
+.reply-toggle:hover { background: var(--secondary-background); color: var(--foreground) }
+.replies { display: flex; flex-direction: column; row-gap: 6px; margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--border) }
+.reply { display: flex; flex-direction: column; row-gap: 2px; padding: 6px 10px; border-radius: 6px; background: var(--muted-background) }
+.reply-top { display: flex; align-items: center; justify-content: space-between }
+.reply-head { display: flex; align-items: center; column-gap: 6px }
+.reply-author { font-size: 12px; font-weight: 600 }
+.reply-time { font-size: 11px; color: var(--muted-foreground) }
+.reply-text { font-size: 13px; line-height: 20px }
+.reply-delete { padding: 2px; border-radius: 4px; border-color: transparent; background: transparent; color: var(--muted-foreground) }
+.reply-delete:hover { color: var(--danger) }
+.reply-form { display: flex; flex-direction: column; row-gap: 6px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted-background) }
+.reply-form textarea { border-width: 0; padding: 0; background: transparent; font-size: 13px; line-height: 20px }
 .edit-actions { display: flex; justify-content: flex-end; column-gap: 8px; margin-top: 8px }
 .empty { padding: 32px 0; text-align: center; color: var(--muted-foreground) }
 .more { align-self: center; padding: 4px 14px; border-radius: 6px; background: var(--background); font-size: 13px }

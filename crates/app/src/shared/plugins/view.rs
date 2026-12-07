@@ -249,6 +249,9 @@ pub struct PluginView {
     workspace: Option<String>,
     /// The attachment shown, for an attachment viewer (section 6.19).
     attachment: Option<String>,
+    /// The signed-in user's label and whether the document can be edited.
+    author: Option<String>,
+    editable: bool,
     /// The element the view is drawn as.
     id: SharedString,
     templates: Rc<Templates>,
@@ -363,6 +366,8 @@ impl PluginView {
             document,
             workspace: None,
             attachment: None,
+            author: None,
+            editable: true,
             id,
             templates,
             markup: Vec::new(),
@@ -466,6 +471,35 @@ impl PluginView {
         this
     }
 
+    /// A view of a document of a plugin-defined type, with the current
+    /// user's label (`author`) and whether the user may edit it (`editable`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_document(
+        host: Host,
+        plugin: impl Into<String>,
+        view: impl Into<String>,
+        document: String,
+        author: Option<String>,
+        editable: bool,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::blank(
+            host,
+            plugin.into(),
+            view.into(),
+            "document",
+            Some(document),
+            id.into(),
+            cx,
+        );
+        this.author = author.filter(|a| !a.trim().is_empty());
+        this.editable = editable;
+        this.follow_theme(cx);
+        this.reopen(cx);
+        this
+    }
+
     /// An attachment viewer tab (section 6.19), given both the document and
     /// the attachment so `attachment.get` works without `documents:read`.
     pub fn open_attachment(
@@ -546,6 +580,10 @@ impl PluginView {
         if let Some(attachment) = &self.attachment {
             params["attachment"] = attachment.clone().into();
         }
+        if let Some(author) = &self.author {
+            params["author"] = author.clone().into();
+        }
+        params["editable"] = self.editable.into();
     }
 
     fn context(&self) -> Vec<String> {

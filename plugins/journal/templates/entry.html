@@ -1,11 +1,16 @@
 <article id="entry:{{ entry.id }}" class="entry" aria-label="{{ entry.label }}">
   <div class="entry-top">
-    <span class="time">{{ entry.when }}</span>
+    <div class="entry-head">
+      <span class="time">{{ entry.when }}</span>
+      {% if entry.author %}<span class="author">· {{ entry.author }}</span>{% endif %}
+    </div>
+    {% if editable %}
     <button id="menu-button:{{ entry.id }}" class="entry-menu" popovertarget="menu:{{ entry.id }}" aria-label="{{ t('actions') }}"><refmd-icon name="ellipsis"></refmd-icon></button>
     <refmd-menu id="menu:{{ entry.id }}">
       <button id="edit:{{ entry.id }}">{{ t("edit") }}</button>
       <button id="delete:{{ entry.id }}">{{ t("delete") }}</button>
     </refmd-menu>
+    {% endif %}
   </div>
   {% if entry.editing %}
   <textarea id="edit-text" rows="4" aria-label="{{ entry.label }}">{{ edit_text }}</textarea>
@@ -15,5 +20,42 @@
   </div>
   {% else %}
   <refmd-markdown id="text:{{ entry.id }}" class="content" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag">{{ entry.text }}</refmd-markdown>
+  {% endif %}
+  {% if entry.replies or editable %}
+  <div class="entry-foot">
+    {% if editable %}
+    <button id="reply:{{ entry.id }}" class="reply-toggle">
+      <refmd-icon name="message-square"></refmd-icon>
+      <span>{{ t("reply") }}{% if entry.reply_count %} ({{ entry.reply_count }}){% endif %}</span>
+    </button>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if entry.replies %}
+  <div class="replies">
+    {% for reply in entry.replies %}
+    <div id="reply-item:{{ entry.id }}|{{ reply.id }}" class="reply">
+      <div class="reply-top">
+        <div class="reply-head">
+          {% if reply.author %}<span class="reply-author">{{ reply.author }}</span>{% endif %}
+          <span class="reply-time">{{ reply.when }}</span>
+        </div>
+        {% if editable %}
+        <button id="delete-reply:{{ entry.id }}|{{ reply.id }}" class="reply-delete" aria-label="{{ t('delete-reply') }}" title="{{ t('delete-reply') }}"><refmd-icon name="x"></refmd-icon></button>
+        {% endif %}
+      </div>
+      <p class="reply-text">{{ reply.text }}</p>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if entry.replying %}
+  <form id="reply-form" class="reply-form" data-keys="Ctrl+Enter Meta+Enter">
+    <textarea id="reply-text" rows="2" placeholder="{{ t('reply-placeholder') }}" aria-label="{{ t('reply') }}">{{ reply_text }}</textarea>
+    <div class="edit-actions">
+      <button id="cancel-reply">{{ t("cancel") }}</button>
+      <button id="send-reply" class="save" type="submit">{{ t("send-reply") }}</button>
+    </div>
+  </form>
   {% endif %}
 </article>
