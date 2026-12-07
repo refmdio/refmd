@@ -826,24 +826,24 @@ impl Render for WebShell {
                 let display_key = recovery_key.clone();
                 let saved = *saved;
                 let creating = *creating;
-                panel(&tr("sign_in.setup_title"), &tr("web.create_hint"), cx)
+                panel(&tr("sign_in.setup_title"), &tr("sign_in.setup_hint"), cx)
                     .child(
                         div().w(px(440.)).max_w_full().child(
                             Form::new()
                                 .child(
                                     Field::new()
-                                        .label(tr("account.your_name"))
-                                        .description(tr("account.name_hint"))
+                                        .label(tr("sign_in.setup_name_label"))
+                                        .description(tr("sign_in.setup_name_hint"))
                                         .child(
                                             Input::new(&self.display_name)
                                                 .id("setup-display-name")
-                                                .aria_label(tr("account.your_name")),
+                                                .aria_label(tr("sign_in.setup_name_label")),
                                         ),
                                 )
                                 .child(
                                     Field::new()
                                         .label(tr("common.recovery_key"))
-                                        .description(tr("web.recovery_hint"))
+                                        .description(tr("sign_in.setup_recovery_hint"))
                                         .child(
                                             v_flex()
                                                 .gap_2()
@@ -866,6 +866,7 @@ impl Render for WebShell {
                                                 .child(
                                                     h_flex()
                                                         .gap_2()
+                                                        .items_center()
                                                         .flex_wrap()
                                                         .child(
                                                             Button::new("copy-recovery-key")
@@ -907,23 +908,15 @@ impl Render for WebShell {
                                                                         }
                                                                     },
                                                                 )),
-                                                        ),
-                                                )
-                                                .child(
-                                                    safe_text(
-                                                        if saved {
-                                                            tr("sign_in.recovery_saved")
-                                                        } else {
-                                                            tr("sign_in.recovery_action_hint")
-                                                        },
-                                                        if saved {
-                                                            SafeTone::Normal
-                                                        } else {
-                                                            SafeTone::Muted
-                                                        },
-                                                        cx,
-                                                    )
-                                                    .text_sm(),
+                                                        )
+                                                        .children(saved.then(|| {
+                                                            safe_text(
+                                                                tr("sign_in.recovery_saved"),
+                                                                SafeTone::Muted,
+                                                                cx,
+                                                            )
+                                                            .text_sm()
+                                                        })),
                                                 ),
                                         ),
                                 )
