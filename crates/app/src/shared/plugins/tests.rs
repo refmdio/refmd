@@ -28,7 +28,10 @@ fn plugin(contributes: Value, enabled: bool) -> PluginInfo {
 #[test]
 fn reads_the_contributions_of_plugins_that_are_turned_on() {
     let contributes = json!({
-        "commands": [{ "id": "kanban.new", "title": "New board" }, { "id": "a/b" }],
+        "commands": [
+            { "id": "kanban.new", "title": "New board", "icon": "kanban", "ribbon": true, "menus": ["folder", "nowhere", "editor"] },
+            { "id": "a/b" },
+        ],
         "document_types": [{ "id": "board", "name": { "en": "Board" }, "extension": "board" }, { "id": "" }],
         "editor": { "panes": [{ "id": "outline", "title": "Outline" }], "decorations": true, "insertions": true },
         "processing": [
@@ -47,6 +50,9 @@ fn reads_the_contributions_of_plugins_that_are_turned_on() {
             plugin: "org.example.kanban".into(),
             id: "kanban.new".into(),
             title: "New board".into(),
+            icon: super::icon::PluginIcon::Named(gpui_kit::assets::IconName::SquareKanban),
+            ribbon: true,
+            menus: vec!["folder".into(), "editor".into()],
         }]
     );
     let types = document_types(&on);

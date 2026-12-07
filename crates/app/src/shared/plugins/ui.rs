@@ -24,6 +24,18 @@ use crate::i18n::{count, tr, tr_with};
 use crate::shared::model::ItemId;
 use crate::shared::workbench::{Hooks, Workbench};
 
+/// What a plugin's command is run on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandTarget {
+    /// The open document and its selection, from the palette, the ribbon,
+    /// the document menu, or the editor's menu.
+    Active,
+    /// A document of the file tree, from its menu.
+    Document(ItemId),
+    /// A folder of the file tree, from its menu.
+    Folder(ItemId),
+}
+
 /// Something a plugin contributes that the user can do.
 #[derive(Clone, Debug)]
 pub enum PluginAction {
@@ -196,6 +208,13 @@ impl<B: Hooks> Workbench<B> {
         self.plugins.dialog.as_ref()
     }
 
+    /// The commands of the plugins turned on.
+    pub fn plugin_commands(&self) -> Vec<PluginCommand> {
+        self.plugin_host()
+            .map(|host| commands(&enabled(host.as_ref())))
+            .unwrap_or_default()
+    }
+
     /// Runs a plugin's command with the selected workspace, and the open
     /// document and selection, which the plugin may use for this request;
     /// shows the view it returns in a dialog.
@@ -206,22 +225,53 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_plugin_command_on(plugin, command, CommandTarget::Active, window, cx);
+    }
+
+    /// Runs a plugin's command on what it was chosen for: the open document
+    /// and its selection, or a document or folder of the file tree.
+    pub fn run_plugin_command_on(
+        &mut self,
+        plugin: &str,
+        command: &str,
+        target: CommandTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(host) = self.plugin_host() else {
             return;
         };
         self.save_editor(cx);
         let mut params = json!({ "command": command });
+        // The workspace shown, in which the plugin may use the documents of
+        // its own types.
+        let mut documents = Vec::new();
         if let Some(workspace) = self.workspace {
             params["workspace"] = workspace.encode().into();
+            documents.push(workspace.encode());
         }
-        let mut documents = Vec::new();
-        if let Some((_, document)) = self.active_document(cx)
-            && let Some(editor) = &self.editor
-        {
-            let range = editor.read(cx).body().read(cx).selected_range();
-            params["document"] = document.clone().into();
-            params["selection"] = json!({ "start": range.start, "end": range.end });
-            documents.push(document);
+        match (target, self.workspace) {
+            (CommandTarget::Active, _) => {
+                if let Some((_, document)) = self.active_document(cx)
+                    && let Some(editor) = &self.editor
+                {
+                    let range = editor.read(cx).body().read(cx).selected_range();
+                    params["document"] = document.clone().into();
+                    params["selection"] = json!({ "start": range.start, "end": range.end });
+                    documents.push(document);
+                }
+            }
+            (CommandTarget::Document(resource), Some(workspace)) => {
+                let document = document_id(workspace, resource);
+                params["document"] = document.clone().into();
+                documents.push(document);
+            }
+            (CommandTarget::Folder(resource), Some(workspace)) => {
+                let folder = document_id(workspace, resource);
+                params["folder"] = folder.clone().into();
+                documents.push(folder);
+            }
+            _ => {}
         }
         let title = commands(&enabled(host.as_ref()))
             .into_iter()
@@ -755,7 +805,11 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn plugin_document_actions(&self, cx: &mut Context<Self>) -> Vec<PluginAction> {
         self.plugin_actions(cx)
             .into_iter()
-            .filter(|action| matches!(action, PluginAction::Convert(_) | PluginAction::Export(_)))
+            .filter(|action| match action {
+                PluginAction::Convert(_) | PluginAction::Export(_) => true,
+                PluginAction::Command(command) => command.in_menu("document"),
+                _ => false,
+            })
             .collect()
     }
 

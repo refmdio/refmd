@@ -931,3 +931,144 @@ fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) 
         crate::shared::plugins::icon::PluginIcon::Svg(_)
     ));
 }
+
+/// A plugin's commands, granted nothing, in the ribbon, in the file tree's
+/// menus of documents and folders, in the document menu, and in the
+/// editor's menu, each run on what it was chosen for.
+#[gpui_kit::test]
+fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_FOLDER;
+
+    init(cx);
+    let Some(module) = sample_module() else {
+        eprintln!("the sample plugin isn't built; build plugins/ to run this test");
+        return;
+    };
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (folder, plan, notes) = {
+        let mut engine = engine.lock().unwrap();
+        (
+            engine
+                .create_document(workspace, "Folder", KIND_FOLDER, None, 3)
+                .unwrap(),
+            engine
+                .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+                .unwrap(),
+            engine
+                .create_document(workspace, "Notes", KIND_MARKDOWN, None, 3)
+                .unwrap(),
+        )
+    };
+    backend.changed();
+    let manager = backend.plugins();
+    manager.install(manager.inspect(module).unwrap()).unwrap();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let data = |resource| {
+        engine
+            .lock()
+            .unwrap()
+            .plugin_data(workspace, DataPlace::Document(resource), SAMPLE)
+            .unwrap()
+    };
+    let choose = |cx: &mut TestAppContext, row: &str, label: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+            window.render_frame(cx);
+            let center = window
+                .find_all_by_role(gpui_kit::Role::TreeItem)
+                .into_iter()
+                .find(|item| item.label() == Some(row))
+                .expect("the row")
+                .bounds()
+                .center();
+            window.pointer_down(center, gpui_kit::MouseButton::Right, cx);
+            window.pointer_up(center, gpui_kit::MouseButton::Right, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+            window.render_frame(cx);
+            let item = window
+                .find_all_by_label(label)
+                .into_iter()
+                .find(|item| item.role() == Some(gpui_kit::Role::MenuItem))
+                .unwrap_or_else(|| panic!("{label} in the menu of {row}"))
+                .bounds()
+                .center();
+            window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+        })
+        .unwrap();
+    };
+
+    // The ribbon's button opens the dashboard.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ribbon-plugin-org.example.sample-open-dashboard", cx);
+    })
+    .unwrap();
+    settle(cx, "open the dashboard from the ribbon", &|cx| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .own_view_entity(SAMPLE, "dashboard")
+                .is_some()
+        })
+    });
+
+    // The file tree's menus, on the row's document or folder.
+    choose(cx, "Plan", "Stamp");
+    settle(cx, "stamp the document", &|_| {
+        data(plan).as_deref() == Some("\"stamped\"")
+    });
+    choose(cx, "Folder", "Mark folder");
+    settle(cx, "mark the folder", &|_| {
+        data(folder).as_deref() == Some("\"marked\"")
+    });
+
+    // The document menu and the editor's menu, on the open document.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(notes.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let offered: Vec<String> = cx.update(|cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench
+                .plugin_document_actions(cx)
+                .iter()
+                .map(PluginAction::title)
+                .collect()
+        })
+    });
+    assert!(offered.contains(&"Stamp".to_owned()), "{offered:?}");
+    cx.update_window(handle, |_, window, cx| {
+        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
+        body.update(cx, |body, cx| body.focus(window, cx));
+        window.dispatch_action(
+            Box::new(crate::shared::editor::RunPluginCommand {
+                plugin: SAMPLE.into(),
+                command: "stamp".into(),
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    settle(cx, "stamp the open document", &|_| {
+        data(notes).as_deref() == Some("\"stamped\"")
+    });
+}

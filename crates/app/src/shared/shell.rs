@@ -291,6 +291,29 @@ impl<B: Hooks> Workbench<B> {
             ),
         ];
         actions.extend(B::ribbon_actions(self, cx));
+        // Plugins' commands that ask for a button here.
+        for command in self
+            .plugin_commands()
+            .into_iter()
+            .filter(|command| command.ribbon)
+        {
+            let label = SharedString::from(command.title.clone());
+            actions.push(
+                Button::new(SharedString::from(format!(
+                    "ribbon-plugin-{}-{}",
+                    command.plugin, command.id
+                )))
+                .ghost()
+                .small()
+                .icon(command.icon.icon())
+                .tooltip(label.clone())
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_plugin_command(&command.plugin, &command.id, window, cx)
+                }))
+                .into_any_element(),
+            );
+        }
         v_flex()
             .id("ribbon")
             .role(Role::Toolbar)
@@ -821,9 +844,10 @@ impl<B: Hooks> Workbench<B> {
         let Some(workbench) = this.upgrade() else {
             return popup;
         };
-        let (folder, editable, types) = {
+        let (folder, editable, types, commands) = {
             let workbench = workbench.read(cx);
             let types = workbench.document_types();
+            let commands = workbench.plugin_commands();
             let folder = workbench
                 .documents
                 .iter()
@@ -831,7 +855,7 @@ impl<B: Hooks> Workbench<B> {
             let editable = workbench
                 .workspace
                 .is_some_and(|workspace| workbench.can_edit_in(workspace));
-            (folder, editable, types)
+            (folder, editable, types, commands)
         };
         let run =
             |label: SharedString,
@@ -904,6 +928,39 @@ impl<B: Hooks> Workbench<B> {
                     Some(Icon::new(Lucide::Columns2)),
                     |this, resource, window, cx| this.open_to_the_right(resource, window, cx),
                 ));
+        }
+        // Plugins' commands for the row's document or folder.
+        let menu = if folder { "folder" } else { "file" };
+        let offered: Vec<_> = commands
+            .into_iter()
+            .filter(|command| command.in_menu(menu))
+            .collect();
+        if !offered.is_empty() {
+            popup = popup.separator();
+            for command in offered {
+                let this = this.clone();
+                let target = if folder {
+                    crate::shared::plugins::ui::CommandTarget::Folder(resource)
+                } else {
+                    crate::shared::plugins::ui::CommandTarget::Document(resource)
+                };
+                popup = popup.item(
+                    PopupMenuItem::new(command.title.clone())
+                        .icon(command.icon.icon())
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.run_plugin_command_on(
+                                    &command.plugin,
+                                    &command.id,
+                                    target,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                        }),
+                );
+            }
         }
         if editable {
             popup = popup

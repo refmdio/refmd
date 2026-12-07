@@ -225,6 +225,17 @@ pub struct PluginCommand {
     pub plugin: String,
     pub id: String,
     pub title: String,
+    pub icon: icon::PluginIcon,
+    /// Whether it has a button in the ribbon.
+    pub ribbon: bool,
+    /// The menus it is in: `file`, `folder`, `document`, and `editor`.
+    pub menus: Vec<String>,
+}
+
+impl PluginCommand {
+    pub fn in_menu(&self, menu: &str) -> bool {
+        self.menus.iter().any(|own| own == menu)
+    }
 }
 
 /// The commands of the plugins that are turned on.
@@ -243,6 +254,18 @@ pub fn commands(plugins: &[PluginInfo]) -> Vec<PluginCommand> {
                         plugin: plugin.id.clone(),
                         id: contribution_id(&command["id"])?,
                         title: localized(&command["title"]),
+                        icon: icon::PluginIcon::parse(&command["icon"]),
+                        ribbon: command["ribbon"].as_bool().unwrap_or(false),
+                        menus: command["menus"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .filter(|menu| {
+                                matches!(*menu, "file" | "folder" | "document" | "editor")
+                            })
+                            .map(str::to_owned)
+                            .collect(),
                     })
                 })
         })

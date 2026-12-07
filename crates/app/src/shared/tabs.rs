@@ -343,10 +343,27 @@ impl<B: Hooks> Workbench<B> {
             let backend = self.backend.clone();
             let title = page.title.clone();
             let editable = self.can_edit_in(workspace);
+            // Plugins' commands for its menu, as they are when it opens.
+            let workbench = cx.entity().downgrade();
+            let commands: super::editor::MenuCommands = Rc::new(move |cx: &App| {
+                workbench
+                    .upgrade()
+                    .map(|workbench| {
+                        workbench
+                            .read(cx)
+                            .plugin_commands()
+                            .into_iter()
+                            .filter(|command| command.in_menu("editor"))
+                            .map(|command| (command.plugin, command.id, command.title.into()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
             let editor = cx.new(|cx| {
                 let mut editor =
                     DocumentEditor::new(backend, workspace, resource, &title, window, cx);
                 editor.set_editable(editable, cx);
+                editor.set_menu_commands(commands);
                 editor
             });
             let body = editor.read(cx).body().clone();

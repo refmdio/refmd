@@ -1231,6 +1231,11 @@ impl<B: Hooks> Render for Workbench<B> {
                     this.add_comment(window, cx)
                 }),
             )
+            .on_action(cx.listener(
+                |this, action: &super::editor::RunPluginCommand, window, cx| {
+                    this.run_plugin_command(&action.plugin, &action.command, window, cx)
+                },
+            ))
             .track_focus(&self.focus)
             .key_context("Workbench")
             .on_action(

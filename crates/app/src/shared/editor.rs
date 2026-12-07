@@ -35,6 +35,19 @@ pub enum EditorEvent {
     Failed(SharedString),
 }
 
+/// A plugin's command chosen in the editor's menu, which runs on the open
+/// document and its selection.
+#[derive(Clone, PartialEq, serde::Deserialize, gpui_kit::Action)]
+#[action(namespace = plugins, no_json)]
+pub struct RunPluginCommand {
+    pub plugin: String,
+    pub command: String,
+}
+
+/// The plugins' commands the editor's menu offers: the plugin, the command,
+/// and its title, as they are when the menu opens.
+pub type MenuCommands = Rc<dyn Fn(&App) -> Vec<(String, String, SharedString)>>;
+
 use super::lists::Key as ListKey;
 
 pub struct DocumentEditor<B: Backend> {
@@ -67,11 +80,20 @@ pub struct DocumentEditor<B: Backend> {
     pending: bool,
     /// Whether this device may change the document.
     editable: bool,
+    /// The plugins' commands of the editor's menu.
+    menu_commands: Option<MenuCommands>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl<B: Backend> EventEmitter<EditorEvent> for DocumentEditor<B> {}
+
+impl<B: Backend> DocumentEditor<B> {
+    /// Offers plugins' commands in the editor's menu.
+    pub fn set_menu_commands(&mut self, commands: MenuCommands) {
+        self.menu_commands = Some(commands);
+    }
+}
 
 impl<B: Backend> DocumentEditor<B> {
     pub fn new(
@@ -154,6 +176,7 @@ impl<B: Backend> DocumentEditor<B> {
             caret_after_merge: None,
             pending,
             editable: true,
+            menu_commands: None,
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -699,17 +722,34 @@ impl<B: Backend> Render for DocumentEditor<B> {
                             // selection.
                             .context_menu({
                                 let body = self.body.clone();
+                                let commands = self.menu_commands.clone();
                                 move |menu, _, cx| {
                                     let capabilities = body.read(cx).context_menu_capabilities();
-                                    gpui_kit::component::input::default_context_menu(
-                                        menu,
-                                        capabilities,
-                                    )
-                                    .separator()
-                                    .menu(
-                                        tr("comments.add"),
-                                        Box::new(super::comments_host::AddComment),
-                                    )
+                                    let mut menu =
+                                        gpui_kit::component::input::default_context_menu(
+                                            menu,
+                                            capabilities,
+                                        )
+                                        .separator()
+                                        .menu(
+                                            tr("comments.add"),
+                                            Box::new(super::comments_host::AddComment),
+                                        );
+                                    // And plugins' commands on the text.
+                                    let offered = commands
+                                        .as_ref()
+                                        .map(|commands| commands(cx))
+                                        .unwrap_or_default();
+                                    if !offered.is_empty() {
+                                        menu = menu.separator();
+                                    }
+                                    for (plugin, command, title) in offered {
+                                        menu = menu.menu(
+                                            title,
+                                            Box::new(RunPluginCommand { plugin, command }),
+                                        );
+                                    }
+                                    menu
                                 }
                             })
                             .readonly(!self.editable)

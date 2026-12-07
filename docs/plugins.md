@@ -66,7 +66,7 @@ its manifest declares and `plugin.activate`, and replies `not_found` to others.
 | Method | Parameters | Result |
 | --- | --- | --- |
 | `plugin.activate` | `capabilities`, the granted capabilities; `settings`, the user's settings for the plugin; `language`, the interface language tag | `null` |
-| `command.run` | `command`; `workspace`, `document`, and `selection` (`{"start", "end"}` in UTF-8 bytes), when there are active ones | `null`, or a view to show in a dialog |
+| `command.run` | `command`; `workspace`, the workspace shown; `document` and `selection` (`{"start", "end"}` in UTF-8 bytes), the active ones, or `document`, or `folder`, the one of the file tree the command was chosen for | `null`, or a view to show in a dialog |
 | `render` | `language`, `source`, `theme` (section 5.8), and `width` in pixels | `{"svg"}` |
 | `editor.decorate` | `document`, `text` | `{"decorations": [{"start", "end", "style"}]}`, where `style` is `emphasis`, `muted`, `highlight`, `info`, `warning`, or `error` |
 | `view.open` | `view`, the identifier of a pane, a document type, or a view of the plugin's own; `document`, for a document of a plugin-defined type; `workspace`, the workspace shown, for a view of the plugin's own | A view |
@@ -211,11 +211,21 @@ puzzle piece.
 ### 5.1 Commands
 
 ```
-"commands": [{ "id": "kanban.new-board", "title": "New board", "keybinding": "ctrl-shift-b" }]
+"commands": [{ "id": "kanban.new-board", "title": "New board", "keybinding": "ctrl-shift-b",
+               "icon": "kanban", "ribbon": true, "menus": ["folder", "editor"] }]
 ```
 
 Commands appear in the command palette and can be bound to keys. The client
-sends `command.run` with the command and the active document and selection.
+sends `command.run` with the command and the active document and selection,
+which the request gives the plugin, and the workspace shown, in which it may
+use the documents of its own types (section 3). A command may also be:
+
+- in the ribbon, with `ribbon`, as a button of its `icon` (section 4);
+- in `menus`: `file` and `folder`, the file tree's menus of a document and
+  of a folder, where it runs on the row's document or folder, which the
+  request gives the plugin; `document`, the document menu of a pane; and
+  `editor`, the plain Markdown editor's menu, both on the active document
+  and selection.
 
 ### 5.2 Renderers
 
