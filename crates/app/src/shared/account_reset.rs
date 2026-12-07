@@ -14,14 +14,16 @@ use crate::i18n::{tr, tr_with};
 use crate::shared::theme_parts::{SafeButton, SafeTone, protected_surface, safe_button, safe_text};
 
 pub enum ResetEvent {
-    /// The user confirmed starting over.
-    Confirm,
+    /// The user confirmed starting over, with their display name for the new
+    /// account.
+    Confirm(String),
     /// The user went back.
     Cancel,
 }
 
 /// The warning and confirmation before starting over with a new account.
 pub struct ResetForm {
+    display_name: Entity<InputState>,
     confirm: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -30,22 +32,40 @@ impl EventEmitter<ResetEvent> for ResetForm {}
 
 impl ResetForm {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let display_name = cx.new(|cx| InputState::new(window, cx));
         let confirm = cx.new(|cx| InputState::new(window, cx));
-        let subscription = cx.subscribe_in(&confirm, window, |this, _, event, _, cx| match event {
-            InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } if this.confirmed(cx) => cx.emit(ResetEvent::Confirm),
-            _ => {}
-        });
-        confirm.update(cx, |input, cx| input.focus(window, cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&display_name, window, |this, _, event, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } if this.confirmed(cx) => {
+                    cx.emit(ResetEvent::Confirm(this.display_name(cx)));
+                }
+                _ => {}
+            }),
+            cx.subscribe_in(&confirm, window, |this, _, event, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } if this.confirmed(cx) => {
+                    cx.emit(ResetEvent::Confirm(this.display_name(cx)));
+                }
+                _ => {}
+            }),
+        ];
+        display_name.update(cx, |input, cx| input.focus(window, cx));
         Self {
+            display_name,
             confirm,
-            _subscriptions: vec![subscription],
+            _subscriptions: subscriptions,
         }
     }
 
-    /// Whether the user typed the confirmation word.
+    /// The trimmed display name typed for the new account.
+    pub fn display_name(&self, cx: &App) -> String {
+        self.display_name.read(cx).value().trim().to_owned()
+    }
+
+    /// Whether the user entered a display name and typed the confirmation word.
     pub fn confirmed(&self, cx: &App) -> bool {
-        is_confirmation(&self.confirm.read(cx).value())
+        !self.display_name(cx).is_empty() && is_confirmation(&self.confirm.read(cx).value())
     }
 }
 
@@ -79,6 +99,16 @@ impl Render for ResetForm {
                     .child(
                         v_flex()
                             .gap_1()
+                            .child(Label::new(tr("account.your_name")).text_sm())
+                            .child(
+                                Input::new(&self.display_name)
+                                    .id("reset-display-name")
+                                    .aria_label(tr("account.your_name")),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
                             .child(
                                 Label::new(tr_with(
                                     "reset.type_word",
@@ -108,7 +138,7 @@ impl Render for ResetForm {
                                     .disabled(!confirmed)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.confirmed(cx) {
-                                            cx.emit(ResetEvent::Confirm);
+                                            cx.emit(ResetEvent::Confirm(this.display_name(cx)));
                                         }
                                     })),
                             ),

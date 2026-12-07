@@ -623,8 +623,16 @@ impl Session {
     /// bind the user to it. Returns the new recovery key, shown once.
     pub fn reset_account(
         mut self,
+        display_name: &str,
+        default_workspace: &str,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
+        let display_name = display_name.trim();
+        if display_name.is_empty() {
+            return Err(SessionError::Engine(Error::Refused(
+                "display name is required",
+            )));
+        }
         if self.is_full_device() || self.is_restricted_device() {
             return Err(SessionError::Engine(Error::Refused(
                 "this device holds the account",
@@ -634,6 +642,14 @@ impl Session {
         let mut engine = Engine::open(Store::open_in_memory(&DatabaseKey::generate()?)?)?;
         let account =
             engine.create_account_named(&device_description(self.options.client), created)?;
+        let workspace_name = default_workspace.trim();
+        let workspace_name = if workspace_name.is_empty() {
+            "Personal"
+        } else {
+            workspace_name
+        };
+        engine.create_workspace(workspace_name, created)?;
+        engine.set_display_name(display_name, created)?;
         engine.set_account_reset(true)?;
         let path = self.options.paths.database(&self.server, &account.account);
         std::fs::create_dir_all(path.parent().expect("server directory"))?;

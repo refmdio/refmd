@@ -389,12 +389,17 @@ impl WebShell {
 
     /// Starts over with a new account for the signed-in user, who lost every
     /// device and the recovery key, then shows its recovery key once.
-    fn reset_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset_account(
+        &mut self,
+        display_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(bridge) = self.bridge() else {
             return;
         };
         let request = bridge.call(Call::ResetAccount {
-            display_name: None,
+            display_name,
             default_workspace: tr("sign_in.default_workspace").to_string(),
         });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -555,7 +560,7 @@ impl WebShell {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 EnrollEvent::Cancel => this.sign_out(window, cx),
-                EnrollEvent::Reset => this.reset_account(window, cx),
+                EnrollEvent::Reset(name) => this.reset_account(name.clone(), window, cx),
             });
         self._subscriptions = vec![subscription];
         self.screen = Screen::Enrolling(view);

@@ -592,7 +592,7 @@ async fn create_account(display_name: String, default_workspace: String) -> Resu
         Ok(token) => token.user,
         Err(error) => return Err(error.to_string()),
     };
-    new_account(false, &user, Some(display_name), default_workspace).await
+    new_account(false, &user, &display_name, &default_workspace).await
 }
 
 /// Starts over with a new account for the signed-in user, who lost every
@@ -600,10 +600,11 @@ async fn create_account(display_name: String, default_workspace: String) -> Resu
 /// browser waiting to be added, which holds nothing of the previous account.
 /// Deletes what the browser prepared for it, creates the new account, and
 /// opens its session, which asks the server to bind the user to it.
-async fn reset_account(
-    display_name: Option<String>,
-    default_workspace: String,
-) -> Result<Reply, String> {
+async fn reset_account(display_name: String, default_workspace: String) -> Result<Reply, String> {
+    let display_name = display_name.trim().to_owned();
+    if display_name.is_empty() {
+        return Err("display name is required".into());
+    }
     let waiting =
         with_engine(|engine| Ok(!engine.is_full_device()? && !engine.is_restricted_device()?))?;
     if !waiting {
@@ -618,7 +619,7 @@ async fn reset_account(
     };
     let previous = stop_session(session).await;
     delete_account_files(previous).await?;
-    new_account(true, &user, display_name, default_workspace).await
+    new_account(true, &user, &display_name, &default_workspace).await
 }
 
 /// Creates an account in this browser and opens its session; `reset` marks
@@ -626,8 +627,8 @@ async fn reset_account(
 async fn new_account(
     reset: bool,
     user: &str,
-    display_name: Option<String>,
-    default_workspace: String,
+    display_name: &str,
+    default_workspace: &str,
 ) -> Result<Reply, String> {
     // The account's identifier names its database, so the account is created
     // in memory first and then written to its file.
@@ -648,15 +649,9 @@ async fn new_account(
     engine
         .create_workspace(workspace_name, timestamp)
         .map_err(engine_error)?;
-    if let Some(name) = display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        engine
-            .set_display_name(name, timestamp)
-            .map_err(engine_error)?;
-    }
+    engine
+        .set_display_name(display_name, timestamp)
+        .map_err(engine_error)?;
     if reset {
         engine.set_account_reset(true).map_err(engine_error)?;
     }

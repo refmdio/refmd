@@ -92,7 +92,7 @@ pub enum Call {
     /// device and the recovery key, from a browser waiting to be added; the
     /// answer is [`Reply::AccountCreated`].
     ResetAccount {
-        display_name: Option<String>,
+        display_name: String,
         default_workspace: String,
     },
     Workspaces,

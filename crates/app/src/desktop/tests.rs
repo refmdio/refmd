@@ -757,14 +757,14 @@ fn a_new_device_offers_to_start_over_only_after_the_user_confirms(cx: &mut TestA
         .prepare_device(created.account)
         .unwrap();
     let backend = Rc::new(shared.backend(&phone));
-    let resets = Rc::new(std::cell::Cell::new(0));
+    let resets = Rc::new(std::cell::RefCell::new(Vec::new()));
     let (handle, _view) = cx.update(|cx| {
         let resets = resets.clone();
         gpui_kit::open_window(window_options(), cx, |window, cx| {
             let view = cx.new(|cx| EnrollView::new(backend, window, cx));
             cx.subscribe(&view, move |_, event, _| {
-                if let EnrollEvent::Reset = event {
-                    resets.set(resets.get() + 1);
+                if let EnrollEvent::Reset(name) = event {
+                    resets.borrow_mut().push(name.clone());
                 }
             })
             .detach();
@@ -793,7 +793,8 @@ fn a_new_device_offers_to_start_over_only_after_the_user_confirms(cx: &mut TestA
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(resets.get(), 0);
+    assert!(resets.borrow().is_empty());
+    // Typing the confirmation word alone is not enough without a display name.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("reset-confirm", cx);
@@ -807,7 +808,21 @@ fn a_new_device_offers_to_start_over_only_after_the_user_confirms(cx: &mut TestA
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(resets.get(), 1);
+    assert!(resets.borrow().is_empty());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("reset-display-name", cx);
+        window.input("Alice", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("reset-start", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(resets.borrow().as_slice(), &["Alice".to_owned()]);
     // Going back leaves the device waiting to be added.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

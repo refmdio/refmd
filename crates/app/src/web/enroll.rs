@@ -22,8 +22,8 @@ pub enum EnrollEvent {
     /// The user gave up; the browser signs out.
     Cancel,
     /// The user lost every device and the recovery key, and starts over
-    /// with a new account.
-    Reset,
+    /// with a new account and display name.
+    Reset(String),
 }
 
 pub struct EnrollView {
@@ -149,7 +149,7 @@ impl EnrollView {
         let form = cx.new(|cx| ResetForm::new(window, cx));
         self._subscriptions
             .push(cx.subscribe(&form, |this, _, event, cx| match event {
-                ResetEvent::Confirm => cx.emit(EnrollEvent::Reset),
+                ResetEvent::Confirm(name) => cx.emit(EnrollEvent::Reset(name.clone())),
                 ResetEvent::Cancel => {
                     this.reset = None;
                     cx.notify();

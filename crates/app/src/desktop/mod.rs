@@ -252,7 +252,7 @@ impl RefmdApp {
                         }
                         this.show_sign_in(Some(server), None, window, cx);
                     }
-                    EnrollEvent::Reset => {
+                    EnrollEvent::Reset(display_name) => {
                         let server = backend.label().to_owned();
                         let Some(session) = backend.take_session() else {
                             return;
@@ -260,7 +260,11 @@ impl RefmdApp {
                         let created = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |elapsed| elapsed.as_millis() as u64);
-                        match session.reset_account(created) {
+                        match session.reset_account(
+                            display_name,
+                            &tr("sign_in.default_workspace"),
+                            created,
+                        ) {
                             Ok((session, key)) => {
                                 this.show_sign_in(Some(server), None, window, cx);
                                 if let Screen::SignIn(view) = &this.screen {
