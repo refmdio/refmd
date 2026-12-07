@@ -1,0 +1,19 @@
+[package]
+name = "refmd-plugin-pdf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The official PDF viewer: inspects and reads PDF attachments inside RefMD."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64ct = { version = "1.8.3", features = ["alloc"] }
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

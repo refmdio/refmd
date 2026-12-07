@@ -131,9 +131,19 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// The embedded icons, and the bundled font where GPUI's SVG renderer looks
-/// for it to draw the text of diagrams.
-struct WebAssets;
+/// The embedded icons, the full on-demand icon catalog for plugins, and the
+/// bundled font where GPUI's SVG renderer looks for it to draw diagram text.
+struct WebAssets {
+    catalog: gpui_kit::assets::AllAssets,
+}
+
+impl WebAssets {
+    fn new() -> Self {
+        Self {
+            catalog: gpui_kit::assets::AllAssets::new(""),
+        }
+    }
+}
 
 impl gpui_kit::AssetSource for WebAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
@@ -143,15 +153,21 @@ impl gpui_kit::AssetSource for WebAssets {
         if let Some(icon) = app::shared::plugins::icon::load(path) {
             return Ok(Some(icon));
         }
-        match app::shared::icons::AppIcons.load(path)? {
-            Some(icon) => Ok(Some(icon)),
-            None => WebIcons.load(path),
+        if let Some(icon) = app::shared::icons::AppIcons.load(path)? {
+            return Ok(Some(icon));
         }
+        if let Some(icon) = WebIcons.load(path)? {
+            return Ok(Some(icon));
+        }
+        self.catalog.load(path)
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
         let mut names = app::shared::icons::AppIcons.list(path)?;
         names.extend(WebIcons.list(path)?);
+        if let Ok(more) = self.catalog.list(path) {
+            names.extend(more);
+        }
         Ok(names)
     }
 }
@@ -165,7 +181,7 @@ pub fn start() {
     gpui_kit::platform::web_init();
 
     let application = gpui_kit::platform::single_threaded_web()
-        .with_assets(WebAssets)
+        .with_assets(WebAssets::new())
         .run_embedded(|cx| {
             cx.text_system()
                 .add_fonts(vec![

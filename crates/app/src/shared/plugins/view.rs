@@ -247,6 +247,8 @@ pub struct PluginView {
     /// For a view of the plugin's own, the workspace shown, given to the
     /// plugin with each request.
     workspace: Option<String>,
+    /// The attachment shown, for an attachment viewer (section 6.19).
+    attachment: Option<String>,
     /// The element the view is drawn as.
     id: SharedString,
     templates: Rc<Templates>,
@@ -358,6 +360,7 @@ impl PluginView {
             place,
             document,
             workspace: None,
+            attachment: None,
             id,
             templates,
             markup: Vec::new(),
@@ -460,6 +463,32 @@ impl PluginView {
         this
     }
 
+    /// An attachment viewer tab (section 6.19), given both the document and
+    /// the attachment so `attachment.get` works without `documents:read`.
+    pub fn open_attachment(
+        host: Host,
+        plugin: impl Into<String>,
+        view: impl Into<String>,
+        document: String,
+        attachment: String,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::blank(
+            host,
+            plugin.into(),
+            view.into(),
+            "attachment",
+            Some(document),
+            id.into(),
+            cx,
+        );
+        this.attachment = Some(attachment);
+        this.follow_theme(cx);
+        this.reopen(cx);
+        this
+    }
+
     /// Tells the plugin when the theme changes, with `view.theme`, and shows
     /// the view it returns (section 5.12).
     fn follow_theme(&mut self, cx: &mut Context<Self>) {
@@ -511,12 +540,16 @@ impl PluginView {
         if let Some(workspace) = &self.workspace {
             params["workspace"] = workspace.clone().into();
         }
+        if let Some(attachment) = &self.attachment {
+            params["attachment"] = attachment.clone().into();
+        }
     }
 
     fn context(&self) -> Vec<String> {
         self.document
             .iter()
             .chain(self.workspace.iter())
+            .chain(self.attachment.iter())
             .cloned()
             .collect()
     }

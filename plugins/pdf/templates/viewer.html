@@ -1,0 +1,24 @@
+<section class="pdf-viewer">
+  <header class="pdf-bar">
+    <div class="pdf-meta">
+      <strong class="pdf-name">{{ name }}</strong>
+      <span class="pdf-info">{{ info }}</span>
+    </div>
+    <div class="pdf-nav">
+      <button id="prev" data-click="prev" {% if not has_prev %}disabled{% endif %}>{{ t("prev") }}</button>
+      <span class="pdf-page-num">{{ page_label }}</span>
+      <button id="next" data-click="next" {% if not has_next %}disabled{% endif %}>{{ t("next") }}</button>
+    </div>
+  </header>
+  {% if error %}
+  <p class="pdf-error">{{ error }}</p>
+  {% else %}
+  <article class="pdf-page">
+    {% if page_text %}
+    <pre class="pdf-text">{{ page_text }}</pre>
+    {% else %}
+    <p class="pdf-empty">{{ t("no_text") }}</p>
+    {% endif %}
+  </article>
+  {% endif %}
+</section>

@@ -71,12 +71,14 @@ pub struct Tab {
     pub forward: Vec<Visit>,
 }
 
-/// A plugin's view in a tab: the plugin, the view, and its title.
+/// A plugin's view in a tab: the plugin, the view, its title, and optionally
+/// an attachment `(document_id, attachment_id)` for an attachment viewer (6.19).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginTab {
     pub plugin: String,
     pub view: String,
     pub title: String,
+    pub attachment: Option<(String, String)>,
 }
 
 impl Tab {
@@ -938,6 +940,7 @@ fn node_from_json(value: &Value, next: &mut u32, depth: usize) -> Option<Node> {
                         plugin: plugin.to_owned(),
                         view: view.to_owned(),
                         title: tab["title"].as_str().unwrap_or_default().to_owned(),
+                        attachment: None,
                     }),
                     _ => None,
                 };

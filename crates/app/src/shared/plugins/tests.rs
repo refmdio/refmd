@@ -365,4 +365,19 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
     assert_eq!(editor_keys(&on)[0].key, "tab");
     assert_eq!(editor_paste_handlers(&on)[0].1, vec!["image/*"]);
     assert!(has_widgets(&on[0]));
+
+    let viewers_plugin = [plugin(
+        json!({
+            "viewers": [{ "id": "pdf", "title": "PDF", "types": ["application/pdf"] }]
+        }),
+        true,
+    )];
+    assert_eq!(attachment_viewers(&viewers_plugin).len(), 1);
+    assert_eq!(
+        viewer_for(&viewers_plugin, "application/pdf")
+            .unwrap()
+            .id,
+        "pdf"
+    );
+    assert!(viewer_for(&viewers_plugin, "image/png").is_none());
 }

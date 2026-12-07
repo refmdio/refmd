@@ -92,6 +92,7 @@ impl<B: Hooks> Workbench<B> {
             plugin: view.plugin.clone(),
             view: view.id.clone(),
             title: view.title.clone(),
+            attachment: None,
         });
         self.save_editor(cx);
         if place == Place::Right {
@@ -127,12 +128,39 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         let offered = own_views(&enabled(host.as_ref()));
+        let viewers = super::attachment_viewers(&enabled(host.as_ref()));
         for (pane, tab) in shown {
             let key = (pane, tab.plugin.clone(), tab.view.clone());
+            if self.plugins.tab_views.contains_key(&key) {
+                continue;
+            }
+            if let Some((document, attachment)) = &tab.attachment {
+                let known = viewers
+                    .iter()
+                    .any(|viewer| viewer.plugin == tab.plugin && viewer.id == tab.view);
+                if !known {
+                    continue;
+                }
+                let element = format!("plugin-viewer-{}-{}", tab.plugin, tab.view);
+                let view = cx.new(|cx| {
+                    PluginView::open_attachment(
+                        host.clone(),
+                        tab.plugin.clone(),
+                        tab.view.clone(),
+                        document.clone(),
+                        attachment.clone(),
+                        element,
+                        cx,
+                    )
+                });
+                self.watch_view(&view, cx);
+                self.plugins.tab_views.insert(key, view);
+                continue;
+            }
             let known = offered
                 .iter()
                 .any(|own| own.plugin == tab.plugin && own.id == tab.view);
-            if !known || self.plugins.tab_views.contains_key(&key) {
+            if !known {
                 continue;
             }
             let element = format!("plugin-tab-{}-{}", tab.plugin, tab.view);
@@ -233,6 +261,51 @@ impl<B: Hooks> Workbench<B> {
         for view in views {
             view.update(cx, |view, cx| view.set_workspace(workspace.clone(), cx));
         }
+    }
+
+    /// Opens an attached file in an enabled plugin's attachment viewer tab
+    /// if one declares its media type (section 6.19). Returns `true` if opened.
+    pub fn open_attachment_viewer(
+        &mut self,
+        workspace: crate::shared::model::ItemId,
+        document: crate::shared::model::ItemId,
+        attachment: crate::shared::model::ItemId,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(host) = self.plugin_host() else {
+            return false;
+        };
+        let media = crate::shared::attachments::media_type(name);
+        let Some(viewer) = super::viewer_for(&enabled(host.as_ref()), media) else {
+            return false;
+        };
+        let doc_id = super::document_id(workspace, document);
+        let att_id = format!(
+            "{}.{}.{}",
+            workspace.encode(),
+            document.encode(),
+            attachment.encode()
+        );
+        let title = if name.is_empty() {
+            viewer.title.clone()
+        } else {
+            name.to_owned()
+        };
+        let tab = Tab::plugin(PluginTab {
+            plugin: viewer.plugin,
+            view: viewer.id,
+            title,
+            attachment: Some((doc_id, att_id)),
+        });
+        self.save_editor(cx);
+        self.editing.layout.open(tab);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+        self.sync_own_views(cx);
+        cx.notify();
+        true
     }
 
     /// The title of a tab of a plugin's view: the view's title now, or the

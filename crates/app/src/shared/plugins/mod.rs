@@ -984,6 +984,59 @@ pub fn previews(plugins: &[PluginInfo]) -> Vec<PluginPreview> {
         .collect()
 }
 
+/// An attachment viewer a plugin contributes (section 6.19).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentViewer {
+    pub plugin: String,
+    pub id: String,
+    pub title: String,
+    pub types: Vec<String>,
+}
+
+/// The attachment viewers of the plugins that are turned on.
+pub fn attachment_viewers(plugins: &[PluginInfo]) -> Vec<AttachmentViewer> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .viewers
+                .iter()
+                .filter_map(|viewer| {
+                    let id = contribution_id(&viewer["id"])?;
+                    let title = localized(&viewer["title"]);
+                    let types: Vec<String> = viewer["types"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|t| t.to_ascii_lowercase())
+                        .collect();
+                    if types.is_empty() {
+                        return None;
+                    }
+                    Some(AttachmentViewer {
+                        plugin: plugin.id.clone(),
+                        id: id.clone(),
+                        title: if title.is_empty() { id } else { title },
+                        types,
+                    })
+                })
+        })
+        .collect()
+}
+
+/// The first enabled attachment viewer matching `media_type`, if any.
+pub fn viewer_for(plugins: &[PluginInfo], media_type: &str) -> Option<AttachmentViewer> {
+    attachment_viewers(plugins).into_iter().find(|viewer| {
+        viewer
+            .types
+            .iter()
+            .any(|pattern| editor_ext::mime_matches(pattern, media_type))
+    })
+}
+
 /// The host of a client, if it runs plugins.
 pub type Host = Rc<dyn PluginHost>;
 
