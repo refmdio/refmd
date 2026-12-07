@@ -46,6 +46,7 @@ pub struct Trigger {
 /// The suggestions of an editor.
 pub struct Suggestions {
     triggers: Vec<Trigger>,
+    plugins: Option<(super::plugins::Host, Option<String>)>,
 }
 
 /// How far back from the caret a trigger is looked for, in bytes.
@@ -57,7 +58,22 @@ pub const MOST: usize = 30;
 impl Suggestions {
     /// Gives `editor` suggestions after each of `triggers`.
     pub fn install(triggers: Vec<Trigger>, editor: &Entity<EditorState>, cx: &mut App) {
-        let provider = Rc::new(Self { triggers });
+        Self::install_with_plugins(triggers, None, None, editor, cx);
+    }
+
+    /// Gives `editor` suggestions from `triggers` and enabled plugins'
+    /// completion providers (docs/plugins.md, section 6.6).
+    pub fn install_with_plugins(
+        triggers: Vec<Trigger>,
+        host: Option<super::plugins::Host>,
+        document: Option<String>,
+        editor: &Entity<EditorState>,
+        cx: &mut App,
+    ) {
+        let provider = Rc::new(Self {
+            triggers,
+            plugins: host.map(|host| (host, document)),
+        });
         editor.update(cx, |editor, _| {
             let lsp = editor.lsp_mut();
             lsp.completion_provider = Some(provider);
@@ -119,7 +135,7 @@ impl CompletionProvider for Suggestions {
         let offset = char_start(text, offset.min(text.len()));
         let begin = char_start(text, offset.saturating_sub(REACH));
         let before = text.slice(begin..offset).to_string();
-        let items = match self.find(&before) {
+        let mut items = match self.find(&before) {
             Some((start, trigger, query)) => {
                 let start = begin + start;
                 let range = lsp_types::Range {
@@ -142,7 +158,69 @@ impl CompletionProvider for Suggestions {
             }
             None => Vec::new(),
         };
-        Task::ready(Ok(CompletionResponse::Array(items)))
+        let Some((host, document)) = self.plugins.clone() else {
+            return Task::ready(Ok(CompletionResponse::Array(items)));
+        };
+        let specs = super::plugins::completions(&super::plugins::enabled(host.as_ref()));
+        let mut queries = Vec::new();
+        for spec in specs {
+            let matched = if spec.trigger == "word" {
+                find_word_trigger(&before)
+            } else {
+                find_prefix_trigger(&before, &spec.trigger)
+            };
+            if let Some((rel_start, query)) = matched {
+                let start = begin + rel_start;
+                let range = lsp_types::Range {
+                    start: text.offset_to_position(start),
+                    end: text.offset_to_position(offset),
+                };
+                let mut params = serde_json::json!({
+                    "provider": spec.id,
+                    "trigger": spec.trigger,
+                    "query": query,
+                });
+                let mut context = Vec::new();
+                if let Some(doc) = &document {
+                    params["document"] = doc.clone().into();
+                    context.push(doc.clone());
+                }
+                let reply = host.request(&spec.plugin, "completion.query", params, context, cx);
+                queries.push((range, reply));
+            }
+        }
+        if queries.is_empty() {
+            return Task::ready(Ok(CompletionResponse::Array(items)));
+        }
+        cx.spawn(async move |_| {
+            for (range, reply) in queries {
+                let Ok(answer) = reply.await else {
+                    continue;
+                };
+                for item in answer["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(MOST)
+                {
+                    let Some(label) = item["label"].as_str() else {
+                        continue;
+                    };
+                    let insert = item["insert"].as_str().unwrap_or(label);
+                    let detail = item["detail"].as_str().map(str::to_owned);
+                    items.push(CompletionItem {
+                        label: label.to_owned(),
+                        detail,
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range,
+                            new_text: insert.to_owned(),
+                        })),
+                        ..Default::default()
+                    });
+                }
+            }
+            Ok(CompletionResponse::Array(items))
+        })
     }
 
     /// Asked as text is typed; the text before the caret decides whether
@@ -169,6 +247,34 @@ pub fn narrow(items: Vec<Suggestion>, query: &str) -> Vec<Suggestion> {
     matched.into_iter().map(|(_, item)| item).collect()
 }
 
+/// Finds a plugin's custom trigger string before the caret (section 6.6).
+fn find_prefix_trigger<'a>(before: &'a str, prefix: &str) -> Option<(usize, &'a str)> {
+    let start = before.rfind(prefix)?;
+    let query = &before[start + prefix.len()..];
+    if query.contains(['\n', '\r']) || query.contains(prefix) {
+        return None;
+    }
+    let previous = before[..start].chars().next_back();
+    if previous.is_some_and(|c| prefix.starts_with(c)) {
+        return None;
+    }
+    Some((start, query))
+}
+
+/// Finds the current word before the caret, for `trigger: "word"` (6.6).
+fn find_word_trigger(before: &str) -> Option<(usize, &str)> {
+    let mut start = before.len();
+    for (idx, c) in before.char_indices().rev() {
+        if c.is_alphanumeric() || matches!(c, '_' | '-') {
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    let word = &before[start..];
+    (!word.is_empty()).then_some((start, word))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +296,7 @@ mod tests {
                     source: none,
                 },
             ],
+            plugins: None,
         }
     }
 

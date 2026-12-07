@@ -566,6 +566,28 @@ pub(crate) mod shared_backend {
             Some(self.plugins())
         }
 
+        fn attach_bytes(
+            &self,
+            workspace: ItemId,
+            resource: ItemId,
+            data: Vec<u8>,
+        ) -> Reply<ItemId> {
+            let result = self
+                .engine()
+                .add_attachment(
+                    refmd_engine::Id::from(workspace),
+                    refmd_engine::Id::from(resource),
+                    &data,
+                    now(),
+                )
+                .map(ItemId::from)
+                .map_err(|error| error.to_string());
+            if result.is_ok() {
+                self.changed();
+            }
+            Box::pin(ready(result))
+        }
+
         fn changed_locally(&self) {
             self.changed();
         }

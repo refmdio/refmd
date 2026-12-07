@@ -492,6 +492,30 @@ impl<T: Transport> Backend for WebBackend<T> {
         self.connected.get()
     }
 
+    fn attach_bytes(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        data: Vec<u8>,
+    ) -> Reply<ItemId> {
+        let transport = self.transport.clone();
+        Box::pin(async move {
+            match transport
+                .call(Call::Attach {
+                    workspace: workspace.encode(),
+                    resource: resource.encode(),
+                    data: refmd_web_api::encode_bytes(&data),
+                })
+                .await?
+            {
+                refmd_web_api::Reply::Created { id } => {
+                    ItemId::decode(&id).ok_or_else(|| "invalid attachment id".to_owned())
+                }
+                _ => Err("unexpected reply".to_owned()),
+            }
+        })
+    }
+
     fn plugin_host(&self) -> Option<crate::shared::plugins::Host> {
         self.plugins.borrow().clone()
     }

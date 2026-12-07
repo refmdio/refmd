@@ -21,6 +21,14 @@ pub const MAX_CONTENT: usize = 64 * 1024 * 1024;
 /// The most documents one import may create.
 pub const MAX_DOCUMENTS: usize = 10_000;
 
+/// An attachment returned beside an imported document (section 6.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedAttachment {
+    pub name: String,
+    pub media_type: String,
+    pub content: Vec<u8>,
+}
+
 /// A Markdown document an import format returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportedDocument {
@@ -28,6 +36,7 @@ pub struct ImportedDocument {
     pub folders: Vec<String>,
     pub title: String,
     pub text: String,
+    pub attachments: Vec<ImportedAttachment>,
 }
 
 /// A file an export format returned, which the user saves.
@@ -189,10 +198,42 @@ pub fn read_imported(result: &Value) -> Result<Vec<ImportedDocument>, PluginErro
                 parts.push(part.to_owned());
             }
             let title = parts.pop().unwrap_or_default();
+            let mut attachments = Vec::new();
+            if let Some(items) = document.get("attachments").and_then(Value::as_array) {
+                for item in items {
+                    let name = item["name"].as_str().unwrap_or("attachment").trim();
+                    let media_type = item["type"]
+                        .as_str()
+                        .unwrap_or("application/octet-stream")
+                        .to_owned();
+                    let content = item["content"].as_str().ok_or_else(|| {
+                        PluginError::invalid("an attachment needs base64 content")
+                    })?;
+                    if content.len() / 4 * 3 > MAX_CONTENT {
+                        return Err(PluginError::limit("the attachment is too large"));
+                    }
+                    let bytes = Base64::decode_vec(content)
+                        .map_err(|_| PluginError::invalid("the attachment is not base64"))?;
+                    total += bytes.len();
+                    if total > MAX_CONTENT {
+                        return Err(PluginError::limit("the import is too large"));
+                    }
+                    attachments.push(ImportedAttachment {
+                        name: if name.is_empty() {
+                            "attachment".to_owned()
+                        } else {
+                            name.to_owned()
+                        },
+                        media_type,
+                        content: bytes,
+                    });
+                }
+            }
             Ok(ImportedDocument {
                 folders: parts,
                 title,
                 text: text.to_owned(),
+                attachments,
             })
         })
         .collect()
@@ -268,8 +309,22 @@ pub async fn create_imported<B: Backend + ?Sized>(
                 place,
             )
             .await?;
-        if !document.text.is_empty() {
-            backend.set_text(workspace, resource, document.text).await?;
+        let mut text = document.text;
+        for (index, attachment) in document.attachments.into_iter().enumerate() {
+            let id = backend
+                .attach_bytes(workspace, resource, attachment.content)
+                .await?;
+            let label = attachment.name.replace(['[', ']'], "");
+            let link = if attachment.media_type.starts_with("image/") {
+                format!("![{label}](attachment:{})", id.encode())
+            } else {
+                format!("[{label}](attachment:{})", id.encode())
+            };
+            let placeholder = format!("{{{{attachment:{}}}}}", index + 1);
+            text = text.replace(&placeholder, &link);
+        }
+        if !text.is_empty() {
+            backend.set_text(workspace, resource, text).await?;
         }
         created += 1;
     }

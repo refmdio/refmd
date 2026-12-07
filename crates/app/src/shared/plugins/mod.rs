@@ -8,6 +8,7 @@ pub mod choice;
 pub mod chrome;
 pub mod client;
 pub mod decorations;
+pub mod editor_ext;
 pub mod icon;
 pub mod manager;
 pub mod markup;
@@ -800,6 +801,150 @@ pub fn folder_listeners(plugins: &[PluginInfo]) -> Vec<String> {
 /// Whether an installed plugin contributes a settings view (section 6.16).
 pub fn has_settings(plugin: &PluginInfo) -> bool {
     plugin.enabled && plugin.manifest.contributes.settings
+}
+
+/// An inline part a plugin contributes (section 6.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlinePart {
+    pub plugin: String,
+    pub id: String,
+    pub pattern: String,
+}
+
+/// The inline parts of the plugins that are turned on.
+pub fn inline_parts(plugins: &[PluginInfo]) -> Vec<InlinePart> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .inline
+                .iter()
+                .filter_map(|part| {
+                    let pattern = part["pattern"].as_str()?;
+                    if pattern.is_empty() {
+                        return None;
+                    }
+                    Some(InlinePart {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&part["id"])?,
+                        pattern: pattern.to_owned(),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// A completion provider a plugin contributes (section 6.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionSpec {
+    pub plugin: String,
+    pub id: String,
+    /// A trigger string such as `@` or `[[`, or `"word"` for any word.
+    pub trigger: String,
+}
+
+/// The completion providers of the plugins that are turned on.
+pub fn completions(plugins: &[PluginInfo]) -> Vec<CompletionSpec> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .completion
+                .iter()
+                .filter_map(|item| {
+                    let trigger = item["trigger"].as_str()?;
+                    if trigger.is_empty() {
+                        return None;
+                    }
+                    Some(CompletionSpec {
+                        plugin: plugin.id.clone(),
+                        id: contribution_id(&item["id"])?,
+                        trigger: trigger.to_owned(),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// A key interception a plugin declares for the plain Markdown editor (6.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorKey {
+    pub plugin: String,
+    pub key: String,
+    pub contexts: Vec<String>,
+}
+
+/// The editor key interceptors of the plugins that are turned on.
+pub fn editor_keys(plugins: &[PluginInfo]) -> Vec<EditorKey> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .editor
+                .as_ref()
+                .and_then(|editor| editor["keys"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|entry| {
+                    let key = entry["key"].as_str()?.to_ascii_lowercase();
+                    if key.is_empty() {
+                        return None;
+                    }
+                    let contexts: Vec<String> = entry["context"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    Some(EditorKey {
+                        plugin: plugin.id.clone(),
+                        key,
+                        contexts: if contexts.is_empty() {
+                            vec!["any".to_owned()]
+                        } else {
+                            contexts
+                        },
+                    })
+                })
+        })
+        .collect()
+}
+
+/// Whether a plugin declares editor widgets (section 6.5).
+pub fn has_widgets(plugin: &PluginInfo) -> bool {
+    plugin.enabled && declares(plugin, "widgets")
+}
+
+/// Plugins that intercept paste/drop, with the MIME patterns they declare (6.5).
+pub fn editor_paste_handlers(plugins: &[PluginInfo]) -> Vec<(String, Vec<String>)> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .filter_map(|plugin| {
+            let types: Vec<String> = plugin
+                .manifest
+                .contributes
+                .editor
+                .as_ref()?
+                .get("paste")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            (!types.is_empty()).then(|| (plugin.id.clone(), types))
+        })
+        .collect()
 }
 
 /// The host of a client, if it runs plugins.

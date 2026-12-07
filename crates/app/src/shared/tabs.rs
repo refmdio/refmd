@@ -416,14 +416,17 @@ impl<B: Hooks> Workbench<B> {
                 // follows them.
                 cx.observe(&editor, move |this, _, cx| this.follow_preview(key, cx)),
             ];
-            // Typed `[[`, the documents to link to are suggested.
+            // Typed `[[`, the documents to link to are suggested, alongside
+            // enabled plugins' completion providers (docs/plugins.md, 6.6).
             let this = cx.entity().downgrade();
-            super::suggestions::Suggestions::install(
+            super::suggestions::Suggestions::install_with_plugins(
                 vec![super::doclinks::link_trigger(move |query, cx| {
                     this.upgrade()
                         .map(|this| this.read(cx).link_suggestions(workspace, resource, query))
                         .unwrap_or_default()
                 })],
+                self.plugin_host(),
+                Some(super::plugins::document_id(workspace, resource)),
                 &body,
                 cx,
             );

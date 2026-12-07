@@ -134,6 +134,16 @@ pub trait Backend: 'static {
         None
     }
 
+    /// Attaches raw bytes to a document, returning the new attachment's id.
+    fn attach_bytes(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _data: Vec<u8>,
+    ) -> Reply<ItemId> {
+        unsupported()
+    }
+
     /// Something other than these methods changed documents or data, such
     /// as a plugin through its host functions; sends the changes.
     fn changed_locally(&self) {}

@@ -129,10 +129,14 @@ fn keeps_only_decorations_within_the_text() {
         decorations,
         vec![
             Decoration {
+                plugin: String::new(),
+                id: None,
                 range: 0..6,
                 style: DecorationStyle::Emphasis
             },
             Decoration {
+                plugin: String::new(),
+                id: None,
                 range: 10..15,
                 style: DecorationStyle::Warning
             },
@@ -143,10 +147,14 @@ fn keeps_only_decorations_within_the_text() {
         within(&decorations, 4..12),
         vec![
             Decoration {
+                plugin: String::new(),
+                id: None,
                 range: 0..2,
                 style: DecorationStyle::Emphasis
             },
             Decoration {
+                plugin: String::new(),
+                id: None,
                 range: 6..8,
                 style: DecorationStyle::Warning
             },
@@ -249,4 +257,112 @@ fn matches_documents_and_reads_chrome_and_choice_contributions() {
         Some(super::chrome::TreeColor::Hex(_))
     ));
     assert_eq!(super::chrome::TreeColor::parse("nope"), None);
+}
+
+#[test]
+fn editor_extensions_inline_parts_completions_and_import_attachments() {
+    use super::decorations::{read_decorations_for, read_widgets_for};
+    use super::editor_ext::{
+        InlineRender, apply_edits, block_context, find_inline_matches, mime_matches,
+        parse_inline_results,
+    };
+
+    let md = "---\ntitle: Doc\n---\n# Heading\n\n| a | b |\n| - | - |\n\n- item\n\n```rust\nlet x = 1;\n```\n\n$$\nx^2\n$$\n\nPlain text\n";
+    assert_eq!(block_context(md, 5).0, "front_matter");
+    assert_eq!(block_context(md, md.find("# Heading").unwrap() + 2).0, "heading");
+    assert_eq!(block_context(md, md.find("| a").unwrap() + 1).0, "table");
+    assert_eq!(block_context(md, md.find("- item").unwrap() + 2).0, "list");
+    assert_eq!(block_context(md, md.find("let x").unwrap()).0, "code");
+    assert_eq!(block_context(md, md.find("x^2").unwrap()).0, "math");
+    assert_eq!(block_context(md, md.find("Plain").unwrap()).0, "paragraph");
+
+    assert_eq!(
+        apply_edits(
+            "hello world",
+            &[
+                json!({ "start": 6, "end": 11, "insert": "RefMD" }),
+                json!({ "start": 0, "end": 5, "insert": "hi" }),
+            ]
+        )
+        .as_deref(),
+        Some("hi RefMD")
+    );
+    assert!(
+        apply_edits(
+            "abcdef",
+            &[
+                json!({ "start": 1, "end": 4, "insert": "x" }),
+                json!({ "start": 3, "end": 5, "insert": "y" }),
+            ]
+        )
+        .is_none()
+    );
+
+    assert!(mime_matches("image/*", "image/png; charset=binary"));
+    assert!(mime_matches("text/uri-list", "text/uri-list"));
+    assert!(!mime_matches("image/*", "text/plain"));
+
+    let inline_md = "---\nkey: `dice: 1d6`\n---\nRoll `dice: 2d6` here.\n```\n`dice: 9d9`\n```\n";
+    let matches = find_inline_matches(inline_md, r"`dice: [^`]+`");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].1, "`dice: 2d6`");
+    let rendered = parse_inline_results(
+        "org.example.dice",
+        "dice",
+        &matches,
+        &json!({ "results": [{ "class": "roll", "click": true }] }),
+    );
+    assert!(matches!(
+        rendered.first(),
+        Some((_, InlineRender::Class { class, click: true, .. })) if class == "roll"
+    ));
+
+    let decs = read_decorations_for(
+        "org.example.spell",
+        &json!({ "decorations": [{ "start": 0, "end": 4, "style": "warning", "id": "typo-1" }] }),
+        "tpyo ok",
+    );
+    assert_eq!(decs[0].plugin, "org.example.spell");
+    assert_eq!(decs[0].id.as_deref(), Some("typo-1"));
+
+    let widgets = read_widgets_for(
+        "org.example.math",
+        &json!({ "widgets": [
+            { "at": 0, "block": true, "template": "box", "data": { "v": 1 } },
+            { "start": 0, "end": 4, "template": "formula", "data": {} },
+        ] }),
+        "tpyo ok",
+    );
+    assert_eq!(widgets.len(), 2);
+    assert!(widgets[0].block);
+    assert_eq!(widgets[1].range, 0..4);
+
+    let imported = read_imported(&json!({
+        "documents": [{
+            "path": "Notes/Pic",
+            "text": "See {{attachment:1}}",
+            "attachments": [{ "name": "a.png", "type": "image/png", "content": "aGk=" }]
+        }]
+    }))
+    .unwrap();
+    assert_eq!(imported[0].attachments.len(), 1);
+    assert_eq!(imported[0].attachments[0].content, b"hi");
+
+    let on = [plugin(
+        json!({
+            "inline": [{ "id": "dice", "pattern": "`dice: [^`]+`" }],
+            "completion": [{ "id": "people", "trigger": "@" }, { "id": "words", "trigger": "word" }],
+            "editor": {
+                "widgets": true,
+                "keys": [{ "key": "Tab", "context": ["table"] }],
+                "paste": ["image/*"]
+            }
+        }),
+        true,
+    )];
+    assert_eq!(inline_parts(&on).len(), 1);
+    assert_eq!(completions(&on).len(), 2);
+    assert_eq!(editor_keys(&on)[0].key, "tab");
+    assert_eq!(editor_paste_handlers(&on)[0].1, vec!["image/*"]);
+    assert!(has_widgets(&on[0]));
 }
