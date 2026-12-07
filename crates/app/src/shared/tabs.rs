@@ -173,7 +173,7 @@ impl<B: Hooks> Workbench<B> {
                     .layout
                     .tabs()
                     .iter()
-                    .all(|(_, _, tab)| tab.page.is_none())
+                    .all(|(_, _, tab)| tab.is_blank())
             {
                 this.editing.layout = stored;
                 let tabs: Vec<(PaneId, Tab)> = this
@@ -1922,6 +1922,9 @@ impl<B: Hooks> Workbench<B> {
     /// The title of a tab: its document's current title, the one it was
     /// opened with until that is known, or New tab.
     pub(crate) fn tab_title(&self, tab: &Tab) -> String {
+        if let Some(view) = &tab.plugin_view {
+            return self.own_view_title(view);
+        }
         let Some(page) = &tab.page else {
             return tr("tabs.new_tab").to_string();
         };

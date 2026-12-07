@@ -12,6 +12,7 @@ pub mod processing;
 pub mod recommend;
 pub mod ui;
 pub mod view;
+pub mod views;
 
 use std::rc::Rc;
 
@@ -52,6 +53,56 @@ pub struct Insertion {
     pub end: usize,
 }
 
+/// Where a plugin opens something (section 2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The focused tab.
+    Tab,
+    NewTab,
+    /// A pane to the right of the focused one.
+    Right,
+    /// The right sidebar, for a view.
+    Sidebar,
+}
+
+/// What a plugin opened in answer to the user (`workspace.open`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opening {
+    Document { document: String, place: Place },
+    View { view: String, place: Place },
+}
+
+/// An opening, and the plugin that asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub plugin: String,
+    pub opening: Opening,
+}
+
+impl Opening {
+    /// As the engine gives it: `{"document" or "view", "place"}`.
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let place = match value["place"].as_str()? {
+            "tab" => Place::Tab,
+            "new_tab" => Place::NewTab,
+            "right" => Place::Right,
+            "sidebar" => Place::Sidebar,
+            _ => return None,
+        };
+        match (value["document"].as_str(), value["view"].as_str()) {
+            (Some(document), None) => Some(Self::Document {
+                document: document.to_owned(),
+                place,
+            }),
+            (None, Some(view)) => Some(Self::View {
+                view: view.to_owned(),
+                place,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// What a client provides to run plugins.
 pub trait PluginHost {
     /// The installed plugins, turned on or not.
@@ -75,6 +126,11 @@ pub trait PluginHost {
     /// The text plugins inserted in documents given to them since the last
     /// call (section 5.4).
     fn take_insertions(&self) -> Vec<Insertion> {
+        Vec::new()
+    }
+
+    /// What plugins opened in answer to the user since the last call.
+    fn take_openings(&self) -> Vec<Opened> {
         Vec::new()
     }
 }
@@ -277,6 +333,36 @@ pub fn panes(plugins: &[PluginInfo]) -> Vec<EditorPane> {
                         title: localized(&pane["title"]),
                     })
                 })
+        })
+        .collect()
+}
+
+/// A view of a plugin's own, not of a document (section 5.8): shown in a
+/// tab, or in the right sidebar with a button in its header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnView {
+    pub plugin: String,
+    pub id: String,
+    pub title: String,
+    pub icon: icon::PluginIcon,
+    pub sidebar: bool,
+}
+
+/// The views of the plugins that are turned on.
+pub fn own_views(plugins: &[PluginInfo]) -> Vec<OwnView> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .flat_map(|plugin| {
+            plugin.manifest.contributes.views.iter().filter_map(|view| {
+                Some(OwnView {
+                    plugin: plugin.id.clone(),
+                    id: contribution_id(&view["id"])?,
+                    title: localized(&view["title"]),
+                    icon: icon::PluginIcon::parse(&view["icon"]),
+                    sidebar: view["place"] == "sidebar",
+                })
+            })
         })
         .collect()
 }

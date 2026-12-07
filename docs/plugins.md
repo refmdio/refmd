@@ -69,7 +69,7 @@ its manifest declares and `plugin.activate`, and replies `not_found` to others.
 | `command.run` | `command`; `workspace`, `document`, and `selection` (`{"start", "end"}` in UTF-8 bytes), when there are active ones | `null`, or a view to show in a dialog |
 | `render` | `language`, `source`, `theme` (section 5.8), and `width` in pixels | `{"svg"}` |
 | `editor.decorate` | `document`, `text` | `{"decorations": [{"start", "end", "style"}]}`, where `style` is `emphasis`, `muted`, `highlight`, `info`, `warning`, or `error` |
-| `view.open` | `view`, the identifier of a pane or document type; `document`, for a document of a plugin-defined type | A view |
+| `view.open` | `view`, the identifier of a pane, a document type, or a view of the plugin's own; `document`, for a document of a plugin-defined type; `workspace`, the workspace shown, for a view of the plugin's own | A view |
 | `view.event` | `view`, `control`, and `value`; `document`, for a view of a document or a pane beside one | The updated view |
 | `process.convert` | `processor`, `document`, `text` | `{"text"}` |
 | `process.import` | `processor`, `name`, `content` (base64) | `{"documents": [{"path", "text"}]}` |
@@ -87,10 +87,11 @@ provide a function answers `not_found`.
 
 | Method | Parameters | Result | Capability |
 | --- | --- | --- | --- |
-| `documents.list` | `workspace`, optional | `[{"workspace", "document", "parent", "path", "title", "type"}]`, where `parent` is the identifier of the document's folder, or `null` at the top of the workspace, and `path` is the folder titles and title joined by `/` | `documents:read` |
+| `documents.list` | `workspace`, optional | `[{"workspace", "document", "parent", "path", "title", "type"}]`, where `parent` is the identifier of the document's folder, or `null` at the top of the workspace, and `path` is the folder titles and title joined by `/` | `documents:read`; without it, the documents of the plugin's own types in the workspace given in the request |
 | `folders.list` | `workspace`, optional | `[{"workspace", "folder", "parent", "path", "title"}]`, with `parent` and `path` as for documents | `documents:read` |
-| `document.get` | `document` | `{"workspace", "document", "title", "type", "text"}` | `documents:read`, or the document is given in the request |
-| `document.create` | `workspace`, `parent` (a folder identifier, optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write` |
+| `document.get` | `document` | `{"workspace", "document", "title", "type", "text"}` | `documents:read`, or the document is given in the request, or is of one of the plugin's types in the workspace given |
+| `document.create` | `workspace`, `parent` (a folder identifier, optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write`; without it, a document of one of the plugin's types at the top of the workspace given in the request |
+| `workspace.open` | `document`, or `view`, the identifier of a view of the plugin's own (section 5.8); `place`, optional: `tab` (the focused tab, the default), `new_tab`, `right` (a pane to the right), or `sidebar` (the right sidebar, for a view) | `null`; the client shows it once the request is answered | A document the plugin may read; only in answer to the user, in `command.run` or `view.event` |
 | `folder.create` | `workspace`, `parent` (optional), `title` | `{"folder"}` | `documents:write` |
 | `document.edit` | `document`, and either `text` (the whole new text) or `start`, `end` (UTF-8 byte offsets), and `insert` | `null` | `documents:write`, or the document is of one of the plugin's types and given in the request |
 | `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 5.6) | The stored JSON value, or `null` | None, for a workspace the user chose for the plugin, a document in one, or a document given in the request |
@@ -159,8 +160,10 @@ A plugin always has access to its own plugin data (section 5.6), to the
 current time and the local time zone's offset, and to the documents and
 selections it is given in a request, such as the source of a code block it
 renders; it also changes the text of a document of one of its own types it
-is given, as its view does (section 5.3). A plugin never receives private
-keys or symmetric keys.
+is given, as its view does (section 5.3). A view of its own (section 5.8)
+is given the workspace shown, in which the plugin lists, creates, reads,
+and changes the documents of its own types, and no others. A plugin never
+receives private keys or symmetric keys.
 
 A plugin whose servers the user chooses, such as a client for a self-hosted
 service, declares `network:user` in its manifest instead of fixed origins. The
@@ -368,7 +371,22 @@ that fails is tried again at its next interval.
 
 ### 5.8 Views
 
-Panes, documents of plugin-defined types, and dialogs are views. A plugin
+```
+"views": [{ "id": "timeline", "title": "Timeline", "icon": "clock", "place": "sidebar" }]
+```
+
+A plugin may have views of its own, not of a document, such as a timeline
+of all its documents. Open followed by the view's title in the command
+palette opens one in a tab, or, with `place` `sidebar`, in the right
+sidebar, whose header has a button for it with its `icon` (section 4);
+`workspace.open` opens one in either. The client asks for the view with
+`view.open` and `view`, the view's identifier, and `workspace`, the
+workspace shown, which its requests give the plugin (section 3), and asks
+again when another workspace is shown. A tab of a view whose plugin is
+missing says which plugin it needs.
+
+Panes, documents of plugin-defined types, views of a plugin's own, and
+dialogs are views. A plugin
 returns a view as a tree of components that the client renders with its own
 user interface components. Each component is a JSON object with a `type`:
 

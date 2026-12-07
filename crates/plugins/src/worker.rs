@@ -196,7 +196,11 @@ fn request(data: &JsValue) {
         .collect();
     STATE.with(|state| {
         if let Some(state) = state.borrow_mut().as_mut() {
-            state.dispatcher.begin(documents);
+            let method = serde_json::from_str::<Value>(&request)
+                .ok()
+                .and_then(|request| request["method"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            state.dispatcher.begin(&method, documents);
             state.services.budget = HostBudget::begin(js_sys::Date::now());
             state.services.exhausted = None;
         }
@@ -497,6 +501,18 @@ impl Services for WorkerServices {
         // The browser gives minutes west of UTC.
         let west = js_sys::Date::new_0().get_timezone_offset();
         Ok(Value::from(-(west as i64)))
+    }
+
+    fn documents_list_own(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.page("documents.list_own", request.clone())
+    }
+
+    fn document_create_own(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.page("document.create_own", request.clone())
+    }
+
+    fn workspace_open(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.page("workspace.open", request.clone())
     }
 
     fn document_edit_own(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {

@@ -47,6 +47,9 @@ pub enum RightView {
     Links,
     /// The comments of the focused document.
     Comments,
+    /// A plugin's own view: the plugin and the view are the shell's
+    /// `right_plugin`.
+    Plugin,
 }
 
 /// How the files are sorted, folders always first.
@@ -63,6 +66,9 @@ pub struct Shell {
     pub right_open: bool,
     pub left: LeftView,
     pub right: RightView,
+    /// The plugin's view the right sidebar shows, with
+    /// [`RightView::Plugin`].
+    pub right_plugin: Option<(String, String)>,
     pub sort: SortOrder,
     /// The links and tags of the active document, by its workspace and
     /// resource, when the client has them.
@@ -93,6 +99,7 @@ impl Default for Shell {
             right_open: false,
             left: LeftView::Files,
             right: RightView::Outline,
+            right_plugin: None,
             sort: SortOrder::NameAscending,
             details: None,
             sharing: None,
@@ -432,7 +439,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// A button of a sidebar's header that shows one of its views.
     fn view_button(
-        id: &'static str,
+        id: impl Into<ElementId>,
         icon: impl Into<Icon>,
         label: SharedString,
         selected: bool,
@@ -1312,7 +1319,31 @@ impl<B: Hooks> Workbench<B> {
                 right == RightView::Comments,
             ));
         }
+        // The plugins' views that show in the sidebar.
+        for own in self.own_views().into_iter().filter(|own| own.sidebar) {
+            let selected = right == RightView::Plugin
+                && self.shell.right_plugin.as_ref() == Some(&(own.plugin.clone(), own.id.clone()));
+            let id = SharedString::from(format!("view-plugin-{}-{}", own.plugin, own.id));
+            let (label, icon) = (SharedString::from(own.title.clone()), own.icon.icon());
+            views.push((
+                Self::view_button(
+                    id,
+                    icon,
+                    label,
+                    selected,
+                    move |this, window, cx| this.open_own_view(&own, window, cx),
+                    cx,
+                ),
+                selected,
+            ));
+        }
+        let side = (right == RightView::Plugin)
+            .then(|| self.render_side_view())
+            .flatten();
         let header = self.sidebar_header("right-views", views, None, cx);
+        if let Some(side) = side {
+            return self.right_sidebar_frame(full, header, side, cx);
+        }
         let body = match (right, comments, details) {
             (RightView::Comments, Some(comments), _) => comments.into_any_element(),
             (RightView::Links, _, Some(details)) => div()
@@ -1325,6 +1356,16 @@ impl<B: Hooks> Workbench<B> {
             _ => self.render_outline(cx),
         };
         let _ = window;
+        self.right_sidebar_frame(full, header, body, cx)
+    }
+
+    fn right_sidebar_frame(
+        &self,
+        full: bool,
+        header: Div,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         v_flex()
             .id("right-sidebar")
             .role(Role::Complementary)

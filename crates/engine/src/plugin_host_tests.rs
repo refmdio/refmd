@@ -296,3 +296,99 @@ fn plugins_edit_their_own_documents_given_to_them() {
         "denied"
     );
 }
+
+/// Given the workspace shown, a plugin with no grants lists, creates, reads,
+/// and edits the documents of its own types there, and opens them, and
+/// nothing else: not a Markdown document there, nor its own documents in
+/// a workspace not given.
+#[test]
+fn plugins_use_their_own_documents_in_the_workspace_shown() {
+    let (mut engine, mut server) = engine();
+    let shown = engine.create_workspace("Shown", 2).unwrap();
+    let other = engine.create_workspace("Other", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+    let markdown = engine
+        .create_document(shown, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let elsewhere = engine
+        .create_document(other, "Board", "org.example.board/board", None, 3)
+        .unwrap();
+    let scope = PluginScope {
+        plugin: "org.example.board".into(),
+        types: vec!["board".into()],
+        workspaces: BTreeSet::new(),
+        context: BTreeSet::from([workspace_id(shown)]),
+    };
+    let call = |engine: &mut Engine, method: &str, params| {
+        engine.plugin_host_call(&scope, method, &params, 4)
+    };
+    let created = call(
+        &mut engine,
+        "document.create_own",
+        json!({ "workspace": workspace_id(shown), "title": "Q3", "type": "board" }),
+    )
+    .unwrap();
+    let board = created.value["document"].as_str().unwrap().to_owned();
+    let listed = call(&mut engine, "documents.list_own", json!({}))
+        .unwrap()
+        .value;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["document"], board.as_str());
+    call(
+        &mut engine,
+        "document.edit_own",
+        json!({ "document": board, "text": "lanes" }),
+    )
+    .unwrap();
+    let got = call(&mut engine, "document.get", json!({ "document": board })).unwrap();
+    assert_eq!(got.value["text"], "lanes");
+    let opened = call(
+        &mut engine,
+        "workspace.open",
+        json!({ "document": board, "place": "new_tab" }),
+    )
+    .unwrap();
+    assert_eq!(
+        opened.opening,
+        Some(super::Opening::Document {
+            document: board.clone(),
+            place: "new_tab".into()
+        })
+    );
+    // Not a Markdown document of the workspace shown, nor its own type in
+    // another workspace, nor a Markdown document made there.
+    let markdown = document_id(shown, markdown);
+    let elsewhere = document_id(other, elsewhere);
+    for document in [&markdown, &elsewhere] {
+        assert_eq!(
+            call(&mut engine, "document.get", json!({ "document": document }))
+                .unwrap_err()
+                .code,
+            "denied"
+        );
+        assert!(
+            call(
+                &mut engine,
+                "workspace.open",
+                json!({ "document": document, "place": "tab" })
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        call(
+            &mut engine,
+            "document.create_own",
+            json!({ "workspace": workspace_id(shown), "title": "x", "type": "markdown" }),
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &mut engine,
+            "documents.list_own",
+            json!({ "workspace": workspace_id(other) }),
+        )
+        .is_err()
+    );
+}

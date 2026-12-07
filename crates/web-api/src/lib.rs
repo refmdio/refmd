@@ -1158,6 +1158,9 @@ pub enum Reply {
         /// Text inserted in a document given in the request: the document
         /// and the byte offset after it.
         insertion: Option<(String, u64)>,
+        /// What the plugin opened, as JSON: `{"document" or "view",
+        /// "place"}`.
+        opening: Option<String>,
     },
 }
 

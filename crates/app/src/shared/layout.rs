@@ -61,11 +61,22 @@ pub struct Tab {
     /// The document shown, with the title shown until its current title is
     /// known; `None` in a new tab.
     pub page: Option<Visit>,
+    /// Or a view of a plugin's own, not of a document (docs/plugins.md,
+    /// section 5.8).
+    pub plugin_view: Option<PluginTab>,
     pub mode: Mode,
     /// The documents the tab showed before, the latest last, and those it
     /// went back from, while the application runs.
     pub back: Vec<Visit>,
     pub forward: Vec<Visit>,
+}
+
+/// A plugin's view in a tab: the plugin, the view, and its title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginTab {
+    pub plugin: String,
+    pub view: String,
+    pub title: String,
 }
 
 impl Tab {
@@ -76,6 +87,7 @@ impl Tab {
                 resource,
                 title: title.into(),
             }),
+            plugin_view: None,
             mode: Mode::default(),
             back: Vec::new(),
             forward: Vec::new(),
@@ -86,15 +98,30 @@ impl Tab {
     pub fn blank() -> Self {
         Self {
             page: None,
+            plugin_view: None,
             mode: Mode::default(),
             back: Vec::new(),
             forward: Vec::new(),
         }
     }
 
+    /// A plugin's view.
+    pub fn plugin(view: PluginTab) -> Self {
+        Self {
+            plugin_view: Some(view),
+            ..Self::blank()
+        }
+    }
+
+    /// Whether the tab shows nothing yet.
+    pub fn is_blank(&self) -> bool {
+        self.page.is_none() && self.plugin_view.is_none()
+    }
+
     /// Shows another document in the tab, as following a link does; the
     /// document shown before, if any, is the one to go back to.
     fn show(&mut self, visit: Visit) {
+        self.plugin_view = None;
         if let Some(current) = self.page.replace(visit) {
             self.back.push(current);
         }
@@ -307,19 +334,28 @@ impl Layout {
     pub fn open(&mut self, tab: Tab) {
         let focused = self.focused;
         let pane = self.pane_mut(focused).expect("the focused pane exists");
-        if let Some(document) = tab.document() {
-            if let Some(index) = pane.position(document) {
-                pane.active = index;
-                return;
-            }
-            if let Some(blank) = pane
+        let shown = match (&tab.page, &tab.plugin_view) {
+            (Some(_), _) => tab.document().and_then(|document| pane.position(document)),
+            (None, Some(view)) => pane.tabs.iter().position(|current| {
+                current
+                    .plugin_view
+                    .as_ref()
+                    .is_some_and(|open| open.plugin == view.plugin && open.view == view.view)
+            }),
+            (None, None) => None,
+        };
+        if let Some(index) = shown {
+            pane.active = index;
+            return;
+        }
+        if !tab.is_blank()
+            && let Some(blank) = pane
                 .tabs
                 .get_mut(pane.active)
-                .filter(|current| current.page.is_none())
-            {
-                *blank = tab;
-                return;
-            }
+                .filter(|current| current.is_blank())
+        {
+            *blank = tab;
+            return;
         }
         let index = if pane.tabs.is_empty() {
             0
@@ -855,14 +891,19 @@ fn node_json(node: &Node, ids: &[PaneId]) -> Value {
                 "active": pane.active,
                 "follows": pane.follows.and_then(|leader| ids.iter().position(|id| *id == leader)),
                 // A new tab is kept with its mode alone.
-                "tabs": pane.tabs.iter().map(|tab| match &tab.page {
-                    Some(page) => json!({
+                "tabs": pane.tabs.iter().map(|tab| match (&tab.page, &tab.plugin_view) {
+                    (Some(page), _) => json!({
                         "workspace": page.workspace.encode(),
                         "resource": page.resource.encode(),
                         "title": page.title,
                         "mode": tab.mode.name(),
                     }),
-                    None => json!({ "mode": tab.mode.name() }),
+                    (None, Some(view)) => json!({
+                        "plugin": view.plugin,
+                        "view": view.view,
+                        "title": view.title,
+                    }),
+                    (None, None) => json!({ "mode": tab.mode.name() }),
                 }).collect::<Vec<_>>(),
             }
         }),
@@ -892,8 +933,17 @@ fn node_from_json(value: &Value, next: &mut u32, depth: usize) -> Option<Node> {
                         title: tab["title"].as_str().unwrap_or_default().to_owned(),
                     }),
                 };
+                let plugin_view = match (tab["plugin"].as_str(), tab["view"].as_str()) {
+                    (Some(plugin), Some(view)) if page.is_none() => Some(PluginTab {
+                        plugin: plugin.to_owned(),
+                        view: view.to_owned(),
+                        title: tab["title"].as_str().unwrap_or_default().to_owned(),
+                    }),
+                    _ => None,
+                };
                 Some(Tab {
                     page,
+                    plugin_view,
                     mode: tab["mode"]
                         .as_str()
                         .and_then(Mode::from_name)

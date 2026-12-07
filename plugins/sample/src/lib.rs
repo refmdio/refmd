@@ -30,7 +30,7 @@ use refmd_plugin_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}},{"id":"board","title":{"en":"Show board","ja":"ボードを表示"}}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]},"style":"plugin-view[id=\"org.example.sample\"] card-title { font-weight: 600 }"}"#
+    r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}},{"id":"board","title":{"en":"Show board","ja":"ボードを表示"}},{"id":"open-dashboard","title":{"en":"Open the dashboard","ja":"ダッシュボードを開く"}}],"views":[{"id":"dashboard","title":{"en":"Dashboard","ja":"ダッシュボード"},"icon":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='3' y='3' width='8' height='8' rx='1' fill='currentColor'/><rect x='13' y='13' width='8' height='8' rx='1' fill='currentColor'/></svg>"},{"id":"notes","title":{"en":"Sample notes","ja":"サンプルのメモ"},"icon":"tags","place":"sidebar"}],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]},"style":"plugin-view[id=\"org.example.sample\"] card-title { font-weight: 600 }"}"#
 );
 
 refmd_plugin_sdk::plugin!(crate::Sample);
@@ -189,6 +189,10 @@ impl Plugin for Sample {
                 Ok(Value::Null)
             }
             "command.run" if params["command"] == "board" => Ok(self.board_view()),
+            "command.run" if params["command"] == "open-dashboard" => {
+                call::<_, Value>("workspace.open", &json!({ "view": "dashboard" }))?;
+                Ok(Value::Null)
+            }
             "view.event" if params["view"] == "board" => self.board_event(
                 params["control"].as_str().unwrap_or_default(),
                 &params["value"],
@@ -197,6 +201,8 @@ impl Plugin for Sample {
             "view.open" | "view.event" => match params["view"].as_str() {
                 Some("counter") => counter(&params),
                 Some("outline") => outline(&params),
+                Some("dashboard") => dashboard(&params),
+                Some("notes") => Ok(json!({ "type": "text", "text": "Notes" })),
                 _ => Err(Error::new("not_found", "no such view")),
             },
             "editor.decorate" => Ok(json!({ "decorations": decorate(text(&params["text"])?) })),
@@ -300,6 +306,47 @@ fn text(value: &Value) -> Result<&str, Error> {
     value
         .as_str()
         .ok_or_else(|| Error::invalid("a text is missing"))
+}
+
+/// The counters of the workspace shown, which the plugin may list, create,
+/// and open without access to documents, being of its own type: how many,
+/// and buttons that make one and open the first in a new tab.
+fn dashboard(params: &Value) -> Result<Value, Error> {
+    let workspace = text(&params["workspace"])?;
+    let list = || -> Result<Vec<Value>, Error> {
+        Ok(
+            call::<_, Value>("documents.list", &json!({ "workspace": workspace }))?
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        )
+    };
+    match params["control"].as_str() {
+        Some("new-counter") => {
+            call::<_, Value>(
+                "document.create",
+                &json!({ "workspace": workspace, "title": "Counter", "type": "counter" }),
+            )?;
+        }
+        Some("open-first") => {
+            if let Some(first) = list()?.first() {
+                call::<_, Value>(
+                    "workspace.open",
+                    &json!({ "document": first["document"], "place": "new_tab" }),
+                )?;
+            }
+        }
+        _ => {}
+    }
+    let counters = list()?.len();
+    Ok(json!({
+        "type": "column",
+        "children": [
+            { "type": "heading", "text": format!("Counters: {counters}") },
+            { "type": "button", "id": "new-counter", "label": "New counter" },
+            { "type": "button", "id": "open-first", "label": "Open the first" },
+        ],
+    }))
 }
 
 /// A counter document: its count, and a button that adds one.

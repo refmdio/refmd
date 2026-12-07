@@ -48,6 +48,8 @@ pub struct HostServices {
     types: Vec<String>,
     /// Text the plugin inserted in documents given to it (section 5.4).
     insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
+    /// What it opened in answer to the user.
+    openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
 }
 
 fn host_error(error: HostError) -> PluginError {
@@ -70,6 +72,7 @@ impl HostServices {
             plugin: String::new(),
             types: Vec::new(),
             insertions: Arc::default(),
+            openings: Arc::default(),
         }
     }
 
@@ -80,10 +83,12 @@ impl HostServices {
         plugin: &str,
         types: Vec<String>,
         insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
+        openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
     ) -> Self {
         self.plugin = plugin.to_owned();
         self.types = types;
         self.insertions = insertions;
+        self.openings = openings;
         self
     }
 
@@ -106,6 +111,18 @@ impl HostServices {
             .map_err(host_error)?;
         if answer.wrote {
             self.wrote.store(true, Ordering::Relaxed);
+        }
+        if let Some(opening) = answer
+            .opening
+            .and_then(|opening| crate::shared::plugins::Opening::from_json(&opening.to_json()))
+        {
+            self.openings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(crate::shared::plugins::Opened {
+                    plugin: plugin.to_owned(),
+                    opening,
+                });
         }
         if let Some((document, end)) = answer.insertion {
             self.insertions
@@ -158,6 +175,18 @@ impl Services for HostServices {
         let mut params = edit.clone();
         params["document"] = document.into();
         self.call(&self.plugin.clone(), "document.edit", params)
+    }
+
+    fn documents_list_own(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.call(&self.plugin.clone(), "documents.list_own", request.clone())
+    }
+
+    fn document_create_own(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.call(&self.plugin.clone(), "document.create_own", request.clone())
+    }
+
+    fn workspace_open(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.call(&self.plugin.clone(), "workspace.open", request.clone())
     }
 
     fn document_edit_own(&mut self, document: &str, edit: &Value) -> Result<Value, PluginError> {
@@ -370,7 +399,12 @@ mod tests {
             notices,
             Arc::new(AtomicBool::new(false)),
         )
-        .for_plugin(plugin, vec!["board".to_owned()], insertions.clone());
+        .for_plugin(
+            plugin,
+            vec!["board".to_owned()],
+            insertions.clone(),
+            Default::default(),
+        );
         let ws = encode_id(&workspace);
 
         // Its own type, by its identifier or with its prefix; nothing else.

@@ -772,6 +772,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         insertion: answer
                             .insertion
                             .map(|(document, end)| (document, end as u64)),
+                        opening: answer.opening.map(|opening| opening.to_json().to_string()),
                     }
                 }
                 Err(error) => Reply::PluginHost {
@@ -781,6 +782,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                     .to_string(),
                     wrote: false,
                     insertion: None,
+                    opening: None,
                 },
             })
         }

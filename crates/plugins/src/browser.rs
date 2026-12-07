@@ -238,7 +238,7 @@ mod tests {
             }
         }
         let mut dispatcher = Dispatcher::new("org.example.clock", Grants::default());
-        dispatcher.begin(Vec::new());
+        dispatcher.begin("render", Vec::new());
         let call = br#"{"method":"time.now","params":{}}"#;
         for _ in 0..MAX_CALLS_PER_REQUEST {
             dispatcher.handle(&mut Clock, call);
@@ -246,7 +246,7 @@ mod tests {
         assert!(!dispatcher.exhausted());
         dispatcher.handle(&mut Clock, call);
         assert!(dispatcher.exhausted());
-        dispatcher.begin(Vec::new());
+        dispatcher.begin("render", Vec::new());
         assert!(!dispatcher.exhausted());
     }
 

@@ -773,3 +773,161 @@ fn typed_documents_open_without_a_split_view(cx: &mut TestAppContext) {
         "the split view's view closes beside a journal"
     );
 }
+
+/// A plugin installed from its module, granted nothing, shows views of its
+/// own in a tab and in the right sidebar, lists, creates, and opens
+/// documents of its own type in the workspace shown, and opens its view
+/// from a command (docs/plugins.md, sections 2.4 and 5.8).
+#[gpui_kit::test]
+fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) {
+    init(cx);
+    let Some(module) = sample_module() else {
+        eprintln!("the sample plugin isn't built; build plugins/ to run this test");
+        return;
+    };
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let manager = backend.plugins();
+    manager.install(manager.inspect(module).unwrap()).unwrap();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let action = |cx: &mut TestAppContext, title: &str| {
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .plugin_actions(cx)
+                .into_iter()
+                .find(|action| action.title() == title)
+                .unwrap_or_else(|| panic!("no plugin action {title:?}"))
+        })
+    };
+    let run = |cx: &mut TestAppContext, action: PluginAction| {
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.run_plugin_action(action, window, cx)
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    let view = |cx: &mut TestAppContext, id: &str| {
+        cx.read(|cx| workbench.read(cx).own_view_entity(SAMPLE, id))
+    };
+    let heading = |cx: &mut TestAppContext| {
+        view(cx, "dashboard").and_then(|view| {
+            cx.read(|cx| {
+                view.read(cx).tree()["children"][0]["text"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+        })
+    };
+    let counters = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
+        engine
+            .lock()
+            .unwrap()
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind == "org.example.sample/counter")
+            .map(|d| d.resource)
+            .collect::<Vec<_>>()
+    };
+
+    // In a tab, from the command palette.
+    let chosen = action(cx, "Open Dashboard");
+    run(cx, chosen);
+    settle(cx, "show the dashboard in a tab", &|cx| {
+        frame(cx);
+        heading(cx).as_deref() == Some("Counters: 0")
+    });
+    let tab_title = cx.read(|cx| {
+        let workbench = workbench.read(cx);
+        workbench.tab_title(workbench.layout().active_tab().unwrap())
+    });
+    assert_eq!(tab_title, "Dashboard");
+
+    // It creates a document of its own type, and opens it in a new tab.
+    let dashboard = view(cx, "dashboard").unwrap();
+    cx.update(|cx| dashboard.update(cx, |view, cx| view.press("new-counter", cx)));
+    settle(cx, "create a counter", &|cx| {
+        frame(cx);
+        heading(cx).as_deref() == Some("Counters: 1")
+    });
+    let counter = counters(&engine)[0];
+    cx.update(|cx| dashboard.update(cx, |view, cx| view.press("open-first", cx)));
+    settle(cx, "open the counter", &|cx| {
+        frame(cx);
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .layout()
+                .active_tab()
+                .and_then(|tab| tab.document())
+        })
+        .is_some_and(|(_, resource)| resource == counter.into())
+    });
+    let tabs = cx.read(|cx| workbench.read(cx).layout().focused_pane().tabs.len());
+    assert_eq!(
+        tabs, 2,
+        "the counter opens in a new tab beside the dashboard"
+    );
+
+    // Its command shows the dashboard's tab again.
+    let chosen = action(cx, "Open the dashboard");
+    run(cx, chosen);
+    settle(cx, "show the dashboard again", &|cx| {
+        frame(cx);
+        cx.read(|cx| {
+            workbench
+                .read(cx)
+                .layout()
+                .active_tab()
+                .is_some_and(|tab| tab.plugin_view.is_some())
+        })
+    });
+
+    // In the right sidebar, with a button in its header and the plugin's
+    // own icon for the dashboard.
+    let chosen = action(cx, "Open Sample notes");
+    run(cx, chosen);
+    settle(cx, "show the notes in the sidebar", &|cx| {
+        frame(cx);
+        view(cx, "notes").is_some_and(|view| cx.read(|cx| view.read(cx).tree()["text"] == "Notes"))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("plugin-side-view").is_some());
+        assert!(
+            window
+                .try_find("view-plugin-org.example.sample-notes")
+                .is_some()
+        );
+    })
+    .unwrap();
+    let icon = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .own_views()
+            .into_iter()
+            .find(|own| own.id == "dashboard")
+            .unwrap()
+            .icon
+    });
+    assert!(matches!(
+        icon,
+        crate::shared::plugins::icon::PluginIcon::Svg(_)
+    ));
+}

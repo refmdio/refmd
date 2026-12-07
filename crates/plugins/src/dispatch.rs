@@ -54,6 +54,30 @@ pub trait Services {
         ))
     }
 
+    /// Lists the documents of the plugin's own types in the workspaces given
+    /// in the request, for a plugin without `documents:read`.
+    fn documents_list_own(&mut self, _request: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client does not list a plugin's own documents",
+        ))
+    }
+
+    /// Creates a document of one of the plugin's own types in a workspace
+    /// given in the request, for a plugin without `documents:write`.
+    fn document_create_own(&mut self, _request: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client does not create a plugin's own documents",
+        ))
+    }
+
+    /// Opens a document or one of the plugin's views, which the client
+    /// shows once the request is answered.
+    fn workspace_open(&mut self, _request: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new("not_found", "this client opens nothing"))
+    }
+
     /// Edits a document of one of the plugin's own types given in the
     /// request, for a plugin without `documents:write`; the client refuses
     /// any other document.
@@ -107,6 +131,9 @@ pub struct Dispatcher {
     /// Documents given to the plugin in the current request, which it may
     /// read without `documents:read`.
     context: BTreeSet<String>,
+    /// Whether the current request answers the user, as a command or an
+    /// event of a view does, in which the plugin may open things.
+    answers_user: bool,
     calls: u32,
 }
 
@@ -116,13 +143,15 @@ impl Dispatcher {
             plugin: plugin.into(),
             grants,
             context: BTreeSet::new(),
+            answers_user: false,
             calls: 0,
         }
     }
 
-    /// Starts a request that gives the plugin `documents`.
-    pub fn begin(&mut self, documents: impl IntoIterator<Item = String>) {
+    /// Starts a request of `method` that gives the plugin `documents`.
+    pub fn begin(&mut self, method: &str, documents: impl IntoIterator<Item = String>) {
         self.context = documents.into_iter().collect();
+        self.answers_user = matches!(method, "command.run" | "view.event");
         self.calls = 0;
     }
 
@@ -167,8 +196,12 @@ impl Dispatcher {
         };
         let plugin = self.plugin.clone();
         match method {
+            // Without `documents:read`, the documents of the plugin's own
+            // types in a workspace given in the request.
+            "documents.list" if !self.grants.allows(&Capability::ReadDocuments) => {
+                services.documents_list_own(&params)
+            }
             "documents.list" => {
-                self.require(&Capability::ReadDocuments)?;
                 services.documents_list(params.get("workspace").and_then(Value::as_str))
             }
             "folders.list" => {
@@ -184,10 +217,23 @@ impl Dispatcher {
             "time.now" => services.time_now(),
             "time.offset" => services.time_offset(),
             "document.create" => {
-                self.require(&Capability::WriteDocuments)?;
                 text("workspace")?;
                 text("title")?;
-                services.document_create(&params)
+                // Without `documents:write`, a document of one of the
+                // plugin's own types in a workspace given in the request.
+                if self.grants.allows(&Capability::WriteDocuments) {
+                    services.document_create(&params)
+                } else {
+                    services.document_create_own(&params)
+                }
+            }
+            "workspace.open" => {
+                if !self.answers_user {
+                    return Err(PluginError::denied(
+                        "a plugin opens documents and views only in answer to the user",
+                    ));
+                }
+                services.workspace_open(&params)
             }
             "document.get" => {
                 let document = text("document")?;
@@ -337,7 +383,7 @@ mod tests {
     fn edits_without_the_grant_are_of_documents_given() {
         let mut services = Edits::default();
         let mut dispatcher = Dispatcher::new("org.example.journal", Grants::default());
-        dispatcher.begin(["given".to_owned()]);
+        dispatcher.begin("view.event", ["given".to_owned()]);
         assert_eq!(
             edit(&mut dispatcher, &mut services, "given")["result"],
             Value::Null
@@ -348,7 +394,7 @@ mod tests {
         );
         let granted = Grants([Capability::WriteDocuments].into());
         let mut dispatcher = Dispatcher::new("org.example.journal", granted);
-        dispatcher.begin(["given".to_owned()]);
+        dispatcher.begin("view.event", ["given".to_owned()]);
         edit(&mut dispatcher, &mut services, "given");
         edit(&mut dispatcher, &mut services, "other");
         assert_eq!(
@@ -359,6 +405,37 @@ mod tests {
                 ("edit", "other".to_owned())
             ]
         );
+    }
+
+    /// A plugin opens documents and views only in answer to the user: in a
+    /// command or an event of a view, not in a background task or a render.
+    #[test]
+    fn plugins_open_things_only_in_answer_to_the_user() {
+        let mut dispatcher = Dispatcher::new("org.example.board", Grants::default());
+        let request = json!({ "method": "workspace.open", "params": { "view": "board" } });
+        let answer = |dispatcher: &mut Dispatcher| -> Value {
+            serde_json::from_slice(
+                &dispatcher.handle(&mut Edits::default(), request.to_string().as_bytes()),
+            )
+            .unwrap()
+        };
+        for method in ["task.run", "render", "view.open"] {
+            dispatcher.begin(method, Vec::new());
+            assert_eq!(
+                answer(&mut dispatcher)["error"]["code"],
+                "denied",
+                "{method}"
+            );
+        }
+        for method in ["command.run", "view.event"] {
+            dispatcher.begin(method, Vec::new());
+            // Past the dispatcher, to the client, which this one lacks.
+            assert_eq!(
+                answer(&mut dispatcher)["error"]["code"],
+                "not_found",
+                "{method}"
+            );
+        }
     }
 
     /// The local offset is a whole number of minutes within a day.

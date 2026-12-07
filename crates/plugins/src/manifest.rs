@@ -47,6 +47,13 @@ pub struct Contributions {
     pub processing: Vec<serde_json::Value>,
     #[serde(default)]
     pub tasks: Vec<Task>,
+    /// Views of the plugin's own, not of a document, shown in a tab or the
+    /// right sidebar (section 5.8).
+    #[serde(default)]
+    pub views: Vec<serde_json::Value>,
+    /// The events the client sends the plugin (section 5.9).
+    #[serde(default)]
+    pub events: Vec<String>,
 }
 
 /// A renderer of fenced code blocks.

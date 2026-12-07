@@ -29,6 +29,8 @@ use crate::shared::workbench::{Hooks, Workbench};
 pub enum PluginAction {
     Command(PluginCommand),
     NewDocument(DocumentType),
+    /// Opens a view of the plugin's own.
+    OpenView(super::OwnView),
     /// Shows or, when shown, hides a pane beside the editor.
     TogglePane(EditorPane, bool),
     Convert(Processor),
@@ -43,6 +45,9 @@ impl PluginAction {
             Self::Command(command) => command.title.clone(),
             Self::NewDocument(kind) => {
                 tr_with("plugins.new_typed", &[("type", &kind.name)]).to_string()
+            }
+            Self::OpenView(view) => {
+                tr_with("plugins.open_view", &[("view", &view.title)]).to_string()
             }
             Self::TogglePane(pane, shown) => tr_with(
                 if *shown {
@@ -65,6 +70,13 @@ impl PluginAction {
 pub struct PluginUi {
     /// The panes shown beside the editor.
     pub panes: Vec<(EditorPane, Entity<PluginView>)>,
+    /// The plugins' own views shown in tabs, by pane, plugin, and view, and
+    /// the one the right sidebar shows.
+    pub tab_views: std::collections::HashMap<
+        (crate::shared::layout::PaneId, String, String),
+        Entity<PluginView>,
+    >,
+    pub side_view: Option<((String, String), Entity<PluginView>)>,
     /// The view a plugin's command showed last, in a dialog.
     pub dialog: Option<Entity<PluginView>>,
     /// The decorations of the active document, with the text they are for.
@@ -119,6 +131,11 @@ impl<B: Hooks> Workbench<B> {
             .into_iter()
             .map(PluginAction::Command)
             .collect();
+        actions.extend(
+            super::own_views(&plugins)
+                .into_iter()
+                .map(PluginAction::OpenView),
+        );
         if self.workspace.is_some() {
             actions.extend(
                 document_types(&plugins)
@@ -166,6 +183,7 @@ impl<B: Hooks> Workbench<B> {
                 self.run_plugin_command(&command.plugin, &command.id, window, cx)
             }
             PluginAction::NewDocument(kind) => self.new_typed_document(kind, window, cx),
+            PluginAction::OpenView(view) => self.open_own_view(&view, window, cx),
             PluginAction::TogglePane(pane, _) => self.toggle_plugin_pane(pane, cx),
             PluginAction::Convert(processor) => self.convert_document(processor, window, cx),
             PluginAction::Export(processor) => self.export_document(processor, window, cx),
@@ -247,8 +265,10 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Follows a plugin view's changes to documents and data.
-    fn watch_view(&mut self, view: &Entity<PluginView>, cx: &mut Context<Self>) {
+    pub(crate) fn watch_view(&mut self, view: &Entity<PluginView>, cx: &mut Context<Self>) {
         let subscription = cx.subscribe(view, |this, view, event, cx| match event {
+            // What the plugin opened shows in the next frame.
+            PluginViewEvent::Answered => cx.notify(),
             PluginViewEvent::Wrote => {
                 this.plugins_wrote(cx);
                 // Other views of the same document, as in another pane,

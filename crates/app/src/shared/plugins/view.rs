@@ -157,6 +157,9 @@ pub fn control_id(control: &str) -> SharedString {
 pub enum PluginViewEvent {
     /// The plugin changed documents or data.
     Wrote,
+    /// The plugin answered an event of the view, in which it may have
+    /// opened a document or a view.
+    Answered,
 }
 
 /// The state of an input field: one line, or several.
@@ -203,6 +206,10 @@ pub struct PluginView {
     /// The document the view belongs to, given to the plugin with each
     /// request.
     document: Option<String>,
+    /// For a view of the plugin's own, the workspace shown, given to the
+    /// plugin with each request: it may use documents of its own types
+    /// there.
+    workspace: Option<String>,
     id: SharedString,
     tree: Value,
     fields: HashMap<String, Field>,
@@ -325,6 +332,7 @@ impl PluginView {
             plugin: plugin.into(),
             view: view.into(),
             document: None,
+            workspace: None,
             id: "plugin-view".into(),
             tree,
             fields: HashMap::new(),
@@ -345,6 +353,23 @@ impl PluginView {
         this
     }
 
+    /// A view of the plugin's own, not of a document, in a tab or the
+    /// sidebar, given the workspace shown.
+    pub fn open_own(
+        host: Host,
+        plugin: impl Into<String>,
+        view: impl Into<String>,
+        workspace: Option<String>,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::open(host, plugin, view, None, id, cx);
+        if workspace.is_some() {
+            this.set_workspace(workspace, cx);
+        }
+        this
+    }
+
     /// A view of a document, or of a pane beside it, which the plugin
     /// returns for `view.open`; `id` names its element.
     pub fn open(
@@ -360,6 +385,7 @@ impl PluginView {
             plugin: plugin.into(),
             view: view.into(),
             document,
+            workspace: None,
             id: id.into(),
             tree: Value::Null,
             fields: HashMap::new(),
@@ -391,16 +417,10 @@ impl PluginView {
             }
             this.theme = text;
             let mut params = json!({ "view": this.view, "theme": theme });
-            if let Some(document) = &this.document {
-                params["document"] = document.clone().into();
-            }
-            let reply = this.host.request(
-                &this.plugin,
-                "view.theme",
-                params,
-                this.document.iter().cloned().collect(),
-                cx,
-            );
+            this.give(&mut params);
+            let reply = this
+                .host
+                .request(&this.plugin, "view.theme", params, this.context(), cx);
             cx.spawn(async move |this, cx| {
                 // A plugin that does not answer keeps its view as it is.
                 if let Ok(tree) = reply.await
@@ -426,6 +446,38 @@ impl PluginView {
         self.document.as_deref()
     }
 
+    /// What each request gives the plugin: the view's document, and the
+    /// workspace shown for a view of its own.
+    fn give(&self, params: &mut Value) {
+        if let Some(document) = &self.document {
+            params["document"] = document.clone().into();
+        }
+        if let Some(workspace) = &self.workspace {
+            params["workspace"] = workspace.clone().into();
+        }
+    }
+
+    fn context(&self) -> Vec<String> {
+        self.document
+            .iter()
+            .chain(self.workspace.iter())
+            .cloned()
+            .collect()
+    }
+
+    /// Shows a view of the plugin's own for another workspace, as when
+    /// another is shown.
+    pub fn set_workspace(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
+        if self.workspace != workspace {
+            self.workspace = workspace;
+            self.reopen(cx);
+        }
+    }
+
+    pub fn workspace(&self) -> Option<&str> {
+        self.workspace.as_deref()
+    }
+
     /// Shows the view for another document, as a pane does when another
     /// document becomes active.
     pub fn set_document(&mut self, document: Option<String>, cx: &mut Context<Self>) {
@@ -438,16 +490,10 @@ impl PluginView {
     /// Asks the plugin for the view again, as when its document changed.
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
         let mut params = json!({ "view": self.view, "theme": super::view_theme(cx) });
-        if let Some(document) = &self.document {
-            params["document"] = document.clone().into();
-        }
-        let reply = self.host.request(
-            &self.plugin,
-            "view.open",
-            params,
-            self.document.iter().cloned().collect(),
-            cx,
-        );
+        self.give(&mut params);
+        let reply = self
+            .host
+            .request(&self.plugin, "view.open", params, self.context(), cx);
         self.busy = true;
         cx.notify();
         let host = self.host.clone();
@@ -581,10 +627,11 @@ impl PluginView {
         }
         self.sending = true;
         let host = self.host.clone();
-        let (plugin, view, document) = (
+        let (plugin, view, document, workspace) = (
             self.plugin.clone(),
             self.view.clone(),
             self.document.clone(),
+            self.workspace.clone(),
         );
         cx.spawn(async move |this, cx| {
             while let Some((control, value)) = this
@@ -599,15 +646,13 @@ impl PluginView {
                 if let Some(document) = &document {
                     params["document"] = document.clone().into();
                 }
-                let reply = cx.update(|cx| {
-                    host.request(
-                        &plugin,
-                        "view.event",
-                        params,
-                        document.iter().cloned().collect(),
-                        cx,
-                    )
-                });
+                if let Some(workspace) = &workspace {
+                    params["workspace"] = workspace.clone().into();
+                }
+                let context: Vec<String> =
+                    document.iter().chain(workspace.iter()).cloned().collect();
+                let reply =
+                    cx.update(|cx| host.request(&plugin, "view.event", params, context, cx));
                 let result = reply.await;
                 let wrote = host.take_wrote();
                 let stop = this
@@ -615,6 +660,8 @@ impl PluginView {
                         if wrote {
                             cx.emit(PluginViewEvent::Wrote);
                         }
+                        // What the plugin opened shows now.
+                        cx.emit(PluginViewEvent::Answered);
                         match result {
                             Ok(tree) if tree.is_object() => {
                                 this.tree = tree;

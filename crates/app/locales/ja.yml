@@ -534,6 +534,8 @@ rendered.empty: "この文書は空です。Enter キーを押すか、ここを
 command.grow_pane: "ペインを広げる"
 command.shrink_pane: "ペインを狭める"
 plugins.new_typed: "新しい%{type}"
+plugins.open_view: "%{view}を開く"
+plugins.view_needs_plugin: "この画面には %{plugin} プラグインが必要です。「プラグイン」でインストールするか、有効にしてください。"
 plugins.show_pane: "%{pane}を表示"
 plugins.hide_pane: "%{pane}を隠す"
 plugins.import_format: "%{format} ファイルを読み込む…"

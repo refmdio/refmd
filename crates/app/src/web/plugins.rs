@@ -137,6 +137,7 @@ pub struct WebPlugins {
     bridge: Shared<Option<Rc<super::bridge::Bridge>>>,
     wrote: Cell<bool>,
     insertions: RefCell<Vec<Insertion>>,
+    openings: RefCell<Vec<crate::shared::plugins::Opened>>,
     notices: mpsc::UnboundedSender<Notice>,
     notice_receiver: RefCell<Option<mpsc::UnboundedReceiver<Notice>>>,
 }
@@ -159,6 +160,7 @@ impl WebPlugins {
             bridge,
             wrote: Cell::new(false),
             insertions: RefCell::default(),
+            openings: RefCell::default(),
             notices,
             notice_receiver: RefCell::new(Some(notice_receiver)),
         })
@@ -382,7 +384,19 @@ impl WebPlugins {
                 response,
                 wrote,
                 insertion,
+                opening,
             }) => {
+                if let Some(opening) = opening
+                    .and_then(|opening| serde_json::from_str::<Value>(&opening).ok())
+                    .and_then(|opening| crate::shared::plugins::Opening::from_json(&opening))
+                {
+                    self.openings
+                        .borrow_mut()
+                        .push(crate::shared::plugins::Opened {
+                            plugin: plugin.clone(),
+                            opening,
+                        });
+                }
                 if wrote {
                     self.wrote.set(true);
                 }
@@ -428,6 +442,10 @@ impl PluginHost for WebPlugins {
 
     fn take_insertions(&self) -> Vec<Insertion> {
         std::mem::take(&mut self.insertions.borrow_mut())
+    }
+
+    fn take_openings(&self) -> Vec<crate::shared::plugins::Opened> {
+        std::mem::take(&mut self.openings.borrow_mut())
     }
 }
 

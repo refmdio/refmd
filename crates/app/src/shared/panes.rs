@@ -1004,6 +1004,10 @@ impl<B: Hooks> Workbench<B> {
             .active_tab()
             .and_then(|tab| Some((tab, tab.document()?)))
         else {
+            // A plugin's own view, or a new tab.
+            if let Some(view) = pane.active_tab().and_then(|tab| tab.plugin_view.as_ref()) {
+                return self.render_own_view_tab(id, view);
+            }
             return self.render_empty_tab(self.editing.layout.focused == id, cx);
         };
         let Some(open) = self.editing.open.get(&(id, workspace, resource)) else {

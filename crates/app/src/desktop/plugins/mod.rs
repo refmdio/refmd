@@ -124,6 +124,7 @@ pub struct PluginManager {
     wrote: Arc<AtomicBool>,
     /// Text plugins inserted in documents given to them.
     insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
+    openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
 }
 
 impl std::ops::Deref for PluginManager {
@@ -182,6 +183,7 @@ impl PluginManager {
             notice_receiver: RefCell::new(Some(notice_receiver)),
             wrote: Arc::new(AtomicBool::new(false)),
             insertions: Arc::default(),
+            openings: Arc::default(),
         }
     }
 
@@ -257,6 +259,7 @@ impl PluginManager {
         let notices = self.notices.clone();
         let wrote = self.wrote.clone();
         let insertions = self.insertions.clone();
+        let openings = self.openings.clone();
         let id = plugin.manifest.id.clone();
         let types = plugin.document_types();
         let module = plugin.module.clone().unwrap_or_default();
@@ -286,6 +289,7 @@ impl PluginManager {
                                 &id,
                                 types.clone(),
                                 insertions.clone(),
+                                openings.clone(),
                             ),
                         );
                         match started {
@@ -439,6 +443,15 @@ impl crate::shared::plugins::PluginHost for PluginManager {
         std::mem::take(
             &mut *self
                 .insertions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
+    fn take_openings(&self) -> Vec<crate::shared::plugins::Opened> {
+        std::mem::take(
+            &mut *self
+                .openings
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         )

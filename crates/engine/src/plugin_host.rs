@@ -38,8 +38,44 @@ pub struct PluginScope {
     /// The workspaces whose documents the user lets the plugin read and
     /// change.
     pub workspaces: BTreeSet<Id>,
-    /// The documents given to the plugin in the request.
+    /// The documents given to the plugin in the request, and the workspace
+    /// shown, by its identifier, in which the plugin may use documents of
+    /// its own types.
     pub context: BTreeSet<String>,
+}
+
+/// What a plugin opened in answer to the user, which the client shows once
+/// the request is answered: a document, or one of the plugin's views, and
+/// where (docs/plugins.md, section 2.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opening {
+    Document { document: String, place: String },
+    View { view: String, place: String },
+}
+
+impl Opening {
+    /// As the web client's worker passes it to the page.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Document { document, place } => json!({ "document": document, "place": place }),
+            Self::View { view, place } => json!({ "view": view, "place": place }),
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let place = value["place"].as_str()?.to_owned();
+        match (value["document"].as_str(), value["view"].as_str()) {
+            (Some(document), None) => Some(Self::Document {
+                document: document.to_owned(),
+                place,
+            }),
+            (None, Some(view)) => Some(Self::View {
+                view: view.to_owned(),
+                place,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// The result of a host function.
@@ -51,6 +87,8 @@ pub struct HostAnswer {
     /// Text inserted in a document given in the request, as at its caret:
     /// the document and the byte offset after the insertion (section 5.4).
     pub insertion: Option<(String, usize)>,
+    /// What the plugin opened.
+    pub opening: Option<Opening>,
 }
 
 impl HostAnswer {
@@ -59,6 +97,7 @@ impl HostAnswer {
             value,
             wrote: false,
             insertion: None,
+            opening: None,
         }
     }
 
@@ -67,6 +106,7 @@ impl HostAnswer {
             value,
             wrote: true,
             insertion: None,
+            opening: None,
         }
     }
 }
@@ -196,6 +236,11 @@ impl PluginScope {
         }
     }
 
+    /// Whether the request gives the workspace, as the one shown.
+    fn given_workspace(&self, workspace: Id) -> bool {
+        self.context.contains(&workspace_id(workspace))
+    }
+
     /// A document the plugin may use: given in the request, or in a
     /// workspace the user chose.
     fn document(&self, text: &str) -> Result<(Id, Id), HostError> {
@@ -253,6 +298,9 @@ impl Engine {
     ) -> Result<HostAnswer, HostError> {
         match method {
             "documents.list" => self.plugin_list(scope, params, false),
+            "documents.list_own" => self.plugin_list_own(scope, params),
+            "document.create_own" => self.plugin_create_own(scope, params, created),
+            "workspace.open" => self.plugin_open(scope, params),
             "folders.list" => self.plugin_list(scope, params, true),
             "document.get" => self.plugin_document_get(scope, text(params, "document")?),
             "document.create" => self.plugin_create(scope, params, false, created),
@@ -267,9 +315,8 @@ impl Engine {
             "document.edit_own" => {
                 let document = text(params, "document")?;
                 let (workspace, resource) = parse_document(document)?;
-                if !scope.context.contains(document)
-                    || !self.own_kind(scope, workspace, resource)?
-                {
+                let given = scope.context.contains(document) || scope.given_workspace(workspace);
+                if !given || !self.own_kind(scope, workspace, resource)? {
                     return Err(HostError::denied(
                         "documents:write is not granted for this document",
                     ));
@@ -361,7 +408,7 @@ impl Engine {
         scope: &PluginScope,
         document: &str,
     ) -> Result<HostAnswer, HostError> {
-        let (workspace, resource) = scope.document(document)?;
+        let (workspace, resource) = self.usable(scope, document)?;
         let summary = self.plugin_summary(workspace, resource)?;
         if summary.kind == KIND_FOLDER {
             return Err(HostError::not_found("a folder has no text"));
@@ -449,6 +496,140 @@ impl Engine {
             insertion: inserted
                 .filter(|_| scope.context.contains(document))
                 .map(|end| (document.to_owned(), end)),
+            opening: None,
+        })
+    }
+
+    /// A document the plugin may use: given in the request, in a workspace
+    /// the user chose, or of one of its own types in the workspace shown.
+    fn usable(&self, scope: &PluginScope, document: &str) -> Result<(Id, Id), HostError> {
+        let (workspace, resource) = parse_document(document)?;
+        if scope.given_workspace(workspace)
+            && !scope.workspaces.contains(&workspace)
+            && !scope.context.contains(document)
+        {
+            return if self.own_kind(scope, workspace, resource)? {
+                Ok((workspace, resource))
+            } else {
+                Err(HostError::denied(
+                    "the plugin may use only documents of its own types here",
+                ))
+            };
+        }
+        scope.document(document)
+    }
+
+    /// The documents of the plugin's own types in the workspaces given in
+    /// the request, or in the one named, which must be given.
+    fn plugin_list_own(
+        &self,
+        scope: &PluginScope,
+        params: &Value,
+    ) -> Result<HostAnswer, HostError> {
+        let given: Vec<Id> = match params.get("workspace").and_then(Value::as_str) {
+            Some(text) => {
+                let workspace = parse_workspace(text)?;
+                if !scope.given_workspace(workspace) {
+                    return Err(HostError::denied("documents:read is not granted"));
+                }
+                vec![workspace]
+            }
+            None => scope
+                .context
+                .iter()
+                .filter_map(|text| parse_workspace(text).ok())
+                .collect(),
+        };
+        let mut out = Vec::new();
+        for workspace in given {
+            let documents: BTreeMap<Id, DocumentSummary> = self
+                .documents(workspace)?
+                .into_iter()
+                .map(|document| (document.resource, document))
+                .collect();
+            for document in documents.values().filter(|document| {
+                parse_plugin_kind(&document.kind).is_some_and(|(plugin, id)| {
+                    plugin == scope.plugin && scope.types.iter().any(|own| own == id)
+                })
+            }) {
+                out.push(json!({
+                    "workspace": workspace_id(workspace),
+                    "document": document_id(workspace, document.resource),
+                    "parent": document.parent.map(|parent| document_id(workspace, parent)),
+                    "path": path(&documents, document),
+                    "title": document.title,
+                    "type": document.kind,
+                }));
+            }
+        }
+        Ok(HostAnswer::read(Value::Array(out)))
+    }
+
+    /// Creates a document of one of the plugin's own types at the top of a
+    /// workspace given in the request.
+    fn plugin_create_own(
+        &mut self,
+        scope: &PluginScope,
+        params: &Value,
+        created: Timestamp,
+    ) -> Result<HostAnswer, HostError> {
+        let workspace = parse_workspace(params["workspace"].as_str().unwrap_or_default())?;
+        if !scope.given_workspace(workspace) {
+            return Err(HostError::denied("documents:write is not granted"));
+        }
+        let kind = scope.own_kind(params["type"].as_str().unwrap_or_default())?;
+        if kind == KIND_MARKDOWN {
+            return Err(HostError::denied(
+                "without documents:write, a plugin creates only documents of its own types",
+            ));
+        }
+        let title = params["title"].as_str().unwrap_or_default();
+        let resource = self.create_document(workspace, title, &kind, None, created)?;
+        if let Some(text) = params["text"].as_str().filter(|text| !text.is_empty()) {
+            self.set_document_text(workspace, resource, text, created)?;
+        }
+        Ok(HostAnswer::written(
+            json!({ "document": document_id(workspace, resource) }),
+        ))
+    }
+
+    /// Opens a document the plugin may use, or one of its views: where the
+    /// client shows it once the request is answered.
+    fn plugin_open(&self, scope: &PluginScope, params: &Value) -> Result<HostAnswer, HostError> {
+        let place = params["place"].as_str().unwrap_or("tab");
+        if !matches!(place, "tab" | "new_tab" | "right" | "sidebar") {
+            return Err(HostError::invalid(
+                "a place is tab, new_tab, right, or sidebar",
+            ));
+        }
+        let opening = match (
+            params.get("document").and_then(Value::as_str),
+            params.get("view").and_then(Value::as_str),
+        ) {
+            (Some(document), None) => {
+                let (workspace, resource) = self.usable(scope, document)?;
+                if self.plugin_summary(workspace, resource)?.kind == KIND_FOLDER {
+                    return Err(HostError::invalid("a folder does not open"));
+                }
+                if place == "sidebar" {
+                    return Err(HostError::invalid("a document opens in a tab"));
+                }
+                Opening::Document {
+                    document: document.to_owned(),
+                    place: place.to_owned(),
+                }
+            }
+            (None, Some(view)) if !view.is_empty() => Opening::View {
+                view: view.to_owned(),
+                place: place.to_owned(),
+            },
+            _ => return Err(HostError::invalid("open a document or a view")),
+        };
+        Ok(HostAnswer {
+            value: Value::Null,
+            wrote: false,
+            insertion: None,
+            opening: Some(opening),
         })
     }
 
@@ -482,7 +663,7 @@ impl Engine {
         if let Some(document) = place.get("type_document").and_then(Value::as_str) {
             // The collaborative state of a document of one of the plugin's
             // own types.
-            let (workspace, resource) = scope.document(document)?;
+            let (workspace, resource) = self.usable(scope, document)?;
             if !self.own_kind(scope, workspace, resource)? {
                 return Err(HostError::invalid(
                     "the document is not of one of the plugin's types",
