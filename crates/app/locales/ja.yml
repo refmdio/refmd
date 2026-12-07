@@ -491,6 +491,7 @@ command.edit_source: "プレーン Markdown で表示"
 command.edit_rendered: "見たままで編集"
 command.show_preview: "ビューで表示"
 command.toggle_preview: "編集とビューを切り替え"
+command.toggle_nvim_mode: "Neovim モードを切り替え"
 command.split_view: "分割ビューで表示"
 command.add_comment: "コメントを追加"
 command.toggle_comments: "コメントの表示を切り替え"
@@ -943,6 +944,17 @@ account.name_saved: "名前を保存し、ワークスペースに送りまし�
 account.name_required: "名前を入力してください。"
 
 # This device's data was written by an incompatible version of RefMD.
+# Neovim モード（任意の WASI Neovim 統合）。
+nvim.title: "Neovim"
+nvim.enable: "Neovim モードを有効にする"
+nvim.enable_hint: "エディタ内で本物の Neovim（nvim-wasm）を動かし、モーダル編集・Ex コマンド・マクロ・Lua プラグインを使えます。有効化時にオンデマンド取得されます。"
+nvim.starting: "Neovim を起動中…"
+nvim.init_lua: "init.lua"
+nvim.init_lua_hint: "このデバイスで Neovim 起動時に読み込まれます。Pure Lua のキーマップやオプションを記述できます。"
+nvim.save_init: "保存して Neovim を再起動"
+nvim.saved_init: "init.lua を保存しました。"
+nvim.licenses: "nvim-wasm (MIT) / Neovim (Apache-2.0, Vim) / unibilium (LGPL-3.0-or-later) を使用しています。"
+
 incompatible.title: "このデバイスのデータを読み取れません"
 incompatible.text: "このデバイスのデータは互換性のないバージョンの RefMD で書かれています。このデバイスから削除し、デバイスをアカウントにもう一度追加してください。"
 incompatible.remove: "このデバイスのデータを削除"

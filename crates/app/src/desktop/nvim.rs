@@ -135,6 +135,20 @@ impl DesktopNvim {
     }
 }
 
+impl crate::shared::nvim::NvimRuntime for DesktopNvim {
+    fn send_input(&self, keys: &str) {
+        DesktopNvim::send_input(self, keys);
+    }
+
+    fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>) {
+        DesktopNvim::sync_text(self, text, cursor);
+    }
+
+    fn drain_events(&self) -> Vec<NvimEvent> {
+        DesktopNvim::drain_events(self)
+    }
+}
+
 struct NvimHost {
     wasi: WasiP1Ctx,
     stdin: Arc<StdinQueue>,

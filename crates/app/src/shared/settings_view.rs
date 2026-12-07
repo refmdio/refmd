@@ -286,28 +286,54 @@ impl Render for PagedView {
     }
 }
 
-/// The settings of the editor: how documents open.
+/// The settings of the editor: how documents open and optional Neovim mode.
 fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
     SettingsPage::new(
         "editor",
         Icon::new(gpui_kit::assets::IconName::FileText),
         tr("settings.editor"),
         move |_, cx| {
-            let current = workbench
+            let (current, nvim_enabled) = workbench
                 .upgrade()
-                .map(|workbench| workbench.read(cx).editing.open_mode)
+                .map(|wb| {
+                    let read = wb.read(cx);
+                    (read.editing.open_mode, read.nvim_enabled)
+                })
                 .unwrap_or_default();
-            let workbench = workbench.clone();
-            setting_row(
-                tr("editor.open_mode"),
-                Some(tr("editor.open_mode_hint")),
-                open_mode_menu(current, move |mode, cx| {
-                    workbench
-                        .update(cx, |this, cx| this.set_open_mode(mode, cx))
-                        .ok();
-                }),
-                cx,
-            )
+            let wb_mode = workbench.clone();
+            let wb_nvim = workbench.clone();
+            v_flex()
+                .gap_3()
+                .child(setting_row(
+                    tr("editor.open_mode"),
+                    Some(tr("editor.open_mode_hint")),
+                    open_mode_menu(current, move |mode, cx| {
+                        wb_mode
+                            .update(cx, |this, cx| this.set_open_mode(mode, cx))
+                            .ok();
+                    }),
+                    cx,
+                ))
+                .child(setting_row(
+                    tr("nvim.enable"),
+                    Some(tr("nvim.enable_hint")),
+                    gpui_kit::component::checkbox::Checkbox::new("nvim-mode-toggle")
+                        .checked(nvim_enabled)
+                        .on_click(move |checked, window, cx| {
+                            let enabled = *checked;
+                            wb_nvim
+                                .update(cx, |this, cx| this.set_nvim_mode(enabled, window, cx))
+                                .ok();
+                        }),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(tr("nvim.licenses")),
+                )
+                .into_any_element()
         },
     )
 }

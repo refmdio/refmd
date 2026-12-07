@@ -33,6 +33,8 @@ pub enum EditorEvent {
     Saved,
     /// Saving failed with this message.
     Failed(SharedString),
+    /// A workbench-level action triggered from Neovim (`:w`, `<C-w>v`, `gt`, etc.).
+    NvimAction(super::nvim::NvimWorkbenchAction),
 }
 
 /// A plugin's command chosen in the editor's menu, which runs on the open
@@ -86,6 +88,11 @@ pub struct DocumentEditor<B: Backend> {
     editable: bool,
     /// The plugins' commands of the editor's menu.
     menu_commands: Option<MenuCommands>,
+    /// Optional Neovim WASI runtime shared from the workbench.
+    nvim: Option<Rc<dyn super::nvim::NvimRuntime>>,
+    nvim_ready: bool,
+    nvim_state: super::nvim::NvimState,
+    _nvim_poll: Option<Task<()>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -96,6 +103,230 @@ impl<B: Backend> DocumentEditor<B> {
     /// Offers plugins' commands in the editor's menu.
     pub fn set_menu_commands(&mut self, commands: MenuCommands) {
         self.menu_commands = Some(commands);
+    }
+
+    /// Attaches or detaches the shared Neovim WASI runtime for this editor.
+    pub fn set_nvim(
+        &mut self,
+        runtime: Option<Rc<dyn super::nvim::NvimRuntime>>,
+        already_ready: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.nvim = runtime;
+        self.nvim_ready = already_ready;
+        self.nvim_state = super::nvim::NvimState::default();
+        self._nvim_poll = None;
+        if let Some(rt) = &self.nvim {
+            if self.nvim_ready && !self.pending {
+                let text = self.body.read(cx).value().to_string();
+                let pos = super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
+                rt.sync_text(&text, Some(pos));
+            }
+            self._nvim_poll = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(25))
+                        .await;
+                    let keep = this
+                        .update_in(cx, |this, window, cx| {
+                            if this.nvim.is_none() {
+                                return false;
+                            }
+                            this.poll_nvim(window, cx);
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    fn poll_nvim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rt) = self.nvim.clone() else {
+            return;
+        };
+        let events = rt.drain_events();
+        if events.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for event in events {
+            match event {
+                super::nvim::NvimEvent::Ready => {
+                    self.nvim_ready = true;
+                    if !self.pending {
+                        let text = self.body.read(cx).value().to_string();
+                        let pos =
+                            super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
+                        rt.sync_text(&text, Some(pos));
+                    }
+                    changed = true;
+                }
+                super::nvim::NvimEvent::BufferTextChanged(new_text) => {
+                    if self.editable && self.body.read(cx).value().as_ref() != new_text.as_str() {
+                        self.body.update(cx, |body, cx| {
+                            body.set_value(new_text.clone(), window, cx);
+                        });
+                        self.schedule_save(cx);
+                        changed = true;
+                    }
+                }
+                super::nvim::NvimEvent::StateChanged(state) => {
+                    let prev_mode = self.nvim_state.mode;
+                    let (line, col) = (state.line, state.col);
+                    self.nvim_state = state;
+                    if self.nvim_state.mode != super::nvim::NvimMode::Insert
+                        || prev_mode != super::nvim::NvimMode::Insert
+                    {
+                        let text = self.body.read(cx).value().to_string();
+                        let offset = super::nvim::nvim_pos_to_byte_offset(&text, line, col);
+                        let pos = position(&text, offset);
+                        self.body.update(cx, |body, cx| {
+                            body.set_cursor_position(pos, window, cx);
+                        });
+                    }
+                    changed = true;
+                }
+                super::nvim::NvimEvent::WorkbenchAction(action) => {
+                    if matches!(action, super::nvim::NvimWorkbenchAction::Save) {
+                        self.save_now(cx);
+                    }
+                    cx.emit(EditorEvent::NvimAction(action));
+                }
+                super::nvim::NvimEvent::Error(msg) => {
+                    cx.emit(EditorEvent::Failed(msg.into()));
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn handle_nvim_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rt) = self.nvim.clone() else {
+            return;
+        };
+        if !self.nvim_ready || self.body.read(cx).is_composing() {
+            return;
+        }
+        let ks = &event.keystroke;
+        let is_insert = matches!(
+            self.nvim_state.mode,
+            super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+        );
+        if is_insert {
+            let is_escape = ks.key == "escape"
+                || (ks.modifiers.control && (ks.key == "[" || ks.key == "c"));
+            if !is_escape {
+                return;
+            }
+            let text = self.body.read(cx).value().to_string();
+            let pos = super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
+            rt.sync_text(&text, Some(pos));
+            rt.send_input("<Esc>");
+            cx.stop_propagation();
+            self.poll_nvim(window, cx);
+            return;
+        }
+        if let Some(keys) = super::nvim::protocol::keystroke_to_nvim(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.alt,
+            ks.modifiers.platform,
+            ks.modifiers.shift,
+        ) {
+            rt.send_input(&keys);
+            cx.stop_propagation();
+            self.poll_nvim(window, cx);
+        }
+    }
+
+    fn render_nvim_bar(&self, cx: &App) -> Option<AnyElement> {
+        self.nvim.as_ref()?;
+        let bar = if !self.nvim_ready {
+            h_flex()
+                .id("nvim-status-bar")
+                .w_full()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().color(cx.theme().muted_foreground))
+                .child(tr("nvim.starting"))
+        } else {
+            let mode_label = self.nvim_state.mode.label();
+            let cmd = if self.nvim_state.cmdline.visible {
+                Some(format!(
+                    "{}{}",
+                    self.nvim_state.cmdline.prompt, self.nvim_state.cmdline.content
+                ))
+            } else {
+                self.nvim_state.message.clone()
+            };
+            let pos = format!(
+                "Ln {}, Col {}",
+                self.nvim_state.line + 1,
+                self.nvim_state.col + 1
+            );
+            h_flex()
+                .id("nvim-status-bar")
+                .w_full()
+                .px_3()
+                .py_1()
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .text_xs()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().secondary)
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().primary)
+                                .text_color(cx.theme().primary_foreground)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(mode_label),
+                        )
+                        .children(cmd.map(|text| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(cx.theme().foreground)
+                                .child(text)
+                        })),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(pos),
+                )
+        };
+        Some(bar.into_any_element())
     }
 }
 
@@ -181,6 +412,10 @@ impl<B: Backend> DocumentEditor<B> {
             pending,
             editable: true,
             menu_commands: None,
+            nvim: None,
+            nvim_ready: false,
+            nvim_state: super::nvim::NvimState::default(),
+            _nvim_poll: None,
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -746,6 +981,9 @@ impl<B: Backend> Render for DocumentEditor<B> {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.handle_nvim_key(event, window, cx);
+                    }))
                     .child(
                         Editor::new(&self.body)
                             .gutter_style(line_numbers(cx))
@@ -851,7 +1089,8 @@ impl<B: Backend> Render for DocumentEditor<B> {
             .min_h_0()
             .items_center()
             .themed(&chain, cx)
-            .child(column)
+            .child(div().flex_1().min_h_0().w_full().flex().flex_col().items_center().child(column))
+            .children(self.render_nvim_bar(cx))
     }
 }
 

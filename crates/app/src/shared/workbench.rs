@@ -185,6 +185,14 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
     ) {
     }
 
+    /// Starts the optional Neovim WASI runtime for this client, if available.
+    fn start_nvim(
+        &self,
+        _init_lua: Option<String>,
+    ) -> Result<Rc<dyn super::nvim::NvimRuntime>, String> {
+        Err("Neovim mode is not available in this client.".into())
+    }
+
     /// A document was opened in the editor.
     fn document_opened(_: &mut Workbench<Self>, _: &mut Window, _: &mut Context<Workbench<Self>>) {}
 
@@ -348,6 +356,10 @@ pub struct Workbench<B: Hooks> {
     dismissed_prompt: Option<String>,
     /// The preview of a linked document the pointer rests on.
     pub link_preview: Option<super::link_preview::LinkPreview>,
+    /// Whether optional Neovim mode is enabled for this device.
+    pub nvim_enabled: bool,
+    /// Shared Neovim WASI runtime while Neovim mode is enabled.
+    pub nvim_runtime: Option<Rc<dyn super::nvim::NvimRuntime>>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -427,8 +439,11 @@ impl<B: Hooks> Workbench<B> {
             enrollment_prompt: None,
             dismissed_prompt: None,
             link_preview: None,
+            nvim_enabled: false,
+            nvim_runtime: None,
         };
         workbench.refresh_lists(cx);
+        workbench.load_nvim_setting(window, cx);
         window.focus(&workbench.focus, cx);
         workbench.start_editing(window, cx);
         let this = cx.entity().downgrade();
@@ -642,6 +657,81 @@ impl<B: Hooks> Workbench<B> {
         window.defer(cx, move |window, cx| window.focus(&emoji_focus, cx));
         if !window.is_window_active() {
             window.activate_window();
+        }
+    }
+
+    /// Loads the saved Neovim mode preference for this device.
+    fn load_nvim_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.setting("nvim_mode");
+        super::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
+            if matches!(result, Ok(Some(ref val)) if val == "true") {
+                this.set_nvim_mode(true, window, cx);
+            }
+        });
+    }
+
+    /// Toggles Neovim mode on or off and persists the choice.
+    pub fn toggle_nvim_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_nvim_mode(!self.nvim_enabled, window, cx);
+    }
+
+    /// Enables or disables Neovim mode, starting or stopping the WASI runtime
+    /// and updating all open document editors.
+    pub fn set_nvim_mode(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.nvim_enabled = enabled;
+        let reply = self
+            .backend
+            .set_setting("nvim_mode", if enabled { "true" } else { "false" }.into());
+        super::backend::settle(self, cx, reply, |_, _, _| {});
+        if enabled {
+            if self.nvim_runtime.is_none() {
+                match self.backend.start_nvim(None) {
+                    Ok(rt) => {
+                        self.nvim_runtime = Some(rt);
+                    }
+                    Err(err) => {
+                        self.nvim_enabled = false;
+                        notify(window, err, cx);
+                    }
+                }
+            }
+        } else {
+            self.nvim_runtime = None;
+        }
+        let runtime = self.nvim_runtime.clone();
+        for view in self.editing.open.values() {
+            let rt = runtime.clone();
+            view.editor.update(cx, |editor, cx| {
+                editor.set_nvim(rt, false, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Handles workbench-level actions emitted from Neovim (`:w`, `<C-w>v`, `gt`, etc.).
+    pub(crate) fn handle_nvim_action(
+        &mut self,
+        action: &super::nvim::NvimWorkbenchAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::nvim::NvimWorkbenchAction;
+        match action {
+            NvimWorkbenchAction::Save => {}
+            NvimWorkbenchAction::Vsplit => self.run_command(super::commands::Command::SplitRight, window, cx),
+            NvimWorkbenchAction::Hsplit => self.run_command(super::commands::Command::SplitDown, window, cx),
+            NvimWorkbenchAction::ClosePane => self.run_command(super::commands::Command::ClosePane, window, cx),
+            NvimWorkbenchAction::NextPane | NvimWorkbenchAction::FocusRight | NvimWorkbenchAction::FocusDown => {
+                self.run_command(super::commands::Command::FocusNextPane, window, cx)
+            }
+            NvimWorkbenchAction::FocusLeft | NvimWorkbenchAction::FocusUp => {
+                self.run_command(super::commands::Command::FocusPreviousPane, window, cx)
+            }
+            NvimWorkbenchAction::NextTab => self.run_command(super::commands::Command::NextTab, window, cx),
+            NvimWorkbenchAction::PrevTab => self.run_command(super::commands::Command::PreviousTab, window, cx),
+            NvimWorkbenchAction::QuickOpen => self.run_command(super::commands::Command::ShowCommands, window, cx),
+            NvimWorkbenchAction::SearchAll => self.run_command(super::commands::Command::SearchDocuments, window, cx),
+            NvimWorkbenchAction::ToggleSidebar => self.run_command(super::commands::Command::ToggleLeftSidebar, window, cx),
         }
     }
 

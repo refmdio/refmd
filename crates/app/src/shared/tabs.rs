@@ -370,11 +370,15 @@ impl<B: Hooks> Workbench<B> {
                     })
                     .unwrap_or_default()
             });
+            let nvim_runtime = self.nvim_runtime.clone();
             let editor = cx.new(|cx| {
                 let mut editor =
                     DocumentEditor::new(backend, workspace, resource, &title, window, cx);
                 editor.set_editable(editable, cx);
                 editor.set_menu_commands(commands);
+                if let Some(rt) = nvim_runtime {
+                    editor.set_nvim(Some(rt), false, window, cx);
+                }
                 editor
             });
             let body = editor.read(cx).body().clone();
@@ -405,6 +409,9 @@ impl<B: Hooks> Workbench<B> {
                         }
                         EditorEvent::Failed(message) => {
                             crate::shared::workbench::notify(window, message.clone(), cx)
+                        }
+                        EditorEvent::NvimAction(action) => {
+                            this.handle_nvim_action(action, window, cx);
                         }
                     }
                 }),
@@ -1223,6 +1230,7 @@ impl<B: Hooks> Workbench<B> {
             },
             Command::ShowPreview => self.set_mode(Mode::Preview, window, cx),
             Command::TogglePreview => self.toggle_preview_mode(window, cx),
+            Command::ToggleNvimMode => self.toggle_nvim_mode(window, cx),
             Command::SplitView => self.split_view(window, cx),
             Command::AddComment => self.add_comment(window, cx),
             Command::ToggleComments => self.toggle_comments(window, cx),

@@ -34,6 +34,7 @@ pub enum Command {
     EditRendered,
     ShowPreview,
     TogglePreview,
+    ToggleNvimMode,
     SplitView,
     AddComment,
     ToggleComments,
@@ -58,7 +59,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 36] = [
+    pub const ALL: [Command; 37] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -77,6 +78,7 @@ impl Command {
         Command::EditRendered,
         Command::ShowPreview,
         Command::TogglePreview,
+        Command::ToggleNvimMode,
         Command::SplitView,
         Command::AddComment,
         Command::ToggleComments,
@@ -118,6 +120,7 @@ impl Command {
             Command::EditRendered => "edit_rendered",
             Command::ShowPreview => "show_preview",
             Command::TogglePreview => "toggle_preview",
+            Command::ToggleNvimMode => "toggle_nvim_mode",
             Command::SplitView => "split_view",
             Command::AddComment => "add_comment",
             Command::ToggleComments => "toggle_comments",

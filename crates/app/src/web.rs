@@ -11,6 +11,7 @@ mod enroll;
 mod fonts;
 mod guest;
 mod guest_comments;
+pub(crate) mod nvim;
 mod passkeys;
 mod plugins;
 

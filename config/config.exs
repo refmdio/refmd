@@ -56,7 +56,8 @@ config :refmd, Rekindle,
       profiles: [dev: "dev", release: "web-release"],
       workers: [
         store: [package: "refmd-engine", binary: "web-worker", features: ["web-worker"]],
-        plugin: [package: "refmd-plugins", binary: "plugin-worker", features: ["plugin-worker"]]
+        plugin: [package: "refmd-plugins", binary: "plugin-worker", features: ["plugin-worker"]],
+        nvim: [package: "refmd-nvim-worker", binary: "nvim-worker", features: ["nvim-worker"]]
       ]
     ],
     desktop: []

@@ -129,6 +129,17 @@ pub enum NvimEvent {
     Error(String),
 }
 
+/// Platform-neutral handle to a running Neovim WASI instance (Wasmtime on
+/// desktop, dedicated SAB Web Worker on web).
+pub trait NvimRuntime {
+    /// Sends raw keys in Neovim `nvim_input` notation.
+    fn send_input(&self, keys: &str);
+    /// Synchronizes RefMD document text into Neovim using minimal line diffs.
+    fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>);
+    /// Drains all pending events without blocking.
+    fn drain_events(&self) -> Vec<NvimEvent>;
+}
+
 /// Pure stateful bridge between Neovim's MessagePack-RPC notifications and
 /// RefMD's document text and UI state.
 ///

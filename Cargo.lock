@@ -8142,6 +8142,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "refmd-nvim-worker"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "js-sys",
+ "tar",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "refmd-plugin-sdk"
 version = "0.0.0"
 dependencies = [

@@ -1141,6 +1141,15 @@ impl<T: Transport> Manage for WebBackend<T> {
 }
 
 impl<T: Transport> Hooks for WebBackend<T> {
+    #[cfg(target_arch = "wasm32")]
+    fn start_nvim(
+        &self,
+        init_lua: Option<String>,
+    ) -> Result<Rc<dyn crate::shared::nvim::NvimRuntime>, String> {
+        let nvim = crate::web::nvim::WebNvim::start(init_lua)?;
+        Ok(Rc::new(nvim))
+    }
+
     /// The preview, with the blocks the renderer plugins draw.
     fn markdown_view(
         backend: &Rc<Self>,

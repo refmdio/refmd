@@ -1,0 +1,35 @@
+[package]
+name = "refmd-nvim-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2 = "1.1.11"
+tar = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "0.3.107", optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+wasm-bindgen-futures = { version = "0.4.80", optional = true }
+web-sys = { version = "0.3.107", optional = true, features = [
+    "Cache",
+    "CacheStorage",
+    "DedicatedWorkerGlobalScope",
+    "MessageEvent",
+    "Response",
+    "WorkerGlobalScope",
+] }
+
+[features]
+nvim-worker = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
+
+[[bin]]
+name = "nvim-worker"
+path = "src/main.rs"
+required-features = ["nvim-worker"]
+
+[lints]
+workspace = true

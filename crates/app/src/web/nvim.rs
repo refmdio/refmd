@@ -1,0 +1,191 @@
+//! Web Neovim WASI runner: spawns the dedicated `nvim` worker with a
+//! `SharedArrayBuffer` stdin ring and bridges MessagePack-RPC to
+//! [`crate::shared::nvim::NvimBridge`].
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use js_sys::{Atomics, Int32Array, Object, Reflect, SharedArrayBuffer, Uint8Array};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
+
+use crate::shared::nvim::msgpack::decode_one;
+use crate::shared::nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
+use crate::shared::nvim::{NvimBridge, NvimEvent, NvimRuntime};
+
+const WORKER: &str = "nvim";
+const RING_HEADER: usize = 16;
+const RING_SIZE: usize = 256 * 1024;
+
+struct Shared {
+    bridge: NvimBridge,
+    buf: Vec<u8>,
+    bootstrap_id: u64,
+    ready_sent: bool,
+    events: VecDeque<NvimEvent>,
+}
+
+/// Handle to a running Neovim WASI Web Worker.
+pub struct WebNvim {
+    _worker: Worker,
+    ring_ctrl: Int32Array,
+    ring_data: Uint8Array,
+    ring_cap: usize,
+    shared: Rc<RefCell<Shared>>,
+    _on_message: Closure<dyn FnMut(MessageEvent)>,
+}
+
+impl Drop for WebNvim {
+    fn drop(&mut self) {
+        let _ = Atomics::store(&self.ring_ctrl, 2, 1);
+        let _ = Atomics::notify(&self.ring_ctrl, 3);
+    }
+}
+
+impl WebNvim {
+    /// Starts the `nvim` worker and boots `nvim-opt.wasm` with optional `init.lua`.
+    pub fn start(init_lua: Option<String>) -> Result<Self, String> {
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let worker = Worker::new_with_options(&super::bridge::worker_url(WORKER)?, &options)
+            .map_err(|error| format!("{error:?}"))?;
+
+        let sab = SharedArrayBuffer::new((RING_HEADER + RING_SIZE) as u32);
+        let ring_ctrl = Int32Array::new(&sab);
+        let ring_data =
+            Uint8Array::new_with_byte_offset_and_length(&sab, RING_HEADER as u32, RING_SIZE as u32);
+
+        let mut bridge = NvimBridge::new();
+        let id1 = bridge.next_id();
+        let id2 = bridge.next_id();
+        let id3 = bridge.next_id();
+
+        let shared = Rc::new(RefCell::new(Shared {
+            bridge,
+            buf: Vec::new(),
+            bootstrap_id: id3,
+            ready_sent: false,
+            events: VecDeque::new(),
+        }));
+
+        let sab_for_boot = sab.clone();
+        let worker_for_boot = worker.clone();
+        let state = shared.clone();
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+            let data = event.data();
+            let kind = Reflect::get(&data, &"type".into())
+                .ok()
+                .and_then(|v| v.as_string());
+            match kind.as_deref() {
+                Some("worker_ready") => {
+                    let boot = Object::new();
+                    let _ = Reflect::set(&boot, &"type".into(), &"boot".into());
+                    let _ = Reflect::set(&boot, &"sab".into(), &sab_for_boot);
+                    if let Some(code) = &init_lua {
+                        let _ = Reflect::set(&boot, &"initLua".into(), &JsValue::from_str(code));
+                    }
+                    let _ = worker_for_boot.post_message(&boot);
+                }
+                Some("rpc") => {
+                    let Ok(val) = Reflect::get(&data, &"data".into()) else {
+                        return;
+                    };
+                    let Ok(arr) = val.dyn_into::<Uint8Array>() else {
+                        return;
+                    };
+                    let mut st = state.borrow_mut();
+                    let old_len = st.buf.len();
+                    st.buf.resize(old_len + arr.length() as usize, 0);
+                    arr.copy_to(&mut st.buf[old_len..]);
+                    loop {
+                        match decode_one(&st.buf) {
+                            Ok(Some((val, consumed))) => {
+                                st.buf.drain(..consumed);
+                                if let Ok(rpc) = RpcMessage::from_value(val) {
+                                    let is_bootstrap_done = matches!(
+                                        &rpc,
+                                        RpcMessage::Response { msgid, .. } if *msgid == st.bootstrap_id
+                                    );
+                                    let events = st.bridge.handle_rpc(rpc);
+                                    for ev in events {
+                                        st.events.push_back(ev);
+                                    }
+                                    if is_bootstrap_done && !st.ready_sent {
+                                        st.ready_sent = true;
+                                        st.events.push_back(NvimEvent::Ready);
+                                    }
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(err) => {
+                                st.events.push_back(NvimEvent::Error(err));
+                                st.buf.clear();
+                                break;
+                            }
+                        }
+                    }
+                }
+                Some("error") => {
+                    let msg = Reflect::get(&data, &"message".into())
+                        .ok()
+                        .and_then(|v| v.as_string())
+                        .unwrap_or_else(|| "Neovim worker error".into());
+                    state.borrow_mut().events.push_back(NvimEvent::Error(msg));
+                }
+                _ => {}
+            }
+        });
+        worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+
+        let instance = Self {
+            _worker: worker,
+            ring_ctrl,
+            ring_data,
+            ring_cap: RING_SIZE,
+            shared,
+            _on_message: on_message,
+        };
+        instance.write_stdin(&protocol::encode_ui_attach(id1, 120, 40));
+        instance.write_stdin(&protocol::encode_buf_attach(id2));
+        instance.write_stdin(&protocol::encode_exec_lua(id3, BOOTSTRAP_LUA, Vec::new()));
+        Ok(instance)
+    }
+
+    fn write_stdin(&self, bytes: &[u8]) {
+        if bytes.is_empty() || self.ring_cap == 0 {
+            return;
+        }
+        let tail = Atomics::load(&self.ring_ctrl, 1).unwrap_or(0) as usize;
+        let first = bytes.len().min(self.ring_cap - tail);
+        self.ring_data
+            .subarray(tail as u32, (tail + first) as u32)
+            .copy_from(&bytes[..first]);
+        if bytes.len() > first {
+            let rem = bytes.len() - first;
+            self.ring_data
+                .subarray(0, rem as u32)
+                .copy_from(&bytes[first..]);
+        }
+        let new_tail = (tail + bytes.len()) % self.ring_cap;
+        let _ = Atomics::store(&self.ring_ctrl, 1, new_tail as i32);
+        let _ = Atomics::notify(&self.ring_ctrl, 3);
+    }
+}
+
+impl NvimRuntime for WebNvim {
+    fn send_input(&self, keys: &str) {
+        self.write_stdin(&protocol::encode_input(keys));
+    }
+
+    fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>) {
+        if let Some(frame) = self.shared.borrow_mut().bridge.push_document_text(text, cursor) {
+            self.write_stdin(&frame);
+        }
+    }
+
+    fn drain_events(&self) -> Vec<NvimEvent> {
+        self.shared.borrow_mut().events.drain(..).collect()
+    }
+}
