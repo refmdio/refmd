@@ -143,7 +143,7 @@ pub(crate) mod picker {
             .unwrap_or_else(|| "The browser refused.".to_owned())
     }
 
-    /// Lets the user pick a folder, such as an Obsidian vault, and reads its
+    /// Lets the user pick a folder, such as a folder of notes, and reads its
     /// files; `None` when the user cancels.
     pub async fn pick_folder() -> Result<Option<Vec<TransferFile>>, String> {
         let document = get(&js_sys::global(), "document")?;

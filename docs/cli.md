@@ -185,15 +185,15 @@ plugin-defined types are skipped and reported.
 
 `refmd import` makes each `.md` or `.markdown` file a document titled with the
 file name without its extension, and each directory on the way to one a
-folder. It reads Obsidian vaults: wiki links (`[[Note]]`, `[[Note|text]]`,
+folder. It reads folders of notes written with wiki links: wiki links (`[[Note]]`, `[[Note|text]]`,
 `[[Note#Heading]]`) and relative Markdown links between the files become
 links between the documents; embeds (`![[image.png]]`) and links to other
 files in the source make those files attachments of the documents that use
 them; tags in YAML front matter (`tags:`) and written as `#tag` become the
 documents' tags, and the rest of the front matter is kept. Links in code are
 left as they are, as are wiki links to notes that are not imported. Entries
-whose names begin with `.`, such as an Obsidian vault's `.obsidian`
-directory, are ignored. Symbolic links are skipped, so that a directory
+whose names begin with `.`, such as a directory of an application's
+settings, are ignored. Symbolic links are skipped, so that a directory
 prepared by someone else cannot make the import upload files from outside it,
 and the import descends at most 64 directories deep. Symbolic links, files
 that no document uses, files larger than 100 MiB, and directories beyond that

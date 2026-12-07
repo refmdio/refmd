@@ -65,8 +65,9 @@ product does and the qualities it must have.
 - **F-HIST-2** Documents can embed attachments, such as images. Attachments are
   encrypted like content. PDF attachments are shown in the application, by
   an official plugin that is installed and enabled by default.
-- **F-HIST-3** Users can import Markdown files and folders, including Obsidian
-  vaults, and export documents as Markdown files. Export produces plaintext and
+- **F-HIST-3** Users can import Markdown files and folders, including folders
+  of notes with wiki links and embedded files, and export documents as
+  Markdown files. Export produces plaintext and
   is an explicit action.
 
 ### 1.4 Sharing and Collaboration

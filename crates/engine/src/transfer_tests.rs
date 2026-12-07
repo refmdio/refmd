@@ -11,7 +11,7 @@ fn engine_with_workspace() -> (Engine, Id) {
         Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
     engine.create_account(1).unwrap();
     server.sync(&mut engine).unwrap();
-    let workspace = engine.create_workspace("Vault", 2).unwrap();
+    let workspace = engine.create_workspace("Notes", 2).unwrap();
     server.sync(&mut engine).unwrap();
     (engine, workspace)
 }
@@ -35,7 +35,7 @@ fn find(engine: &Engine, workspace: Id, title: &str) -> Id {
 
 const PNG: &[u8] = b"\x89PNG diagram";
 
-fn vault() -> MemoryTree {
+fn notes() -> MemoryTree {
     MemoryTree {
         files: vec![
             file(
@@ -48,16 +48,16 @@ fn vault() -> MemoryTree {
             file("Notes/diagram.png", PNG),
             file("Readme.md", b"Start at [the plan](Notes/Plan.md).\n"),
             file("unused.pdf", b"%PDF"),
-            file(".obsidian/app.json", b"{}"),
+            file(".settings/app.json", b"{}"),
         ],
     }
 }
 
 #[test]
-fn imports_an_obsidian_vault_with_links_embeds_and_tags() {
+fn imports_a_folder_of_notes_with_links_embeds_and_tags() {
     let (mut engine, workspace) = engine_with_workspace();
     let summary = engine
-        .import_tree(workspace, None, &mut vault(), false, 3)
+        .import_tree(workspace, None, &mut notes(), false, 3)
         .unwrap();
     assert_eq!(summary.documents, ["Ideas", "Plan", "Readme"]);
     assert_eq!(summary.folders, 1);
@@ -117,11 +117,11 @@ fn imports_an_obsidian_vault_with_links_embeds_and_tags() {
     // Importing again leaves existing documents unless asked to replace
     // them.
     let again = engine
-        .import_tree(workspace, None, &mut vault(), false, 4)
+        .import_tree(workspace, None, &mut notes(), false, 4)
         .unwrap();
     assert!(again.documents.is_empty());
     let replaced = engine
-        .import_tree(workspace, None, &mut vault(), true, 5)
+        .import_tree(workspace, None, &mut notes(), true, 5)
         .unwrap();
     assert_eq!(replaced.documents.len(), 3);
     assert_eq!(engine.documents(workspace).unwrap().len(), 4);
@@ -131,7 +131,7 @@ fn imports_an_obsidian_vault_with_links_embeds_and_tags() {
 fn exports_links_as_relative_paths_and_attachments_as_files() {
     let (mut engine, workspace) = engine_with_workspace();
     engine
-        .import_tree(workspace, None, &mut vault(), false, 3)
+        .import_tree(workspace, None, &mut notes(), false, 3)
         .unwrap();
     let export = engine.export_tree(workspace, None).unwrap();
     let paths: Vec<String> = export
@@ -216,5 +216,5 @@ fn makes_portable_file_names() {
     assert_eq!(unique_file("Plan".into(), "md", &mut used), "Plan.md");
     assert_eq!(unique_file("plan".into(), "md", &mut used), "plan (2).md");
     assert!(is_markdown("Plan.MD") && is_markdown("x.markdown") && !is_markdown("a.png"));
-    assert!(is_hidden(".obsidian") && !is_hidden("notes"));
+    assert!(is_hidden(".settings") && !is_hidden("notes"));
 }

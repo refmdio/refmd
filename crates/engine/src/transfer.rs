@@ -1,4 +1,5 @@
-//! Importing Markdown files and folders, including Obsidian vaults, and
+//! Importing Markdown files and folders, including folders of notes with
+//! wiki links and embedded files, and
 //! exporting documents and folders as Markdown files (requirement F-HIST-3).
 //!
 //! Both work on trees of files named by their paths, so that the desktop
@@ -586,7 +587,8 @@ impl Engine {
                             let path = index.file(directory, name)?;
                             let attachment = attach(engine, &path)?;
                             let shown = match label {
-                                // Obsidian writes an image's size as its label.
+                                // A label of digits, or digits around an `x`,
+                                // is the image's size.
                                 Some(label)
                                     if !label.chars().all(|c| c.is_ascii_digit() || c == 'x') =>
                                 {

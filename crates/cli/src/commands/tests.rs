@@ -169,11 +169,11 @@ fn imports_and_exports_markdown_trees() {
     let mut local = device();
     let source = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(source.path().join("Projects/2026")).unwrap();
-    std::fs::create_dir_all(source.path().join(".obsidian")).unwrap();
+    std::fs::create_dir_all(source.path().join(".settings")).unwrap();
     std::fs::write(source.path().join("Readme.md"), "# Readme\n").unwrap();
     std::fs::write(source.path().join("Projects/2026/Plan.markdown"), "plan").unwrap();
     std::fs::write(source.path().join("Projects/diagram.png"), [0u8, 1, 2]).unwrap();
-    std::fs::write(source.path().join(".obsidian/app.json"), "{}").unwrap();
+    std::fs::write(source.path().join(".settings/app.json"), "{}").unwrap();
 
     let imported = import(&local, source.path(), "Notes", false).unwrap();
     assert_eq!(imported.json["documents"], json!(["Plan", "Readme"]));
@@ -347,8 +347,8 @@ fn import_skips_symbolic_links_and_loops() {
     let local = device();
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("secret.md"), "private key").unwrap();
-    let vault = tempfile::tempdir().unwrap();
-    let root = vault.path();
+    let notes = tempfile::tempdir().unwrap();
+    let root = notes.path();
     std::fs::create_dir(root.join("Notes")).unwrap();
     std::fs::write(root.join("Notes/Plan.md"), "plan").unwrap();
     symlink(outside.path().join("secret.md"), root.join("notes.md")).unwrap();

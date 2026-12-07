@@ -1,4 +1,5 @@
-//! Importing Markdown files and folders, including Obsidian vaults, and
+//! Importing Markdown files and folders, including folders of notes with
+//! wiki links and embedded files, and
 //! exporting documents and folders as Markdown files (requirement F-HIST-3),
 //! and with the import and export formats of plugins (F-EXT-1). The client
 //! picks the files: the desktop from its file system, the web client from
