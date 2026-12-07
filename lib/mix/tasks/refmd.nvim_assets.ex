@@ -16,19 +16,19 @@ defmodule Mix.Tasks.Refmd.NvimAssets do
 
   use Mix.Task
 
-  @version "v0.1.1"
+  @version "v0.1.2"
   @repo_url "https://github.com/MuNeNiCK/nvim-wasm"
   @assets [
     %{
       name: "nvim-opt.wasm",
       url: "#{@repo_url}/releases/download/#{@version}/nvim-opt.wasm",
-      sha256: "80626cdc80d5eb7da65e7540047c3a18eca667f4d195797dac59c580a32ef8d4",
+      sha256: "fa960dc69fccfbcde08e37b13dd366e8864601a0b4f14fba4258331df3616861",
       gzip: true
     },
     %{
       name: "nvim-runtime-min.tar.gz",
       url: "#{@repo_url}/releases/download/#{@version}/nvim-runtime-min.tar.gz",
-      sha256: "cf1275f1e103905f924a0be91c55455877c78ec9008f7896b68011ff9ae44ea9",
+      sha256: "30e09412f01ea6c4c58d7520ded7a829cf03099ba7ec97b7829888593f62ee88",
       gzip: false
     }
   ]
@@ -90,8 +90,7 @@ defmodule Mix.Tasks.Refmd.NvimAssets do
       "source" => @repo_url,
       "licenses" => %{
         "nvim_wasm" => "MIT",
-        "neovim" => "Apache-2.0 AND Vim",
-        "unibilium" => "LGPL-3.0-or-later"
+        "neovim" => "Apache-2.0 AND Vim"
       },
       "assets" =>
         Map.new(@assets, fn asset ->

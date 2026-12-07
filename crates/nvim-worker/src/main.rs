@@ -97,8 +97,11 @@ mod wasm {
             let ring_ctrl = Int32Array::new(&sab);
             let total_len = sab.byte_length() as usize;
             let ring_cap = total_len.saturating_sub(RING_HEADER);
-            let ring_data =
-                Uint8Array::new_with_byte_offset_and_length(&sab, RING_HEADER as u32, ring_cap as u32);
+            let ring_data = Uint8Array::new_with_byte_offset_and_length(
+                &sab,
+                RING_HEADER as u32,
+                ring_cap as u32,
+            );
             let mut fds = BTreeMap::new();
             fds.insert(
                 3,
@@ -198,7 +201,11 @@ mod wasm {
             let tail = Atomics::load(&self.ring_ctrl, 1).unwrap_or(0) as usize;
             if head == tail {
                 let closed = Atomics::load(&self.ring_ctrl, 2).unwrap_or(0);
-                return if closed != 0 { Ok(Vec::new()) } else { Err(EAGAIN) };
+                return if closed != 0 {
+                    Ok(Vec::new())
+                } else {
+                    Err(EAGAIN)
+                };
             }
             let avail = if tail >= head {
                 tail - head
@@ -273,7 +280,10 @@ mod wasm {
         let _ = scope.post_message(&msg);
     }
 
-    async fn fetch_cached(scope: &DedicatedWorkerGlobalScope, url: &str) -> Result<Vec<u8>, String> {
+    async fn fetch_cached(
+        scope: &DedicatedWorkerGlobalScope,
+        url: &str,
+    ) -> Result<Vec<u8>, String> {
         let caches = scope.caches().map_err(|e| format!("{e:?}"))?;
         let cache: web_sys::Cache = JsFuture::from(caches.open(CACHE_NAME))
             .await
@@ -297,14 +307,11 @@ mod wasm {
             }
             fetched
         };
-        let buf: ArrayBuffer = JsFuture::from(
-            response
-                .array_buffer()
-                .map_err(|e| format!("{e:?}"))?,
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?
-        .unchecked_into();
+        let buf: ArrayBuffer =
+            JsFuture::from(response.array_buffer().map_err(|e| format!("{e:?}"))?)
+                .await
+                .map_err(|e| format!("{e:?}"))?
+                .unchecked_into();
         Ok(Uint8Array::new(&buf).to_vec())
     }
 
@@ -319,7 +326,12 @@ mod wasm {
         let mut vfs = Vfs::new();
         vfs.unpack_tar_gz(&runtime_bytes)?;
 
-        let state = Rc::new(RefCell::new(WasiState::new(vfs, sab, scope.clone(), init_lua)));
+        let state = Rc::new(RefCell::new(WasiState::new(
+            vfs,
+            sab,
+            scope.clone(),
+            init_lua,
+        )));
         let imports = build_imports(state.clone());
 
         let instantiated = JsFuture::from(WebAssembly::instantiate_buffer(&wasm_bytes, &imports))
@@ -392,7 +404,8 @@ mod wasm {
             let f = Closure::<dyn FnMut(u32, u32) -> i32>::new(move |argv_p, mut buf_p| {
                 let st = s.borrow();
                 for (i, arg) in st.args.iter().enumerate() {
-                    if !st.write_u32(argv_p + (i as u32) * 4, buf_p) || !st.write_bytes(buf_p, arg) {
+                    if !st.write_u32(argv_p + (i as u32) * 4, buf_p) || !st.write_bytes(buf_p, arg)
+                    {
                         return EFAULT;
                     }
                     buf_p += arg.len() as u32;
@@ -424,7 +437,8 @@ mod wasm {
             let f = Closure::<dyn FnMut(u32, u32) -> i32>::new(move |env_p, mut buf_p| {
                 let st = s.borrow();
                 for (i, item) in st.env.iter().enumerate() {
-                    if !st.write_u32(env_p + (i as u32) * 4, buf_p) || !st.write_bytes(buf_p, item) {
+                    if !st.write_u32(env_p + (i as u32) * 4, buf_p) || !st.write_bytes(buf_p, item)
+                    {
                         return EFAULT;
                     }
                     buf_p += item.len() as u32;
@@ -585,9 +599,10 @@ mod wasm {
                 } else {
                     match st.fds.get(&fd) {
                         Some(OpenFd::Dir { .. }) => (FILETYPE_DIRECTORY, 0),
-                        Some(OpenFd::File { path, .. }) => {
-                            (FILETYPE_REGULAR_FILE, st.vfs.file_len(path).unwrap_or(0) as u64)
-                        }
+                        Some(OpenFd::File { path, .. }) => (
+                            FILETYPE_REGULAR_FILE,
+                            st.vfs.file_len(path).unwrap_or(0) as u64,
+                        ),
                         None => return EBADF,
                     }
                 };

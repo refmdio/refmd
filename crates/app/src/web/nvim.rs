@@ -182,13 +182,23 @@ impl NvimRuntime for WebNvim {
     }
 
     fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>) {
-        if let Some(frame) = self.shared.borrow_mut().bridge.push_document_text(text, cursor) {
+        if let Some(frame) = self
+            .shared
+            .borrow_mut()
+            .bridge
+            .push_document_text(text, cursor)
+        {
             self.write_stdin(&frame);
         }
     }
 
     fn set_cursor(&self, line: usize, col: usize) {
         let frame = self.shared.borrow_mut().bridge.push_cursor(line, col);
+        self.write_stdin(&frame);
+    }
+
+    fn set_clipboard(&self, text: &str) {
+        let frame = self.shared.borrow_mut().bridge.push_clipboard(text);
         self.write_stdin(&frame);
     }
 

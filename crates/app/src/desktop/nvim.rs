@@ -20,11 +20,11 @@ use crate::shared::nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
 use crate::shared::nvim::{NvimBridge, NvimEvent};
 
 /// Pinned `MuNeNiCK/nvim-wasm` release version and asset digests.
-pub const NVIM_WASM_VERSION: &str = "v0.1.1";
+pub const NVIM_WASM_VERSION: &str = "v0.1.2";
 pub const NVIM_WASM_SHA256: &str =
-    "80626cdc80d5eb7da65e7540047c3a18eca667f4d195797dac59c580a32ef8d4";
+    "fa960dc69fccfbcde08e37b13dd366e8864601a0b4f14fba4258331df3616861";
 pub const NVIM_RUNTIME_SHA256: &str =
-    "cf1275f1e103905f924a0be91c55455877c78ec9008f7896b68011ff9ae44ea9";
+    "30e09412f01ea6c4c58d7520ded7a829cf03099ba7ec97b7829888593f62ee88";
 
 /// WASI `errno::again` (EAGAIN), expected by `libuv-wasi` when stdin has no
 /// bytes queued yet.
@@ -34,20 +34,19 @@ const WASI_ERRNO_FAULT: i32 = 21;
 /// Extracts `nvim-runtime-min.tar.gz` into `root` (`root/runtime/...`,
 /// `root/home/...`, `root/tmp/`) if not already extracted.
 pub fn extract_runtime(archive_path: &Path, root: &Path) -> Result<(), String> {
-    let marker = root.join(".extracted-v0.1.1");
-    if marker.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(root.join("home/.config/nvim")).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(root.join("home/.local/share")).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(root.join("home/.local/state/nvim")).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(root.join("tmp")).map_err(|e| e.to_string())?;
+    let marker = root.join(".extracted-v0.1.2");
+    if !marker.exists() {
+        std::fs::create_dir_all(root.join("home/.config/nvim")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root.join("home/.local/share")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root.join("home/.local/state/nvim")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root.join("tmp")).map_err(|e| e.to_string())?;
 
-    let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
-    let decoder = GzDecoder::new(file);
-    let mut archive = tar::Archive::new(decoder);
-    archive.unpack(root).map_err(|e| e.to_string())?;
-    std::fs::write(&marker, b"ok").map_err(|e| e.to_string())?;
+        let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
+        let decoder = GzDecoder::new(file);
+        let mut archive = tar::Archive::new(decoder);
+        archive.unpack(root).map_err(|e| e.to_string())?;
+        std::fs::write(&marker, b"ok").map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -158,6 +157,13 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
     fn set_cursor(&self, line: usize, col: usize) {
         if let Ok(mut bridge) = self.bridge.lock() {
             let frame = bridge.push_cursor(line, col);
+            self.stdin.push(&frame);
+        }
+    }
+
+    fn set_clipboard(&self, text: &str) {
+        if let Ok(mut bridge) = self.bridge.lock() {
+            let frame = bridge.push_clipboard(text);
             self.stdin.push(&frame);
         }
     }
@@ -302,47 +308,45 @@ fn nonblocking_stdin_read(
     let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
         return WASI_ERRNO_FAULT;
     };
-    let mut total_cap = 0usize;
-    let mut slices = Vec::new();
-    for i in 0..(iovs_len.max(0) as usize) {
-        let entry = (iovs as usize) + i * 8;
-        let mut header = [0u8; 8];
-        if mem.read(&*caller, entry, &mut header).is_err() {
+    let mut total_cap: usize = 0;
+    let mut slices: Vec<(usize, usize)> = Vec::with_capacity(iovs_len.max(0) as usize);
+    for i in 0..iovs_len.max(0) {
+        let mut hdr = [0u8; 8];
+        let base = (iovs as usize) + (i as usize) * 8;
+        if mem.read(&*caller, base, &mut hdr).is_err() {
             return WASI_ERRNO_FAULT;
         }
-        let ptr = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
-        let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        if len > 0 {
-            slices.push((ptr, len));
-            total_cap = total_cap.saturating_add(len);
-        }
+        let ptr = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+        slices.push((ptr, len));
+        total_cap = total_cap.saturating_add(len);
     }
+
     let data = match caller.data().stdin.try_pop(total_cap) {
         StdinRead::Data(bytes) => bytes,
-        StdinRead::Eof => Vec::new(),
         StdinRead::WouldBlock => return WASI_ERRNO_AGAIN,
+        StdinRead::Eof => Vec::new(),
     };
+
     let mut written = 0usize;
     for (ptr, len) in slices {
         if written >= data.len() {
             break;
         }
-        let take = len.min(data.len() - written);
+        let chunk = (data.len() - written).min(len);
         if mem
-            .write(&mut *caller, ptr, &data[written..written + take])
+            .write(&mut *caller, ptr, &data[written..written + chunk])
             .is_err()
         {
             return WASI_ERRNO_FAULT;
         }
-        written += take;
+        written += chunk;
     }
-    let nread_bytes = (written as u32).to_le_bytes();
-    if mem
-        .write(&mut *caller, nread_ptr as usize, &nread_bytes)
-        .is_err()
-    {
-        return WASI_ERRNO_FAULT;
-    }
+    let _ = mem.write(
+        &mut *caller,
+        nread_ptr as usize,
+        &(written as u32).to_le_bytes(),
+    );
     0
 }
 
@@ -501,70 +505,5 @@ impl OutputStream for RpcStdoutSink {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-    use std::time::Duration;
-
-    #[test]
-    fn runs_real_nvim_wasm_and_applies_vim_edits() {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let nvim_dir = manifest_dir.join("../../priv/static/nvim");
-        let wasm = nvim_dir.join("nvim-opt.wasm");
-        let runtime_tar = nvim_dir.join("nvim-runtime-min.tar.gz");
-        if !wasm.exists() || !runtime_tar.exists() {
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        extract_runtime(&runtime_tar, tmp.path()).unwrap();
-
-        let nvim = DesktopNvim::start(&wasm, tmp.path()).unwrap();
-        let mut ready = false;
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while std::time::Instant::now() < deadline {
-            match nvim.recv_event(Duration::from_secs(1)) {
-                Some(NvimEvent::Ready) => {
-                    ready = true;
-                    break;
-                }
-                Some(NvimEvent::Error(err)) => panic!("nvim error: {err}"),
-                Some(_) => {}
-                None => {}
-            }
-        }
-        assert!(ready, "nvim-wasm did not become ready");
-
-        // Sync an existing multi-line document from RefMD into Neovim and verify
-        // it is NOT echoed back or duplicated.
-        nvim.sync_text("line one\nline two\nline three", Some((0, 0)));
-        let settle_deadline = std::time::Instant::now() + Duration::from_millis(500);
-        while std::time::Instant::now() < settle_deadline {
-            match nvim.recv_event(Duration::from_millis(100)) {
-                Some(NvimEvent::BufferTextChanged(text)) => {
-                    panic!("sync_text echoed back / duplicated buffer: {text:?}");
-                }
-                Some(NvimEvent::Error(err)) => panic!("nvim error: {err}"),
-                _ => {}
-            }
-        }
-
-        // Delete first line (`dd`) and substitute `two` -> `refmd`.
-        nvim.send_input("dd:%s/two/refmd/g<CR>");
-        let mut latest_text = String::new();
-        let edit_deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < edit_deadline {
-            match nvim.recv_event(Duration::from_millis(200)) {
-                Some(NvimEvent::BufferTextChanged(text)) => {
-                    latest_text = text;
-                    if latest_text == "line refmd\nline three" {
-                        break;
-                    }
-                }
-                Some(NvimEvent::Error(err)) => panic!("nvim error: {err}"),
-                Some(_) => {}
-                None => {}
-            }
-        }
-        assert_eq!(latest_text, "line refmd\nline three");
-    }
-}
+#[path = "nvim_tests.rs"]
+mod tests;

@@ -1545,7 +1545,7 @@ impl<B: Hooks> Workbench<B> {
         });
         let nvim_item = self.editor.as_ref().and_then(|editor| {
             let editor = editor.read(cx);
-            let (ready, mode, line, col) = editor.nvim_status(cx)?;
+            let (ready, mode, line, col, showcmd) = editor.nvim_status(cx)?;
             if !ready {
                 return Some(
                     h_flex()
@@ -1584,6 +1584,14 @@ impl<B: Hooks> Workbench<B> {
                             .text_color(color)
                             .child(mode.label()),
                     )
+                    .when(!showcmd.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .font_family("monospace")
+                                .text_color(cx.theme().foreground)
+                                .child(showcmd.to_owned()),
+                        )
+                    })
                     .child(format!("Ln {}, Col {}", line + 1, col + 1))
                     .into_any_element(),
             )

@@ -181,6 +181,69 @@ pub fn encode_set_cursor(msgid: u64, row: usize, col: usize) -> Vec<u8> {
     )
 }
 
+/// Encodes `_G.__refmd_set_clipboard(text)` to populate Neovim's `+` and `*`
+/// registers from the host system clipboard.
+pub fn encode_set_clipboard(msgid: u64, text: &str) -> Vec<u8> {
+    encode_exec_lua(
+        msgid,
+        "_G.__refmd_set_clipboard(...)",
+        vec![Value::from(text)],
+    )
+}
+
+/// Escapes literal text for `nvim_input` (turning `<` into `<LT>` and newlines
+/// into `<CR>`).
+pub fn escape_nvim_input(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '<' => out.push_str("<LT>"),
+            '\n' => out.push_str("<CR>"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Computes an `nvim_input` key sequence representing the edit from `base`
+/// (with byte cursor `cursor`) to `current` during an Insert session.
+///
+/// Returns `Some(keys)` when the edit is a contiguous backspace+insert around
+/// `cursor`, so Neovim replays it as genuine typed Insert input (enabling `.`
+/// dot-repeat, `Ctrl-v` block `I`/`A`, counted `10i-`, and `cgn`). Returns
+/// `None` if the user made non-contiguous edits (e.g. mouse repositioning),
+/// signaling the caller to fall back to `sync_text`.
+pub fn insert_delta_to_nvim_input(base: &str, cursor: usize, current: &str) -> Option<String> {
+    let cursor = cursor.min(base.len());
+    if !base.is_char_boundary(cursor) {
+        return None;
+    }
+    let suffix = &base[cursor..];
+    if !current.ends_with(suffix) {
+        return None;
+    }
+    let cur_prefix = &current[..current.len() - suffix.len()];
+    let base_prefix = &base[..cursor];
+
+    let common = base_prefix
+        .char_indices()
+        .zip(cur_prefix.char_indices())
+        .take_while(|((_, a), (_, b))| a == b)
+        .last()
+        .map_or(0, |((i, a), _)| i + a.len_utf8());
+
+    let deleted_chars = base_prefix[common..].chars().count();
+    let inserted = &cur_prefix[common..];
+
+    let mut out = String::new();
+    for _ in 0..deleted_chars {
+        out.push_str("<BS>");
+    }
+    out.push_str(&escape_nvim_input(inserted));
+    Some(out)
+}
+
 /// Encodes a call to the bootstrap helper `_G.__refmd_apply_diff(start, end, lines, row, col)`
 /// which updates only the changed line range and returns the resulting
 /// `changedtick` so the bridge can ignore its own echo without race conditions.
@@ -219,8 +282,10 @@ vim.opt.swapfile = false
 vim.opt.backup = false
 vim.opt.writebackup = false
 vim.opt.undofile = false
+vim.opt.showcmd = true
 vim.opt.buftype = "acwrite"
 vim.bo.filetype = "markdown"
+pcall(vim.api.nvim_buf_set_name, 0, "refmd://document.md")
 vim.g.mapleader = " "
 
 local function notify_state()
@@ -252,14 +317,41 @@ vim.api.nvim_buf_attach(0, false, {
 })
 
 _G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor)
+  local was_empty = (
+    vim.api.nvim_buf_line_count(0) == 1
+    and (vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] or "") == ""
+  )
+  local saved_ul = nil
+  if was_empty and start_line == 0 then
+    saved_ul = vim.bo.undolevels
+    vim.bo.undolevels = -1
+  end
   _G.__refmd_applying = true
-  local ok, err = pcall(vim.api.nvim_buf_set_lines, 0, start_line, end_line, false, replacement)
+  local ok, err
+  local total_before = vim.api.nvim_buf_line_count(0)
+  if start_line < end_line and #replacement > 0 and end_line <= total_before then
+    local last_old = vim.api.nvim_buf_get_lines(0, end_line - 1, end_line, false)[1] or ""
+    ok, err = pcall(
+      vim.api.nvim_buf_set_text,
+      0,
+      start_line,
+      0,
+      end_line - 1,
+      #last_old,
+      replacement
+    )
+  else
+    ok, err = pcall(vim.api.nvim_buf_set_lines, 0, start_line, end_line, false, replacement)
+  end
   _G.__refmd_applying = false
+  if saved_ul ~= nil then
+    vim.bo.undolevels = saved_ul
+  end
   if not ok then
     vim.rpcnotify(0, "refmd_error", { message = tostring(err) })
     return nil
   end
-  if cursor ~= nil then
+  if cursor ~= nil and cursor ~= vim.NIL then
     local total = vim.api.nvim_buf_line_count(0)
     local row = math.max(1, math.min(cursor[1] + 1, total))
     local line_text = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1] or ""
@@ -279,11 +371,48 @@ _G.__refmd_set_cursor = function(row, col)
   notify_state()
 end
 
+_G.__refmd_clipboard_lines = { "" }
+_G.__refmd_clipboard_regtype = "v"
+local function clipboard_copy(lines, regtype)
+  _G.__refmd_clipboard_lines = lines or { "" }
+  _G.__refmd_clipboard_regtype = regtype or "v"
+  local text = table.concat(_G.__refmd_clipboard_lines, "\n")
+  vim.rpcnotify(0, "refmd_clipboard_write", { text = text })
+end
+local function clipboard_paste()
+  return { _G.__refmd_clipboard_lines, _G.__refmd_clipboard_regtype }
+end
+vim.g.clipboard = {
+  name = "refmd",
+  copy = { ["+"] = clipboard_copy, ["*"] = clipboard_copy },
+  paste = { ["+"] = clipboard_paste, ["*"] = clipboard_paste },
+  cache_enabled = 0,
+}
+
+_G.__refmd_set_clipboard = function(text)
+  local normalized = (text or ""):gsub("\r\n", "\n")
+  local regtype = "v"
+  local lines = vim.split(normalized, "\n", { plain = true })
+  if normalized:sub(-1) == "\n" then
+    regtype = "V"
+  end
+  _G.__refmd_clipboard_lines = lines
+  _G.__refmd_clipboard_regtype = regtype
+end
+
 local grp = vim.api.nvim_create_augroup("RefmdBridge", { clear = true })
 vim.api.nvim_create_autocmd(
   { "CursorMoved", "CursorMovedI", "ModeChanged", "TextChanged", "TextChangedI" },
   { group = grp, callback = notify_state }
 )
+vim.on_key(function()
+  vim.schedule(function()
+    local m = vim.api.nvim_get_mode().mode
+    if m == "v" or m == "V" or m == "\22" then
+      notify_state()
+    end
+  end)
+end, vim.api.nvim_create_namespace("refmd_visual_sync"))
 vim.api.nvim_create_autocmd("BufWriteCmd", {
   group = grp,
   callback = function()
@@ -291,6 +420,7 @@ vim.api.nvim_create_autocmd("BufWriteCmd", {
     vim.rpcnotify(0, "refmd_action", { action = "save" })
   end,
 })
+vim.keymap.set("n", "ZZ", function() vim.cmd("write") end)
 
 local function action_cmd(name, action)
   pcall(vim.api.nvim_create_user_command, name, function()
@@ -443,6 +573,30 @@ mod tests {
         );
         assert_eq!(
             keystroke_to_nvim("c", None, false, false, true, false),
+            None
+        );
+    }
+
+    #[test]
+    fn converts_insert_deltas_including_japanese_and_backspaces() {
+        // Pure ASCII insertion at start
+        assert_eq!(
+            insert_delta_to_nvim_input("hello", 0, "say hello").as_deref(),
+            Some("say ")
+        );
+        // Japanese IME commit + < escaping + newline
+        assert_eq!(
+            insert_delta_to_nvim_input("abc", 3, "abc日本語<tag>\n").as_deref(),
+            Some("日本語<LT>tag><CR>")
+        );
+        // Backspace 2 chars then insert
+        assert_eq!(
+            insert_delta_to_nvim_input("hello world", 5, "hel!! world").as_deref(),
+            Some("<BS><BS>!!")
+        );
+        // Non-contiguous edit (suffix mutated) falls back to None
+        assert_eq!(
+            insert_delta_to_nvim_input("hello world", 5, "hello X"),
             None
         );
     }

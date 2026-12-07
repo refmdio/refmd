@@ -955,7 +955,7 @@ nvim.init_lua: "init.lua"
 nvim.init_lua_hint: "Loaded when Neovim starts on this device. Pure Lua keymaps and options are supported."
 nvim.save_init: "Save and restart Neovim"
 nvim.saved_init: "Saved init.lua."
-nvim.licenses: "Powered by nvim-wasm (MIT), Neovim (Apache-2.0 / Vim), and unibilium (LGPL-3.0-or-later)."
+nvim.licenses: "Powered by nvim-wasm (MIT) and Neovim (Apache-2.0 / Vim)."
 
 incompatible.title: "This device's data can't be read"
 incompatible.text: "This device's data was written by an incompatible version of RefMD. Remove it from this device and add the device to your account again."

@@ -76,6 +76,7 @@ pub struct NvimState {
     pub selection: Option<NvimSelection>,
     pub cmdline: NvimCmdline,
     pub message: Option<String>,
+    pub showcmd: String,
 }
 
 /// Workbench-level action requested by Neovim (`:w`, `<C-w>v`, `<leader>ff`, etc.).
@@ -126,6 +127,7 @@ pub enum NvimEvent {
     StateChanged(NvimState),
     BufferTextChanged(String),
     WorkbenchAction(NvimWorkbenchAction),
+    ClipboardWrite(String),
     Error(String),
 }
 
@@ -140,6 +142,8 @@ pub trait NvimRuntime {
     fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>);
     /// Moves Neovim's cursor to `(0-based line, 0-based UTF-8 byte column)`.
     fn set_cursor(&self, line: usize, col: usize);
+    /// Syncs the host system clipboard into Neovim's `+` and `*` registers.
+    fn set_clipboard(&self, text: &str);
     /// Drains all pending events without blocking.
     fn drain_events(&self) -> Vec<NvimEvent>;
 }
@@ -237,6 +241,12 @@ impl NvimBridge {
         protocol::encode_set_cursor(id, line, col)
     }
 
+    /// Encodes a system clipboard sync (`_G.__refmd_set_clipboard`).
+    pub fn push_clipboard(&mut self, text: &str) -> Vec<u8> {
+        let id = self.next_id();
+        protocol::encode_set_clipboard(id, text)
+    }
+
     /// Handles one decoded RPC message from Neovim and returns any UI events.
     pub fn handle_rpc(&mut self, msg: RpcMessage) -> Vec<NvimEvent> {
         let mut events = Vec::new();
@@ -246,10 +256,12 @@ impl NvimBridge {
                 error,
                 result,
             } => {
-                if self.pending_sync_requests.remove(&msgid)
-                    && error == Value::Nil
-                    && let Some(tick) = result.as_u64()
-                {
+                let was_sync = self.pending_sync_requests.remove(&msgid);
+                if error != Value::Nil {
+                    events.push(NvimEvent::Error(format!(
+                        "rpc error (id={msgid}): {error:?}"
+                    )));
+                } else if was_sync && let Some(tick) = result.as_u64() {
                     self.ignored_ticks.insert(tick);
                 }
                 return events;
@@ -378,6 +390,15 @@ impl NvimBridge {
                         events.push(NvimEvent::WorkbenchAction(action));
                     }
                 }
+                "refmd_clipboard_write" => {
+                    if let Some(text) = params
+                        .first()
+                        .and_then(|map| map.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        events.push(NvimEvent::ClipboardWrite(text.to_owned()));
+                    }
+                }
                 "redraw" => {
                     let mut changed = false;
                     for batch in &params {
@@ -434,8 +455,27 @@ impl NvimBridge {
                                     changed = true;
                                 }
                             }
-                            "msg_show" => {
+                            "msg_showcmd" => {
                                 if let Some(args) = items.last().and_then(Value::as_array) {
+                                    let text = args
+                                        .first()
+                                        .and_then(Value::as_array)
+                                        .map(|chunks| {
+                                            chunks
+                                                .iter()
+                                                .filter_map(|c| c.as_array()?.get(1)?.as_str())
+                                                .collect::<String>()
+                                        })
+                                        .unwrap_or_default();
+                                    let trimmed = text.trim().to_owned();
+                                    if self.state.showcmd != trimmed {
+                                        self.state.showcmd = trimmed;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            "msg_show" => {
+                                for args in items.iter().skip(1).filter_map(Value::as_array) {
                                     let text = args
                                         .get(1)
                                         .and_then(Value::as_array)
