@@ -706,3 +706,70 @@ fn typed_documents_open_as_markdown(cx: &mut TestAppContext) {
     .unwrap();
     settle(cx, "show the text without the plugin", &|cx| showing(cx).1);
 }
+
+/// A document of a plugin's type opens in one pane even where documents
+/// open as a split view, and a split view's view closes when its pane
+/// shows one.
+#[gpui_kit::test]
+fn typed_documents_open_without_a_split_view(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    if backend.plugins().plugin("org.refmd.journal").is_none() {
+        eprintln!("the official plugins aren't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (plan, journal) = {
+        let mut engine = engine.lock().unwrap();
+        (
+            engine
+                .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+                .unwrap(),
+            engine
+                .create_document(workspace, "Journal", "org.refmd.journal/journal", None, 3)
+                .unwrap(),
+        )
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let panes = |cx: &mut TestAppContext| cx.read(|cx| workbench.read(cx).layout().panes().len());
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.editing.open_mode = crate::shared::layout::OpenMode::Split;
+            workbench.open_document(journal.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(panes(cx), 1, "a journal opens alone");
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(plan.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(panes(cx), 2, "Markdown opens as a split view");
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(journal.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        panes(cx),
+        1,
+        "the split view's view closes beside a journal"
+    );
+}

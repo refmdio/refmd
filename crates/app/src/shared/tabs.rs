@@ -265,9 +265,11 @@ impl<B: Hooks> Workbench<B> {
         if let Some(leader) = self.editing.layout.leader_of(focused) {
             self.editing.layout.focus(leader);
         }
-        // A narrow window has no room for a split view.
+        // A narrow window has no room for a split view, and a document of a
+        // plugin's type, which shows in its plugin's view, no need for one.
+        let typed = self.is_typed((workspace, resource));
         let open_mode = match self.editing.open_mode {
-            OpenMode::Split if self.shell.narrow => OpenMode::Plain,
+            OpenMode::Split if self.shell.narrow || typed => OpenMode::Plain,
             mode => mode,
         };
         let mut tab = Tab::new(workspace, resource, title);
@@ -531,8 +533,17 @@ impl<B: Hooks> Workbench<B> {
         self.layout_changed(cx);
     }
 
+    /// Whether a document is of a plugin's type, which shows in its
+    /// plugin's view, so far as the documents listed say.
+    pub(crate) fn is_typed(&self, document: Document) -> bool {
+        self.kind_of_tab(document)
+            .is_some_and(|kind| super::plugins::parse_kind(&kind).is_some())
+    }
+
     /// Shows in each view of a split view the document of the pane it
-    /// follows, as the view; a view whose pane is gone stops following.
+    /// follows, as the view; a view whose pane is gone stops following,
+    /// and one beside a document of a plugin's type, which has no view of
+    /// its own to show beside it, closes.
     fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing.layout.unlink_missing();
         let mut changed = false;
@@ -546,6 +557,12 @@ impl<B: Hooks> Workbench<B> {
             else {
                 continue;
             };
+            if self.is_typed((page.workspace, page.resource)) {
+                self.editing.layout.close_pane(view);
+                self.editing.layout.focus(leader);
+                changed = true;
+                continue;
+            }
             let shown = self
                 .editing
                 .layout
