@@ -281,7 +281,7 @@ impl GuestView {
                             window.push_notification(message.clone(), cx)
                         }
                         // The comments quote the text as saved.
-                        EditorEvent::Saved => {
+                        EditorEvent::Saved { .. } => {
                             let text = editor.read(cx).body().read(cx).value();
                             if let Some((comments, _)) = &this.comments {
                                 comments.update(cx, |comments, cx| {

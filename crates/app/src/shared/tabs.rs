@@ -391,20 +391,24 @@ impl<B: Hooks> Workbench<B> {
             let subscriptions = vec![
                 cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
                     match event {
-                        EditorEvent::Saved => {
-                            this.refresh_lists(cx);
-                            this.refresh_others(editor, window, cx);
+                        EditorEvent::Saved { title_changed } => {
                             let text = editor.read(cx).body().read(cx).value();
+                            if *title_changed {
+                                this.refresh_lists(cx);
+                            }
+                            this.refresh_others(editor, &text, *title_changed, window, cx);
                             this.comments_saved(document, text, cx);
                             if this.editor.as_ref() == Some(editor) {
                                 this.plugins_follow_document(true, window, cx);
-                                // The window names the document by the
-                                // title just saved (WCAG 2.4.2).
-                                let title = editor.read(cx).title_input().read(cx).value();
-                                window.set_window_title(&format!(
-                                    "{} — RefMD",
-                                    display_title(&title)
-                                ));
+                                if *title_changed {
+                                    // The window names the document by the
+                                    // title just saved (WCAG 2.4.2).
+                                    let title = editor.read(cx).title_input().read(cx).value();
+                                    window.set_window_title(&format!(
+                                        "{} — RefMD",
+                                        display_title(&title)
+                                    ));
+                                }
                             }
                         }
                         EditorEvent::Failed(message) => {
@@ -1950,6 +1954,8 @@ impl<B: Hooks> Workbench<B> {
     fn refresh_others(
         &mut self,
         saved: &Entity<DocumentEditor<B>>,
+        text: &str,
+        title_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1965,7 +1971,12 @@ impl<B: Hooks> Workbench<B> {
             .map(|(_, open)| open.editor.clone())
             .collect();
         for editor in others {
-            editor.update(cx, |editor, cx| editor.refresh(window, cx));
+            if title_changed {
+                editor.update(cx, |editor, cx| editor.refresh(window, cx));
+            } else {
+                let text = text.to_owned();
+                editor.update(cx, |editor, cx| editor.sync_saved_text(text, window, cx));
+            }
         }
     }
 

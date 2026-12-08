@@ -32,7 +32,7 @@ pub const SAVE_DELAY: Duration = Duration::from_millis(80);
 /// Something the workbench shows outside the editor.
 pub enum EditorEvent {
     /// The title or text was saved.
-    Saved,
+    Saved { title_changed: bool },
     /// Saving failed with this message.
     Failed(SharedString),
     /// A workbench-level action triggered from Neovim (`:w`, `<C-w>v`, `gt`, etc.).
@@ -1111,7 +1111,9 @@ impl<B: Backend> DocumentEditor<B> {
                 match result {
                     Ok(()) => {
                         this.synced_text = text;
-                        cx.emit(EditorEvent::Saved);
+                        cx.emit(EditorEvent::Saved {
+                            title_changed: false,
+                        });
                     }
                     Err(error) => cx.emit(EditorEvent::Failed(error.into())),
                 }
@@ -1129,11 +1131,19 @@ impl<B: Backend> DocumentEditor<B> {
             settle(self, cx, reply, move |this, result, cx| match result {
                 Ok(()) => {
                     this.synced_title = title;
-                    cx.emit(EditorEvent::Saved);
+                    cx.emit(EditorEvent::Saved {
+                        title_changed: true,
+                    });
                 }
                 Err(error) => cx.emit(EditorEvent::Failed(error.into())),
             });
         }
+    }
+
+    /// Applies body text just saved in another pane of the same document
+    /// directly in memory, avoiding redundant backend queries on every save.
+    pub fn sync_saved_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.merge_text(text, window, cx);
     }
 
     /// Merges the document's current state, after changes from others,
