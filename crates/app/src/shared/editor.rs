@@ -11,7 +11,7 @@ use futures::FutureExt as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
     Editor, EditorState, Enter, GutterStyle, IndentInline, Input, InputEvent, InputState,
-    OutdentInline, Position, TextDecoration, TextDecorationCollection,
+    OutdentInline, Paste, Position, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -1318,11 +1318,23 @@ impl<B: Backend> DocumentEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cursor = self.body.read(cx).cursor();
+        self.insert_attachment_link_at(cursor, link, window, cx);
+    }
+
+    /// Inserts an attachment link at byte offset `at` of the document text.
+    pub fn insert_attachment_link_at(
+        &mut self,
+        at: usize,
+        link: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable {
             return;
         }
         let current = self.body.read(cx).value().to_string();
-        let mut cursor = self.body.read(cx).cursor().min(current.len());
+        let mut cursor = at.min(current.len());
         while !current.is_char_boundary(cursor) {
             cursor -= 1;
         }
@@ -1333,6 +1345,83 @@ impl<B: Backend> DocumentEditor<B> {
             body.set_cursor_position(caret, window, cx);
         });
         self.save_now(cx);
+    }
+
+    /// Reads images or files from the clipboard and attaches them at
+    /// `at_offset` (or the source caret when `None`). Returns `true` when the
+    /// clipboard synchronously provided attachments and the caller should stop
+    /// `Paste` propagation; on Web, starts an asynchronous clipboard read for
+    /// images without blocking standard text paste.
+    pub fn paste_clipboard_attachments(
+        &mut self,
+        at_offset: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editable || self.backend.features().guest {
+            return false;
+        }
+        if let Some(item) = cx.read_from_clipboard() {
+            let attachments = clipboard_attachments(&item);
+            if attachments.is_empty() {
+                return false;
+            }
+            self.attach_pasted_items(attachments, at_offset, window, cx);
+            return true;
+        }
+        // Web: synchronous clipboard read is always None; start the async read
+        // inside the same user activation so the browser grants access.
+        let read = cx.read_from_clipboard_async();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(item)) = read.await else {
+                return;
+            };
+            let attachments = clipboard_attachments(&item);
+            if attachments.is_empty() {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.attach_pasted_items(attachments, at_offset, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+        false
+    }
+
+    fn attach_pasted_items(
+        &mut self,
+        items: Vec<(String, Vec<u8>)>,
+        at_offset: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace;
+        let resource = self.resource;
+        let backend = self.backend.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut next_offset = at_offset;
+            for (name, bytes) in items {
+                let result = backend.attach_bytes(workspace, resource, bytes).await;
+                let ok = this.update_in(cx, |this, window, cx| match result {
+                    Ok(attachment) => {
+                        let link = super::preview::attachment_link(&name, attachment);
+                        let before_len = this.body.read(cx).value().len();
+                        let pos = next_offset.unwrap_or_else(|| this.body.read(cx).cursor());
+                        this.insert_attachment_link_at(pos, &link, window, cx);
+                        if let Some(offset) = next_offset {
+                            let added = this.body.read(cx).value().len().saturating_sub(before_len);
+                            next_offset = Some(offset + added);
+                        }
+                    }
+                    Err(error) => cx.emit(EditorEvent::Failed(error.into())),
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Continues, ends, indents, or outdents the Markdown list item or quote
@@ -1588,6 +1677,53 @@ impl<B: Backend> DocumentEditor<B> {
         }
         self.update_nvim_marks(cx);
         cx.notify();
+    }
+}
+
+/// Extracts attachable images (and on native targets, copied files) from a
+/// clipboard item.
+fn clipboard_attachments(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::Image(image) if !image.bytes.is_empty() => {
+                out.push((
+                    pasted_image_name(image.format).to_owned(),
+                    image.bytes.clone(),
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ClipboardEntry::ExternalPaths(paths) => {
+                for path in paths.paths() {
+                    if path.is_file()
+                        && let Ok(bytes) = std::fs::read(path)
+                        && !bytes.is_empty()
+                    {
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "attachment".to_owned());
+                        out.push((name, bytes));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn pasted_image_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "pasted-image.png",
+        ImageFormat::Jpeg => "pasted-image.jpg",
+        ImageFormat::Webp => "pasted-image.webp",
+        ImageFormat::Gif => "pasted-image.gif",
+        ImageFormat::Svg => "pasted-image.svg",
+        ImageFormat::Bmp => "pasted-image.bmp",
+        ImageFormat::Tiff => "pasted-image.tiff",
+        ImageFormat::Ico => "pasted-image.ico",
+        _ => "pasted-image.png",
     }
 }
 
@@ -1853,6 +1989,13 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     }))
                     .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
                         if !this.nvim_is_non_insert() && this.list_key(ListKey::Outdent, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                        if !this.nvim_is_non_insert()
+                            && this.paste_clipboard_attachments(None, window, cx)
                         {
                             cx.stop_propagation();
                         }

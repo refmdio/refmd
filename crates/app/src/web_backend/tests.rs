@@ -258,6 +258,9 @@ impl Worker {
                 self.settings.insert(name, value);
                 Answer::Done
             }
+            Call::Attach { .. } => Answer::Created {
+                id: encode_id(&[9; 16]),
+            },
             Call::AttachmentStatus { .. } => Answer::AttachmentStatus {
                 status: Some(refmd_web_api::AttachmentStatus {
                     chunks: 1,
@@ -1870,4 +1873,101 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let workspace = encode_id(&[1; 16]);
+    let resource = encode_id(&[2; 16]);
+    {
+        let mut w = worker.0.borrow_mut();
+        w.workspaces.push(Workspace {
+            id: workspace.clone(),
+            name: Some("Team".into()),
+            pending: false,
+            can_edit: true,
+        });
+        w.documents.insert(
+            workspace.clone(),
+            vec![Document {
+                id: resource.clone(),
+                title: "Doc".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            }],
+        );
+        w.texts
+            .insert((workspace.clone(), resource.clone()), "Hello".into());
+    }
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| {
+                let mut wb = Workbench::new(backend, window, cx);
+                wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
+                wb.open_initial_document(ItemId([2; 16]), window, cx);
+                wb
+            })
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rendered = workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .expect("opened in Rendered mode");
+        rendered.update(cx, |r, cx| r.edit_unit(0, true, window, cx));
+        window.render_frame(cx);
+        let image = gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+        );
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&image));
+        window.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rendered = workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .unwrap();
+        let text = rendered.read(cx).text().to_owned();
+        assert!(
+            text.contains("![pasted-image.png](attachment:"),
+            "pasting an image from clipboard must attach it and insert its Markdown link: {text:?}"
+        );
+    })
+    .unwrap();
+    assert!(
+        worker
+            .0
+            .borrow()
+            .requests
+            .iter()
+            .any(|call| matches!(call, Call::Attach { .. })),
+        "clipboard image paste must call Call::Attach"
+    );
 }

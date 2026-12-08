@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Enter, IndentInline, OutdentInline, Position, TextareaState,
+    Enter, IndentInline, OutdentInline, Paste, Position, TextareaState,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -5027,6 +5027,22 @@ impl<B: Hooks> RenderedEditor<B> {
                 let nvim_non_insert =
                     this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
                 if !nvim_non_insert && this.list_key(ListKey::Outdent, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if nvim_non_insert || this.read_only {
+                    return;
+                }
+                let at_offset = this.active.as_ref().map(|active| {
+                    active.start + this.input.read(cx).cursor().min(active.len())
+                });
+                let handled = this.editor.update(cx, |editor, cx| {
+                    editor.paste_clipboard_attachments(at_offset, window, cx)
+                });
+                if handled {
                     cx.stop_propagation();
                 }
             }))
