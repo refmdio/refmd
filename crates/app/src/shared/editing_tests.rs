@@ -2312,3 +2312,91 @@ fn rendered_editor_scrolls_long_documents(cx: &mut TestAppContext) {
         "moving caret to bottom line did not scroll viewport: before={caret_before_y:?}, after={caret_after_y:?}"
     );
 }
+
+/// Tables in Rendered editing open individual cells inline (without expanding
+/// to raw pipe Markdown), support Tab/Shift+Tab/Enter/Up/Down navigation with
+/// auto-row append, and sync edits back to GFM Markdown.
+#[gpui_kit::test]
+fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend
+        .texts
+        .borrow_mut()
+        .insert(ALPHA, "| A | B |\n| --- | --- |\n| 1 | 2 |".into());
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // Click cell (1, 0) ("1") and edit it inline.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let cell = ElementId::NamedInteger("rendered-table-cell".into(), 1 << 8);
+        window.click(cell, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).active_table_cell(), Some((1, 0)));
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "1");
+    });
+
+    // Type into cell (1, 0) -> updates GFM table in place.
+    cx.update_window(handle, |_, window, cx| {
+        window.input("0", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "| A | B |\n| --- | --- |\n| 10 | 2 |"
+        );
+    });
+
+    // Tab moves to (1, 1); Tab again at the last cell appends a new row at (2, 0).
+    press(cx, handle, "tab");
+    cx.read(|cx| assert_eq!(rendered.read(cx).active_table_cell(), Some((1, 1))));
+    press(cx, handle, "tab");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).active_table_cell(), Some((2, 0)));
+        assert_eq!(
+            rendered.read(cx).text(),
+            "| A | B |\n| --- | --- |\n| 10 | 2 |\n|  |  |"
+        );
+    });
+
+    // Type in new row, Shift+Tab back, Up to header, and align column right.
+    cx.update_window(handle, |_, window, cx| {
+        window.input("3", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    press(cx, handle, "up");
+    press(cx, handle, "up");
+    cx.read(|cx| assert_eq!(rendered.read(cx).active_table_cell(), Some((0, 0))));
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.table_set_align(0, 0, super::rendered_markdown::TableAlign::Right, window, cx)
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "| A | B |\n| ---: | --- |\n| 10 | 2 |\n| 3 |  |"
+        );
+    });
+}

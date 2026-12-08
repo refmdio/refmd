@@ -1076,6 +1076,239 @@ pub fn toggle_inline_format(
     (out, (start + m)..(end + m))
 }
 
+/// Column text alignment in a GFM pipe table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableAlign {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+/// Structured representation of a GFM pipe table for cell-level inline editing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedTable {
+    pub headers: Vec<String>,
+    pub alignments: Vec<TableAlign>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl ParsedTable {
+    pub fn col_count(&self) -> usize {
+        self.headers.len()
+    }
+
+    /// Total editable rows including the header row (`row == 0`).
+    pub fn row_count(&self) -> usize {
+        1 + self.rows.len()
+    }
+
+    pub fn cell(&self, row: usize, col: usize) -> &str {
+        if row == 0 {
+            self.headers.get(col).map_or("", String::as_str)
+        } else {
+            self.rows
+                .get(row - 1)
+                .and_then(|r| r.get(col))
+                .map_or("", String::as_str)
+        }
+    }
+
+    pub fn set_cell(&mut self, row: usize, col: usize, value: String) {
+        if col >= self.headers.len() {
+            return;
+        }
+        if row == 0 {
+            self.headers[col] = value;
+        } else if let Some(r) = self.rows.get_mut(row - 1) {
+            if r.len() < self.headers.len() {
+                r.resize(self.headers.len(), String::new());
+            }
+            r[col] = value;
+        }
+    }
+
+    pub fn add_row(&mut self, after_row: Option<usize>) -> usize {
+        let blank = vec![String::new(); self.headers.len()];
+        match after_row {
+            Some(row) if row < self.rows.len() => {
+                self.rows.insert(row, blank);
+                row + 1
+            }
+            _ => {
+                self.rows.push(blank);
+                self.rows.len()
+            }
+        }
+    }
+
+    /// Deletes a body row (`row >= 1`). Returns `false` if `row == 0` (header)
+    /// or out of bounds.
+    pub fn delete_row(&mut self, row: usize) -> bool {
+        if row == 0 || row > self.rows.len() {
+            return false;
+        }
+        self.rows.remove(row - 1);
+        true
+    }
+
+    pub fn add_col(&mut self) -> usize {
+        self.headers.push(String::new());
+        self.alignments.push(TableAlign::None);
+        for row in &mut self.rows {
+            row.push(String::new());
+        }
+        self.headers.len() - 1
+    }
+
+    /// Deletes column `col` when the table has at least 2 columns.
+    pub fn delete_col(&mut self, col: usize) -> bool {
+        if self.headers.len() <= 1 || col >= self.headers.len() {
+            return false;
+        }
+        self.headers.remove(col);
+        if col < self.alignments.len() {
+            self.alignments.remove(col);
+        }
+        for row in &mut self.rows {
+            if col < row.len() {
+                row.remove(col);
+            }
+        }
+        true
+    }
+
+    pub fn set_align(&mut self, col: usize, align: TableAlign) {
+        if let Some(slot) = self.alignments.get_mut(col) {
+            *slot = align;
+        }
+    }
+
+    /// Serializes the table back into clean GFM pipe-table Markdown.
+    pub fn to_markdown(&self) -> String {
+        let cols = self.headers.len().max(1);
+        let format_row = |cells: &[String]| -> String {
+            let mut out = String::from("|");
+            for c in 0..cols {
+                let raw = cells.get(c).map_or("", String::as_str);
+                let escaped = escape_table_cell(raw);
+                out.push(' ');
+                out.push_str(&escaped);
+                out.push_str(" |");
+            }
+            out
+        };
+        let mut lines = Vec::with_capacity(2 + self.rows.len());
+        lines.push(format_row(&self.headers));
+        let mut delim = String::from("|");
+        for c in 0..cols {
+            let token = match self.alignments.get(c).copied().unwrap_or(TableAlign::None) {
+                TableAlign::None => "---",
+                TableAlign::Left => ":---",
+                TableAlign::Center => ":---:",
+                TableAlign::Right => "---:",
+            };
+            delim.push(' ');
+            delim.push_str(token);
+            delim.push_str(" |");
+        }
+        lines.push(delim);
+        for row in &self.rows {
+            lines.push(format_row(row));
+        }
+        lines.join("\n")
+    }
+}
+
+fn escape_table_cell(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\n' => out.push_str("<br>"),
+            '\r' => {}
+            '\\' => {
+                out.push('\\');
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '|' => out.push_str("\\|"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn split_table_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = if inner.ends_with('|') && !inner.ends_with("\\|") {
+        &inner[..inner.len() - 1]
+    } else {
+        inner
+    };
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            current.push('|');
+        } else if ch == '|' {
+            cells.push(current.trim().to_owned());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    cells.push(current.trim().to_owned());
+    cells
+}
+
+fn parse_table_align(cell: &str) -> TableAlign {
+    let t = cell.trim();
+    let left = t.starts_with(':');
+    let right = t.ends_with(':');
+    match (left, right) {
+        (true, true) => TableAlign::Center,
+        (true, false) => TableAlign::Left,
+        (false, true) => TableAlign::Right,
+        (false, false) => TableAlign::None,
+    }
+}
+
+/// Parses a GFM pipe table from its raw Markdown source.
+pub fn parse_gfm_table(source: &str) -> Option<ParsedTable> {
+    let lines: Vec<&str> = source.lines().collect();
+    if lines.len() < 2 || !lines[0].contains('|') || !is_table_delimiter(lines[1]) {
+        return None;
+    }
+    let mut headers = split_table_row(lines[0]);
+    let delim_cells = split_table_row(lines[1]);
+    let mut alignments: Vec<TableAlign> = delim_cells
+        .iter()
+        .map(|cell| parse_table_align(cell))
+        .collect();
+    let mut rows: Vec<Vec<String>> = lines[2..].iter().map(|l| split_table_row(l)).collect();
+
+    let cols = headers
+        .len()
+        .max(alignments.len())
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+        .max(1);
+    headers.resize(cols, String::new());
+    alignments.resize(cols, TableAlign::None);
+    for row in &mut rows {
+        row.resize(cols, String::new());
+    }
+    Some(ParsedTable {
+        headers,
+        alignments,
+        rows,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1165,5 +1398,33 @@ mod tests {
                 ("rule", "---"),
             ]
         );
+    }
+
+    #[test]
+    fn parses_edits_and_serializes_gfm_tables() {
+        let src = "| Name | Score |\n| :--- | ---: |\n| Alice | 10 |\n| Bob | 20 |";
+        let mut table = parse_gfm_table(src).expect("should parse GFM table");
+        assert_eq!(table.col_count(), 2);
+        assert_eq!(table.row_count(), 3);
+        assert_eq!(table.alignments, vec![TableAlign::Left, TableAlign::Right]);
+        assert_eq!(table.cell(0, 0), "Name");
+        assert_eq!(table.cell(2, 1), "20");
+
+        table.set_cell(1, 1, "15".into());
+        let new_row = table.add_row(None);
+        assert_eq!(new_row, 3);
+        table.set_cell(new_row, 0, "Cara".into());
+        table.set_cell(new_row, 1, "30".into());
+        let new_col = table.add_col();
+        assert_eq!(new_col, 2);
+        table.set_cell(0, new_col, "Note".into());
+        table.set_align(new_col, TableAlign::Center);
+        assert_eq!(
+            table.to_markdown(),
+            "| Name | Score | Note |\n| :--- | ---: | :---: |\n| Alice | 15 |  |\n| Bob | 20 |  |\n| Cara | 30 |  |"
+        );
+        assert!(table.delete_col(2));
+        assert!(table.delete_row(3));
+        assert!(!table.delete_row(0));
     }
 }

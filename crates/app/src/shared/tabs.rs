@@ -1511,6 +1511,26 @@ impl<B: Hooks> Workbench<B> {
                 }
             }
             if !self.nvim_enabled {
+                let shift_only = keystroke.modifiers.shift
+                    && !keystroke.modifiers.control
+                    && !keystroke.modifiers.alt
+                    && !keystroke.modifiers.platform;
+                if (plain || shift_only)
+                    && keystroke.key == "tab"
+                    && rendered.update(cx, |rendered, cx| {
+                        rendered.table_tab(shift_only, window, cx)
+                    })
+                {
+                    return true;
+                }
+                if (plain || shift_only)
+                    && keystroke.key == "enter"
+                    && rendered.update(cx, |rendered, cx| {
+                        rendered.table_enter(shift_only, window, cx)
+                    })
+                {
+                    return true;
+                }
                 match (plain, keystroke.key.as_str()) {
                     (true, "up" | "down") => {
                         let up = keystroke.key == "up";

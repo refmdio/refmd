@@ -29,8 +29,9 @@ use super::editor::{DocumentEditor, EditorEvent};
 use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::rendered_markdown::{
-    ActiveBlockStyle, LiveUnit, LiveUnitKind, active_block_style, inline_decorations,
-    render_inline_styled, split_live_units_with, toggle_inline_format, unit_typography,
+    ActiveBlockStyle, LiveUnit, LiveUnitKind, ParsedTable, TableAlign, active_block_style,
+    inline_decorations, parse_gfm_table, render_inline_styled, split_live_units_with,
+    toggle_inline_format, unit_typography,
 };
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
@@ -42,6 +43,14 @@ type PendingClick = Rc<Cell<Option<(usize, Point<Pixels>)>>>;
 /// Emitted after the rendered/view page scrolls, so a split view keeps the
 /// paired plain-Markdown editor in step.
 pub struct Scrolled;
+
+/// Active cell coordinates when editing a GFM table inline cell by cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveTableCell {
+    table_range: Range<usize>,
+    row: usize,
+    col: usize,
+}
 
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
@@ -55,6 +64,9 @@ pub struct RenderedEditor<B: Hooks> {
     units: Vec<LiveUnit>,
     /// The bytes of `text` that `input` holds, while a unit is edited.
     active: Option<Range<usize>>,
+    /// Active table cell when editing a GFM table inline without expanding to
+    /// raw pipe Markdown.
+    active_table: Option<ActiveTableCell>,
     input: Entity<TextareaState>,
     /// The client's rendering of blocks, by their Markdown.
     views: HashMap<String, AnyView>,
@@ -172,6 +184,7 @@ impl<B: Hooks> RenderedEditor<B> {
             blocks,
             units,
             active: None,
+            active_table: None,
             input,
             views: HashMap::new(),
             carets: Vec::new(),
@@ -284,6 +297,286 @@ impl<B: Hooks> RenderedEditor<B> {
         slice_code_highlights(&spans, body_start, line_range)
     }
 
+    /// Renders a GFM table with cell-level inline editing (identical visuals in
+    /// Rendered editing and read-only View mode).
+    fn render_table_unit(
+        &self,
+        index: usize,
+        unit: &LiveUnit,
+        table: &ParsedTable,
+        row_selected: bool,
+        visual_bg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editable = !self.read_only && self.editor.read(cx).editable();
+        let active_cell = self
+            .active_table
+            .as_ref()
+            .filter(|c| c.table_range == unit.range)
+            .map(|c| (c.row, c.col));
+        let (fs, lh, _) = unit_typography(ActiveBlockStyle::Body);
+        let border_color = cx.theme().border;
+        let header_bg = cx.theme().muted.opacity(0.45);
+        let active_bg = cx.theme().primary.opacity(0.08);
+        let active_ring = cx.theme().primary.opacity(0.7);
+        let muted = cx.theme().muted_foreground;
+        let radius = cx.theme().radius;
+        let rows_count = table.row_count();
+        let cols_count = table.col_count();
+
+        let mut grid = v_flex()
+            .flex_1()
+            .min_w_0()
+            .rounded(radius)
+            .border_1()
+            .border_color(border_color)
+            .overflow_hidden();
+
+        for r in 0..rows_count {
+            let is_header = r == 0;
+            let mut row_el = h_flex()
+                .w_full()
+                .items_stretch()
+                .when(is_header, |this| this.bg(header_bg))
+                .when(r + 1 < rows_count, |this| {
+                    this.border_b_1().border_color(border_color)
+                });
+            for c in 0..cols_count {
+                let align = table.alignments.get(c).copied().unwrap_or(TableAlign::None);
+                let is_active = active_cell == Some((r, c));
+                let cell_id = ElementId::NamedInteger(
+                    "rendered-table-cell".into(),
+                    ((index as u64) << 16) | ((r as u64) << 8) | (c as u64),
+                );
+                let cell_weight = if is_header {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                };
+                let mut cell_box = div()
+                    .id(cell_id.clone())
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .px_3()
+                    .py_1()
+                    .min_h(lh)
+                    .text_size(fs)
+                    .line_height(lh)
+                    .font_weight(cell_weight)
+                    .text_color(cx.theme().foreground)
+                    .when(c + 1 < cols_count, |this| {
+                        this.border_r_1().border_color(border_color)
+                    })
+                    .when(is_active, |this| {
+                        this.bg(active_bg).border_1().border_color(active_ring)
+                    });
+                cell_box = match align {
+                    TableAlign::Center => cell_box.text_center(),
+                    TableAlign::Right => cell_box.text_right(),
+                    TableAlign::None | TableAlign::Left => cell_box.text_left(),
+                };
+                if is_active {
+                    self.input.update(cx, |input, _| {
+                        input.set_editor_paddings(Edges::default());
+                    });
+                    cell_box = cell_box.child(
+                        div()
+                            .id("rendered-table-input")
+                            .test_support()
+                            .w_full()
+                            .min_h(lh)
+                            .child(gpui_kit::base::input::Textarea::new(&self.input)),
+                    );
+                } else {
+                    let raw = table.cell(r, c);
+                    let display = raw.replace("<br>", "\n").replace("<br/>", "\n");
+                    cell_box = cell_box
+                        .when(editable, |this| {
+                            this.cursor_text().on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.edit_table_cell(index, r, c, window, cx);
+                                },
+                            ))
+                        })
+                        .when(!display.is_empty(), |this| {
+                            this.child(Self::render_inline_element(
+                                ElementId::NamedInteger(
+                                    "rendered-table-inline".into(),
+                                    ((index as u64) << 16) | ((r as u64) << 8) | (c as u64),
+                                ),
+                                &display,
+                                false,
+                                cx,
+                            ))
+                        });
+                }
+                row_el = row_el.child(cell_box);
+            }
+            grid = grid.child(row_el);
+        }
+
+        // Compact toolbar above the table when a cell inside it is active.
+        let toolbar = active_cell.filter(|_| editable).map(|(active_r, active_c)| {
+            let current_align = table
+                .alignments
+                .get(active_c)
+                .copied()
+                .unwrap_or(TableAlign::None);
+            let pill = |id: &'static str, label: &'static str, selected: bool| {
+                div()
+                    .id(ElementId::NamedInteger(id.into(), index as u64))
+                    .test_support()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(if selected {
+                        cx.theme().primary
+                    } else {
+                        muted
+                    })
+                    .when(selected, |this| this.bg(cx.theme().primary.opacity(0.12)))
+                    .hover(|s| s.bg(cx.theme().muted.opacity(0.6)))
+                    .child(label)
+            };
+            h_flex()
+                .w_full()
+                .pb_1()
+                .gap_1()
+                .items_center()
+                .justify_end()
+                .child(
+                    pill(
+                        "table-align-left",
+                        "L",
+                        matches!(current_align, TableAlign::Left),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.table_set_align(index, active_c, TableAlign::Left, window, cx);
+                    })),
+                )
+                .child(
+                    pill(
+                        "table-align-center",
+                        "C",
+                        matches!(current_align, TableAlign::Center),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.table_set_align(index, active_c, TableAlign::Center, window, cx);
+                    })),
+                )
+                .child(
+                    pill(
+                        "table-align-right",
+                        "R",
+                        matches!(current_align, TableAlign::Right),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.table_set_align(index, active_c, TableAlign::Right, window, cx);
+                    })),
+                )
+                .when(active_r > 0, |this| {
+                    this.child(
+                        pill("table-del-row", "-Row", false).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.table_delete_row(index, active_r, window, cx);
+                            },
+                        )),
+                    )
+                })
+                .when(cols_count > 1, |this| {
+                    this.child(
+                        pill("table-del-col", "-Col", false).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.table_delete_col(index, active_c, window, cx);
+                            },
+                        )),
+                    )
+                })
+        });
+
+        let table_with_col_add = h_flex()
+            .w_full()
+            .items_stretch()
+            .gap_1()
+            .child(grid)
+            .when(editable, |this| {
+                this.child(
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "table-add-col".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .w(px(20.))
+                        .rounded(radius)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(muted.opacity(0.6))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(cx.theme().muted.opacity(0.5)).text_color(cx.theme().foreground))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.table_add_col(index, window, cx);
+                        }))
+                        .child("+"),
+                )
+            });
+
+        let mut body = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .children(toolbar)
+            .child(table_with_col_add);
+        if editable {
+            body = body.child(
+                div()
+                    .id(ElementId::NamedInteger(
+                        "table-add-row".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .h(px(20.))
+                    .rounded(radius)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(muted.opacity(0.6))
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(cx.theme().muted.opacity(0.5))
+                            .text_color(cx.theme().foreground)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.table_add_row(index, window, cx);
+                    }))
+                    .child("+"),
+            );
+        }
+
+        h_flex()
+            .id(ElementId::NamedInteger(
+                "rendered-block".into(),
+                index as u64,
+            ))
+            .test_support()
+            .w_full()
+            .items_start()
+            .pl_2()
+            .py_2()
+            .border_l_2()
+            .border_color(transparent_black())
+            .when(row_selected, |this| this.bg(visual_bg))
+            .child(body)
+            .into_any_element()
+    }
+
     /// Highlights every normal fenced code block once per frame so per-line
     /// rendering does not re-parse the block for every line.
     fn compute_code_block_highlights(&self, cx: &App) -> CodeBlockHighlights {
@@ -342,10 +635,15 @@ impl<B: Hooks> RenderedEditor<B> {
         self.read_only = read_only;
         if read_only {
             self.active = None;
+            self.active_table = None;
             self.doc_selection = None;
             self.pending_click.set(None);
         }
         cx.notify();
+    }
+
+    pub fn active_table_cell(&self) -> Option<(usize, usize)> {
+        self.active_table.as_ref().map(|c| (c.row, c.col))
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -990,6 +1288,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let source = self.text[range.clone()].to_owned();
         self.preferred_col = None;
         self.doc_selection = None;
+        self.active_table = None;
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         let caret = if at_end { source.len() } else { 0 };
@@ -1011,14 +1310,348 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         }
         self.active = None;
+        self.active_table = None;
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Starts inline editing of one cell `(row, col)` in the table unit at
+    /// `unit_index` (`row == 0` is the header row).
+    pub fn edit_table_cell(
+        &mut self,
+        unit_index: usize,
+        row: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(unit) = self.units.get(unit_index) else {
+            return;
+        };
+        let table_range = unit.range.clone();
+        self.last_block = unit_index;
+        self.edit_table_cell_in_range(table_range, row, col, window, cx);
+    }
+
+    fn edit_table_cell_in_range(
+        &mut self,
+        table_range: Range<usize>,
+        row: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() || table_range.end > self.text.len() {
+            return;
+        }
+        let Some(table) = parse_gfm_table(&self.text[table_range.clone()]) else {
+            return;
+        };
+        let row = row.min(table.row_count().saturating_sub(1));
+        let col = col.min(table.col_count().saturating_sub(1));
+        let cell_text = table.cell(row, col).to_owned();
+        self.active = None;
+        self.doc_selection = None;
+        self.preferred_col = None;
+        self.active_table = Some(ActiveTableCell {
+            table_range,
+            row,
+            col,
+        });
+        self.scroll_to_caret.set(true);
+        self.input.update(cx, |input, cx| {
+            input.set_value(cell_text.clone(), window, cx);
+            let (l, c) = line_and_column(&cell_text, cell_text.len());
+            input.set_cursor_position(Position::new(l, c), window, cx);
+            input.focus(window, cx);
+        });
+        self.decorate(cx);
+        cx.notify();
+    }
+
+    fn apply_table_edit(
+        &mut self,
+        table_range: Range<usize>,
+        table: ParsedTable,
+        focus_cell: Option<(usize, usize)>,
+        reload_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if table_range.end > self.text.len() {
+            return;
+        }
+        let new_md = table.to_markdown();
+        let mut next = String::with_capacity(self.text.len() + new_md.len());
+        next.push_str(&self.text[..table_range.start]);
+        next.push_str(&new_md);
+        next.push_str(&self.text[table_range.end..]);
+        let new_range = table_range.start..table_range.start + new_md.len();
+        self.set_text_local(next.clone());
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        if let Some((row, col)) = focus_cell {
+            let row = row.min(table.row_count().saturating_sub(1));
+            let col = col.min(table.col_count().saturating_sub(1));
+            self.active = None;
+            self.active_table = Some(ActiveTableCell {
+                table_range: new_range,
+                row,
+                col,
+            });
+            self.scroll_to_caret.set(true);
+            if reload_input {
+                let cell_text = table.cell(row, col).to_owned();
+                self.input.update(cx, |input, cx| {
+                    input.set_value(cell_text.clone(), window, cx);
+                    let (l, c) = line_and_column(&cell_text, cell_text.len());
+                    input.set_cursor_position(Position::new(l, c), window, cx);
+                    input.focus(window, cx);
+                });
+            }
+        }
+        self.decorate(cx);
+        cx.notify();
+    }
+
+    /// Handles `Tab` / `Shift+Tab` inside an inline table cell: moves to the
+    /// next/previous cell, auto-appending a new row when tabbing past the last
+    /// cell.
+    pub fn table_tab(
+        &mut self,
+        backward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(cell) = self.active_table.clone() else {
+            return false;
+        };
+        if self.input.read(cx).is_composing() || cell.table_range.end > self.text.len() {
+            return false;
+        }
+        let Some(mut table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
+            return false;
+        };
+        let rows = table.row_count();
+        let cols = table.col_count();
+        if backward {
+            if cell.col > 0 {
+                self.edit_table_cell_in_range(cell.table_range, cell.row, cell.col - 1, window, cx);
+            } else if cell.row > 0 {
+                self.edit_table_cell_in_range(cell.table_range, cell.row - 1, cols - 1, window, cx);
+            }
+        } else if cell.col + 1 < cols {
+            self.edit_table_cell_in_range(cell.table_range, cell.row, cell.col + 1, window, cx);
+        } else if cell.row + 1 < rows {
+            self.edit_table_cell_in_range(cell.table_range, cell.row + 1, 0, window, cx);
+        } else {
+            let new_row = table.add_row(None);
+            self.apply_table_edit(
+                cell.table_range,
+                table,
+                Some((new_row, 0)),
+                true,
+                window,
+                cx,
+            );
+        }
+        true
+    }
+
+    /// Handles `Enter` / `Shift+Enter` inside an inline table cell: `Enter`
+    /// moves down to the same column (appending a row at the bottom), while
+    /// `Shift+Enter` inserts `<br>` inside the cell.
+    pub fn table_enter(
+        &mut self,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(cell) = self.active_table.clone() else {
+            return false;
+        };
+        if self.input.read(cx).is_composing() || cell.table_range.end > self.text.len() {
+            return false;
+        }
+        if shift {
+            self.input.update(cx, |input, cx| {
+                input.insert("<br>", window, cx);
+            });
+            self.input_changed(window, cx);
+            return true;
+        }
+        let Some(mut table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
+            return false;
+        };
+        if cell.row + 1 < table.row_count() {
+            self.edit_table_cell_in_range(cell.table_range, cell.row + 1, cell.col, window, cx);
+        } else {
+            let new_row = table.add_row(None);
+            self.apply_table_edit(
+                cell.table_range,
+                table,
+                Some((new_row, cell.col)),
+                true,
+                window,
+                cx,
+            );
+        }
+        true
+    }
+
+    pub fn table_add_row(&mut self, unit_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        let new_row = table.add_row(None);
+        self.apply_table_edit(range, table, Some((new_row, 0)), true, window, cx);
+    }
+
+    pub fn table_add_col(&mut self, unit_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        let new_col = table.add_col();
+        self.apply_table_edit(range, table, Some((0, new_col)), true, window, cx);
+    }
+
+    pub fn table_delete_row(
+        &mut self,
+        unit_index: usize,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        if !table.delete_row(row) {
+            return;
+        }
+        let next_row = row.min(table.row_count().saturating_sub(1));
+        let col = self.active_table.as_ref().map_or(0, |c| c.col);
+        self.apply_table_edit(range, table, Some((next_row, col)), true, window, cx);
+    }
+
+    pub fn table_delete_col(
+        &mut self,
+        unit_index: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        if !table.delete_col(col) {
+            return;
+        }
+        let row = self.active_table.as_ref().map_or(0, |c| c.row);
+        let next_col = col.min(table.col_count().saturating_sub(1));
+        self.apply_table_edit(range, table, Some((row, next_col)), true, window, cx);
+    }
+
+    pub fn table_set_align(
+        &mut self,
+        unit_index: usize,
+        col: usize,
+        align: TableAlign,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        table.set_align(col, align);
+        let focus = self.active_table.as_ref().map(|c| (c.row, c.col));
+        self.apply_table_edit(range, table, focus, false, window, cx);
     }
 
     /// Moves to the block above or below when the caret leaves the edited
     /// block's first or last line, preserving the horizontal column; returns
     /// whether it moved.
     pub fn navigate(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(cell) = self.active_table.clone() {
+            if self.input.read(cx).is_composing() || cell.table_range.end > self.text.len() {
+                return false;
+            }
+            let Some(table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
+                return false;
+            };
+            if up && cell.row > 0 {
+                self.edit_table_cell_in_range(cell.table_range, cell.row - 1, cell.col, window, cx);
+                return true;
+            }
+            if !up && cell.row + 1 < table.row_count() {
+                self.edit_table_cell_in_range(cell.table_range, cell.row + 1, cell.col, window, cx);
+                return true;
+            }
+            // Leaving the top or bottom edge of the table into surrounding units.
+            let next = if up {
+                self.units
+                    .iter()
+                    .rposition(|unit| unit.range.end < cell.table_range.start)
+            } else {
+                self.units
+                    .iter()
+                    .position(|unit| unit.range.start > cell.table_range.end)
+            };
+            if let Some(index) = next {
+                self.active_table = None;
+                let range = self.units[index].range.clone();
+                self.last_block = index;
+                self.edit_range_at(range, 0, window, cx);
+                return true;
+            }
+            if !up && self.editor.read(cx).editable() {
+                self.active_table = None;
+                let mut next_text = self.text.clone();
+                if !next_text.ends_with('\n') {
+                    next_text.push('\n');
+                }
+                let end = next_text.len();
+                self.set_text_local(next_text.clone());
+                self.editor
+                    .update(cx, |editor, cx| editor.replace_text(next_text, window, cx));
+                self.last_block = self.units.len().saturating_sub(1);
+                self.edit_range_at(end..end, 0, window, cx);
+                return true;
+            }
+            return false;
+        }
         let Some(active) = self.active.clone() else {
             return false;
         };
@@ -1086,6 +1719,18 @@ impl<B: Hooks> RenderedEditor<B> {
             }
             return false;
         };
+        if self.units[index].kind == LiveUnitKind::Table {
+            let table_range = self.units[index].range.clone();
+            let row = if up {
+                parse_gfm_table(&self.text[table_range.clone()])
+                    .map_or(0, |t| t.row_count().saturating_sub(1))
+            } else {
+                0
+            };
+            self.last_block = index;
+            self.edit_table_cell_in_range(table_range, row, 0, window, cx);
+            return true;
+        }
         let range = self.units[index].range.clone();
         let target = &self.text[range.clone()];
         let caret = if up {
@@ -1254,6 +1899,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let caret = boundary(&source, caret);
         self.preferred_col = None;
         self.doc_selection = None;
+        self.active_table = None;
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         self.input.update(cx, |input, cx| {
@@ -1267,6 +1913,29 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     pub(crate) fn input_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cell) = self.active_table.clone() {
+            if cell.table_range.end > self.text.len() {
+                self.active_table = None;
+                return;
+            }
+            let value = self.input.read(cx).value().to_string();
+            let Some(mut table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
+                return;
+            };
+            if table.cell(cell.row, cell.col) == value {
+                return;
+            }
+            table.set_cell(cell.row, cell.col, value);
+            self.apply_table_edit(
+                cell.table_range,
+                table,
+                Some((cell.row, cell.col)),
+                false,
+                window,
+                cx,
+            );
+            return;
+        }
         let Some(range) = self.active.clone() else {
             return;
         };
@@ -1544,7 +2213,12 @@ impl<B: Hooks> RenderedEditor<B> {
             }
             None => {
                 self.caret_marks.clear();
-                Vec::new()
+                if self.active_table.is_some() {
+                    let source = self.input.read(cx).value().to_string();
+                    inline_decorations(&source, cx)
+                } else {
+                    Vec::new()
+                }
             }
         };
         self.input
@@ -2404,7 +3078,30 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(card)
                     .into_any_element();
             }
-            LiveUnitKind::FrontMatter | LiveUnitKind::Code { .. } | LiveUnitKind::Table => {
+            LiveUnitKind::Table => {
+                if let Some(table) = parse_gfm_table(&source) {
+                    return self.render_table_unit(index, unit, &table, row_selected, visual_bg, cx);
+                }
+                let block = Block {
+                    range: unit.range.clone(),
+                    kind: BlockKind::Table,
+                };
+                let part = block_part(&block, &source, false);
+                let content_parts = content_chain("rendered");
+                let tv = super::links::guard(TextView::new(&self.block_text(
+                    index,
+                    &source,
+                    &unit.range,
+                    cx,
+                )));
+                div()
+                    .w_full()
+                    .py_1()
+                    .themed(&within(&content_parts, part), cx)
+                    .child(theme_parts::text_view(tv, &content_parts, cx))
+                    .into_any_element()
+            }
+            LiveUnitKind::FrontMatter | LiveUnitKind::Code { .. } => {
                 let block = Block {
                     range: unit.range.clone(),
                     kind: match &unit.kind {
