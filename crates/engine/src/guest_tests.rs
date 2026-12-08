@@ -534,3 +534,109 @@ fn link_is_not_treated_as_revoked_mid_catch_up() {
     assert!(guest.anchored());
     assert_eq!(guest.document_text(doc).unwrap(), "Shared body");
 }
+
+#[test]
+fn guests_read_and_edit_level_guests_attach_files() {
+    let mut server = LocalServer::default();
+    let mut chunks_store = std::collections::BTreeMap::<(Id, u32), Vec<u8>>::new();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let (member_att, member_path) = alice
+        .add_named_attachment(workspace, plan, "diagram.png", b"\x89PNG member", 4)
+        .unwrap();
+    assert_eq!(member_path, "./attachments/diagram.png");
+    for chunk in alice.pending_chunks().unwrap() {
+        chunks_store.insert((chunk.attachment, chunk.index), chunk.bytes);
+        alice
+            .chunk_uploaded(workspace, chunk.attachment, chunk.index, 4)
+            .unwrap();
+    }
+    alice
+        .set_document_text(
+            workspace,
+            plan,
+            &format!("![diagram.png]({member_path})\n"),
+            5,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Share with Edit permission.
+    let edit_link = alice
+        .create_share_link(workspace, plan, ShareLevel::Edit, None, 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut editor = join(&mut server, &alice, workspace, edit_link);
+    catch_up(&server, &mut editor);
+
+    // Guest reads the member's attachment map and downloads+decrypts its chunk.
+    let map = editor.document_attachments(plan).unwrap();
+    assert_eq!(map.get("attachments/diagram.png"), Some(&member_att));
+    let missing = editor.missing_chunks(member_att).unwrap();
+    assert_eq!(missing, vec![0]);
+    for index in missing {
+        let bytes = chunks_store.get(&(member_att, index)).unwrap();
+        editor
+            .store_downloaded_chunk(member_att, index, bytes, 7)
+            .unwrap();
+    }
+    assert_eq!(
+        editor
+            .attachment_data(member_att)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        b"\x89PNG member"
+    );
+
+    // Edit-level guest attaches a file, uploads its chunk, submits its manifest,
+    // and the member downloads and decrypts it.
+    let (guest_att, guest_path) = editor
+        .add_named_attachment(plan, "note.txt", b"from guest", 8)
+        .unwrap();
+    assert_eq!(guest_path, "./attachments/note.txt");
+    for chunk in editor.pending_chunks().unwrap() {
+        chunks_store.insert((chunk.attachment, chunk.index), chunk.bytes);
+        editor
+            .chunk_uploaded(chunk.attachment, chunk.index, 9)
+            .unwrap();
+    }
+    flush(&mut server, &editor);
+    server.sync(&mut alice).unwrap();
+
+    let alice_map = alice.document_attachments(workspace, plan).unwrap();
+    assert_eq!(alice_map.get("attachments/note.txt"), Some(&guest_att));
+    for index in alice.missing_chunks(workspace, guest_att).unwrap() {
+        let bytes = chunks_store.get(&(guest_att, index)).unwrap();
+        alice
+            .store_downloaded_chunk(workspace, guest_att, index, bytes, 10)
+            .unwrap();
+    }
+    assert_eq!(
+        alice
+            .attachment_data(workspace, guest_att)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        b"from guest"
+    );
+
+    // View-level guest can read attachments but cannot attach new files.
+    let view_link = alice
+        .create_share_link(workspace, plan, ShareLevel::View, None, 11)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut viewer = join(&mut server, &alice, workspace, view_link);
+    catch_up(&server, &mut viewer);
+    assert!(
+        viewer
+            .add_named_attachment(plan, "blocked.txt", b"nope", 12)
+            .is_err()
+    );
+}

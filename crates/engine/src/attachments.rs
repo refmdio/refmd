@@ -27,7 +27,7 @@ pub const MAX_CHUNKS: u32 = 100;
 
 /// The length of the authentication tag that each encrypted chunk carries
 /// after its plaintext (AES-256-GCM).
-const TAG_LENGTH: usize = 16;
+pub(crate) const TAG_LENGTH: usize = 16;
 
 /// The default size of the attachment chunk cache of a native client.
 pub const DEFAULT_CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
@@ -504,7 +504,7 @@ impl Engine {
     }
 }
 
-fn store_chunk(
+pub(crate) fn store_chunk(
     connection: &rusqlite::Connection,
     workspace: Id,
     attachment: Id,
@@ -529,7 +529,7 @@ fn store_chunk(
     Ok(())
 }
 
-fn load_chunk(
+pub(crate) fn load_chunk(
     connection: &rusqlite::Connection,
     workspace: Id,
     attachment: Id,

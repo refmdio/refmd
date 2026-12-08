@@ -375,8 +375,10 @@ async fn fetch_accounts(
     context.with(|engine| engine.retry_pending())
 }
 
-/// Sends the guest's queued changes in order.
+/// Sends the guest's queued changes in order, uploading any pending
+/// attachment chunks first so their manifests are accepted by the server.
 async fn flush(context: &Context, channel: &Channel) -> Result<(), String> {
+    upload_chunks(context).await?;
     let scope = Scope::Workspace(context.engine.borrow().workspace());
     let queued = {
         let engine = context.engine.borrow();
@@ -407,6 +409,31 @@ async fn flush(context: &Context, channel: &Channel) -> Result<(), String> {
         }
         context.emit(SessionEvent::Rejected(reason));
         break;
+    }
+    Ok(())
+}
+
+async fn upload_chunks(context: &Context) -> Result<(), String> {
+    let chunks = context.with(|engine| engine.pending_chunks())?;
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let Some(token) = context.with(|engine| engine.token())? else {
+        return Ok(());
+    };
+    for chunk in chunks {
+        http::upload_guest_chunk(
+            &token,
+            chunk.workspace,
+            chunk.attachment,
+            chunk.index,
+            &chunk.bytes,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        context.with(|engine| {
+            engine.chunk_uploaded(chunk.attachment, chunk.index, super::session::now())
+        })?;
     }
     Ok(())
 }

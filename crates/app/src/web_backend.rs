@@ -578,11 +578,6 @@ impl<T: Transport> Backend for WebBackend<T> {
         name: String,
         data: Vec<u8>,
     ) -> Reply<(ItemId, String)> {
-        if self.is_guest() {
-            return Box::pin(futures::future::ready(Err(
-                "This isn't available in this client yet.".to_owned(),
-            )));
-        }
         let transport = self.transport.clone();
         Box::pin(async move {
             match transport
@@ -609,9 +604,6 @@ impl<T: Transport> Backend for WebBackend<T> {
         workspace: ItemId,
         resource: ItemId,
     ) -> Reply<std::collections::BTreeMap<String, ItemId>> {
-        if self.is_guest() {
-            return Box::pin(futures::future::ready(Ok(std::collections::BTreeMap::new())));
-        }
         self.ask(
             Call::DocumentAttachments {
                 workspace: workspace.encode(),

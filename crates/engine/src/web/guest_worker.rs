@@ -230,6 +230,10 @@ pub fn handles(call: &Call) -> bool {
         | Call::DocumentText { .. }
         | Call::SetText { .. }
         | Call::Rename { .. }
+        | Call::Attach { .. }
+        | Call::DocumentAttachments { .. }
+        | Call::Attachment { .. }
+        | Call::AttachmentStatus { .. }
         | Call::Search { .. }
         | Call::Setting { .. }
         | Call::SetSetting { .. }
@@ -370,6 +374,48 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
             changed();
             result.map(|()| Reply::Done)
         }
+        Call::Attach {
+            resource,
+            name,
+            data,
+            ..
+        } => {
+            let resource = id(&resource)?;
+            let data = super::messages::decode_bytes(&data).ok_or("invalid attachment data")?;
+            let (attachment, path) =
+                with_guest(|guest| guest.add_named_attachment(resource, &name, &data, now()))?;
+            changed();
+            Ok(Reply::Attached {
+                id: encode_id(&attachment),
+                path,
+            })
+        }
+        Call::DocumentAttachments { resource, .. } => {
+            let resource = id(&resource)?;
+            let entries = with_guest(|guest| {
+                Ok(guest
+                    .document_attachments(resource)?
+                    .into_iter()
+                    .map(|(path, attachment)| (path, encode_id(&attachment)))
+                    .collect())
+            })?;
+            Ok(Reply::DocumentAttachments { entries })
+        }
+        Call::AttachmentStatus { attachment, .. } => {
+            let attachment = id(&attachment)?;
+            let status = with_guest(|guest| guest.attachment_status(attachment))?;
+            Ok(Reply::AttachmentStatus {
+                status: status.map(|status| super::messages::AttachmentStatus {
+                    chunks: status.chunks,
+                    held: status.held,
+                    size: status.size,
+                }),
+            })
+        }
+        Call::Attachment { attachment, .. } => {
+            let attachment = id(&attachment)?;
+            guest_attachment_data(attachment).await
+        }
         Call::Search { query } => {
             let query = query.to_lowercase();
             with_guest(|guest| {
@@ -413,4 +459,34 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
         }
         _ => Err("A guest of a link can't do this.".into()),
     }
+}
+
+async fn guest_attachment_data(attachment: Id) -> Result<Reply, String> {
+    let (workspace, missing, token) = with_guest(|guest| {
+        Ok((
+            guest.workspace(),
+            guest.missing_chunks(attachment)?,
+            guest.token()?,
+        ))
+    })?;
+    if !missing.is_empty()
+        && let Some(token) = token
+    {
+        for index in missing {
+            let bytes = http::download_guest_chunk(&token, workspace, attachment, index)
+                .await
+                .map_err(|error| error.to_string())?;
+            with_guest(|guest| guest.store_downloaded_chunk(attachment, index, &bytes, now()))?;
+        }
+    }
+    let data = with_guest(|guest| {
+        let data = guest.attachment_data(attachment)?;
+        if data.is_some() {
+            guest.touch_attachment(attachment, now())?;
+        }
+        Ok(data)
+    })?;
+    Ok(Reply::Attachment {
+        data: data.map(|bytes| super::messages::encode_bytes(&bytes)),
+    })
 }

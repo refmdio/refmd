@@ -119,6 +119,16 @@ async fn send(
     path_and_query: &str,
     body: Option<(&str, &[u8])>,
 ) -> Result<Reply, TokenError> {
+    send_with_bearer(method, path_and_query, None, body).await
+}
+
+/// Sends a request to the page's origin with an optional Bearer token.
+async fn send_with_bearer(
+    method: &str,
+    path_and_query: &str,
+    bearer: Option<&str>,
+    body: Option<(&str, &[u8])>,
+) -> Result<Reply, TokenError> {
     let init = RequestInit::new();
     init.set_method(method);
     init.set_credentials(RequestCredentials::SameOrigin);
@@ -128,6 +138,11 @@ async fn send(
     let url = format!("{}{path_and_query}", origin().map_err(TokenError::Network)?);
     let request = Request::new_with_str_and_init(&url, &init)?;
     request.headers().set("Accept", "application/json")?;
+    if let Some(token) = bearer {
+        request
+            .headers()
+            .set("Authorization", &format!("Bearer {token}"))?;
+    }
     if let Some((content_type, _)) = body {
         request.headers().set("Content-Type", content_type)?;
     }
@@ -327,6 +342,49 @@ pub async fn download_chunk(
         encode_id(&attachment)
     );
     let reply = request("GET", &path, None).await?;
+    if (200..300).contains(&reply.status) {
+        Ok(reply.body)
+    } else {
+        Err(TokenError::Server(reply.status))
+    }
+}
+
+/// Uploads one encrypted attachment chunk as an authenticated guest.
+pub async fn upload_guest_chunk(
+    token: &str,
+    workspace: Id,
+    attachment: Id,
+    index: u32,
+    bytes: &[u8],
+) -> Result<(), TokenError> {
+    let path = format!(
+        "/api/guests/workspaces/{}/attachments/{}/chunks/{index}",
+        encode_id(&workspace),
+        encode_id(&attachment)
+    );
+    let reply =
+        send_with_bearer("PUT", &path, Some(token), Some(("application/octet-stream", bytes)))
+            .await?;
+    if (200..300).contains(&reply.status) {
+        Ok(())
+    } else {
+        Err(TokenError::Server(reply.status))
+    }
+}
+
+/// Downloads one encrypted attachment chunk as an authenticated guest.
+pub async fn download_guest_chunk(
+    token: &str,
+    workspace: Id,
+    attachment: Id,
+    index: u32,
+) -> Result<Vec<u8>, TokenError> {
+    let path = format!(
+        "/api/guests/workspaces/{}/attachments/{}/chunks/{index}",
+        encode_id(&workspace),
+        encode_id(&attachment)
+    );
+    let reply = send_with_bearer("GET", &path, Some(token), None).await?;
     if (200..300).contains(&reply.status) {
         Ok(reply.body)
     } else {

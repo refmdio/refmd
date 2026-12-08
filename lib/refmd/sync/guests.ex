@@ -132,6 +132,16 @@ defmodule Refmd.Sync.Guests do
     end)
   end
 
+  @doc "The active (non-revoked, non-expired) link entry for `workspace` and `link`."
+  @spec active_link(binary(), binary()) ::
+          {:ok, map()} | {:error, :not_found | :revoked | :expired}
+  def active_link(workspace, link) do
+    with {:ok, entry} <- find_link(workspace, link),
+         :ok <- check_open(entry) do
+      {:ok, entry}
+    end
+  end
+
   defp find_link(workspace, link) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
          %{} = entry <- Enum.find(Protocol.workspace_view_state(view).links, &(&1.link == link)) do

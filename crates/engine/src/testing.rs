@@ -325,6 +325,9 @@ impl LocalServer {
                 Ok(AnyObject::Snapshot(snapshot)) => {
                     covered.contains(&snapshot.tbs.header.resource)
                 }
+                Ok(AnyObject::AttachmentManifest(manifest)) => {
+                    covered.contains(&manifest.tbs.header.resource)
+                }
                 Ok(AnyObject::CommentEvent(event)) => covered.contains(&event.tbs.header.resource),
                 _ => false,
             };

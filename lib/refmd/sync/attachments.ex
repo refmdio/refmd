@@ -61,6 +61,37 @@ defmodule Refmd.Sync.Attachments do
   end
 
   @doc """
+  Whether a guest of `link` (with certificate hash `certificate`) may read
+  chunks of `attachment`: either the attachment's manifest belongs to a
+  resource covered by `link`, or the guest uploaded the chunk itself.
+  """
+  def guest_may_read?(workspace, link, certificate, attachment) do
+    resources = MapSet.to_list(Refmd.Sync.Guests.covered_resources(workspace, link))
+
+    referenced? =
+      resources != [] and
+        from(c in "attachment_chunks",
+          join: o in "objects",
+          on:
+            o.scope_kind == "workspace" and o.scope_id == c.workspace and
+              o.position == c.manifest_position,
+          where:
+            c.workspace == ^workspace and c.attachment == ^attachment and
+              not is_nil(c.manifest_position) and
+              o.resource_id in ^resources
+        )
+        |> Repo.exists?()
+
+    referenced? or
+      from(c in "attachment_chunks",
+        where:
+          c.workspace == ^workspace and c.attachment == ^attachment and
+            c.uploader == ^certificate
+      )
+      |> Repo.exists?()
+  end
+
+  @doc """
   Checks a submitted manifest against the uploaded chunks: it is admitted only
   if the server holds `chunk_count` chunks whose hash is the manifest's.
   """

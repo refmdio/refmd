@@ -85,6 +85,14 @@ defmodule RefmdWeb.Router do
     post "/guests", GuestController, :register
     post "/guests/link", GuestController, :link
     get "/server", ServerController, :show
+
+    put "/guests/workspaces/:workspace/attachments/:attachment/chunks/:index",
+        AttachmentController,
+        :guest_put_chunk
+
+    get "/guests/workspaces/:workspace/attachments/:attachment/chunks/:index",
+        AttachmentController,
+        :guest_get_chunk
   end
 
   scope "/api", RefmdWeb do
