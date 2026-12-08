@@ -1285,7 +1285,41 @@ impl<B: Hooks> Workbench<B> {
         if !self.focus.contains_focused(window, cx) {
             return false;
         }
-        if let Some(command) = self.editing.keymap.command_for(&shortcut) {
+        // When Neovim mode is active and the document body is focused, yield
+        // standard Vim Ctrl-* keys to Neovim instead of triggering workbench
+        // shortcuts such as CloseTab (ctrl-w) or GoToDocument (ctrl-o).
+        let nvim_claims_ctrl = self.nvim_enabled
+            && self.mode() == Some(Mode::Source)
+            && keystroke.modifiers.control
+            && !keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform
+            && matches!(
+                keystroke.key.as_str(),
+                "w" | "o"
+                    | "n"
+                    | "p"
+                    | "r"
+                    | "u"
+                    | "d"
+                    | "f"
+                    | "b"
+                    | "e"
+                    | "y"
+                    | "v"
+                    | "a"
+                    | "x"
+                    | "c"
+                    | "h"
+                    | "t"
+                    | "["
+            )
+            && self
+                .active_tab()
+                .is_some_and(|open| open.editor.read(cx).body().focus_handle(cx).is_focused(window));
+        if !nvim_claims_ctrl
+            && let Some(command) = self.editing.keymap.command_for(&shortcut)
+        {
             self.run_command(command, window, cx);
             return true;
         }
