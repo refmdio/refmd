@@ -33,6 +33,7 @@ pub mod manage;
 pub mod model;
 pub mod moving;
 pub mod nvim;
+pub mod nvim_config_view;
 pub mod panels;
 pub mod panes;
 pub mod plugins;

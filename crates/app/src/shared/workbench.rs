@@ -364,6 +364,8 @@ pub struct Workbench<B: Hooks> {
     pub nvim_plugins: Vec<super::nvim::NvimPlugin>,
     /// Shared Neovim WASI runtime while Neovim mode is enabled.
     pub nvim_runtime: Option<Rc<dyn super::nvim::NvimRuntime>>,
+    /// Main-area Lua editor for `init.lua` or a Pure Lua plugin, when open.
+    pub nvim_config_editor: Option<Entity<super::nvim_config_view::NvimConfigEditor<B>>>,
     /// Debounced sidebar/metadata refresh for high-frequency live document edits.
     list_refresh: Option<Task<()>>,
 }
@@ -449,6 +451,7 @@ impl<B: Hooks> Workbench<B> {
             nvim_init_lua: String::new(),
             nvim_plugins: Vec::new(),
             nvim_runtime: None,
+            nvim_config_editor: None,
             list_refresh: None,
         };
         workbench.refresh_lists(cx);
@@ -845,6 +848,64 @@ impl<B: Hooks> Workbench<B> {
         }
         self.restart_nvim(window, cx);
         notify(window, tr("nvim.plugin_removed"), cx);
+        cx.notify();
+    }
+
+    /// Opens `init.lua` in the main editor area.
+    pub fn open_nvim_init_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let initial = self.nvim_init_lua.clone();
+        let view = cx.new(|cx| {
+            super::nvim_config_view::NvimConfigEditor::new(
+                this,
+                super::nvim_config_view::NvimConfigTarget::InitLua,
+                initial,
+                window,
+                cx,
+            )
+        });
+        self.nvim_config_editor = Some(view);
+        cx.notify();
+    }
+
+    /// Opens a Pure Lua plugin module in the main editor area (creating it on save
+    /// if it does not exist yet).
+    pub fn open_nvim_plugin_editor(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            notify(window, tr("nvim.plugin_name_required"), cx);
+            return false;
+        }
+        let initial = self
+            .nvim_plugins
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.code.clone())
+            .unwrap_or_default();
+        let this = cx.entity().downgrade();
+        let view = cx.new(|cx| {
+            super::nvim_config_view::NvimConfigEditor::new(
+                this,
+                super::nvim_config_view::NvimConfigTarget::Plugin(name),
+                initial,
+                window,
+                cx,
+            )
+        });
+        self.nvim_config_editor = Some(view);
+        cx.notify();
+        true
+    }
+
+    /// Closes the main-area Neovim Lua editor and returns focus to the active document.
+    pub fn close_nvim_config_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nvim_config_editor = None;
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -1400,6 +1461,9 @@ impl<B: Hooks> Workbench<B> {
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(config_editor) = &self.nvim_config_editor {
+            return config_editor.clone().into_any_element();
+        }
         // The panes, with a new tab at least, once a workspace is chosen.
         if self.place == Place::Nothing
             && self.workspace.is_some()

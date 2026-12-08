@@ -305,6 +305,7 @@ impl<B: Hooks> Workbench<B> {
             }
         }
         self.forget_hidden_tabs(cx);
+        self.nvim_config_editor = None;
         self.place = Place::Nothing;
         let pane = self.editing.layout.focused;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
@@ -1049,6 +1050,7 @@ impl<B: Hooks> Workbench<B> {
 
     fn after_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_hidden_tabs(cx);
+        self.nvim_config_editor = None;
         self.place = Place::Nothing;
         let pane = self.editing.layout.focused;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
