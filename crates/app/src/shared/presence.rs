@@ -143,16 +143,17 @@ impl Peers {
     }
 }
 
-/// The color of a person, from the theme's categorical colors.
+/// The color of a person, from the theme's distinct base hues.
 pub fn color(index: usize, cx: &App) -> Hsla {
     let theme = cx.theme();
     [
-        theme.chart_1,
-        theme.chart_2,
-        theme.chart_3,
-        theme.chart_4,
-        theme.chart_5,
-    ][index % 5]
+        theme.blue,
+        theme.magenta,
+        theme.green,
+        theme.yellow,
+        theme.cyan,
+        theme.red,
+    ][index % 6]
 }
 
 /// The byte offset of a character offset in `text`.
