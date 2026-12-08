@@ -18,7 +18,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::text::{RangeHighlight, TaskToggleEvent, TextView, TextViewState};
+use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -28,7 +28,8 @@ use super::editor::{DocumentEditor, EditorEvent};
 use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::rendered_markdown::{
-    ActiveBlockStyle, active_block_style, inline_decorations, toggle_inline_format,
+    ActiveBlockStyle, LiveUnit, LiveUnitKind, active_block_style, inline_decorations,
+    render_inline_styled, split_live_units, toggle_inline_format, unit_typography,
 };
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
@@ -42,7 +43,10 @@ pub struct RenderedEditor<B: Hooks> {
     /// editor.
     text: String,
     blocks: Vec<Block>,
-    /// The bytes of `text` that `input` holds, while a block is edited.
+    /// Line-native Live Preview units (1:1 lines including blanks, plus
+    /// multi-line FrontMatter / Code / Table blocks).
+    units: Vec<LiveUnit>,
+    /// The bytes of `text` that `input` holds, while a unit is edited.
     active: Option<Range<usize>>,
     input: Entity<TextareaState>,
     /// The client's rendering of blocks, by their Markdown.
@@ -54,6 +58,9 @@ pub struct RenderedEditor<B: Hooks> {
     language: Option<crate::i18n::Language>,
     /// The block edited last, which Enter edits again.
     last_block: usize,
+    /// Remembered horizontal character column while stepping across lines
+    /// (including empty lines) with Up/Down, matching Obsidian.
+    preferred_col: Option<usize>,
     /// The block a document dragged over the editor is over.
     drag_block: Option<usize>,
     /// The ranges comments are on, in characters of the document, and
@@ -133,11 +140,13 @@ impl<B: Hooks> RenderedEditor<B> {
             cx.observe(&input, |_, _, cx| cx.notify()),
         ];
         let blocks = split(&text);
+        let units = split_live_units(&text);
         let mut editor_view = Self {
             backend,
             editor,
             text,
             blocks,
+            units,
             active: None,
             input,
             views: HashMap::new(),
@@ -145,6 +154,7 @@ impl<B: Hooks> RenderedEditor<B> {
             remote_waiting: false,
             language: None,
             last_block: 0,
+            preferred_col: None,
             drag_block: None,
             marks: Vec::new(),
             plugin_marks: Vec::new(),
@@ -167,6 +177,16 @@ impl<B: Hooks> RenderedEditor<B> {
 
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    pub fn units(&self) -> &[LiveUnit] {
+        &self.units
+    }
+
+    fn set_text_local(&mut self, text: String) {
+        self.text = text;
+        self.blocks = split(&self.text);
+        self.units = split_live_units(&self.text);
     }
 
     /// The bytes of the text being edited as Markdown, if a block is.
@@ -233,18 +253,17 @@ impl<B: Hooks> RenderedEditor<B> {
         // Pull any text change emitted by Neovim into our local mirror first.
         let current = self.editor.read(cx).body().read(cx).value().to_string();
         if current != self.text && !self.input.read(cx).is_composing() {
-            self.text = current;
-            self.blocks = split(&self.text);
+            self.set_text_local(current);
         }
         let doc_offset = super::nvim::nvim_pos_to_byte_offset(&self.text, line, col);
         let target_range = self
-            .blocks
+            .units
             .iter()
             .enumerate()
-            .find(|(_, b)| doc_offset >= b.range.start && doc_offset <= b.range.end)
-            .map(|(idx, b)| {
+            .find(|(_, u)| doc_offset >= u.range.start && doc_offset <= u.range.end)
+            .map(|(idx, u)| {
                 self.last_block = idx;
-                b.range.clone()
+                u.range.clone()
             })
             .unwrap_or(doc_offset..doc_offset);
         let local_caret = doc_offset.saturating_sub(target_range.start);
@@ -328,33 +347,38 @@ impl<B: Hooks> RenderedEditor<B> {
         self.edit_range(range, at_end, window, cx);
     }
 
-    /// Edits a block as Markdown and places the caret near the window `point`
-    /// where the user clicked.
-    pub fn edit_block_at_point(
+    /// Edits a Live Preview unit as Markdown and places the caret near the
+    /// window `point` where the user clicked.
+    pub fn edit_unit_at_point(
         &mut self,
         index: usize,
         point: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.edit_block(index, true, window, cx);
+        let Some(unit) = self.units.get(index) else {
+            return;
+        };
+        let range = unit.range.clone();
+        let unit_start = range.start;
+        self.last_block = index;
+        self.edit_range(range, true, window, cx);
         let input = self.input.clone();
         let editor = self.editor.clone();
         let focus = self.focus.clone();
-        let block_start = self.blocks.get(index).map_or(0, |b| b.range.start);
         let nvim_non_insert = editor.read(cx).nvim_ready() && !editor.read(cx).nvim_is_insert();
         if nvim_non_insert {
             window.focus(&focus, cx);
         }
         window.defer(cx, move |window, cx| {
             let hit = input.read(cx).hit_test(point);
-            let mut doc_offset = block_start + input.read(cx).cursor();
+            let mut doc_offset = unit_start + input.read(cx).cursor();
             if let Some(gpui_kit::component::input::InputHit {
                 area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
                 ..
             }) = hit
             {
-                doc_offset = block_start + offset;
+                doc_offset = unit_start + offset;
                 input.update(cx, |input, cx| {
                     input.set_selected_range(offset..offset, cx);
                 });
@@ -368,6 +392,35 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
             }
         });
+    }
+
+    /// Toggles a task checkbox at an exact document byte range (`[ ]` <-> `[x]`)
+    /// directly without entering raw Markdown edit mode.
+    fn toggle_task_range(
+        &mut self,
+        range: Range<usize>,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor.read(cx).editable() {
+            return;
+        }
+        if range.end > self.text.len()
+            || !self.text.is_char_boundary(range.start)
+            || !self.text.is_char_boundary(range.end)
+        {
+            return;
+        }
+        let replacement = if checked { "[x]" } else { "[ ]" };
+        let mut next = String::with_capacity(self.text.len());
+        next.push_str(&self.text[..range.start]);
+        next.push_str(replacement);
+        next.push_str(&self.text[range.end..]);
+        self.set_text_local(next.clone());
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        cx.notify();
     }
 
     /// Appends a new empty paragraph at the end of the document and starts
@@ -390,44 +443,14 @@ impl<B: Hooks> RenderedEditor<B> {
             next.push_str("\n\n");
         }
         if next != self.text {
-            self.text = next.clone();
-            self.blocks = split(&self.text);
+            self.set_text_local(next.clone());
             self.editor
                 .update(cx, |editor, cx| editor.replace_text(next, window, cx));
         }
         let end = self.text.len();
-        self.last_block = self.blocks.len();
+        self.last_block = self.units.len().saturating_sub(1);
+        self.preferred_col = None;
         self.edit_range(end..end, true, window, cx);
-    }
-
-    /// Toggles a task list checkbox (`[ ]` <-> `[x]`) directly in a rendered
-    /// block without entering raw Markdown edit mode.
-    fn toggle_task(
-        &mut self,
-        block_start: usize,
-        event: &TaskToggleEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.editor.read(cx).editable() {
-            return;
-        }
-        let marker = event.marker_range();
-        let from = block_start + marker.start;
-        let to = block_start + marker.end;
-        if to > self.text.len() || !self.text.is_char_boundary(from) || !self.text.is_char_boundary(to) {
-            return;
-        }
-        let replacement = if event.checked() { "[x]" } else { "[ ]" };
-        let mut next = String::with_capacity(self.text.len());
-        next.push_str(&self.text[..from]);
-        next.push_str(replacement);
-        next.push_str(&self.text[to..]);
-        self.text = next.clone();
-        self.blocks = split(&self.text);
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
-        cx.notify();
     }
 
     /// Wraps or unwraps the current selection in the active block with an
@@ -491,10 +514,15 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
-    /// Edits the block edited last again, from the keyboard.
+    /// Edits the unit edited last again, from the keyboard.
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.last_block.min(self.blocks.len().saturating_sub(1));
-        self.edit_block(index, true, window, cx);
+        if let Some(unit) = self
+            .units
+            .get(self.last_block.min(self.units.len().saturating_sub(1)))
+        {
+            let range = unit.range.clone();
+            self.edit_range(range, true, window, cx);
+        }
     }
 
     fn edit_range(
@@ -509,6 +537,7 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         }
         let source = self.text[range.clone()].to_owned();
+        self.preferred_col = None;
         self.active = Some(range);
         let caret = if at_end { source.len() } else { 0 };
         self.input.update(cx, |input, cx| {
@@ -559,25 +588,27 @@ impl<B: Hooks> RenderedEditor<B> {
         if !at_edge {
             return false;
         }
-        let col_chars = if up {
-            value[..cursor].chars().count()
-        } else {
-            let line_start = value[..cursor].rfind('\n').map_or(0, |i| i + 1);
-            value[line_start..cursor].chars().count()
-        };
+        let col_chars = self.preferred_col.unwrap_or_else(|| {
+            if up {
+                value[..cursor].chars().count()
+            } else {
+                let line_start = value[..cursor].rfind('\n').map_or(0, |i| i + 1);
+                value[line_start..cursor].chars().count()
+            }
+        });
         let next = if up {
-            self.blocks
+            self.units
                 .iter()
-                .rposition(|block| block.range.end <= active.start)
+                .rposition(|unit| unit.range.end < active.start)
         } else {
-            self.blocks.iter().position(|block| {
-                block.range.start >= active.end && block.range.start > active.start
-            })
+            self.units
+                .iter()
+                .position(|unit| unit.range.start > active.end)
         };
         let Some(index) = next else {
             return false;
         };
-        let range = self.blocks[index].range.clone();
+        let range = self.units[index].range.clone();
         let target = &self.text[range.clone()];
         let caret = if up {
             let last_line_start = target.rfind('\n').map_or(0, |i| i + 1);
@@ -590,11 +621,12 @@ impl<B: Hooks> RenderedEditor<B> {
         };
         self.last_block = index;
         self.edit_range_at(range, caret, window, cx);
+        self.preferred_col = Some(col_chars);
         true
     }
 
-    /// Moves to the previous block when pressing Left at offset 0, or the next
-    /// block when pressing Right at the end of the active block.
+    /// Moves to the previous unit when pressing Left at offset 0, or the next
+    /// unit when pressing Right at the end of the active unit.
     pub fn navigate_horizontal(
         &mut self,
         left: bool,
@@ -618,27 +650,32 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         if left && cursor == 0 {
             if let Some(prev) = self
-                .blocks
+                .units
                 .iter()
-                .rposition(|block| block.range.end <= active.start)
+                .rposition(|unit| unit.range.end < active.start)
             {
-                self.edit_block(prev, true, window, cx);
+                let range = self.units[prev].range.clone();
+                self.last_block = prev;
+                self.edit_range(range, true, window, cx);
                 return true;
             }
         } else if !left
             && cursor == len
-            && let Some(next) = self.blocks.iter().position(|block| {
-                block.range.start >= active.end && block.range.start > active.start
-            })
+            && let Some(next) = self
+                .units
+                .iter()
+                .position(|unit| unit.range.start > active.end)
         {
-            self.edit_block(next, false, window, cx);
+            let range = self.units[next].range.clone();
+            self.last_block = next;
+            self.edit_range(range, false, window, cx);
             return true;
         }
         false
     }
 
-    /// Merges the active block with the previous block when Backspace is
-    /// pressed at offset 0.
+    /// Merges the active line/unit with the previous unit when Backspace is
+    /// pressed at offset 0 (removing the single newline separator between them).
     pub fn merge_backward(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.editor.read(cx).editable() {
             return false;
@@ -659,14 +696,14 @@ impl<B: Hooks> RenderedEditor<B> {
             return false;
         }
         let Some(prev_idx) = self
-            .blocks
+            .units
             .iter()
-            .rposition(|block| block.range.end <= active.start)
+            .rposition(|unit| unit.range.end < active.start)
         else {
             return false;
         };
-        let prev = self.blocks[prev_idx].clone();
-        if prev.kind == BlockKind::FrontMatter {
+        let prev = self.units[prev_idx].clone();
+        if prev.kind == LiveUnitKind::FrontMatter {
             return false;
         }
         let join_caret = prev.range.len();
@@ -675,8 +712,7 @@ impl<B: Hooks> RenderedEditor<B> {
         next.push_str(&value);
         next.push_str(&self.text[active.end..]);
         let new_end = prev.range.end + value.len();
-        self.text = next.clone();
-        self.blocks = split(&self.text);
+        self.set_text_local(next.clone());
         self.editor
             .update(cx, |editor, cx| editor.replace_text(next, window, cx));
         self.last_block = prev_idx;
@@ -684,8 +720,8 @@ impl<B: Hooks> RenderedEditor<B> {
         true
     }
 
-    /// Merges the active block with the next block when Delete is pressed at
-    /// the end of the active block.
+    /// Merges the active line/unit with the next unit when Delete is pressed
+    /// at the end of the active unit.
     pub fn merge_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.editor.read(cx).editable() {
             return false;
@@ -705,20 +741,21 @@ impl<B: Hooks> RenderedEditor<B> {
         if composing || has_selection || cursor != value.len() {
             return false;
         }
-        let Some(next_idx) = self.blocks.iter().position(|block| {
-            block.range.start >= active.end && block.range.start > active.start
-        }) else {
+        let Some(next_idx) = self
+            .units
+            .iter()
+            .position(|unit| unit.range.start > active.end)
+        else {
             return false;
         };
-        let next_block = self.blocks[next_idx].clone();
+        let next_unit = self.units[next_idx].clone();
         let join_caret = value.len();
         let mut next = String::with_capacity(self.text.len());
         next.push_str(&self.text[..active.start]);
         next.push_str(&value);
-        next.push_str(&self.text[next_block.range.start..]);
-        let new_end = active.start + value.len() + next_block.range.len();
-        self.text = next.clone();
-        self.blocks = split(&self.text);
+        next.push_str(&self.text[next_unit.range.start..]);
+        let new_end = active.start + value.len() + next_unit.range.len();
+        self.set_text_local(next.clone());
         self.editor
             .update(cx, |editor, cx| editor.replace_text(next, window, cx));
         self.edit_range_at(active.start..new_end, join_caret, window, cx);
@@ -737,6 +774,7 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         let source = self.text[range.clone()].to_owned();
         let caret = boundary(&source, caret);
+        self.preferred_col = None;
         self.active = Some(range);
         self.input.update(cx, |input, cx| {
             input.set_value(source.clone(), window, cx);
@@ -781,9 +819,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 input.set_cursor_position(Position::new(line, column), window, cx);
             });
         }
+        self.preferred_col = None;
         self.active = Some(start..end);
-        self.text = text.clone();
-        self.blocks = split(&self.text);
+        self.set_text_local(text.clone());
         self.editor
             .update(cx, |editor, cx| editor.replace_text(text, window, cx));
         let nvim_non_insert =
@@ -803,9 +841,11 @@ impl<B: Hooks> RenderedEditor<B> {
         cx.notify();
     }
 
-    /// Releases completed blocks back to rendered view as soon as the user
-    /// creates a blank line (or presses Enter after a heading) inside the
-    /// active block, matching Obsidian's Live Preview.
+    /// Releases completed lines back to rendered view as soon as the user
+    /// presses Enter inside a single-line unit (Paragraph, Heading, ListItem,
+    /// Quote, Blank), matching Obsidian's line-native Live Preview.
+    /// Multi-line blocks (`FrontMatter`, `Code`, `Table`) stay whole until
+    /// the caret leaves them.
     fn snap_active_to_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self.active.clone() else {
             return;
@@ -818,84 +858,30 @@ impl<B: Hooks> RenderedEditor<B> {
                 input.is_composing(),
             )
         };
-        if composing {
+        if composing || !value.contains('\n') {
             return;
         }
         let cursor = cursor.min(value.len());
         let doc_cursor = active.start + cursor;
 
-        let overlapping: Vec<&Block> = self
-            .blocks
+        let overlapping: Vec<&LiveUnit> = self
+            .units
             .iter()
-            .filter(|b| {
-                b.range.start < active.end.max(active.start + 1) && b.range.end >= active.start
-            })
+            .filter(|u| unit_overlaps_active(u, &active))
             .collect();
 
-        // Fenced code blocks and YAML front matter legitimately contain blank
-        // lines, so never split them automatically.
-        if overlapping
-            .iter()
-            .any(|b| matches!(b.kind, BlockKind::Code { .. } | BlockKind::FrontMatter))
-        {
+        if overlapping.iter().any(|u| u.kind.is_multiline_block()) {
             return;
         }
 
-        // Case 1: Single-line Heading followed by Enter (`# Title\n`).
-        if overlapping.len() == 1
-            && overlapping[0].kind == BlockKind::Heading
-            && value.ends_with('\n')
-            && cursor == value.len()
-        {
-            let heading_end = overlapping[0].range.end;
-            // Ensure a blank line separates the heading from the new paragraph.
-            let after_end = active.end;
-            let needs_extra_nl = !self.text[after_end..].starts_with('\n');
-            if needs_extra_nl {
-                let mut next = String::with_capacity(self.text.len() + 1);
-                next.push_str(&self.text[..after_end]);
-                next.push('\n');
-                next.push_str(&self.text[after_end..]);
-                self.text = next.clone();
-                self.blocks = split(&self.text);
-                self.editor
-                    .update(cx, |editor, cx| editor.replace_text(next, window, cx));
-            }
-            let new_pos = (heading_end + 2).min(self.text.len());
-            self.edit_range_at(new_pos..new_pos, 0, window, cx);
-            return;
-        }
-
-        // Case 2: Blank line typed at the end of a non-empty paragraph/quote
-        // (`Para\n\n`). Lists keep their input active on trailing `\n\n` so
-        // loose list items and immediate undo after ending a list still work;
-        // once a new non-list block is typed after it, Case 3 splits cleanly.
-        if overlapping.len() == 1
-            && overlapping[0].kind != BlockKind::List
-            && value.ends_with("\n\n")
-            && cursor == value.len()
-            && !value.trim().is_empty()
-        {
-            self.edit_range_at(doc_cursor..doc_cursor, 0, window, cx);
-            return;
-        }
-
-        // Case 3: Active range now spans 2+ blocks -> keep only the block
-        // containing the caret (or an empty active range if in the blank gap).
         if overlapping.len() >= 2 {
             let target = overlapping
                 .iter()
-                .find(|b| doc_cursor >= b.range.start && doc_cursor <= b.range.end)
-                .map(|b| b.range.clone());
-            match target {
-                Some(range) => {
-                    let caret = doc_cursor.saturating_sub(range.start);
-                    self.edit_range_at(range, caret, window, cx);
-                }
-                None => {
-                    self.edit_range_at(doc_cursor..doc_cursor, 0, window, cx);
-                }
-            }
+                .find(|u| doc_cursor >= u.range.start && doc_cursor <= u.range.end)
+                .map(|u| u.range.clone())
+                .unwrap_or(doc_cursor..doc_cursor);
+            let caret = doc_cursor.saturating_sub(target.start);
+            self.edit_range_at(target, caret, window, cx);
         }
     }
 
@@ -936,10 +922,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     }
                 });
             }
-            self.active = Some(start..end);
+            self.preferred_col = None;
+        self.active = Some(start..end);
         }
-        self.text = current;
-        self.blocks = split(&self.text);
+        self.set_text_local(current);
         self.decorate(cx);
         cx.notify();
     }
@@ -1146,17 +1132,61 @@ impl<B: Hooks> RenderedEditor<B> {
         state
     }
 
-    fn render_block(
+    /// Renders one inline Markdown string using GPUI `StyledText` (or
+    /// `InteractiveText` when links are present so clicking a link navigates
+    /// directly without entering edit mode).
+    fn render_inline_element(
+        id: ElementId,
+        source: &str,
+        strike_all: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let mut rendered = render_inline_styled(source, cx);
+        if strike_all && !rendered.text.is_empty() {
+            rendered.highlights.insert(
+                0,
+                (
+                    0..rendered.text.len(),
+                    HighlightStyle {
+                        color: Some(cx.theme().muted_foreground),
+                        strikethrough: Some(StrikethroughStyle {
+                            thickness: px(1.),
+                            color: Some(cx.theme().muted_foreground),
+                        }),
+                        ..Default::default()
+                    },
+                ),
+            );
+        }
+        let styled = StyledText::new(rendered.text).with_highlights(rendered.highlights);
+        if rendered.links.is_empty() {
+            styled.into_any_element()
+        } else {
+            let ranges: Vec<Range<usize>> =
+                rendered.links.iter().map(|(r, _)| r.clone()).collect();
+            let urls: Vec<String> = rendered.links.into_iter().map(|(_, u)| u).collect();
+            InteractiveText::new(id, styled)
+                .on_click(ranges, move |idx, window, cx| {
+                    if let Some(url) = urls.get(idx) {
+                        cx.stop_propagation();
+                        super::links::activate(url, window, cx);
+                    }
+                })
+                .into_any_element()
+        }
+    }
+
+    fn render_unit(
         &mut self,
         index: usize,
-        block: &Block,
+        unit: &LiveUnit,
         char_range: (usize, usize),
         workspace: super::model::ItemId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editable = self.editor.read(cx).editable();
-        let source = self.text[block.range.clone()].to_owned();
+        let source = self.text[unit.range.clone()].to_owned();
         let (start, end) = char_range;
         let here: Vec<Caret> = self
             .carets
@@ -1164,54 +1194,6 @@ impl<B: Hooks> RenderedEditor<B> {
             .filter(|caret| (start..=end).contains(&caret.head))
             .cloned()
             .collect();
-        let view = match self.views.get(&source) {
-            Some(view) => Some(view.clone()),
-            None if !B::renders_block(&source) => None,
-            None => {
-                let created =
-                    B::markdown_view(&self.backend, source.clone().into(), workspace, window, cx);
-                if let Some(view) = &created {
-                    // One block among the others, lined up with them.
-                    if let Ok(preview) = view.clone().downcast::<super::preview::Preview>() {
-                        preview.update(cx, |preview, cx| preview.set_inline(true, cx));
-                    }
-                    self.views.insert(source.clone(), view.clone());
-                }
-                created
-            }
-        };
-        let part = block_part(block, &source, view.is_some());
-        let content_parts = content_chain("rendered");
-        let properties = (block.kind == BlockKind::FrontMatter)
-            .then(|| super::properties::render(&source, true, cx))
-            .flatten();
-        let block_start = block.range.start;
-        let this_for_task = cx.entity().downgrade();
-        let content = match (properties, view) {
-            (Some(properties), _) => properties,
-            (None, Some(view)) => view.into_any_element(),
-            (None, None) => {
-                let tv = super::links::guard(TextView::new(&self.block_text(
-                    index,
-                    &source,
-                    &block.range,
-                    cx,
-                )));
-                let tv = if editable {
-                    tv.on_task_toggle(move |event, window, cx| {
-                        let event = event.clone();
-                        this_for_task
-                            .update(cx, |this, cx| {
-                                this.toggle_task(block_start, &event, window, cx)
-                            })
-                            .ok();
-                    })
-                } else {
-                    tv
-                };
-                theme_parts::text_view(tv, &content_parts, cx).into_any_element()
-            }
-        };
         let border = here
             .first()
             .map(|caret| presence::color(caret.color, cx))
@@ -1223,12 +1205,253 @@ impl<B: Hooks> RenderedEditor<B> {
             {
                 super::nvim::visual_byte_ranges(&self.text, ed.nvim_state().mode, sel)
                     .into_iter()
-                    .any(|r| r.start < block.range.end && r.end > block.range.start)
+                    .any(|r| r.start < unit.range.end && r.end > unit.range.start)
             } else {
                 false
             }
         };
         let visual_bg = cx.theme().primary.opacity(0.18);
+        let drag_block_index = self.block_index_at(unit.range.start).unwrap_or(0);
+
+        let content: AnyElement = match &unit.kind {
+            LiveUnitKind::Blank => {
+                let (_, lh, _) = unit_typography(ActiveBlockStyle::Body);
+                div().h(lh).w_full().into_any_element()
+            }
+            LiveUnitKind::Rule => {
+                let (_, lh, _) = unit_typography(ActiveBlockStyle::Body);
+                div()
+                    .h(lh)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+                    .into_any_element()
+            }
+            LiveUnitKind::Heading(level) => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Heading(*level));
+                let trimmed = source.trim_start();
+                let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+                let body = trimmed[hashes..].trim_start();
+                div()
+                    .w_full()
+                    .min_h(lh)
+                    .text_size(fs)
+                    .line_height(lh)
+                    .font_weight(fw)
+                    .child(Self::render_inline_element(
+                        ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                        body,
+                        false,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            LiveUnitKind::Paragraph => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Body);
+                div()
+                    .w_full()
+                    .min_h(lh)
+                    .text_size(fs)
+                    .line_height(lh)
+                    .font_weight(fw)
+                    .child(Self::render_inline_element(
+                        ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                        &source,
+                        false,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            LiveUnitKind::Quote {
+                depth,
+                content_start,
+            } => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Quote);
+                let body = source.get(*content_start..).unwrap_or("");
+                let mut inner = div()
+                    .w_full()
+                    .min_h(lh)
+                    .text_size(fs)
+                    .line_height(lh)
+                    .font_weight(fw)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Self::render_inline_element(
+                        ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                        body,
+                        false,
+                        cx,
+                    ));
+                for _ in 0..(*depth).max(1) {
+                    inner = div()
+                        .w_full()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(cx.theme().muted_foreground.opacity(0.5))
+                        .child(inner);
+                }
+                inner.into_any_element()
+            }
+            LiveUnitKind::ListItem {
+                indent,
+                ordered,
+                task,
+                content_start,
+            } => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Body);
+                let body = source.get(*content_start..).unwrap_or("");
+                let indent_rem = rems((*indent as f32) * 0.6);
+                let muted = cx.theme().muted_foreground;
+                let link_color = cx.theme().link;
+                let checked = task.as_ref().is_some_and(|(c, _)| *c);
+                let prefix: AnyElement = if let Some((is_checked, marker_rel)) = task {
+                    let doc_range =
+                        (unit.range.start + marker_rel.start)..(unit.range.start + marker_rel.end);
+                    let next_checked = !*is_checked;
+                    let checkbox_bg = if *is_checked {
+                        link_color
+                    } else {
+                        transparent_black()
+                    };
+                    let checkbox_border = if *is_checked { link_color } else { muted };
+                    let check_fg = cx.theme().primary_foreground;
+                    div()
+                        .id(ElementId::NamedInteger("rendered-task".into(), index as u64))
+                        .h(lh)
+                        .mr_2()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .when(editable, |this| {
+                            this.on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_task_range(
+                                    doc_range.clone(),
+                                    next_checked,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                        })
+                        .child(
+                            div()
+                                .size(rems(0.9375))
+                                .rounded(px(3.5))
+                                .border(px(1.5))
+                                .border_color(checkbox_border)
+                                .bg(checkbox_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(check_fg)
+                                .when(*is_checked, |this| this.child("✓")),
+                        )
+                        .into_any_element()
+                } else if let Some(num) = ordered {
+                    div()
+                        .min_w(rems(1.4))
+                        .pr_1()
+                        .h(lh)
+                        .text_size(fs)
+                        .line_height(lh)
+                        .text_color(muted)
+                        .child(num.clone())
+                        .into_any_element()
+                } else {
+                    div()
+                        .min_w(rems(1.1))
+                        .h(lh)
+                        .text_size(fs)
+                        .line_height(lh)
+                        .text_color(muted)
+                        .child("•")
+                        .into_any_element()
+                };
+                h_flex()
+                    .w_full()
+                    .min_h(lh)
+                    .pl(indent_rem)
+                    .items_start()
+                    .child(prefix)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(fs)
+                            .line_height(lh)
+                            .font_weight(fw)
+                            .child(Self::render_inline_element(
+                                ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                                body,
+                                checked,
+                                cx,
+                            )),
+                    )
+                    .into_any_element()
+            }
+            LiveUnitKind::FrontMatter | LiveUnitKind::Code { .. } | LiveUnitKind::Table => {
+                let block = Block {
+                    range: unit.range.clone(),
+                    kind: match &unit.kind {
+                        LiveUnitKind::FrontMatter => BlockKind::FrontMatter,
+                        LiveUnitKind::Code { language } => BlockKind::Code {
+                            language: language.clone(),
+                        },
+                        LiveUnitKind::Table => BlockKind::Table,
+                        _ => BlockKind::Paragraph,
+                    },
+                };
+                let view = match self.views.get(&source) {
+                    Some(view) => Some(view.clone()),
+                    None if !B::renders_block(&source) => None,
+                    None => {
+                        let created = B::markdown_view(
+                            &self.backend,
+                            source.clone().into(),
+                            workspace,
+                            window,
+                            cx,
+                        );
+                        if let Some(view) = &created {
+                            if let Ok(preview) =
+                                view.clone().downcast::<super::preview::Preview>()
+                            {
+                                preview.update(cx, |preview, cx| preview.set_inline(true, cx));
+                            }
+                            self.views.insert(source.clone(), view.clone());
+                        }
+                        created
+                    }
+                };
+                let part = block_part(&block, &source, view.is_some());
+                let content_parts = content_chain("rendered");
+                let properties = (unit.kind == LiveUnitKind::FrontMatter)
+                    .then(|| super::properties::render(&source, true, cx))
+                    .flatten();
+                let inner = match (properties, view) {
+                    (Some(properties), _) => properties,
+                    (None, Some(view)) => view.into_any_element(),
+                    (None, None) => {
+                        let tv = super::links::guard(TextView::new(&self.block_text(
+                            index,
+                            &source,
+                            &unit.range,
+                            cx,
+                        )));
+                        theme_parts::text_view(tv, &content_parts, cx).into_any_element()
+                    }
+                };
+                div()
+                    .w_full()
+                    .py_1()
+                    .themed(&within(&content_parts, part), cx)
+                    .child(inner)
+                    .into_any_element()
+            }
+        };
+
         h_flex()
             .id(ElementId::NamedInteger(
                 "rendered-block".into(),
@@ -1239,28 +1462,22 @@ impl<B: Hooks> RenderedEditor<B> {
             .items_start()
             .gap_2()
             .pl_2()
+            .py(px(1.))
             .border_l_2()
             .border_color(border)
             .rounded(cx.theme().radius)
             .when(nvim_selected, |this| this.bg(visual_bg))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.edit_block_at_point(index, event.position(), window, cx);
+                this.edit_unit_at_point(index, event.position(), window, cx);
             }))
-            // A document dragged over the block is linked at its end.
             .on_drag_move(cx.listener(
                 move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
                     if event.bounds.contains(&event.event.position) {
-                        this.drag_block = Some(index);
+                        this.drag_block = Some(drag_block_index);
                     }
                 },
             ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .themed(&within(&content_parts, part), cx)
-                    .child(content),
-            )
+            .child(div().flex_1().min_w_0().child(content))
             .when(!here.is_empty(), |row| {
                 row.child(v_flex().children(here.iter().map(|caret| {
                     Label::new(caret.name.clone())
@@ -1300,15 +1517,29 @@ fn char_col_to_byte(line: &str, col_chars: usize) -> usize {
         .map_or(line.len(), |(byte, _)| byte)
 }
 
-/// Computes `(start_char, end_char)` for every block in a single O(N) pass over
-/// `text`, avoiding quadratic `char_offset` rescans on long documents.
-fn block_char_ranges(text: &str, blocks: &[Block]) -> Vec<(usize, usize)> {
-    let mut out = Vec::with_capacity(blocks.len());
+/// Whether `unit` overlaps the active editing byte range (handling zero-length
+/// blank lines accurately).
+fn unit_overlaps_active(unit: &LiveUnit, active: &Range<usize>) -> bool {
+    if unit.range.is_empty() && active.is_empty() {
+        unit.range.start == active.start
+    } else if unit.range.is_empty() {
+        unit.range.start >= active.start && unit.range.start <= active.end
+    } else if active.is_empty() {
+        active.start >= unit.range.start && active.start <= unit.range.end
+    } else {
+        unit.range.start < active.end && unit.range.end > active.start
+    }
+}
+
+/// Computes `(start_char, end_char)` for every Live Preview unit in a single
+/// O(N) pass over `text`.
+fn unit_char_ranges(text: &str, units: &[LiveUnit]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(units.len());
     let mut byte_pos = 0usize;
     let mut char_pos = 0usize;
-    for block in blocks {
-        let s = block.range.start.min(text.len());
-        let e = block.range.end.min(text.len());
+    for unit in units {
+        let s = unit.range.start.min(text.len());
+        let e = unit.range.end.min(text.len());
         if s >= byte_pos {
             char_pos += text[byte_pos..s].chars().count();
             byte_pos = s;
@@ -1356,16 +1587,15 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         }
         let workspace = self.editor.read(cx).workspace();
         let editable = self.editor.read(cx).editable();
-        let blocks = self.blocks.clone();
-        let char_ranges = block_char_ranges(&self.text, &blocks);
+        let units = self.units.clone();
+        let char_ranges = unit_char_ranges(&self.text, &units);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut input_shown = false;
         let active = self.active.clone();
-        for (index, block) in blocks.iter().enumerate() {
-            let overlaps = active.as_ref().is_some_and(|active| {
-                block.range.start < active.end.max(active.start + 1)
-                    && block.range.end >= active.start
-            });
+        for (index, unit) in units.iter().enumerate() {
+            let overlaps = active
+                .as_ref()
+                .is_some_and(|active| unit_overlaps_active(unit, active));
             if overlaps {
                 if !input_shown {
                     children.push(self.render_input(cx));
@@ -1375,14 +1605,14 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             }
             if let Some(active) = &active
                 && !input_shown
-                && block.range.start >= active.end
+                && unit.range.start >= active.end
             {
                 children.push(self.render_input(cx));
                 input_shown = true;
             }
-            children.push(self.render_block(
+            children.push(self.render_unit(
                 index,
-                block,
+                unit,
                 char_ranges[index],
                 workspace,
                 window,
@@ -1393,9 +1623,10 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             children.push(self.render_input(cx));
         }
         // Views of blocks that are gone are dropped.
-        let sources: std::collections::HashSet<&str> = blocks
+        let sources: std::collections::HashSet<&str> = units
             .iter()
-            .map(|block| &self.text[block.range.clone()])
+            .filter(|u| u.kind.is_multiline_block())
+            .map(|u| &self.text[u.range.clone()])
             .collect();
         self.views
             .retain(|source, _| sources.contains(source.as_str()));
@@ -1407,7 +1638,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             self.editor
                 .update(cx, |editor, cx| editor.follow_language(window, cx));
         }
-        let empty = self.blocks.is_empty() && active.is_none();
+        let empty = self.units.is_empty() && active.is_none();
         let title = self.editor.read(cx).title_input().clone();
         let editor = self.editor.clone();
         div()
@@ -1432,23 +1663,23 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .px_8()
                     .pt_8()
                     .pb_16()
-                    .gap_2()
+                    .gap_0()
                     .themed(&content_chain("rendered"), cx)
                     .when(!editable, |this| {
                         this.child(super::editor::read_only_notice(cx))
                     })
                     // The title above the text, as its first heading: Enter
-                    // in it goes on to the text's first block.
+                    // in it goes on to the text's first line.
                     .child(
                         div()
-                            .pb_1()
+                            .pb_3()
                             .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
                                 if action.secondary || title.read(cx).is_composing() {
                                     return;
                                 }
                                 cx.stop_propagation();
                                 editor.update(cx, |editor, cx| editor.save_now(cx));
-                                let end = this.blocks.first().map_or(0, |block| block.range.end);
+                                let end = this.units.first().map_or(0, |u| u.range.end);
                                 this.edit_range(0..end, false, window, cx);
                             }))
                             .child(super::editor::title_field(
@@ -1489,31 +1720,20 @@ impl<B: Hooks> RenderedEditor<B> {
     fn render_input(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.input.read(cx).value();
         let style = active_block_style(value.as_ref());
+        let (fs, lh, fw) = unit_typography(style);
         let mono = cx.theme().mono_font_family.clone();
         let mut textarea = Textarea::new(&self.input)
             .accessibility_id("rendered-source")
             .readonly(!self.editor.read(cx).editable())
             .appearance(false)
+            .text_size(fs)
+            .line_height(lh)
+            .font_weight(fw)
             .aria_label(tr("rendered.block_source"));
-        textarea = match style {
-            ActiveBlockStyle::Heading(1) => {
-                textarea.text_size(rems(1.75)).font_weight(FontWeight::BOLD)
-            }
-            ActiveBlockStyle::Heading(2) => {
-                textarea.text_size(rems(1.4)).font_weight(FontWeight::BOLD)
-            }
-            ActiveBlockStyle::Heading(3) => textarea
-                .text_size(rems(1.18))
-                .font_weight(FontWeight::SEMIBOLD),
-            ActiveBlockStyle::Heading(_) => textarea
-                .text_size(rems(1.05))
-                .font_weight(FontWeight::SEMIBOLD),
-            ActiveBlockStyle::Code | ActiveBlockStyle::Table => {
-                textarea.font_family(mono).text_sm()
-            }
-            ActiveBlockStyle::Quote | ActiveBlockStyle::Body => textarea,
-        };
-        let mut container = div().id("rendered-source").w_full();
+        if matches!(style, ActiveBlockStyle::Code | ActiveBlockStyle::Table) {
+            textarea = textarea.font_family(mono);
+        }
+        let mut container = div().id("rendered-source").w_full().py(px(1.));
         container = match style {
             ActiveBlockStyle::Code => container
                 .px_3()
@@ -1526,7 +1746,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 .pl_3()
                 .border_l_2()
                 .border_color(cx.theme().muted_foreground.opacity(0.5)),
-            _ => container.pl_2().border_l_2().border_color(transparent_black()),
+            _ => container
+                .pl_2()
+                .border_l_2()
+                .border_color(transparent_black()),
         };
         container
             .child(

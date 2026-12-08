@@ -451,7 +451,12 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
         "# Alpha\n\nFirst paragraph more\n\n- one\n- two"
     );
 
-    // The arrow keys move between blocks at the first and last line.
+    // The arrow keys move line by line (including blank lines), like Obsidian.
+    press(cx, handle, "up");
+    cx.read(|cx| {
+        let input = rendered.read(cx).input().read(cx).value();
+        assert_eq!(input.as_ref(), "");
+    });
     press(cx, handle, "up");
     cx.read(|cx| {
         let input = rendered.read(cx).input().read(cx).value();
@@ -804,17 +809,19 @@ fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(block(cx), "- one\n- two");
+    // Pressing Enter creates a new list item line; previous items render and
+    // only the new `- ` line stays active (Obsidian line-native Live Preview).
     press(cx, handle, "enter");
-    assert_eq!(block(cx), "- one\n- two\n- ");
+    assert_eq!(block(cx), "- ");
     press(cx, handle, "tab");
-    assert_eq!(block(cx), "- one\n- two\n  - ");
+    assert_eq!(block(cx), "  - ");
     press(cx, handle, "shift-tab");
-    assert_eq!(block(cx), "- one\n- two\n- ");
+    assert_eq!(block(cx), "- ");
     press(cx, handle, "enter");
-    assert_eq!(block(cx), "- one\n- two\n\n");
+    assert_eq!(block(cx), "");
     // One undo takes the end of the list back.
     press(cx, handle, "secondary-z");
-    assert_eq!(block(cx), "- one\n- two\n- ");
+    assert_eq!(block(cx), "- ");
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
@@ -1643,8 +1650,8 @@ fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppCon
         assert!(r.active_range().is_some());
     });
 
-    // 2. Typing into the new block and pressing Backspace at offset 0 merges
-    // back into the previous paragraph.
+    // 2. Typing into the new block and pressing Backspace twice at offset 0
+    // first removes the blank line, then merges back into the previous line.
     cx.update_window(handle, |_, window, cx| {
         window.input("Second", cx);
         window.render_frame(cx);
@@ -1656,14 +1663,18 @@ fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppCon
     .unwrap();
     press(cx, handle, "backspace");
     cx.read(|cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "Second");
+    });
+    press(cx, handle, "backspace");
+    cx.read(|cx| {
         assert_eq!(
             rendered.read(cx).input().read(cx).value().as_ref(),
             "First paragraphSecond"
         );
     });
 
-    // 3. Left at offset 0 crosses to the previous block (`# Alpha`), and Right
-    // at end crosses back.
+    // 3. Left at offset 0 crosses to the blank line then `# Alpha`, and Right
+    // crosses back line by line.
     cx.update_window(handle, |_, _window, cx| {
         rendered.update(cx, |r, cx| {
             r.input()
@@ -1673,11 +1684,16 @@ fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppCon
     .unwrap();
     press(cx, handle, "left");
     cx.read(|cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
+    });
+    press(cx, handle, "left");
+    cx.read(|cx| {
         assert_eq!(
             rendered.read(cx).input().read(cx).value().as_ref(),
             "# Alpha"
         );
     });
+    press(cx, handle, "right");
     press(cx, handle, "right");
     cx.read(|cx| {
         assert_eq!(

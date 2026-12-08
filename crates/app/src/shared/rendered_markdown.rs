@@ -10,7 +10,524 @@ use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::TextDecoration;
-use gpui_kit::{App, FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, UnderlineStyle, px};
+use gpui_kit::{
+    App, FontStyle, FontWeight, HighlightStyle, Rems, StrikethroughStyle, UnderlineStyle, px, rems,
+};
+
+/// Returns unified `(font_size, line_height, font_weight)` shared by both
+/// rendered (non-active) lines and the active `Textarea` so switching between
+/// rendered and raw states causes zero vertical layout jump.
+pub fn unit_typography(style: ActiveBlockStyle) -> (Rems, Rems, FontWeight) {
+    match style {
+        ActiveBlockStyle::Heading(1) => (rems(1.75), rems(2.35), FontWeight::BOLD),
+        ActiveBlockStyle::Heading(2) => (rems(1.4), rems(1.95), FontWeight::BOLD),
+        ActiveBlockStyle::Heading(3) => (rems(1.18), rems(1.65), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(_) => (rems(1.05), rems(1.5), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Code | ActiveBlockStyle::Table => {
+            (rems(0.875), rems(1.45), FontWeight::NORMAL)
+        }
+        ActiveBlockStyle::Quote | ActiveBlockStyle::Body => {
+            (rems(1.0), rems(1.6), FontWeight::NORMAL)
+        }
+    }
+}
+
+/// Line-native Live Preview unit kind, matching Obsidian's granularity:
+/// - Single-line units: Blank, Heading, ListItem, Quote, Rule, Paragraph
+/// - Multi-line block units: FrontMatter, Code (fenced), Table (GFM pipe)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveUnitKind {
+    Blank,
+    Heading(u8),
+    ListItem {
+        /// Leading indentation spaces before the list marker.
+        indent: usize,
+        /// Ordered prefix (e.g. `"1."`) or `None` for bullet (`•`).
+        ordered: Option<String>,
+        /// Task checkbox `(checked, marker_range_relative_to_unit_start)`.
+        task: Option<(bool, Range<usize>)>,
+        /// Byte offset within the line where item text starts.
+        content_start: usize,
+    },
+    Quote {
+        depth: usize,
+        content_start: usize,
+    },
+    Rule,
+    Paragraph,
+    FrontMatter,
+    Code {
+        language: String,
+    },
+    Table,
+}
+
+impl LiveUnitKind {
+    /// Whether this unit is a multi-line block (FrontMatter, Code, Table) that
+    /// expands as a whole block when entered, rather than a single line.
+    pub fn is_multiline_block(&self) -> bool {
+        matches!(
+            self,
+            Self::FrontMatter | Self::Code { .. } | Self::Table
+        )
+    }
+}
+
+/// One visual unit in line-native Live Preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveUnit {
+    /// UTF-8 byte range in the document, excluding trailing `\r`/`\n`.
+    pub range: Range<usize>,
+    pub kind: LiveUnitKind,
+}
+
+struct RawLine<'a> {
+    start: usize,
+    end: usize,
+    text: &'a str,
+}
+
+fn split_raw_lines(text: &str) -> Vec<RawLine<'_>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for piece in text.split_inclusive('\n') {
+        let body = piece.trim_end_matches('\n').trim_end_matches('\r');
+        out.push(RawLine {
+            start,
+            end: start + body.len(),
+            text: body,
+        });
+        start += piece.len();
+    }
+    if text.ends_with('\n') {
+        out.push(RawLine {
+            start: text.len(),
+            end: text.len(),
+            text: "",
+        });
+    }
+    out
+}
+
+fn fence_info(line: &str) -> Option<(u8, usize, &str)> {
+    let trimmed = line.trim_start();
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let ch = *trimmed.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == ch).count();
+    (count >= 3).then(|| (ch, count, trimmed[count..].trim()))
+}
+
+fn is_rule_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if line.len() - trimmed.len() > 3 {
+        return false;
+    }
+    let compact: Vec<u8> = trimmed
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    compact.len() >= 3
+        && matches!(compact[0], b'-' | b'*' | b'_')
+        && compact.iter().all(|&b| b == compact[0])
+}
+
+fn parse_list_item(line: &str) -> Option<LiveUnitKind> {
+    let trimmed = line.trim_start();
+    let indent = line.len() - trimmed.len();
+    let (ordered, marker_len) = if trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+    {
+        (None, 2)
+    } else if matches!(trimmed, "-" | "*" | "+") {
+        (None, 1)
+    } else {
+        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+        if (1..=9).contains(&digits)
+            && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')'))
+            && trimmed
+                .as_bytes()
+                .get(digits + 1)
+                .is_none_or(|&b| b == b' ')
+        {
+            let sep = trimmed.as_bytes()[digits] as char;
+            let len = (digits + 2).min(trimmed.len());
+            (Some(format!("{}{sep}", &trimmed[..digits])), len)
+        } else {
+            return None;
+        }
+    };
+
+    let after_marker = indent + marker_len;
+    let rest = &line[after_marker..];
+    let (task, content_start) = if rest.starts_with("[ ] ") || rest == "[ ]" {
+        let end = (after_marker + 4).min(line.len());
+        (Some((false, after_marker..after_marker + 3)), end)
+    } else if rest.starts_with("[x] ")
+        || rest.starts_with("[X] ")
+        || rest == "[x]"
+        || rest == "[X]"
+    {
+        let end = (after_marker + 4).min(line.len());
+        (Some((true, after_marker..after_marker + 3)), end)
+    } else {
+        (None, after_marker)
+    };
+
+    Some(LiveUnitKind::ListItem {
+        indent,
+        ordered,
+        task,
+        content_start,
+    })
+}
+
+fn parse_quote_line(line: &str) -> Option<LiveUnitKind> {
+    let trimmed = line.trim_start();
+    let leading = line.len() - trimmed.len();
+    if leading > 3 || !trimmed.starts_with('>') {
+        return None;
+    }
+    let bytes = line.as_bytes();
+    let mut i = leading;
+    let mut depth = 0;
+    while i < bytes.len() && bytes[i] == b'>' {
+        depth += 1;
+        i += 1;
+        if i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
+        }
+    }
+    Some(LiveUnitKind::Quote {
+        depth,
+        content_start: i,
+    })
+}
+
+/// Splits `text` into line-native Live Preview units without dropping any blank
+/// lines. Only YAML front matter, fenced code blocks, and pipe tables span
+/// multiple lines.
+pub fn split_live_units(text: &str) -> Vec<LiveUnit> {
+    let lines = split_raw_lines(text);
+    let mut units = Vec::with_capacity(lines.len());
+    let mut i = 0;
+
+    if let Some(end) = super::properties::end(text)
+        && let Some(last) = lines.iter().rposition(|line| line.start < end)
+    {
+        units.push(LiveUnit {
+            range: 0..lines[last].end,
+            kind: LiveUnitKind::FrontMatter,
+        });
+        i = last + 1;
+    }
+
+    while i < lines.len() {
+        let line = &lines[i];
+        if line.text.trim().is_empty() {
+            units.push(LiveUnit {
+                range: line.start..line.end,
+                kind: LiveUnitKind::Blank,
+            });
+            i += 1;
+            continue;
+        }
+
+        // Fenced code block (multi-line).
+        if let Some((marker, count, info)) = fence_info(line.text) {
+            let first = i;
+            let language = info.split_whitespace().next().unwrap_or("").to_owned();
+            i += 1;
+            while i < lines.len() {
+                let closing = fence_info(lines[i].text)
+                    .is_some_and(|(m, c, rest)| m == marker && c >= count && rest.is_empty());
+                i += 1;
+                if closing {
+                    break;
+                }
+            }
+            let last = i - 1;
+            units.push(LiveUnit {
+                range: lines[first].start..lines[last].end,
+                kind: LiveUnitKind::Code { language },
+            });
+            continue;
+        }
+
+        // GFM pipe table (multi-line).
+        if i + 1 < lines.len()
+            && line.text.contains('|')
+            && is_table_delimiter(lines[i + 1].text)
+        {
+            let first = i;
+            i += 2;
+            while i < lines.len()
+                && !lines[i].text.trim().is_empty()
+                && lines[i].text.contains('|')
+            {
+                i += 1;
+            }
+            let last = i - 1;
+            units.push(LiveUnit {
+                range: lines[first].start..lines[last].end,
+                kind: LiveUnitKind::Table,
+            });
+            continue;
+        }
+
+        // Single-line units: Heading, Rule, Quote, ListItem, Paragraph.
+        let trimmed = line.text.trim_start();
+        let leading = line.text.len() - trimmed.len();
+        let kind = if leading <= 3
+            && let Some(level) = heading_level(trimmed)
+        {
+            LiveUnitKind::Heading(level)
+        } else if is_rule_line(line.text) && parse_list_item(line.text).is_none() {
+            LiveUnitKind::Rule
+        } else if let Some(quote) = parse_quote_line(line.text) {
+            quote
+        } else if let Some(item) = parse_list_item(line.text) {
+            item
+        } else {
+            LiveUnitKind::Paragraph
+        };
+
+        units.push(LiveUnit {
+            range: line.start..line.end,
+            kind,
+        });
+        i += 1;
+    }
+
+    units
+}
+
+/// Concealed/rendered inline representation of a single non-active Markdown
+/// line, ready for `gpui_kit::StyledText::new(text).with_highlights(highlights)`.
+pub struct RenderedInline {
+    pub text: String,
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
+    pub links: Vec<(Range<usize>, String)>,
+}
+
+/// Strips inline Markdown syntax delimiters (`**`, `*`, `~~`, `` ` ``,
+/// `[label](url)`, `[[target|alias]]`) and produces matching `HighlightStyle`
+/// runs for a non-active line.
+pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
+    let theme = cx.theme();
+    let bold_style = HighlightStyle {
+        font_weight: Some(FontWeight::BOLD),
+        ..Default::default()
+    };
+    let italic_style = HighlightStyle {
+        font_style: Some(FontStyle::Italic),
+        ..Default::default()
+    };
+    let strike_style = HighlightStyle {
+        color: Some(theme.muted_foreground),
+        strikethrough: Some(StrikethroughStyle {
+            thickness: px(1.),
+            color: Some(theme.muted_foreground),
+        }),
+        ..Default::default()
+    };
+    let code_style = HighlightStyle {
+        color: Some(theme.accent_foreground),
+        background_color: Some(theme.muted.opacity(0.85)),
+        ..Default::default()
+    };
+    let link_style = HighlightStyle {
+        color: Some(theme.link),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(theme.link),
+            wavy: false,
+        }),
+        ..Default::default()
+    };
+    let tag_style = HighlightStyle {
+        color: Some(theme.primary),
+        ..Default::default()
+    };
+
+    let mut out = String::with_capacity(source.len());
+    let mut highlights = Vec::new();
+    let mut links = Vec::new();
+    let bytes = source.as_bytes();
+    let to = bytes.len();
+    let mut i = 0;
+
+    while i < to {
+        match bytes[i] {
+            b'\\' if i + 1 < to => {
+                let ch = source[i + 1..to].chars().next().unwrap();
+                out.push(ch);
+                i += 1 + ch.len_utf8();
+            }
+            b'`' => {
+                let ticks = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
+                if let Some(close) = find_closing_ticks(bytes, i + ticks, to, ticks) {
+                    let s = out.len();
+                    out.push_str(&source[i + ticks..close]);
+                    let e = out.len();
+                    if s < e {
+                        highlights.push((s..e, code_style));
+                    }
+                    i = close + ticks;
+                } else {
+                    out.push_str(&source[i..i + ticks]);
+                    i += ticks;
+                }
+            }
+            b'[' if i + 1 < to && bytes[i + 1] == b'[' => {
+                if let Some(rel_close) = source[i + 2..to].find("]]") {
+                    let close = i + 2 + rel_close;
+                    if close > i + 2 {
+                        let inner = &source[i + 2..close];
+                        let (target, display) = match inner.split_once('|') {
+                            Some((t, a)) if !a.is_empty() => (t, a),
+                            _ => (inner, inner),
+                        };
+                        let s = out.len();
+                        out.push_str(display);
+                        let e = out.len();
+                        if s < e {
+                            highlights.push((s..e, link_style));
+                            links.push((s..e, target.to_owned()));
+                        }
+                        i = close + 2;
+                        continue;
+                    }
+                }
+                out.push_str("[[");
+                i += 2;
+            }
+            b'[' => {
+                if let Some(label_end_rel) = source[i + 1..to].find("](") {
+                    let label_end = i + 1 + label_end_rel;
+                    if let Some(url_end_rel) = source[label_end + 2..to].find(')') {
+                        let url_end = label_end + 2 + url_end_rel;
+                        let label = &source[i + 1..label_end];
+                        let url = &source[label_end + 2..url_end];
+                        let s = out.len();
+                        out.push_str(label);
+                        let e = out.len();
+                        if s < e {
+                            highlights.push((s..e, link_style));
+                            links.push((s..e, url.to_owned()));
+                        }
+                        i = url_end + 1;
+                        continue;
+                    }
+                }
+                out.push('[');
+                i += 1;
+            }
+            b'~' if i + 1 < to && bytes[i + 1] == b'~' => {
+                if let Some(rel_close) = source[i + 2..to].find("~~") {
+                    let close = i + 2 + rel_close;
+                    if close > i + 2 {
+                        let s = out.len();
+                        out.push_str(&source[i + 2..close]);
+                        let e = out.len();
+                        if s < e {
+                            highlights.push((s..e, strike_style));
+                        }
+                        i = close + 2;
+                        continue;
+                    }
+                }
+                out.push_str("~~");
+                i += 2;
+            }
+            b'*' | b'_' => {
+                let ch = bytes[i];
+                let is_double = i + 1 < to && bytes[i + 1] == ch;
+                if is_double {
+                    let delim = if ch == b'*' { "**" } else { "__" };
+                    if let Some(rel_close) = source[i + 2..to].find(delim) {
+                        let close = i + 2 + rel_close;
+                        if close > i + 2 && bytes[i + 2] != b' ' {
+                            let s = out.len();
+                            out.push_str(&source[i + 2..close]);
+                            let e = out.len();
+                            if s < e {
+                                highlights.push((s..e, bold_style));
+                            }
+                            i = close + 2;
+                            continue;
+                        }
+                    }
+                    out.push_str(delim);
+                    i += 2;
+                } else {
+                    let prev_word = ch == b'_' && i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+                    if !prev_word
+                        && let Some(close) = find_single_delim(bytes, i + 1, to, ch)
+                        && close > i + 1
+                        && bytes[i + 1] != b' '
+                    {
+                        let s = out.len();
+                        out.push_str(&source[i + 1..close]);
+                        let e = out.len();
+                        if s < e {
+                            highlights.push((s..e, italic_style));
+                        }
+                        i = close + 1;
+                        continue;
+                    }
+                    out.push(ch as char);
+                    i += 1;
+                }
+            }
+            b'#' => {
+                let at_word_start =
+                    i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
+                if at_word_start
+                    && i + 1 < to
+                    && !bytes[i + 1].is_ascii_whitespace()
+                    && bytes[i + 1] != b'#'
+                {
+                    let mut end = i + 1;
+                    while end < to {
+                        let ch = source[end..to].chars().next().unwrap();
+                        if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/') {
+                            end += ch.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    if end > i + 1 {
+                        let s = out.len();
+                        out.push_str(&source[i..end]);
+                        let e = out.len();
+                        highlights.push((s..e, tag_style));
+                        i = end;
+                        continue;
+                    }
+                }
+                out.push('#');
+                i += 1;
+            }
+            _ => {
+                let ch = source[i..to].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    RenderedInline {
+        text: out,
+        highlights,
+        links,
+    }
+}
 
 /// The visual presentation of the block currently being edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,5 +1049,50 @@ mod tests {
         let (empty_pair, sel) = toggle_inline_format("hello ", 6..6, "`");
         assert_eq!(empty_pair, "hello ``");
         assert_eq!(sel, 7..7);
+    }
+
+    #[test]
+    fn splits_line_native_live_units_preserving_blank_lines() {
+        let doc = "# Title\n\nPara line 1\nPara line 2\n\n- one\n- [x] done\n\n> q1\n> q2\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---";
+        let units = split_live_units(doc);
+        let summary: Vec<(&str, &str)> = units
+            .iter()
+            .map(|u| {
+                let kind = match &u.kind {
+                    LiveUnitKind::Blank => "blank",
+                    LiveUnitKind::Heading(_) => "heading",
+                    LiveUnitKind::ListItem { task: Some(_), .. } => "task",
+                    LiveUnitKind::ListItem { .. } => "list",
+                    LiveUnitKind::Quote { .. } => "quote",
+                    LiveUnitKind::Rule => "rule",
+                    LiveUnitKind::Paragraph => "para",
+                    LiveUnitKind::FrontMatter => "frontmatter",
+                    LiveUnitKind::Code { .. } => "code",
+                    LiveUnitKind::Table => "table",
+                };
+                (kind, &doc[u.range.clone()])
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("heading", "# Title"),
+                ("blank", ""),
+                ("para", "Para line 1"),
+                ("para", "Para line 2"),
+                ("blank", ""),
+                ("list", "- one"),
+                ("task", "- [x] done"),
+                ("blank", ""),
+                ("quote", "> q1"),
+                ("quote", "> q2"),
+                ("blank", ""),
+                ("code", "```rust\nfn a() {}\n\nfn b() {}\n```"),
+                ("blank", ""),
+                ("table", "| a | b |\n|---|---|\n| 1 | 2 |"),
+                ("blank", ""),
+                ("rule", "---"),
+            ]
+        );
     }
 }
