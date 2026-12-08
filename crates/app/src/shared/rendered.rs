@@ -1622,7 +1622,6 @@ impl<B: Hooks> RenderedEditor<B> {
             .py(px(1.))
             .border_l_2()
             .border_color(transparent_black())
-            .rounded(cx.theme().radius)
             .when(nvim_selected, |this| this.bg(visual_bg))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.edit_unit_at_point(index, event.position(), window, cx);
