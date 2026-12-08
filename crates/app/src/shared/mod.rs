@@ -42,6 +42,7 @@ pub mod preview;
 pub mod properties;
 pub mod publish;
 pub mod rendered;
+pub mod rendered_markdown;
 pub mod settings_view;
 pub mod share_popover;
 pub mod shell;

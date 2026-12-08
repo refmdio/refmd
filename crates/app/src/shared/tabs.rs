@@ -1410,10 +1410,41 @@ impl<B: Hooks> Workbench<B> {
                 .focus_handle(cx)
                 .is_focused(window)
         {
+            let secondary = keystroke.modifiers.secondary(cx) && !keystroke.modifiers.alt;
+            if secondary {
+                let marker = match (keystroke.modifiers.shift, keystroke.key.as_str()) {
+                    (false, "b") => Some("**"),
+                    (false, "i") => Some("*"),
+                    (false, "`") => Some("`"),
+                    (true, "x") => Some("~~"),
+                    _ => None,
+                };
+                if let Some(marker) = marker {
+                    return rendered.update(cx, |rendered, cx| {
+                        rendered.toggle_format(marker, window, cx)
+                    });
+                }
+            }
             match (plain, keystroke.key.as_str()) {
                 (true, "up" | "down") => {
                     let up = keystroke.key == "up";
                     return rendered.update(cx, |rendered, cx| rendered.navigate(up, window, cx));
+                }
+                (true, "left" | "right") => {
+                    let left = keystroke.key == "left";
+                    return rendered.update(cx, |rendered, cx| {
+                        rendered.navigate_horizontal(left, window, cx)
+                    });
+                }
+                (true, "backspace") => {
+                    return rendered.update(cx, |rendered, cx| {
+                        rendered.merge_backward(window, cx)
+                    });
+                }
+                (true, "delete") => {
+                    return rendered.update(cx, |rendered, cx| {
+                        rendered.merge_forward(window, cx)
+                    });
                 }
                 (true, "escape") => {
                     rendered.update(cx, |rendered, cx| rendered.stop_editing(window, cx));

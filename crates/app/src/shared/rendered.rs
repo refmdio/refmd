@@ -17,15 +17,19 @@ use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Position, Textarea, TextareaState,
 };
 use gpui_kit::component::label::Label;
-use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::text::{RangeHighlight, TaskToggleEvent, TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::blocks::{Block, block_at, split};
+use super::blocks::{Block, BlockKind, block_at, split};
 use super::editor::DocumentEditor;
 use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
+use super::rendered_markdown::{
+    ActiveBlockStyle, active_block_style, inline_decorations, toggle_inline_format,
+};
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
 use super::workbench::Hooks;
@@ -208,6 +212,122 @@ impl<B: Hooks> RenderedEditor<B> {
         self.edit_range(range, at_end, window, cx);
     }
 
+    /// Edits a block as Markdown and places the caret near the window `point`
+    /// where the user clicked.
+    pub fn edit_block_at_point(
+        &mut self,
+        index: usize,
+        point: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_block(index, true, window, cx);
+        let input = self.input.clone();
+        window.defer(cx, move |_window, cx| {
+            let hit = input.read(cx).hit_test(point);
+            if let Some(gpui_kit::component::input::InputHit {
+                area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
+                ..
+            }) = hit
+            {
+                input.update(cx, |input, cx| {
+                    input.set_selected_range(offset..offset, cx);
+                });
+            }
+        });
+    }
+
+    /// Appends a new empty paragraph at the end of the document and starts
+    /// editing it, as when clicking the empty canvas below the last block.
+    pub fn append_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.read(cx).editable() {
+            return;
+        }
+        if self.text.trim().is_empty() {
+            let end = self.text.len();
+            self.edit_range(0..end, true, window, cx);
+            return;
+        }
+        let mut next = self.text.clone();
+        if next.ends_with("\n\n") {
+            // Already has a blank line separator at the end.
+        } else if next.ends_with('\n') {
+            next.push('\n');
+        } else {
+            next.push_str("\n\n");
+        }
+        if next != self.text {
+            self.text = next.clone();
+            self.blocks = split(&self.text);
+            self.editor
+                .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        }
+        let end = self.text.len();
+        self.last_block = self.blocks.len();
+        self.edit_range(end..end, true, window, cx);
+    }
+
+    /// Toggles a task list checkbox (`[ ]` <-> `[x]`) directly in a rendered
+    /// block without entering raw Markdown edit mode.
+    fn toggle_task(
+        &mut self,
+        block_start: usize,
+        event: &TaskToggleEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor.read(cx).editable() {
+            return;
+        }
+        let marker = event.marker_range();
+        let from = block_start + marker.start;
+        let to = block_start + marker.end;
+        if to > self.text.len() || !self.text.is_char_boundary(from) || !self.text.is_char_boundary(to) {
+            return;
+        }
+        let replacement = if event.checked() { "[x]" } else { "[ ]" };
+        let mut next = String::with_capacity(self.text.len());
+        next.push_str(&self.text[..from]);
+        next.push_str(replacement);
+        next.push_str(&self.text[to..]);
+        self.text = next.clone();
+        self.blocks = split(&self.text);
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        cx.notify();
+    }
+
+    /// Wraps or unwraps the current selection in the active block with an
+    /// inline Markdown delimiter (`**`, `*`, `~~`, `` ` ``).
+    pub fn toggle_format(
+        &mut self,
+        marker: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active.is_none() || !self.editor.read(cx).editable() {
+            return false;
+        }
+        let (value, sel, composing) = {
+            let input = self.input.read(cx);
+            (
+                input.value().to_string(),
+                input.selected_range(),
+                input.is_composing(),
+            )
+        };
+        if composing {
+            return false;
+        }
+        let (next, next_sel) = toggle_inline_format(&value, sel, marker);
+        self.input.update(cx, |input, cx| {
+            input.set_value(next, window, cx);
+            input.set_selected_range(next_sel, cx);
+        });
+        self.input_changed(window, cx);
+        true
+    }
+
     /// Places the caret where a document dragged over the editor was
     /// dropped, at `point`: in the edited block's text, or at the end of the
     /// block it was over, which is then edited; otherwise the caret stays.
@@ -279,17 +399,25 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     /// Moves to the block above or below when the caret leaves the edited
-    /// block's first or last line; returns whether it moved.
+    /// block's first or last line, preserving the horizontal column; returns
+    /// whether it moved.
     pub fn navigate(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(active) = self.active.clone() else {
             return false;
         };
-        let input = self.input.read(cx);
-        if input.is_composing() {
+        let (value, cursor, has_selection, composing) = {
+            let input = self.input.read(cx);
+            (
+                input.value().to_string(),
+                input.cursor(),
+                !input.selected_range().is_empty(),
+                input.is_composing(),
+            )
+        };
+        if composing || has_selection {
             return false;
         }
-        let value = input.value();
-        let cursor = input.cursor().min(value.len());
+        let cursor = cursor.min(value.len());
         let at_edge = if up {
             !value[..cursor].contains('\n')
         } else {
@@ -298,6 +426,12 @@ impl<B: Hooks> RenderedEditor<B> {
         if !at_edge {
             return false;
         }
+        let col_chars = if up {
+            value[..cursor].chars().count()
+        } else {
+            let line_start = value[..cursor].rfind('\n').map_or(0, |i| i + 1);
+            value[line_start..cursor].chars().count()
+        };
         let next = if up {
             self.blocks
                 .iter()
@@ -307,13 +441,178 @@ impl<B: Hooks> RenderedEditor<B> {
                 block.range.start >= active.end && block.range.start > active.start
             })
         };
-        match next {
-            Some(index) => {
-                self.edit_block(index, up, window, cx);
-                true
-            }
-            None => false,
+        let Some(index) = next else {
+            return false;
+        };
+        let range = self.blocks[index].range.clone();
+        let target = &self.text[range.clone()];
+        let caret = if up {
+            let last_line_start = target.rfind('\n').map_or(0, |i| i + 1);
+            let line_text = &target[last_line_start..];
+            last_line_start + char_col_to_byte(line_text, col_chars)
+        } else {
+            let first_line_end = target.find('\n').unwrap_or(target.len());
+            let line_text = &target[..first_line_end];
+            char_col_to_byte(line_text, col_chars)
+        };
+        self.last_block = index;
+        self.edit_range_at(range, caret, window, cx);
+        true
+    }
+
+    /// Moves to the previous block when pressing Left at offset 0, or the next
+    /// block when pressing Right at the end of the active block.
+    pub fn navigate_horizontal(
+        &mut self,
+        left: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(active) = self.active.clone() else {
+            return false;
+        };
+        let (len, cursor, has_selection, composing) = {
+            let input = self.input.read(cx);
+            (
+                input.value().len(),
+                input.cursor(),
+                !input.selected_range().is_empty(),
+                input.is_composing(),
+            )
+        };
+        if composing || has_selection {
+            return false;
         }
+        if left && cursor == 0 {
+            if let Some(prev) = self
+                .blocks
+                .iter()
+                .rposition(|block| block.range.end <= active.start)
+            {
+                self.edit_block(prev, true, window, cx);
+                return true;
+            }
+        } else if !left
+            && cursor == len
+            && let Some(next) = self.blocks.iter().position(|block| {
+                block.range.start >= active.end && block.range.start > active.start
+            })
+        {
+            self.edit_block(next, false, window, cx);
+            return true;
+        }
+        false
+    }
+
+    /// Merges the active block with the previous block when Backspace is
+    /// pressed at offset 0.
+    pub fn merge_backward(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editor.read(cx).editable() {
+            return false;
+        }
+        let Some(active) = self.active.clone() else {
+            return false;
+        };
+        let (value, cursor, has_selection, composing) = {
+            let input = self.input.read(cx);
+            (
+                input.value().to_string(),
+                input.cursor(),
+                !input.selected_range().is_empty(),
+                input.is_composing(),
+            )
+        };
+        if composing || has_selection || cursor != 0 {
+            return false;
+        }
+        let Some(prev_idx) = self
+            .blocks
+            .iter()
+            .rposition(|block| block.range.end <= active.start)
+        else {
+            return false;
+        };
+        let prev = self.blocks[prev_idx].clone();
+        if prev.kind == BlockKind::FrontMatter {
+            return false;
+        }
+        let join_caret = prev.range.len();
+        let mut next = String::with_capacity(self.text.len());
+        next.push_str(&self.text[..prev.range.end]);
+        next.push_str(&value);
+        next.push_str(&self.text[active.end..]);
+        let new_end = prev.range.end + value.len();
+        self.text = next.clone();
+        self.blocks = split(&self.text);
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.last_block = prev_idx;
+        self.edit_range_at(prev.range.start..new_end, join_caret, window, cx);
+        true
+    }
+
+    /// Merges the active block with the next block when Delete is pressed at
+    /// the end of the active block.
+    pub fn merge_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editor.read(cx).editable() {
+            return false;
+        }
+        let Some(active) = self.active.clone() else {
+            return false;
+        };
+        let (value, cursor, has_selection, composing) = {
+            let input = self.input.read(cx);
+            (
+                input.value().to_string(),
+                input.cursor(),
+                !input.selected_range().is_empty(),
+                input.is_composing(),
+            )
+        };
+        if composing || has_selection || cursor != value.len() {
+            return false;
+        }
+        let Some(next_idx) = self.blocks.iter().position(|block| {
+            block.range.start >= active.end && block.range.start > active.start
+        }) else {
+            return false;
+        };
+        let next_block = self.blocks[next_idx].clone();
+        let join_caret = value.len();
+        let mut next = String::with_capacity(self.text.len());
+        next.push_str(&self.text[..active.start]);
+        next.push_str(&value);
+        next.push_str(&self.text[next_block.range.start..]);
+        let new_end = active.start + value.len() + next_block.range.len();
+        self.text = next.clone();
+        self.blocks = split(&self.text);
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.edit_range_at(active.start..new_end, join_caret, window, cx);
+        true
+    }
+
+    fn edit_range_at(
+        &mut self,
+        range: Range<usize>,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor.read(cx).editable() {
+            return;
+        }
+        let source = self.text[range.clone()].to_owned();
+        let caret = boundary(&source, caret);
+        self.active = Some(range);
+        self.input.update(cx, |input, cx| {
+            input.set_value(source.clone(), window, cx);
+            let (line, column) = line_and_column(&source, caret);
+            input.set_cursor_position(Position::new(line, column), window, cx);
+            input.focus(window, cx);
+        });
+        self.decorate(cx);
+        cx.notify();
     }
 
     pub(crate) fn input_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -354,7 +653,105 @@ impl<B: Hooks> RenderedEditor<B> {
         self.blocks = split(&self.text);
         self.editor
             .update(cx, |editor, cx| editor.replace_text(text, window, cx));
+        self.snap_active_to_cursor(window, cx);
+        self.decorate(cx);
         cx.notify();
+    }
+
+    /// Releases completed blocks back to rendered view as soon as the user
+    /// creates a blank line (or presses Enter after a heading) inside the
+    /// active block, matching Obsidian's Live Preview.
+    fn snap_active_to_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.active.clone() else {
+            return;
+        };
+        let (value, cursor, composing) = {
+            let input = self.input.read(cx);
+            (
+                input.value().to_string(),
+                input.cursor(),
+                input.is_composing(),
+            )
+        };
+        if composing {
+            return;
+        }
+        let cursor = cursor.min(value.len());
+        let doc_cursor = active.start + cursor;
+
+        let overlapping: Vec<&Block> = self
+            .blocks
+            .iter()
+            .filter(|b| {
+                b.range.start < active.end.max(active.start + 1) && b.range.end >= active.start
+            })
+            .collect();
+
+        // Fenced code blocks and YAML front matter legitimately contain blank
+        // lines, so never split them automatically.
+        if overlapping
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Code { .. } | BlockKind::FrontMatter))
+        {
+            return;
+        }
+
+        // Case 1: Single-line Heading followed by Enter (`# Title\n`).
+        if overlapping.len() == 1
+            && overlapping[0].kind == BlockKind::Heading
+            && value.ends_with('\n')
+            && cursor == value.len()
+        {
+            let heading_end = overlapping[0].range.end;
+            // Ensure a blank line separates the heading from the new paragraph.
+            let after_end = active.end;
+            let needs_extra_nl = !self.text[after_end..].starts_with('\n');
+            if needs_extra_nl {
+                let mut next = String::with_capacity(self.text.len() + 1);
+                next.push_str(&self.text[..after_end]);
+                next.push('\n');
+                next.push_str(&self.text[after_end..]);
+                self.text = next.clone();
+                self.blocks = split(&self.text);
+                self.editor
+                    .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+            }
+            let new_pos = (heading_end + 2).min(self.text.len());
+            self.edit_range_at(new_pos..new_pos, 0, window, cx);
+            return;
+        }
+
+        // Case 2: Blank line typed at the end of a non-empty paragraph/quote
+        // (`Para\n\n`). Lists keep their input active on trailing `\n\n` so
+        // loose list items and immediate undo after ending a list still work;
+        // once a new non-list block is typed after it, Case 3 splits cleanly.
+        if overlapping.len() == 1
+            && overlapping[0].kind != BlockKind::List
+            && value.ends_with("\n\n")
+            && cursor == value.len()
+            && !value.trim().is_empty()
+        {
+            self.edit_range_at(doc_cursor..doc_cursor, 0, window, cx);
+            return;
+        }
+
+        // Case 3: Active range now spans 2+ blocks -> keep only the block
+        // containing the caret (or an empty active range if in the blank gap).
+        if overlapping.len() >= 2 {
+            let target = overlapping
+                .iter()
+                .find(|b| doc_cursor >= b.range.start && doc_cursor <= b.range.end)
+                .map(|b| b.range.clone());
+            match target {
+                Some(range) => {
+                    let caret = doc_cursor.saturating_sub(range.start);
+                    self.edit_range_at(range, caret, window, cx);
+                }
+                None => {
+                    self.edit_range_at(doc_cursor..doc_cursor, 0, window, cx);
+                }
+            }
+        }
     }
 
     /// Takes in the source editor's text after changes from others.
@@ -410,7 +807,8 @@ impl<B: Hooks> RenderedEditor<B> {
                 let source = self.input.read(cx).value().to_string();
                 let start = presence::char_offset(&self.text, active.start);
                 self.caret_marks = presence::caret_marks(&source, start, &self.carets, cx);
-                let mut decorations = presence::decorations(&source, start, &self.carets, cx);
+                let mut decorations = inline_decorations(&source, cx);
+                decorations.extend(presence::decorations(&source, start, &self.carets, cx));
                 decorations.extend(self.plugin_marks.iter().cloned());
                 let length = source.chars().count();
                 let warning = cx.theme().warning;
@@ -552,13 +950,14 @@ impl<B: Hooks> RenderedEditor<B> {
         &mut self,
         index: usize,
         block: &Block,
+        char_range: (usize, usize),
         workspace: super::model::ItemId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let editable = self.editor.read(cx).editable();
         let source = self.text[block.range.clone()].to_owned();
-        let start = presence::char_offset(&self.text, block.range.start);
-        let end = presence::char_offset(&self.text, block.range.end);
+        let (start, end) = char_range;
         let here: Vec<Caret> = self
             .carets
             .iter()
@@ -583,23 +982,35 @@ impl<B: Hooks> RenderedEditor<B> {
         };
         let part = block_part(block, &source, view.is_some());
         let content_parts = content_chain("rendered");
-        let properties = (block.kind == super::blocks::BlockKind::FrontMatter)
+        let properties = (block.kind == BlockKind::FrontMatter)
             .then(|| super::properties::render(&source, true, cx))
             .flatten();
+        let block_start = block.range.start;
+        let this_for_task = cx.entity().downgrade();
         let content = match (properties, view) {
             (Some(properties), _) => properties,
             (None, Some(view)) => view.into_any_element(),
-            (None, None) => theme_parts::text_view(
-                super::links::guard(TextView::new(&self.block_text(
+            (None, None) => {
+                let tv = super::links::guard(TextView::new(&self.block_text(
                     index,
                     &source,
                     &block.range,
                     cx,
-                ))),
-                &content_parts,
-                cx,
-            )
-            .into_any_element(),
+                )));
+                let tv = if editable {
+                    tv.on_task_toggle(move |event, window, cx| {
+                        let event = event.clone();
+                        this_for_task
+                            .update(cx, |this, cx| {
+                                this.toggle_task(block_start, &event, window, cx)
+                            })
+                            .ok();
+                    })
+                } else {
+                    tv
+                };
+                theme_parts::text_view(tv, &content_parts, cx).into_any_element()
+            }
         };
         let border = here
             .first()
@@ -618,11 +1029,9 @@ impl<B: Hooks> RenderedEditor<B> {
             .border_l_2()
             .border_color(border)
             .rounded(cx.theme().radius)
-            .hover(|style| style.bg(cx.theme().muted))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| this.edit_block(index, true, window, cx)),
-            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.edit_block_at_point(index, event.position(), window, cx);
+            }))
             // A document dragged over the block is linked at its end.
             .on_drag_move(cx.listener(
                 move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
@@ -669,6 +1078,40 @@ fn boundary(text: &str, offset: usize) -> usize {
     offset
 }
 
+/// Converts a character column within a single line to its UTF-8 byte offset,
+/// clamping to the end of `line`.
+fn char_col_to_byte(line: &str, col_chars: usize) -> usize {
+    line.char_indices()
+        .nth(col_chars)
+        .map_or(line.len(), |(byte, _)| byte)
+}
+
+/// Computes `(start_char, end_char)` for every block in a single O(N) pass over
+/// `text`, avoiding quadratic `char_offset` rescans on long documents.
+fn block_char_ranges(text: &str, blocks: &[Block]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut byte_pos = 0usize;
+    let mut char_pos = 0usize;
+    for block in blocks {
+        let s = block.range.start.min(text.len());
+        let e = block.range.end.min(text.len());
+        if s >= byte_pos {
+            char_pos += text[byte_pos..s].chars().count();
+            byte_pos = s;
+        } else {
+            char_pos = text[..s].chars().count();
+            byte_pos = s;
+        }
+        let start_char = char_pos;
+        if e >= byte_pos {
+            char_pos += text[byte_pos..e].chars().count();
+            byte_pos = e;
+        }
+        out.push((start_char, char_pos));
+    }
+    out
+}
+
 impl<B: Hooks> Focusable for RenderedEditor<B> {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -677,8 +1120,30 @@ impl<B: Hooks> Focusable for RenderedEditor<B> {
 
 impl<B: Hooks> Render for RenderedEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.editor.read(cx).is_pending() {
+            return div()
+                .id("rendered-editor")
+                .key_context("RenderedEditor")
+                .track_focus(&self.focus)
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .themed(&editor_chain("rendered"), cx)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Spinner::new().color(cx.theme().muted_foreground))
+                        .child(tr("editor.loading")),
+                );
+        }
         let workspace = self.editor.read(cx).workspace();
+        let editable = self.editor.read(cx).editable();
         let blocks = self.blocks.clone();
+        let char_ranges = block_char_ranges(&self.text, &blocks);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut input_shown = false;
         let active = self.active.clone();
@@ -701,7 +1166,14 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 children.push(self.render_input(cx));
                 input_shown = true;
             }
-            children.push(self.render_block(index, block, workspace, window, cx));
+            children.push(self.render_block(
+                index,
+                block,
+                char_ranges[index],
+                workspace,
+                window,
+                cx,
+            ));
         }
         if active.is_some() && !input_shown {
             children.push(self.render_input(cx));
@@ -725,7 +1197,6 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 .update(cx, |editor, cx| editor.follow_language(window, cx));
         }
         let empty = self.blocks.is_empty() && active.is_none();
-        let editable = self.editor.read(cx).editable();
         let title = self.editor.read(cx).title_input().clone();
         let editor = self.editor.clone();
         div()
@@ -741,9 +1212,11 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .child(
                 v_flex()
                     .w_full()
+                    .min_h_full()
                     .max_w(rems(super::panes::READABLE))
                     .px_8()
-                    .py_8()
+                    .pt_8()
+                    .pb_16()
                     .gap_2()
                     .themed(&content_chain("rendered"), cx)
                     .when(!editable, |this| {
@@ -774,6 +1247,20 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                             Label::new(tr("rendered.empty"))
                                 .text_color(cx.theme().muted_foreground),
                         )
+                    })
+                    // Empty canvas below the last block: clicking it appends a
+                    // new paragraph and starts editing immediately, like Obsidian.
+                    .when(editable, |this| {
+                        this.child(
+                            div()
+                                .id("rendered-canvas-tail")
+                                .flex_1()
+                                .min_h(rems(8.))
+                                .w_full()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.append_block(window, cx);
+                                })),
+                        )
                     }),
             )
             .when(empty, |this| {
@@ -790,22 +1277,52 @@ impl<B: Hooks> Render for RenderedEditor<B> {
 
 impl<B: Hooks> RenderedEditor<B> {
     fn render_input(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("rendered-source")
-            .w_full()
-            .pl_2()
-            .border_l_2()
-            .border_color(cx.theme().ring)
+        let value = self.input.read(cx).value();
+        let style = active_block_style(value.as_ref());
+        let mono = cx.theme().mono_font_family.clone();
+        let mut textarea = Textarea::new(&self.input)
+            .accessibility_id("rendered-source")
+            .readonly(!self.editor.read(cx).editable())
+            .appearance(false)
+            .aria_label(tr("rendered.block_source"));
+        textarea = match style {
+            ActiveBlockStyle::Heading(1) => {
+                textarea.text_size(rems(1.75)).font_weight(FontWeight::BOLD)
+            }
+            ActiveBlockStyle::Heading(2) => {
+                textarea.text_size(rems(1.4)).font_weight(FontWeight::BOLD)
+            }
+            ActiveBlockStyle::Heading(3) => textarea
+                .text_size(rems(1.18))
+                .font_weight(FontWeight::SEMIBOLD),
+            ActiveBlockStyle::Heading(_) => textarea
+                .text_size(rems(1.05))
+                .font_weight(FontWeight::SEMIBOLD),
+            ActiveBlockStyle::Code | ActiveBlockStyle::Table => {
+                textarea.font_family(mono).text_sm()
+            }
+            ActiveBlockStyle::Quote | ActiveBlockStyle::Body => textarea,
+        };
+        let mut container = div().id("rendered-source").w_full();
+        container = match style {
+            ActiveBlockStyle::Code => container
+                .px_3()
+                .py_2()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted.opacity(0.45))
+                .border_1()
+                .border_color(cx.theme().border),
+            ActiveBlockStyle::Quote => container
+                .pl_3()
+                .border_l_2()
+                .border_color(cx.theme().muted_foreground.opacity(0.5)),
+            _ => container.pl_2().border_l_2().border_color(transparent_black()),
+        };
+        container
             .child(
                 div()
                     .relative()
-                    .child(
-                        Textarea::new(&self.input)
-                            .accessibility_id("rendered-source")
-                            .readonly(!self.editor.read(cx).editable())
-                            .appearance(false)
-                            .aria_label(tr("rendered.block_source")),
-                    )
+                    .child(textarea)
                     .child(presence::caret_layer(&self.input, self.caret_marks.clone())),
             )
             // Before the text field takes them: Enter, Tab, and Shift+Tab in

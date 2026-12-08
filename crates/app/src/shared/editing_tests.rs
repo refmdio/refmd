@@ -1604,3 +1604,111 @@ fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Obsidian-style Live Preview: blank lines split into a new active block,
+/// Backspace/Delete merge adjacent blocks, Left/Right cross block boundaries,
+/// formatting shortcuts wrap selections, and clicking below appends a block.
+#[gpui_kit::test]
+fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+        window.focus(&wb.focus, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // 1. Typing `\n\n` at the end of a paragraph renders it and opens a fresh
+    // empty active block below.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.edit_block(1, true, window, cx));
+        window.render_frame(cx);
+        window.input("\n\n", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let r = rendered.read(cx);
+        assert_eq!(r.input().read(cx).value().as_ref(), "");
+        assert!(r.active_range().is_some());
+    });
+
+    // 2. Typing into the new block and pressing Backspace at offset 0 merges
+    // back into the previous paragraph.
+    cx.update_window(handle, |_, window, cx| {
+        window.input("Second", cx);
+        window.render_frame(cx);
+        rendered.update(cx, |r, cx| {
+            r.input()
+                .update(cx, |input, cx| input.set_selected_range(0..0, cx));
+        });
+    })
+    .unwrap();
+    press(cx, handle, "backspace");
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "First paragraphSecond"
+        );
+    });
+
+    // 3. Left at offset 0 crosses to the previous block (`# Alpha`), and Right
+    // at end crosses back.
+    cx.update_window(handle, |_, _window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.input()
+                .update(cx, |input, cx| input.set_selected_range(0..0, cx));
+        });
+    })
+    .unwrap();
+    press(cx, handle, "left");
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "# Alpha"
+        );
+    });
+    press(cx, handle, "right");
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "First paragraphSecond"
+        );
+    });
+
+    // 4. Inline formatting toggle (`**` bold) wraps and unwraps the selection.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.input()
+                .update(cx, |input, cx| input.set_selected_range(0..5, cx));
+            assert!(r.toggle_format("**", window, cx));
+        });
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "**First** paragraphSecond"
+        );
+    });
+
+    // 5. Clicking the empty canvas tail appends a new paragraph at the end.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.append_block(window, cx));
+        window.input("Tail note", cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert!(rendered.read(cx).text().ends_with("\n\nTail note"));
+    });
+}

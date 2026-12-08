@@ -850,6 +850,11 @@ impl<B: Backend> DocumentEditor<B> {
         self.editable
     }
 
+    /// Whether the document's text is still being fetched from the backend.
+    pub fn is_pending(&self) -> bool {
+        self.pending
+    }
+
     /// Makes the document read only, or editable again, as this device's
     /// permissions in its workspace change.
     pub fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
