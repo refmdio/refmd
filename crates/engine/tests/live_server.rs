@@ -495,7 +495,8 @@ fn a_user_who_lost_every_device_starts_over_with_a_new_account() {
     let (_, signed_in) = device(&second_directory, &cookie);
     assert_eq!(signed_in.account(), Some(previous));
     let waiting = signed_in.add_this_device().unwrap();
-    let (mut session, recovery_key) = waiting.reset_account("Alice", "Personal", now()).unwrap();
+    let (mut session, recovery_key) =
+        waiting.reset_account("Alice", "Personal", None, now()).unwrap();
     assert_eq!(recovery_key.split('-').count(), 14);
     let account = session.account();
     assert_ne!(account, previous);

@@ -355,9 +355,11 @@ impl SignInView {
         self.busy = true;
         cx.notify();
         let workspace = tr("sign_in.default_workspace");
+        let language = crate::i18n::current().tag();
         match signed_in.create_account_with_profile(
             &display_name,
             &workspace,
+            Some(language),
             Some(recovery),
             now(),
         ) {

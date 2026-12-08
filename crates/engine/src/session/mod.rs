@@ -402,16 +402,18 @@ impl SignedIn {
         self,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
-        self.create_account_inner(None, None, None, created)
+        self.create_account_inner(None, None, None, None, created)
     }
 
     /// Creates the user's account on this device with a required display name,
-    /// an initial personal workspace, and an optional pre-generated recovery
-    /// key, and opens its session.
+    /// an initial personal workspace seeded with starter tutorials for
+    /// `language`, and an optional pre-generated recovery key, and opens its
+    /// session.
     pub fn create_account_with_profile(
         self,
         display_name: &str,
         default_workspace: &str,
+        language: Option<&str>,
         recovery_key: Option<refmd_protocol::account::RecoveryKey>,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
@@ -427,13 +429,20 @@ impl SignedIn {
         } else {
             workspace
         };
-        self.create_account_inner(Some(display_name), Some(workspace), recovery_key, created)
+        self.create_account_inner(
+            Some(display_name),
+            Some(workspace),
+            language,
+            recovery_key,
+            created,
+        )
     }
 
     fn create_account_inner(
         self,
         display_name: Option<&str>,
         default_workspace: Option<&str>,
+        language: Option<&str>,
         recovery_key: Option<refmd_protocol::account::RecoveryKey>,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
@@ -450,9 +459,17 @@ impl SignedIn {
             }
             None => engine.create_account_named(&description, created)?,
         };
-        if let Some(workspace_name) = default_workspace {
-            engine.create_workspace(workspace_name, created)?;
-        }
+        let welcome_document = if let Some(workspace_name) = default_workspace {
+            let workspace = engine.create_workspace(workspace_name, created)?;
+            Some(crate::starter::seed_starter_documents(
+                &mut engine,
+                workspace,
+                language,
+                created,
+            )?)
+        } else {
+            None
+        };
         if let Some(name) = display_name {
             engine.set_display_name(name, created)?;
         }
@@ -464,7 +481,7 @@ impl SignedIn {
         engine.store().export(&path, &key)?;
         drop(engine);
         let store = Store::open(&path, &key)?;
-        let session = Session::start(
+        let mut session = Session::start(
             self.options,
             self.server,
             account,
@@ -472,6 +489,7 @@ impl SignedIn {
             self.credentials,
             self.refresh,
         )?;
+        session.welcome_document = welcome_document;
         Ok((session, created_account.recovery_key))
     }
 }
@@ -558,6 +576,8 @@ pub struct Session {
     fetch: Arc<Mutex<std::collections::BTreeSet<(Id, Id)>>>,
     refresh: Arc<RefreshToken>,
     thread: Option<JoinHandle<()>>,
+    /// The welcome tutorial document created with a brand-new account, if any.
+    welcome_document: Option<Id>,
 }
 
 impl Session {
@@ -620,7 +640,14 @@ impl Session {
             fetch,
             refresh,
             thread: Some(thread),
+            welcome_document: None,
         })
+    }
+
+    /// Returns the welcome tutorial document created when this session opened
+    /// a newly created account, if any.
+    pub fn welcome_document(&self) -> Option<Id> {
+        self.welcome_document
     }
 
     /// Starts over with a new account for the same sign-in, when the user
@@ -633,6 +660,7 @@ impl Session {
         mut self,
         display_name: &str,
         default_workspace: &str,
+        language: Option<&str>,
         created: Timestamp,
     ) -> Result<(Session, Zeroizing<String>), SessionError> {
         let display_name = display_name.trim();
@@ -656,7 +684,13 @@ impl Session {
         } else {
             workspace_name
         };
-        engine.create_workspace(workspace_name, created)?;
+        let workspace = engine.create_workspace(workspace_name, created)?;
+        let welcome = crate::starter::seed_starter_documents(
+            &mut engine,
+            workspace,
+            language,
+            created,
+        )?;
         engine.set_display_name(display_name, created)?;
         engine.set_account_reset(true)?;
         let path = self.options.paths.database(&self.server, &account.account);
@@ -674,7 +708,7 @@ impl Session {
             self.refresh.clone(),
         );
         self.sign_out()?;
-        let session = Session::start(
+        let mut session = Session::start(
             options,
             server,
             account.account,
@@ -682,6 +716,7 @@ impl Session {
             credentials,
             refresh,
         )?;
+        session.welcome_document = Some(welcome);
         Ok((session, account.recovery_key))
     }
 

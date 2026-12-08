@@ -198,7 +198,8 @@ async fn answer(call: Call) -> Result<Reply, String> {
             display_name,
             default_workspace,
             recovery_key,
-        } => create_account(display_name, default_workspace, recovery_key).await,
+            language,
+        } => create_account(display_name, default_workspace, recovery_key, language).await,
         Call::RemoveLocalData { account } => {
             let account = decode_id(&account).ok_or("invalid account")?;
             remove_local_data(account).await.map(|()| Reply::Done)
@@ -206,7 +207,8 @@ async fn answer(call: Call) -> Result<Reply, String> {
         Call::ResetAccount {
             display_name,
             default_workspace,
-        } => reset_account(display_name, default_workspace).await,
+            language,
+        } => reset_account(display_name, default_workspace, language).await,
         Call::Workspaces => with_engine(|engine| {
             Ok(Reply::Workspaces {
                 workspaces: engine
@@ -589,6 +591,7 @@ async fn create_account(
     display_name: String,
     default_workspace: String,
     recovery_key: String,
+    language: Option<String>,
 ) -> Result<Reply, String> {
     let display_name = display_name.trim().to_owned();
     if display_name.is_empty() {
@@ -615,6 +618,7 @@ async fn create_account(
         &user,
         &display_name,
         &default_workspace,
+        language.as_deref(),
         Some(recovery),
     )
     .await
@@ -625,7 +629,11 @@ async fn create_account(
 /// browser waiting to be added, which holds nothing of the previous account.
 /// Deletes what the browser prepared for it, creates the new account, and
 /// opens its session, which asks the server to bind the user to it.
-async fn reset_account(display_name: String, default_workspace: String) -> Result<Reply, String> {
+async fn reset_account(
+    display_name: String,
+    default_workspace: String,
+    language: Option<String>,
+) -> Result<Reply, String> {
     let display_name = display_name.trim().to_owned();
     if display_name.is_empty() {
         return Err("display name is required".into());
@@ -644,7 +652,15 @@ async fn reset_account(display_name: String, default_workspace: String) -> Resul
     };
     let previous = stop_session(session).await;
     delete_account_files(previous).await?;
-    new_account(true, &user, &display_name, &default_workspace, None).await
+    new_account(
+        true,
+        &user,
+        &display_name,
+        &default_workspace,
+        language.as_deref(),
+        None,
+    )
+    .await
 }
 
 /// Creates an account in this browser and opens its session; `reset` marks
@@ -654,6 +670,7 @@ async fn new_account(
     user: &str,
     display_name: &str,
     default_workspace: &str,
+    language: Option<&str>,
     recovery: Option<refmd_protocol::account::RecoveryKey>,
 ) -> Result<Reply, String> {
     // The account's identifier names its database, so the account is created
@@ -678,9 +695,12 @@ async fn new_account(
     } else {
         workspace_name
     };
-    engine
+    let workspace = engine
         .create_workspace(workspace_name, timestamp)
         .map_err(engine_error)?;
+    let welcome =
+        crate::starter::seed_starter_documents(&mut engine, workspace, language, timestamp)
+            .map_err(engine_error)?;
     engine
         .set_display_name(display_name, timestamp)
         .map_err(engine_error)?;
@@ -707,6 +727,7 @@ async fn new_account(
     Ok(Reply::AccountCreated {
         account: encode_id(&account),
         recovery_key: created.recovery_key.to_string(),
+        welcome_document: Some(encode_id(&welcome)),
     })
 }
 

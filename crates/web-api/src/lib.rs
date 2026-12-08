@@ -89,6 +89,8 @@ pub enum Call {
         display_name: String,
         default_workspace: String,
         recovery_key: String,
+        #[serde(default)]
+        language: Option<String>,
     },
     /// Starts over with a new account for the signed-in user, who lost every
     /// device and the recovery key, from a browser waiting to be added; the
@@ -96,6 +98,8 @@ pub enum Call {
     ResetAccount {
         display_name: String,
         default_workspace: String,
+        #[serde(default)]
+        language: Option<String>,
     },
     Workspaces,
     Documents {
@@ -1021,6 +1025,8 @@ pub enum Reply {
     AccountCreated {
         account: String,
         recovery_key: String,
+        #[serde(default)]
+        welcome_document: Option<String>,
     },
     Workspaces {
         workspaces: Vec<Workspace>,

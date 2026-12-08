@@ -102,6 +102,9 @@ pub struct WebShell {
     plugins: Option<Rc<plugins::WebPlugins>>,
     /// The display name entered when creating a new account.
     display_name: Entity<InputState>,
+    /// The welcome tutorial document to open once the newly created account's
+    /// workbench starts.
+    pending_welcome: Option<crate::shared::ItemId>,
     _name_subscription: Subscription,
     _tasks: Vec<Task<()>>,
     /// The plugins' background tasks, which run while a workbench is open.
@@ -143,6 +146,7 @@ impl WebShell {
             fonts_ready: false,
             plugins: None,
             display_name,
+            pending_welcome: None,
             _name_subscription: name_subscription,
             _tasks: Vec::new(),
             _plugin_tasks: None,
@@ -410,12 +414,20 @@ impl WebShell {
         let request = bridge.call(Call::ResetAccount {
             display_name,
             default_workspace: tr("sign_in.default_workspace").to_string(),
+            language: Some(crate::i18n::current().tag().to_owned()),
         });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Reply::AccountCreated { recovery_key, .. }) => {
+                    Ok(Reply::AccountCreated {
+                        recovery_key,
+                        welcome_document,
+                        ..
+                    }) => {
+                        this.pending_welcome = welcome_document
+                            .as_deref()
+                            .and_then(crate::shared::ItemId::decode);
                         this.screen = Screen::RecoveryKey(recovery_key.into());
                     }
                     Ok(_) => this.screen = Screen::Failed(tr("web.unexpected")),
@@ -465,12 +477,18 @@ impl WebShell {
             display_name,
             default_workspace: tr("sign_in.default_workspace").to_string(),
             recovery_key: recovery_key.to_string(),
+            language: Some(crate::i18n::current().tag().to_owned()),
         });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Reply::AccountCreated { .. }) => {
+                    Ok(Reply::AccountCreated {
+                        welcome_document, ..
+                    }) => {
+                        this.pending_welcome = welcome_document
+                            .as_deref()
+                            .and_then(crate::shared::ItemId::decode);
                         this.show_workbench(window, cx);
                     }
                     Ok(_) => this.screen = Screen::Failed(tr("web.unexpected")),
@@ -544,7 +562,14 @@ impl WebShell {
         }
         let languages = renderers.languages();
         backend.set_plugins(plugins, renderers, languages);
-        let view = cx.new(|cx| Workbench::new(backend.clone(), window, cx));
+        let initial_document = self.pending_welcome.take();
+        let view = cx.new(|cx| {
+            let mut workbench = Workbench::new(backend.clone(), window, cx);
+            if let Some(doc) = initial_document {
+                workbench.open_initial_document(doc, window, cx);
+            }
+            workbench
+        });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 WorkbenchEvent::SignedOut => this.sign_out(window, cx),

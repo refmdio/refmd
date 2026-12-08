@@ -343,6 +343,7 @@ fn create_account_with_profile_requires_name_and_creates_personal_workspace() {
     let rejected = signed_in(options.clone(), server.clone()).create_account_with_profile(
         "   ",
         "Personal",
+        Some("en"),
         None,
         1_700_000_000_000,
     );
@@ -354,11 +355,13 @@ fn create_account_with_profile_requires_name_and_creates_personal_workspace() {
         .create_account_with_profile(
             "Ada Lovelace",
             "Personal",
+            Some("ja"),
             Some(recovery),
             1_700_000_000_000,
         )
         .unwrap();
     assert_eq!(actual_key.as_str(), expected_key.as_str());
+    let welcome = session.welcome_document().expect("welcome document");
     let engine = session.engine();
     let engine = engine.lock().unwrap();
     assert_eq!(
@@ -368,6 +371,10 @@ fn create_account_with_profile_requires_name_and_creates_personal_workspace() {
     let workspaces = engine.workspaces().unwrap();
     assert_eq!(workspaces.len(), 1);
     assert_eq!(workspaces[0].name.as_deref(), Some("Personal"));
+    let docs = engine.documents(workspaces[0].workspace).unwrap();
+    assert_eq!(docs.len(), 2);
+    assert!(docs.iter().any(|d| d.resource == welcome && d.title == "ようこそ RefMD へ"));
+    assert!(docs.iter().any(|d| d.title == "Markdown 記法ガイド"));
     drop(engine);
     std::mem::forget(session);
 }

@@ -1040,16 +1040,42 @@ impl Engine {
         self.content_signer(workspace)
     }
 
-    /// This device's signer in the latest verified state of a workspace.
+    /// This device's signer in the latest verified state of a workspace, or in
+    /// the queued creation entry of a workspace created locally and not yet
+    /// synced to the server.
     fn content_signer(&self, workspace: Id) -> Result<(crate::account::DeviceKeys, Signer), Error> {
         let (keys, certificate, _account, log) = self.identity()?;
-        let view = self.workspaces.get(&workspace).ok_or(Error::NoWorkspace)?;
+        let authorization = match self.workspaces.get(&workspace) {
+            Some(view) => view.log().current_ref(),
+            None => self
+                .pending_workspace_auth_ref(workspace)?
+                .ok_or(Error::NoWorkspace)?,
+        };
         let signer = Signer {
             certificate,
             account_sequence: log.sequence(),
-            authorization: view.log().current_ref(),
+            authorization,
         };
         Ok((keys, signer))
+    }
+
+    /// The genesis authorization reference of a workspace waiting in the local
+    /// outbox before the server has confirmed its creation.
+    fn pending_workspace_auth_ref(&self, workspace: Id) -> Result<Option<AuthorizationRef>, Error> {
+        for queued in outbox::pending(self.store.connection(), Scope::Workspace(workspace))? {
+            for object in &queued.submission.objects {
+                if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse()
+                    && entry.tbs.sequence == 0
+                    && matches!(entry.tbs.operation, Operation::CreateWorkspace(_))
+                {
+                    return Ok(Some(AuthorizationRef {
+                        sequence: 0,
+                        entry: authorization_entry_hash(&entry),
+                    }));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Creates a document or folder in a workspace and returns its resource.
@@ -1062,7 +1088,10 @@ impl Engine {
         created: Timestamp,
     ) -> Result<Id, Error> {
         let (keys, signer) = self.content_signer(workspace)?;
-        let epoch = self.workspaces[&workspace].log().current().epoch();
+        let epoch = self
+            .workspaces
+            .get(&workspace)
+            .map_or(0, |view| view.log().current().epoch());
         let workspace_key = self
             .workspace_key(workspace, epoch)?
             .ok_or(Error::NoWorkspace)?;
@@ -1107,7 +1136,11 @@ impl Engine {
         let (keys, signer) = self.content_signer(workspace)?;
         // A resource this device created is usable before the server has
         // returned its key batch.
-        let current = match self.workspaces[&workspace].resource_keys(&resource) {
+        let current = match self
+            .workspaces
+            .get(&workspace)
+            .and_then(|view| view.resource_keys(&resource))
+        {
             Some(versions) => {
                 versions
                     .current_at(signer.authorization.sequence)

@@ -39,6 +39,7 @@ pub mod secrets;
 pub mod session;
 pub mod settings;
 mod snapshots;
+pub mod starter;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

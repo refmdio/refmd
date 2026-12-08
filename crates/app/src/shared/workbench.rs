@@ -368,6 +368,9 @@ pub struct Workbench<B: Hooks> {
     pub nvim_config_editor: Option<Entity<super::nvim_config_view::NvimConfigEditor<B>>>,
     /// Debounced sidebar/metadata refresh for high-frequency live document edits.
     list_refresh: Option<Task<()>>,
+    /// A document to open automatically once the initial document list arrives
+    /// (used to present the welcome tutorial right after account creation).
+    pending_open: Option<ItemId>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -453,6 +456,7 @@ impl<B: Hooks> Workbench<B> {
             nvim_runtime: None,
             nvim_config_editor: None,
             list_refresh: None,
+            pending_open: None,
         };
         workbench.refresh_lists(cx);
         workbench.load_nvim_setting(window, cx);
@@ -476,6 +480,21 @@ impl<B: Hooks> Workbench<B> {
 
     pub fn backend(&self) -> &Rc<B> {
         &self.backend
+    }
+
+    /// Opens `resource` as soon as the workspace's document list has loaded.
+    pub fn open_initial_document(
+        &mut self,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.is_some() && self.documents.iter().any(|doc| doc.resource == resource) {
+            self.pending_open = None;
+            self.open_document(resource, window, cx);
+        } else {
+            self.pending_open = Some(resource);
+        }
     }
 
     /// Whether this device may change the documents of `workspace`; a
@@ -1634,6 +1653,13 @@ impl<B: Hooks> Render for Workbench<B> {
         self.sync_tree_decorations(cx);
         self.sync_client_calls(window, cx);
         self.apply_openings(window, cx);
+        if let Some(resource) = self.pending_open
+            && self.workspace.is_some()
+            && self.documents.iter().any(|doc| doc.resource == resource)
+        {
+            self.pending_open = None;
+            self.open_document(resource, window, cx);
+        }
         self.apply_pending_position(window, cx);
         if self.lists_loaded {
             self.notice_documents_changed(cx);

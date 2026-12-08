@@ -224,9 +224,10 @@ impl RefmdApp {
     }
 
     fn show_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        let welcome = session.welcome_document().map(crate::shared::ItemId::from);
         let backend = Rc::new(Backend::from_session(session));
         if backend.is_full_device() {
-            self.show_workbench(backend, window, cx);
+            self.show_workbench_with_initial(backend, welcome, window, cx);
         } else {
             self.show_enroll(backend, window, cx);
         }
@@ -264,6 +265,7 @@ impl RefmdApp {
                         match session.reset_account(
                             display_name,
                             &tr("sign_in.default_workspace"),
+                            Some(crate::i18n::current().tag()),
                             created,
                         ) {
                             Ok((session, key)) => {
@@ -309,7 +311,23 @@ impl RefmdApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| Workbench::new(backend, window, cx));
+        self.show_workbench_with_initial(backend, None, window, cx);
+    }
+
+    fn show_workbench_with_initial(
+        &mut self,
+        backend: Rc<Backend>,
+        initial_document: Option<crate::shared::ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| {
+            let mut workbench = Workbench::new(backend, window, cx);
+            if let Some(doc) = initial_document {
+                workbench.open_initial_document(doc, window, cx);
+            }
+            workbench
+        });
         let subscription = cx.subscribe_in(&view, window, |this, view, event, window, cx| {
             let backend = view.read(cx).backend().clone();
             let server = backend.label().to_owned();
