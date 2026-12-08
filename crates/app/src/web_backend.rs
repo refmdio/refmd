@@ -1145,6 +1145,15 @@ impl<T: Transport> Hooks for WebBackend<T> {
         Ok(Rc::new(nvim))
     }
 
+    fn open_file(
+        _: &mut Workbench<Self>,
+        extensions: Vec<String>,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> crate::shared::plugins::ui::FileReply {
+        transfer::picker::start_pick_file(&extensions)
+    }
+
     /// The preview, with the blocks the renderer plugins draw.
     fn markdown_view(
         backend: &Rc<Self>,

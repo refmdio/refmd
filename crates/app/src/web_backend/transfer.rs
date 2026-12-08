@@ -196,6 +196,65 @@ pub(crate) mod picker {
         Ok(Some(files))
     }
 
+    /// Synchronously triggers a browser `<input type="file">` click (preserving
+    /// user activation) and returns a future that resolves to the chosen file's
+    /// name and bytes, or `None` when cancelled.
+    pub fn start_pick_file(extensions: &[String]) -> crate::shared::plugins::ui::FileReply {
+        let setup = (|| -> Result<(JsValue, Promise), String> {
+            let document = get(&js_sys::global(), "document")?;
+            let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
+            set(&input, "type", &JsValue::from_str("file"))?;
+            if !extensions.is_empty() {
+                let accept = extensions
+                    .iter()
+                    .map(|ext| {
+                        let ext = ext.trim_start_matches('.');
+                        format!(".{ext}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                set(&input, "accept", &JsValue::from_str(&accept))?;
+            }
+            let chosen = Promise::new(&mut |resolve, _| {
+                for event in ["change", "cancel"] {
+                    let resolve = resolve.clone();
+                    let listener = Closure::once_into_js(move || {
+                        resolve.call0(&JsValue::NULL).ok();
+                    });
+                    call(
+                        &input,
+                        "addEventListener",
+                        &[JsValue::from_str(event), listener],
+                    )
+                    .ok();
+                }
+            });
+            call(&input, "click", &[])?;
+            Ok((input, chosen))
+        })();
+        Box::pin(async move {
+            let Ok((input, chosen)) = setup else {
+                return None;
+            };
+            if JsFuture::from(chosen).await.is_err() {
+                return None;
+            }
+            let list = get(&input, "files").ok()?;
+            if get(&list, "length").ok()?.as_f64().unwrap_or(0.0) < 1.0 {
+                return None;
+            }
+            let file = call(&list, "item", &[JsValue::from(0)]).ok()?;
+            if get(&file, "size").ok()?.as_f64().unwrap_or(0.0) > MAX_FILE {
+                return None;
+            }
+            let name = get(&file, "name").ok()?.as_string().unwrap_or_default();
+            let buffer = JsFuture::from(Promise::from(call(&file, "arrayBuffer", &[]).ok()?))
+                .await
+                .ok()?;
+            Some((name, Uint8Array::new(&buffer).to_vec()))
+        })
+    }
+
     /// Lets the user pick one file and reads it: its name and contents, or
     /// `None` when the user cancels.
     pub async fn pick_file() -> Result<Option<(String, Vec<u8>)>, String> {
@@ -264,6 +323,10 @@ pub(crate) mod picker {
 
     pub async fn pick_file() -> Result<Option<(String, Vec<u8>)>, String> {
         Ok(None)
+    }
+
+    pub fn start_pick_file(_extensions: &[String]) -> crate::shared::plugins::ui::FileReply {
+        Box::pin(futures::future::ready(None))
     }
 
     pub fn download(_name: &str, _bytes: &[u8]) -> Result<(), String> {
