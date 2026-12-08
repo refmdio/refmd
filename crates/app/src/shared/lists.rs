@@ -219,6 +219,49 @@ fn has_closing_fence(suffix_text: &str, ch: u8, count: usize) -> bool {
     false
 }
 
+/// Auto-closes a freshly typed 3-character code fence (`` ``` `` or `~~~`)
+/// immediately on the 3rd delimiter character, inserting `\n<indent><fence>`
+/// after the caret while keeping the caret on the opening fence line (so the
+/// user can type an optional language tag and press Enter to enter the block).
+pub fn auto_close_fence_on_type(
+    prev_len: usize,
+    current: &str,
+    cursor: usize,
+) -> Option<(String, usize)> {
+    // Only trigger on a single inserted ASCII character (not deletion/paste).
+    if current.len() != prev_len + 1 || cursor == 0 || cursor > current.len() {
+        return None;
+    }
+    let ch = current.as_bytes()[cursor - 1];
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let (start, end) = line_at(current, cursor);
+    if cursor != end {
+        return None;
+    }
+    let line = &current[start..end];
+    let trimmed = line.trim_start_matches(' ');
+    let indent = line.len() - trimmed.len();
+    if indent > 3 {
+        return None;
+    }
+    let target = if ch == b'`' { "```" } else { "~~~" };
+    if trimmed != target {
+        return None;
+    }
+    if inside_open_fence(&current[..start]) || has_closing_fence(&current[end..], ch, 3) {
+        return None;
+    }
+    let mut out = String::with_capacity(current.len() + indent + 4);
+    out.push_str(&current[..cursor]);
+    out.push('\n');
+    out.push_str(&line[..indent]);
+    out.push_str(target);
+    out.push_str(&current[cursor..]);
+    Some((out, cursor))
+}
+
 /// Enter at byte offset `caret`: auto-closes an unclosed fenced code block
 /// (` ``` ` / ` ```lang ` / `~~~`), or continues/ends a list item or quote.
 /// `None` where Enter only breaks the line.
@@ -423,5 +466,25 @@ mod tests {
         // Do not auto-close on a closing fence or when already closed below.
         assert_eq!(press_enter("```rust\nfn a() {}\n```|"), None);
         assert_eq!(press_enter("```rust|\nfn a() {}\n```"), None);
+    }
+
+    #[test]
+    fn auto_closes_code_fence_immediately_on_third_backtick() {
+        use super::auto_close_fence_on_type;
+        let (out, caret) = auto_close_fence_on_type(2, "```", 3).unwrap();
+        assert_eq!(out, "```\n```");
+        assert_eq!(caret, 3);
+
+        let (out, caret) = auto_close_fence_on_type(4, "  ~~~", 5).unwrap();
+        assert_eq!(out, "  ~~~\n  ~~~");
+        assert_eq!(caret, 5);
+
+        // Typing the closing fence must not auto-close again.
+        assert_eq!(
+            auto_close_fence_on_type(15, "```rust\ncode\n```", 16),
+            None
+        );
+        // Deleting a 4th backtick back down to 3 must not trigger.
+        assert_eq!(auto_close_fence_on_type(4, "```", 3), None);
     }
 }

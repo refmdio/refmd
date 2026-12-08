@@ -1056,9 +1056,30 @@ impl<B: Hooks> RenderedEditor<B> {
         let Some(range) = self.active.clone() else {
             return;
         };
-        let value = self.input.read(cx).value().to_string();
+        let mut value = self.input.read(cx).value().to_string();
         if self.text[range.clone()] == value {
             return;
+        }
+        // Auto-close `` ``` `` / `~~~` immediately on the 3rd delimiter char.
+        if !self.input.read(cx).is_composing() {
+            let mut candidate = String::with_capacity(self.text.len() + value.len());
+            candidate.push_str(&self.text[..range.start]);
+            candidate.push_str(&value);
+            candidate.push_str(&self.text[range.end..]);
+            let doc_cursor = range.start + self.input.read(cx).cursor().min(value.len());
+            if let Some((closed_doc, new_doc_cursor)) =
+                super::lists::auto_close_fence_on_type(self.text.len(), &candidate, doc_cursor)
+            {
+                let added = closed_doc.len() - candidate.len();
+                let new_val = closed_doc[range.start..range.start + value.len() + added].to_owned();
+                let local_caret = new_doc_cursor.saturating_sub(range.start);
+                self.input.update(cx, |input, cx| {
+                    input.set_value(new_val.clone(), window, cx);
+                    let (l, c) = line_and_column(&new_val, local_caret);
+                    input.set_cursor_position(Position::new(l, c), window, cx);
+                });
+                value = new_val;
+            }
         }
         let mut local = String::with_capacity(self.text.len() + value.len());
         local.push_str(&self.text[..range.start]);

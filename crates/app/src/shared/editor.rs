@@ -81,6 +81,7 @@ pub struct DocumentEditor<B: Backend> {
     language: Option<crate::i18n::Language>,
     /// The text and title last read from or written to the backend.
     synced_text: String,
+    last_body_len: usize,
     synced_title: String,
     save: Option<Task<()>>,
     /// A `set_text` call is currently executing in the backend; further edits
@@ -942,6 +943,26 @@ impl<B: Backend> DocumentEditor<B> {
         let subscriptions = vec![
             cx.subscribe_in(&body, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
+                    let prev_len = this.last_body_len;
+                    let current = this.body.read(cx).value().to_string();
+                    this.last_body_len = current.len();
+                    if this.editable
+                        && this.body.focus_handle(cx).is_focused(window)
+                        && !this.body.read(cx).is_composing()
+                        && !this.nvim_is_non_insert()
+                    {
+                        let cursor = this.body.read(cx).cursor();
+                        if let Some((closed, new_cursor)) =
+                            super::lists::auto_close_fence_on_type(prev_len, &current, cursor)
+                        {
+                            this.last_body_len = closed.len();
+                            let pos = position(&closed, new_cursor);
+                            this.body.update(cx, |body, cx| {
+                                body.set_value(closed, window, cx);
+                                body.set_cursor_position(pos, window, cx);
+                            });
+                        }
+                    }
                     this.schedule_save(cx);
                     if this.remote_waiting && !this.body.read(cx).is_composing() {
                         this.refresh(window, cx);
@@ -967,6 +988,7 @@ impl<B: Backend> DocumentEditor<B> {
             remote_carets: Vec::new(),
             plugin_marks: None,
             comment_marks: None,
+            last_body_len: text.len(),
             synced_text: text,
             synced_title: title_value,
             save: None,
