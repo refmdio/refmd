@@ -2068,18 +2068,19 @@ fn rendered_can_exit_fenced_code_block_with_enter_or_down(cx: &mut TestAppContex
     });
 }
 
-/// Clicking a fenced code block in Rendered mode must not shift either the code
-/// text's (x, y) position or the line following the code block.
+/// A fenced code block stays compact when inactive, reveals both opening and
+/// closing fences when the cursor enters any line inside it, places the caret
+/// accurately on click, and keeps zero layout shift while navigating within it.
 #[gpui_kit::test]
 fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
     use gpui_kit::test::TestEventExt as _;
     use gpui_kit::{MouseButton, point, px};
     init(cx);
     let (backend, _) = Memory::new();
-    backend
-        .texts
-        .borrow_mut()
-        .insert(ALPHA, "```rust\nfn main() {}\n```\nAfter code".into());
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "```rust\nfn main() {}\nlet x = 1;\n```\nAfter code".into(),
+    );
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
@@ -2094,69 +2095,129 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
             .clone()
             .unwrap()
     });
-    let (open_before, close_before, code_before, after_before, code_after, after_after) = cx
+    let (open_before, close_before, code1_before, code1_after, fences_revealed) = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
+            // Inactive: fences are hidden as compact caps.
+            assert!(
+                window
+                    .try_find(ElementId::NamedInteger("rendered-code-fence-open".into(), 0))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(ElementId::NamedInteger("rendered-code-fence-close".into(), 3))
+                    .is_none()
+            );
             let open_before = window
                 .try_find(ElementId::NamedInteger("rendered-block".into(), 0))
                 .expect("opening fence cap should be rendered")
                 .bounds();
-            let code_before = window
+            let code1_before = window
                 .try_find(ElementId::NamedInteger("rendered-code-line".into(), 1))
-                .expect("non-active code line should be rendered")
+                .expect("first code line should be rendered")
                 .bounds();
             let close_before = window
-                .try_find(ElementId::NamedInteger("rendered-block".into(), 2))
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 3))
                 .expect("closing fence cap should be rendered")
                 .bounds();
-            let after_before = window
-                .try_find(ElementId::NamedInteger("rendered-block".into(), 3))
-                .expect("paragraph after code block should be rendered")
-                .bounds();
-            let click_pt = point(code_before.origin.x + px(24.), code_before.center().y);
+
+            // Click inside line 1: both fences appear and caret lands near click X.
+            let click_pt = point(code1_before.origin.x + px(24.), code1_before.center().y);
             window.pointer_down(click_pt, MouseButton::Left, cx);
             window.pointer_up(click_pt, MouseButton::Left, cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            let line_len = "fn main() {}".len();
-            let code_after = rendered
+            let open_revealed = window
+                .try_find(ElementId::NamedInteger("rendered-code-fence-open".into(), 0))
+                .is_some();
+            let close_revealed = window
+                .try_find(ElementId::NamedInteger("rendered-code-fence-close".into(), 3))
+                .is_some();
+            let line1_len = "fn main() {}".len();
+            let code1_after = rendered
                 .read(cx)
                 .input()
                 .read(cx)
-                .range_to_bounds(&(0..line_len))
+                .range_to_bounds(&(0..line1_len))
                 .expect("active code line bounds should be laid out");
-            let after_after = window
-                .try_find(ElementId::NamedInteger("rendered-block".into(), 3))
-                .expect("paragraph after code block should still be rendered")
-                .bounds();
             (
                 open_before,
                 close_before,
-                code_before,
-                after_before,
-                code_after,
-                after_after,
+                code1_before,
+                code1_after,
+                open_revealed && close_revealed,
             )
         })
         .unwrap();
-    let total_code_height = f32::from(close_before.bottom()) - f32::from(open_before.top());
+    cx.run_until_parked();
+    let caret_after_click = cx.read(|cx| rendered.read(cx).input().read(cx).cursor());
+
+    // Measure line 2 and the following paragraph while inside the code block,
+    // then click line 2 and verify zero X/Y shift.
+    let (code2_before_nav, code2_after_nav, after_before_nav, after_after_nav) = cx
+        .update_window(handle, |_, window, cx| {
+            let code2_before_nav = window
+                .try_find(ElementId::NamedInteger("rendered-code-line".into(), 2))
+                .expect("second code line should be rendered")
+                .bounds();
+            let after_before_nav = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 4))
+                .expect("paragraph after code block should be rendered")
+                .bounds();
+            let click2 = point(
+                code2_before_nav.origin.x + px(24.),
+                code2_before_nav.center().y,
+            );
+            window.pointer_down(click2, MouseButton::Left, cx);
+            window.pointer_up(click2, MouseButton::Left, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let line2_len = "let x = 1;".len();
+            let code2_after_nav = rendered
+                .read(cx)
+                .input()
+                .read(cx)
+                .range_to_bounds(&(0..line2_len))
+                .expect("second active code line bounds should be laid out");
+            let after_after_nav = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 4))
+                .expect("paragraph after code block should still be rendered")
+                .bounds();
+            (
+                code2_before_nav,
+                code2_after_nav,
+                after_before_nav,
+                after_after_nav,
+            )
+        })
+        .unwrap();
+    let total_two_line_height = f32::from(close_before.bottom()) - f32::from(open_before.top());
     assert!(
-        total_code_height <= 56.0,
-        "one-line code block should stay compact, got {total_code_height}px"
+        total_two_line_height <= 80.0,
+        "two-line code block should stay compact when inactive, got {total_two_line_height}px"
     );
-    let dx = (f32::from(code_after.origin.x) - f32::from(code_before.origin.x)).abs();
-    let dy = (f32::from(code_after.origin.y) - f32::from(code_before.origin.y)).abs();
-    let following_dy = (f32::from(after_after.origin.y) - f32::from(after_before.origin.y)).abs();
     assert!(
-        dx <= 1.0 && dy <= 1.0,
-        "code text shifted by (dx={dx}px, dy={dy}px): before={:?}, after={:?}",
-        code_before.origin,
-        code_after.origin
+        fences_revealed,
+        "entering a code block must reveal both opening and closing fences"
     );
     assert!(
-        following_dy <= 1.0,
-        "line following code block shifted by {following_dy}px: before={:?}, after={:?}",
-        after_before.origin.y,
-        after_after.origin.y
+        caret_after_click > 0 && caret_after_click < "fn main() {}".len(),
+        "click inside code line should place caret near click X, got {caret_after_click}"
+    );
+    let dx1 = (f32::from(code1_after.origin.x) - f32::from(code1_before.origin.x)).abs();
+    assert!(
+        dx1 <= 1.0,
+        "code text X shifted by {dx1}px on enter: before={:?}, after={:?}",
+        code1_before.origin,
+        code1_after.origin
+    );
+    let dx2 = (f32::from(code2_after_nav.origin.x) - f32::from(code2_before_nav.origin.x)).abs();
+    let dy2 = (f32::from(code2_after_nav.origin.y) - f32::from(code2_before_nav.origin.y)).abs();
+    let following_dy =
+        (f32::from(after_after_nav.origin.y) - f32::from(after_before_nav.origin.y)).abs();
+    assert!(
+        dx2 <= 1.0 && dy2 <= 1.0 && following_dy <= 1.0,
+        "navigating within code block shifted layout (dx={dx2}px, dy={dy2}px, following_dy={following_dy}px)"
     );
 }

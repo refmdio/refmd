@@ -495,45 +495,57 @@ impl<B: Hooks> Workbench<B> {
         let editor = open.editor.clone();
         match mode {
             Mode::Source => {}
-            Mode::Rendered if open.rendered.is_none() => {
-                let backend = self.backend.clone();
-                let rendered = cx.new(|cx| RenderedEditor::new(backend, editor, window, cx));
-                let input = rendered.read(cx).input().clone();
-                let subscription = cx.observe(&input, |this, _, cx| this.selection_moved(cx));
-                let links = super::doclinks::watch(&input, window, cx);
-                if let Some(open) = self.editing.open.get_mut(&key) {
-                    open.rendered = Some(rendered);
-                    open._subscriptions.push(subscription);
-                    open._subscriptions.push(links);
+            Mode::Rendered | Mode::Preview => {
+                let read_only = mode == Mode::Preview;
+                if let Some(rendered) = open.rendered.clone() {
+                    rendered.update(cx, |r, cx| r.set_read_only(read_only, cx));
+                } else {
+                    let backend = self.backend.clone();
+                    let rendered = cx.new(|cx| {
+                        let mut view = RenderedEditor::new(backend, editor.clone(), window, cx);
+                        view.set_read_only(read_only, cx);
+                        view
+                    });
+                    let input = rendered.read(cx).input().clone();
+                    let subscription = cx.observe(&input, |this, _, cx| this.selection_moved(cx));
+                    let links = super::doclinks::watch(&input, window, cx);
+                    if let Some(open) = self.editing.open.get_mut(&key) {
+                        open.rendered = Some(rendered);
+                        open._subscriptions.push(subscription);
+                        open._subscriptions.push(links);
+                    }
+                    self.show_carets((key.1, key.2), cx);
                 }
-                self.show_carets((key.1, key.2), cx);
-            }
-            Mode::Preview => {
-                let text: SharedString = editor.read(cx).body().read(cx).value();
-                match open.preview.clone() {
-                    Some(view) => B::update_markdown_view(&view, text, cx),
-                    None => {
-                        let view = B::markdown_view(&self.backend, text, key.1, window, cx);
-                        // Scrolled in a split view, the plain Markdown follows.
-                        let scrolled = view
-                            .clone()
-                            .and_then(|view| view.downcast::<super::preview::Preview>().ok())
-                            .map(|preview| {
-                                cx.subscribe(
-                                    &preview,
-                                    move |this, _, _: &super::preview::Scrolled, cx| {
-                                        this.view_scrolled(key, cx)
-                                    },
-                                )
-                            });
-                        if let Some(open) = self.editing.open.get_mut(&key) {
-                            open.preview = view;
-                            open._subscriptions.extend(scrolled);
+                if mode == Mode::Preview {
+                    let text: SharedString = editor.read(cx).body().read(cx).value();
+                    let existing_preview = self
+                        .editing
+                        .open
+                        .get(&key)
+                        .and_then(|open| open.preview.clone());
+                    match existing_preview {
+                        Some(view) => B::update_markdown_view(&view, text, cx),
+                        None => {
+                            let view = B::markdown_view(&self.backend, text, key.1, window, cx);
+                            let scrolled = view
+                                .clone()
+                                .and_then(|view| view.downcast::<super::preview::Preview>().ok())
+                                .map(|preview| {
+                                    cx.subscribe(
+                                        &preview,
+                                        move |this, _, _: &super::preview::Scrolled, cx| {
+                                            this.view_scrolled(key, cx)
+                                        },
+                                    )
+                                });
+                            if let Some(open) = self.editing.open.get_mut(&key) {
+                                open.preview = view;
+                                open._subscriptions.extend(scrolled);
+                            }
                         }
                     }
                 }
             }
-            Mode::Rendered => {}
         }
     }
 

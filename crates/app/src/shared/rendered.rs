@@ -80,6 +80,9 @@ pub struct RenderedEditor<B: Hooks> {
     /// The text of each rendered block as its Markdown view holds it, so
     /// that comments are marked in it.
     block_texts: HashMap<usize, BlockText>,
+    /// When true, renders the document with identical layout and typography as
+    /// Live Preview without allowing inline edits (Reading / View mode).
+    read_only: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -170,6 +173,7 @@ impl<B: Hooks> RenderedEditor<B> {
             plugin_marks: Vec::new(),
             caret_marks: Vec::new(),
             block_texts: HashMap::new(),
+            read_only: false,
             focus,
             _subscriptions: subscriptions,
         };
@@ -202,6 +206,34 @@ impl<B: Hooks> RenderedEditor<B> {
     fn active_unit(&self) -> Option<&LiveUnit> {
         let active = self.active.as_ref()?;
         self.units.iter().find(|u| unit_overlaps_active(u, active))
+    }
+
+    /// Start byte offset of the fenced code block containing the active line,
+    /// if the caret is currently on any line of a normal fenced code block.
+    fn active_code_block_start(&self) -> Option<usize> {
+        match self.active_unit()?.kind {
+            LiveUnitKind::CodeFenceOpen { block_start, .. }
+            | LiveUnitKind::CodeLine { block_start, .. }
+            | LiveUnitKind::CodeFenceClose { block_start } => Some(block_start),
+            _ => None,
+        }
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
+        self.read_only = read_only;
+        if read_only {
+            self.active = None;
+            self.doc_selection = None;
+            self.pending_click.set(None);
+        }
+        cx.notify();
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// The bytes of the text being edited as Markdown, if a block is.
@@ -640,6 +672,9 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let Some(unit) = self.units.get(index) else {
             return;
         };
@@ -664,7 +699,7 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.editor.read(cx).editable() {
+        if self.read_only || !self.editor.read(cx).editable() {
             return;
         }
         if range.end > self.text.len()
@@ -687,7 +722,7 @@ impl<B: Hooks> RenderedEditor<B> {
     /// Appends a new empty paragraph at the end of the document and starts
     /// editing it, as when clicking the empty canvas below the last block.
     pub fn append_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editor.read(cx).editable() {
+        if self.read_only || !self.editor.read(cx).editable() {
             return;
         }
         if self.text.trim().is_empty() {
@@ -794,7 +829,7 @@ impl<B: Hooks> RenderedEditor<B> {
         cx: &mut Context<Self>,
     ) {
         // A document this device may not change is only read here.
-        if !self.editor.read(cx).editable() {
+        if self.read_only || !self.editor.read(cx).editable() {
             return;
         }
         let source = self.text[range.clone()].to_owned();
@@ -878,7 +913,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 && self.units.iter().any(|u| {
                     unit_overlaps_active(u, &active)
                         && (u.kind.is_multiline_block()
-                            || matches!(u.kind, LiveUnitKind::CodeFenceClose))
+                            || matches!(u.kind, LiveUnitKind::CodeFenceClose { .. }))
                 })
             {
                 let mut next_text = self.text.clone();
@@ -1255,7 +1290,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 self.caret_marks = presence::caret_marks(&source, start, &self.carets, cx);
                 let mut decorations = match self.active_unit().map(|u| &u.kind) {
                     Some(LiveUnitKind::CodeLine { .. }) => Vec::new(),
-                    Some(LiveUnitKind::CodeFenceOpen { .. } | LiveUnitKind::CodeFenceClose) => {
+                    Some(
+                        LiveUnitKind::CodeFenceOpen { .. } | LiveUnitKind::CodeFenceClose { .. },
+                    ) => {
                         if source.is_empty() {
                             Vec::new()
                         } else {
@@ -1733,6 +1770,49 @@ impl<B: Hooks> RenderedEditor<B> {
                     .into_any_element()
             }
             LiveUnitKind::Paragraph => {
+                if B::renders_block(&source) {
+                    let view = match self.views.get(&source) {
+                        Some(view) => Some(view.clone()),
+                        None => {
+                            let created = B::markdown_view(
+                                &self.backend,
+                                source.clone().into(),
+                                workspace,
+                                window,
+                                cx,
+                            );
+                            if let Some(view) = &created {
+                                if let Ok(preview) =
+                                    view.clone().downcast::<super::preview::Preview>()
+                                {
+                                    preview.update(cx, |preview, cx| preview.set_inline(true, cx));
+                                }
+                                self.views.insert(source.clone(), view.clone());
+                            }
+                            created
+                        }
+                    };
+                    if let Some(view) = view {
+                        return div()
+                            .id(ElementId::NamedInteger(
+                                "rendered-block".into(),
+                                index as u64,
+                            ))
+                            .test_support()
+                            .w_full()
+                            .py_1()
+                            .pl_2()
+                            .border_l_2()
+                            .border_color(transparent_black())
+                            .on_click(cx.listener(
+                                move |this, event: &ClickEvent, window, cx| {
+                                    this.edit_unit_at_point(index, event.position(), window, cx);
+                                },
+                            ))
+                            .child(view.into_any_element())
+                            .into_any_element();
+                    }
+                }
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Body);
                 let display_text = render_inline_styled(&source, cx).text;
                 div()
@@ -1906,16 +1986,78 @@ impl<B: Hooks> RenderedEditor<B> {
                     .into_any_element()
             }
             LiveUnitKind::CodeFenceOpen {
+                block_start,
                 language,
                 has_body,
                 has_close,
             } => {
                 let code_bg = cx.theme().muted.opacity(0.45);
                 let code_border = cx.theme().border;
-                let cap_h = if *has_body || language.is_empty() {
-                    px(10.)
+                let block_active = self.active_code_block_start() == Some(*block_start);
+                let card = if block_active {
+                    let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                    let mono = cx.theme().mono_font_family.clone();
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "rendered-code-fence-open".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .pt(px(4.))
+                        .min_h(lh)
+                        .text_size(fs)
+                        .line_height(lh)
+                        .font_weight(fw)
+                        .font_family(mono)
+                        .text_color(cx.theme().muted_foreground.opacity(0.65))
+                        .rounded_t(cx.theme().radius)
+                        .when(!has_body && !has_close, |this| {
+                            this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
+                        })
+                        .bg(code_bg)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(code_border)
+                        .child(StyledText::new(source))
+                        .into_any_element()
                 } else {
-                    px(22.)
+                    let cap_h = if *has_body || language.is_empty() {
+                        px(10.)
+                    } else {
+                        px(22.)
+                    };
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .h(cap_h)
+                        .rounded_t(cx.theme().radius)
+                        .when(!has_body && !has_close, |this| {
+                            this.rounded_b(cx.theme().radius).border_b_1()
+                        })
+                        .bg(code_bg)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(code_border)
+                        .when(!language.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.))
+                                    .right_3()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(language.clone()),
+                            )
+                        })
+                        .into_any_element()
                 };
                 return h_flex()
                     .id(ElementId::NamedInteger(
@@ -1940,37 +2082,12 @@ impl<B: Hooks> RenderedEditor<B> {
                             }
                         },
                     ))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .px_3()
-                            .h(cap_h)
-                            .rounded_t(cx.theme().radius)
-                            .when(!has_body && !has_close, |this| {
-                                this.rounded_b(cx.theme().radius).border_b_1()
-                            })
-                            .bg(code_bg)
-                            .border_t_1()
-                            .border_l_1()
-                            .border_r_1()
-                            .border_color(code_border)
-                            .when(!language.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(4.))
-                                        .right_3()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(language.clone()),
-                                )
-                            }),
-                    )
+                    .child(card)
                     .into_any_element();
             }
-            LiveUnitKind::CodeLine { is_last_unclosed } => {
+            LiveUnitKind::CodeLine {
+                is_last_unclosed, ..
+            } => {
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
                 let mono = cx.theme().mono_font_family.clone();
                 let code_bg = cx.theme().muted.opacity(0.45);
@@ -2041,9 +2158,51 @@ impl<B: Hooks> RenderedEditor<B> {
                     )
                     .into_any_element();
             }
-            LiveUnitKind::CodeFenceClose => {
+            LiveUnitKind::CodeFenceClose { block_start } => {
                 let code_bg = cx.theme().muted.opacity(0.45);
                 let code_border = cx.theme().border;
+                let block_active = self.active_code_block_start() == Some(*block_start);
+                let card = if block_active {
+                    let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                    let mono = cx.theme().mono_font_family.clone();
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "rendered-code-fence-close".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .pb(px(4.))
+                        .min_h(lh)
+                        .text_size(fs)
+                        .line_height(lh)
+                        .font_weight(fw)
+                        .font_family(mono)
+                        .text_color(cx.theme().muted_foreground.opacity(0.65))
+                        .rounded_b(cx.theme().radius)
+                        .bg(code_bg)
+                        .border_b_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(code_border)
+                        .child(StyledText::new(source))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .h(px(10.))
+                        .rounded_b(cx.theme().radius)
+                        .bg(code_bg)
+                        .border_b_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(code_border)
+                        .into_any_element()
+                };
                 return h_flex()
                     .id(ElementId::NamedInteger(
                         "rendered-block".into(),
@@ -2067,19 +2226,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             }
                         },
                     ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_3()
-                            .h(px(10.))
-                            .rounded_b(cx.theme().radius)
-                            .bg(code_bg)
-                            .border_b_1()
-                            .border_l_1()
-                            .border_r_1()
-                            .border_color(code_border),
-                    )
+                    .child(card)
                     .into_any_element();
             }
             LiveUnitKind::FrontMatter | LiveUnitKind::Code { .. } | LiveUnitKind::Table => {
@@ -2269,7 +2416,8 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 );
         }
         let workspace = self.editor.read(cx).workspace();
-        let editable = self.editor.read(cx).editable();
+        let doc_editable = self.editor.read(cx).editable();
+        let editable = !self.read_only && doc_editable;
         let units = self.units.clone();
         let char_ranges = unit_char_ranges(&self.text, &units);
         let mut children: Vec<AnyElement> = Vec::new();
@@ -2308,7 +2456,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         // Views of blocks that are gone are dropped.
         let sources: std::collections::HashSet<&str> = units
             .iter()
-            .filter(|u| u.kind.is_multiline_block())
+            .filter(|u| u.kind.is_multiline_block() || matches!(u.kind, LiveUnitKind::Paragraph))
             .map(|u| &self.text[u.range.clone()])
             .collect();
         self.views
@@ -2329,7 +2477,9 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .key_context("RenderedEditor")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                this.handle_nvim_key(event, window, cx);
+                if !this.read_only {
+                    this.handle_nvim_key(event, window, cx);
+                }
             }))
             .relative()
             .size_full()
@@ -2340,6 +2490,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .themed(&editor_chain("rendered"), cx)
             .child(
                 v_flex()
+                    .id(if self.read_only {
+                        "preview-content"
+                    } else {
+                        "rendered-content"
+                    })
+                    .test_support()
                     .w_full()
                     .min_h_full()
                     .max_w(rems(super::panes::READABLE))
@@ -2348,7 +2504,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .pb_16()
                     .gap_0()
                     .themed(&content_chain("rendered"), cx)
-                    .when(!editable, |this| {
+                    .when(!doc_editable, |this| {
                         this.child(super::editor::read_only_notice(cx))
                     })
                     // The title above the text, as its first heading: Enter
@@ -2386,7 +2542,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                         )
                     }),
             )
-            .when(empty, |this| {
+            .when(empty && editable, |this| {
                 this.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -2452,7 +2608,7 @@ impl<B: Hooks> RenderedEditor<B> {
             Some(
                 LiveUnitKind::CodeFenceOpen { .. }
                 | LiveUnitKind::CodeLine { .. }
-                | LiveUnitKind::CodeFenceClose,
+                | LiveUnitKind::CodeFenceClose { .. },
             ) => ActiveBlockStyle::Code,
             _ => active_block_style(value.as_ref()),
         };
@@ -2483,12 +2639,17 @@ impl<B: Hooks> RenderedEditor<B> {
                 let Some((unit_start, pt)) = pending_click.get() else {
                     return;
                 };
-                if input_for_click.read(cx).text_bounds().is_none() {
+                let Some(text_bounds) = input_for_click.read(cx).text_bounds() else {
                     window.refresh();
                     return;
-                }
+                };
                 pending_click.set(None);
-                let hit = input_for_click.read(cx).hit_test(pt);
+                let hit_pt = if !input_for_click.read(cx).value().contains('\n') {
+                    point(pt.x, text_bounds.center().y)
+                } else {
+                    pt
+                };
+                let hit = input_for_click.read(cx).hit_test(hit_pt);
                 let offset = match hit {
                     Some(gpui_kit::component::input::InputHit {
                         area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
@@ -2561,7 +2722,12 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(field)
                     .into_any_element(),
             ),
-            (Some(LiveUnitKind::CodeLine { is_last_unclosed }), _) => (
+            (
+                Some(LiveUnitKind::CodeLine {
+                    is_last_unclosed, ..
+                }),
+                _,
+            ) => (
                 container
                     .pl_2()
                     .border_l_2()
@@ -2582,7 +2748,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(field)
                     .into_any_element(),
             ),
-            (Some(LiveUnitKind::CodeFenceClose), _) => (
+            (Some(LiveUnitKind::CodeFenceClose { .. }), _) => (
                 container
                     .mb(px(4.))
                     .pl_2()

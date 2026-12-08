@@ -58,17 +58,21 @@ pub enum LiveUnitKind {
     FrontMatter,
     /// Opening fence line of a normal fenced code block (` ```lang `).
     CodeFenceOpen {
+        block_start: usize,
         language: String,
         has_body: bool,
         has_close: bool,
     },
     /// One line inside a normal fenced code block (including blank lines).
     CodeLine {
+        block_start: usize,
         /// True when this is the final line of an unclosed fenced code block.
         is_last_unclosed: bool,
     },
     /// Closing fence line of a normal fenced code block (` ``` `).
-    CodeFenceClose,
+    CodeFenceClose {
+        block_start: usize,
+    },
     /// Multi-line plugin-rendered fenced code block (e.g. diagram or math).
     Code {
         language: String,
@@ -289,9 +293,11 @@ pub fn split_live_units_with(
             } else {
                 let body_end = if has_close { last } else { last + 1 };
                 let has_body = body_end > first + 1;
+                let block_start = lines[first].start;
                 units.push(LiveUnit {
                     range: lines[first].start..lines[first].end,
                     kind: LiveUnitKind::CodeFenceOpen {
+                        block_start,
                         language,
                         has_body,
                         has_close,
@@ -301,13 +307,16 @@ pub fn split_live_units_with(
                     let is_last_unclosed = !has_close && first + 1 + offset == last;
                     units.push(LiveUnit {
                         range: body_line.start..body_line.end,
-                        kind: LiveUnitKind::CodeLine { is_last_unclosed },
+                        kind: LiveUnitKind::CodeLine {
+                            block_start,
+                            is_last_unclosed,
+                        },
                     });
                 }
                 if has_close {
                     units.push(LiveUnit {
                         range: lines[last].start..lines[last].end,
-                        kind: LiveUnitKind::CodeFenceClose,
+                        kind: LiveUnitKind::CodeFenceClose { block_start },
                     });
                 }
             }
@@ -1124,7 +1133,7 @@ mod tests {
                     LiveUnitKind::FrontMatter => "frontmatter",
                     LiveUnitKind::CodeFenceOpen { .. } => "code-open",
                     LiveUnitKind::CodeLine { .. } => "code-line",
-                    LiveUnitKind::CodeFenceClose => "code-close",
+                    LiveUnitKind::CodeFenceClose { .. } => "code-close",
                     LiveUnitKind::Code { .. } => "code",
                     LiveUnitKind::Table => "table",
                 };
