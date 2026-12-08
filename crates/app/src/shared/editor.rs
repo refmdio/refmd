@@ -690,6 +690,15 @@ impl<B: Backend> DocumentEditor<B> {
         &self.body
     }
 
+    /// Whether focus is in the editor body (either the `EditorState` during
+    /// Insert mode or the editor wrapper during Normal/Visual/Command modes),
+    /// excluding the document title field.
+    pub fn is_body_focused(&self, window: &Window, cx: &App) -> bool {
+        !self.title.focus_handle(cx).is_focused(window)
+            && (self.body.focus_handle(cx).is_focused(window)
+                || self.focus.contains_focused(window, cx))
+    }
+
     /// Shows text that arrived after the editor opened, unless the user has
     /// started typing.
     fn loaded(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1232,6 +1241,14 @@ impl<B: Backend> Render for DocumentEditor<B> {
                                 && let Some(rt) = this.nvim.clone()
                             {
                                 this.nvim_state.message = None;
+                                if matches!(
+                                    this.nvim_state.mode,
+                                    super::nvim::NvimMode::Visual
+                                        | super::nvim::NvimMode::VisualLine
+                                        | super::nvim::NvimMode::VisualBlock
+                                ) {
+                                    rt.send_input("<Esc>");
+                                }
                                 let text = this.body.read(cx).value().to_string();
                                 let cursor = this.body.read(cx).cursor();
                                 let (line, col) =

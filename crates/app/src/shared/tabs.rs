@@ -1316,7 +1316,7 @@ impl<B: Hooks> Workbench<B> {
             )
             && self
                 .active_tab()
-                .is_some_and(|open| open.editor.read(cx).body().focus_handle(cx).is_focused(window));
+                .is_some_and(|open| open.editor.read(cx).is_body_focused(window, cx));
         if !nvim_claims_ctrl
             && let Some(command) = self.editing.keymap.command_for(&shortcut)
         {
