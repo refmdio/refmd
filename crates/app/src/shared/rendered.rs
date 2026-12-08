@@ -29,8 +29,7 @@ use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::rendered_markdown::{
     ActiveBlockStyle, LiveUnit, LiveUnitKind, active_block_style, inline_decorations,
-    render_inline_styled, split_fenced_code_lines, split_live_units, toggle_inline_format,
-    unit_typography,
+    render_inline_styled, split_live_units_with, toggle_inline_format, unit_typography,
 };
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
@@ -149,7 +148,7 @@ impl<B: Hooks> RenderedEditor<B> {
             cx.observe(&input, |_, _, cx| cx.notify()),
         ];
         let blocks = split(&text);
-        let units = split_live_units(&text);
+        let units = split_live_units_with(&text, B::renders_block);
         let mut editor_view = Self {
             backend,
             editor,
@@ -197,7 +196,12 @@ impl<B: Hooks> RenderedEditor<B> {
     fn set_text_local(&mut self, text: String) {
         self.text = text;
         self.blocks = split(&self.text);
-        self.units = split_live_units(&self.text);
+        self.units = split_live_units_with(&self.text, B::renders_block);
+    }
+
+    fn active_unit(&self) -> Option<&LiveUnit> {
+        let active = self.active.as_ref()?;
+        self.units.iter().find(|u| unit_overlaps_active(u, active))
     }
 
     /// The bytes of the text being edited as Markdown, if a block is.
@@ -611,6 +615,22 @@ impl<B: Hooks> RenderedEditor<B> {
         self.edit_range(range, at_end, window, cx);
     }
 
+    /// Edits a Live Preview unit as Markdown.
+    pub fn edit_unit(
+        &mut self,
+        index: usize,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(unit) = self.units.get(index) else {
+            return;
+        };
+        let range = unit.range.clone();
+        self.last_block = index;
+        self.edit_range(range, at_end, window, cx);
+    }
+
     /// Edits a Live Preview unit as Markdown and places the caret near the
     /// window `point` where the user clicked.
     pub fn edit_unit_at_point(
@@ -855,10 +875,11 @@ impl<B: Hooks> RenderedEditor<B> {
             // new blank line below so the user can always exit the block.
             if !up
                 && self.editor.read(cx).editable()
-                && self
-                    .units
-                    .iter()
-                    .any(|u| unit_overlaps_active(u, &active) && u.kind.is_multiline_block())
+                && self.units.iter().any(|u| {
+                    unit_overlaps_active(u, &active)
+                        && (u.kind.is_multiline_block()
+                            || matches!(u.kind, LiveUnitKind::CodeFenceClose))
+                })
             {
                 let mut next_text = self.text.clone();
                 if !next_text.ends_with('\n') {
@@ -1232,7 +1253,23 @@ impl<B: Hooks> RenderedEditor<B> {
                 let source = self.input.read(cx).value().to_string();
                 let start = presence::char_offset(&self.text, active.start);
                 self.caret_marks = presence::caret_marks(&source, start, &self.carets, cx);
-                let mut decorations = inline_decorations(&source, cx);
+                let mut decorations = match self.active_unit().map(|u| &u.kind) {
+                    Some(LiveUnitKind::CodeLine { .. }) => Vec::new(),
+                    Some(LiveUnitKind::CodeFenceOpen { .. } | LiveUnitKind::CodeFenceClose) => {
+                        if source.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![gpui_kit::component::input::TextDecoration::new(
+                                0..source.len(),
+                                gpui_kit::HighlightStyle {
+                                    color: Some(cx.theme().muted_foreground.opacity(0.65)),
+                                    ..Default::default()
+                                },
+                            )]
+                        }
+                    }
+                    _ => inline_decorations(&source, cx),
+                };
                 decorations.extend(presence::decorations(&source, start, &self.carets, cx));
                 decorations.extend(self.plugin_marks.iter().cloned());
                 let length = source.chars().count();
@@ -1868,6 +1905,183 @@ impl<B: Hooks> RenderedEditor<B> {
                     )
                     .into_any_element()
             }
+            LiveUnitKind::CodeFenceOpen {
+                language,
+                has_body,
+                has_close,
+            } => {
+                let code_bg = cx.theme().muted.opacity(0.45);
+                let code_border = cx.theme().border;
+                let cap_h = if *has_body || language.is_empty() {
+                    px(10.)
+                } else {
+                    px(22.)
+                };
+                return h_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-block".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .items_start()
+                    .mt(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black())
+                    .when(row_selected, |this| this.bg(visual_bg))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.edit_unit_at_point(index, event.position(), window, cx);
+                    }))
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
+                            if event.bounds.contains(&event.event.position) {
+                                this.drag_block = Some(drag_block_index);
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .h(cap_h)
+                            .rounded_t(cx.theme().radius)
+                            .when(!has_body && !has_close, |this| {
+                                this.rounded_b(cx.theme().radius).border_b_1()
+                            })
+                            .bg(code_bg)
+                            .border_t_1()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(code_border)
+                            .when(!language.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(4.))
+                                        .right_3()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(language.clone()),
+                                )
+                            }),
+                    )
+                    .into_any_element();
+            }
+            LiveUnitKind::CodeLine { is_last_unclosed } => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                let mono = cx.theme().mono_font_family.clone();
+                let code_bg = cx.theme().muted.opacity(0.45);
+                let code_border = cx.theme().border;
+                return h_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-block".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .items_start()
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black())
+                    .when(row_selected, |this| this.bg(visual_bg))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.edit_unit_at_point(index, event.position(), window, cx);
+                    }))
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
+                            if event.bounds.contains(&event.event.position) {
+                                this.drag_block = Some(drag_block_index);
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .min_h(lh)
+                            .text_size(fs)
+                            .line_height(lh)
+                            .font_weight(fw)
+                            .font_family(mono)
+                            .text_color(cx.theme().foreground)
+                            .bg(code_bg)
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(code_border)
+                            .when(*is_last_unclosed, |this| {
+                                this.pb(px(10.))
+                                    .mb(px(4.))
+                                    .rounded_b(cx.theme().radius)
+                                    .border_b_1()
+                            })
+                            .when(!source.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .id(ElementId::NamedInteger(
+                                            "rendered-code-line".into(),
+                                            index as u64,
+                                        ))
+                                        .test_support()
+                                        .w_full()
+                                        .child(StyledText::new(source.clone())),
+                                )
+                            })
+                            .children(self.render_remote_carets_overlay(
+                                source,
+                                start,
+                                0,
+                                &here,
+                                cx,
+                            )),
+                    )
+                    .into_any_element();
+            }
+            LiveUnitKind::CodeFenceClose => {
+                let code_bg = cx.theme().muted.opacity(0.45);
+                let code_border = cx.theme().border;
+                return h_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-block".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .items_start()
+                    .mb(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black())
+                    .when(row_selected, |this| this.bg(visual_bg))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.edit_unit_at_point(index, event.position(), window, cx);
+                    }))
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
+                            if event.bounds.contains(&event.event.position) {
+                                this.drag_block = Some(drag_block_index);
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .h(px(10.))
+                            .rounded_b(cx.theme().radius)
+                            .bg(code_bg)
+                            .border_b_1()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(code_border),
+                    )
+                    .into_any_element();
+            }
             LiveUnitKind::FrontMatter | LiveUnitKind::Code { .. } | LiveUnitKind::Table => {
                 let block = Block {
                     range: unit.range.clone(),
@@ -1911,92 +2125,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     (Some(properties), _) => properties,
                     (None, Some(view)) => view.into_any_element(),
                     (None, None) => {
-                        if let LiveUnitKind::Code { language } = &unit.kind {
-                            let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
-                            let mono = cx.theme().mono_font_family.clone();
-                            let (body_lines, has_close) = split_fenced_code_lines(&source);
-                            let header_row = h_flex()
-                                .w_full()
-                                .h(lh)
-                                .items_center()
-                                .justify_end()
-                                .when(!language.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(language.clone()),
-                                    )
-                                });
-                            let mut rows = v_flex()
-                                .w_full()
-                                .text_size(fs)
-                                .line_height(lh)
-                                .font_weight(fw)
-                                .font_family(mono)
-                                .text_color(cx.theme().foreground)
-                                .child(header_row);
-                            for (line_idx, line) in body_lines.into_iter().enumerate() {
-                                let row = div()
-                                    .id(ElementId::NamedInteger(
-                                        "rendered-code-line".into(),
-                                        ((index as u64) << 20) | (line_idx as u64),
-                                    ))
-                                    .test_support()
-                                    .w_full()
-                                    .min_h(lh)
-                                    .when(!line.is_empty(), |this| {
-                                        this.child(StyledText::new(line.to_owned()))
-                                    });
-                                rows = rows.child(row);
-                            }
-                            if has_close {
-                                rows = rows.child(div().w_full().h(lh));
-                            }
-                            return h_flex()
-                                .id(ElementId::NamedInteger(
-                                    "rendered-block".into(),
-                                    index as u64,
-                                ))
-                                .test_support()
-                                .w_full()
-                                .items_start()
-                                .gap_2()
-                                .pl_2()
-                                .py(px(1.))
-                                .border_l_2()
-                                .border_color(transparent_black())
-                                .when(row_selected, |this| this.bg(visual_bg))
-                                .on_click(cx.listener(
-                                    move |this, event: &ClickEvent, window, cx| {
-                                        this.edit_unit_at_point(index, event.position(), window, cx);
-                                    },
-                                ))
-                                .on_drag_move(cx.listener(
-                                    move |this,
-                                          event: &DragMoveEvent<super::dragging::DraggedItem>,
-                                          _,
-                                          _| {
-                                        if event.bounds.contains(&event.event.position) {
-                                            this.drag_block = Some(drag_block_index);
-                                        }
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded(cx.theme().radius)
-                                        .bg(cx.theme().muted.opacity(0.45))
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .themed(&within(&content_parts, part), cx)
-                                        .child(rows),
-                                )
-                                .into_any_element();
-                        }
                         let tv = super::links::guard(TextView::new(&self.block_text(
                             index,
                             &source,
@@ -2319,7 +2447,15 @@ impl<B: Hooks> RenderedEditor<B> {
 
     fn render_input(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.input.read(cx).value();
-        let style = active_block_style(value.as_ref());
+        let active_kind = self.active_unit().map(|u| u.kind.clone());
+        let style = match &active_kind {
+            Some(
+                LiveUnitKind::CodeFenceOpen { .. }
+                | LiveUnitKind::CodeLine { .. }
+                | LiveUnitKind::CodeFenceClose,
+            ) => ActiveBlockStyle::Code,
+            _ => active_block_style(value.as_ref()),
+        };
         let (fs, lh, fw) = unit_typography(style);
         let mono = cx.theme().mono_font_family.clone();
         let editable = self.editor.read(cx).editable();
@@ -2390,16 +2526,84 @@ impl<B: Hooks> RenderedEditor<B> {
             .child(presence::caret_layer(&self.input, self.caret_marks.clone()))
             .children(self.render_empty_line_nvim_cursor(cx))
             .child(click_resolver);
-        let container = div()
-            .id("rendered-source")
-            .test_support()
-            .w_full()
-            .py(px(1.));
+        let container = div().id("rendered-source").test_support().w_full();
         let content_parts = content_chain("rendered");
         let code_part = theme_parts::PartName::new("code-block");
-        let (container, child) = match style {
-            ActiveBlockStyle::Code => (
+        let code_bg = cx.theme().muted.opacity(0.45);
+        let code_border = cx.theme().border;
+        let (container, child) = match (&active_kind, style) {
+            (
+                Some(LiveUnitKind::CodeFenceOpen {
+                    has_body,
+                    has_close,
+                    ..
+                }),
+                _,
+            ) => (
                 container
+                    .mt(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .pt(px(4.))
+                    .rounded_t(cx.theme().radius)
+                    .when(!has_body && !has_close, |this| {
+                        this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
+                    })
+                    .bg(code_bg)
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(code_border)
+                    .child(field)
+                    .into_any_element(),
+            ),
+            (Some(LiveUnitKind::CodeLine { is_last_unclosed }), _) => (
+                container
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .bg(code_bg)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(code_border)
+                    .when(*is_last_unclosed, |this| {
+                        this.pb(px(10.))
+                            .mb(px(4.))
+                            .rounded_b(cx.theme().radius)
+                            .border_b_1()
+                    })
+                    .child(field)
+                    .into_any_element(),
+            ),
+            (Some(LiveUnitKind::CodeFenceClose), _) => (
+                container
+                    .mb(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .pb(px(4.))
+                    .rounded_b(cx.theme().radius)
+                    .bg(code_bg)
+                    .border_b_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(code_border)
+                    .child(field)
+                    .into_any_element(),
+            ),
+            (_, ActiveBlockStyle::Code) => (
+                container
+                    .py(px(1.))
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black()),
@@ -2408,15 +2612,16 @@ impl<B: Hooks> RenderedEditor<B> {
                     .px_3()
                     .py_2()
                     .rounded(cx.theme().radius)
-                    .bg(cx.theme().muted.opacity(0.45))
+                    .bg(code_bg)
                     .border_1()
-                    .border_color(cx.theme().border)
+                    .border_color(code_border)
                     .themed(&within(&content_parts, code_part), cx)
                     .child(field)
                     .into_any_element(),
             ),
-            ActiveBlockStyle::Quote => (
+            (_, ActiveBlockStyle::Quote) => (
                 container
+                    .py(px(1.))
                     .pl_3()
                     .border_l_2()
                     .border_color(cx.theme().muted_foreground.opacity(0.5)),
@@ -2424,6 +2629,7 @@ impl<B: Hooks> RenderedEditor<B> {
             ),
             _ => (
                 container
+                    .py(px(1.))
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black()),

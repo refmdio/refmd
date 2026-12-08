@@ -56,6 +56,20 @@ pub enum LiveUnitKind {
     Rule,
     Paragraph,
     FrontMatter,
+    /// Opening fence line of a normal fenced code block (` ```lang `).
+    CodeFenceOpen {
+        language: String,
+        has_body: bool,
+        has_close: bool,
+    },
+    /// One line inside a normal fenced code block (including blank lines).
+    CodeLine {
+        /// True when this is the final line of an unclosed fenced code block.
+        is_last_unclosed: bool,
+    },
+    /// Closing fence line of a normal fenced code block (` ``` `).
+    CodeFenceClose,
+    /// Multi-line plugin-rendered fenced code block (e.g. diagram or math).
     Code {
         language: String,
     },
@@ -210,9 +224,20 @@ fn parse_quote_line(line: &str) -> Option<LiveUnitKind> {
 }
 
 /// Splits `text` into line-native Live Preview units without dropping any blank
-/// lines. Only YAML front matter, fenced code blocks, and pipe tables span
-/// multiple lines.
+/// lines. Normal fenced code blocks are split per line (`CodeFenceOpen`,
+/// `CodeLine`, `CodeFenceClose`); only YAML front matter, plugin-rendered code
+/// blocks, and pipe tables span multiple lines.
 pub fn split_live_units(text: &str) -> Vec<LiveUnit> {
+    split_live_units_with(text, |_| false)
+}
+
+/// Like [`split_live_units`], keeping fenced code blocks for which
+/// `is_plugin_code(block_source)` returns `true` as single multi-line
+/// [`LiveUnitKind::Code`] units.
+pub fn split_live_units_with(
+    text: &str,
+    mut is_plugin_code: impl FnMut(&str) -> bool,
+) -> Vec<LiveUnit> {
     let lines = split_raw_lines(text);
     let mut units = Vec::with_capacity(lines.len());
     let mut i = 0;
@@ -238,24 +263,54 @@ pub fn split_live_units(text: &str) -> Vec<LiveUnit> {
             continue;
         }
 
-        // Fenced code block (multi-line).
+        // Fenced code block: plugin-rendered blocks stay multi-line; normal
+        // code blocks split into per-line units (open fence, body lines, close fence).
         if let Some((marker, count, info)) = fence_info(line.text) {
             let first = i;
             let language = info.split_whitespace().next().unwrap_or("").to_owned();
+            let mut has_close = false;
             i += 1;
             while i < lines.len() {
                 let closing = fence_info(lines[i].text)
                     .is_some_and(|(m, c, rest)| m == marker && c >= count && rest.is_empty());
                 i += 1;
                 if closing {
+                    has_close = true;
                     break;
                 }
             }
             let last = i - 1;
-            units.push(LiveUnit {
-                range: lines[first].start..lines[last].end,
-                kind: LiveUnitKind::Code { language },
-            });
+            let block_range = lines[first].start..lines[last].end;
+            if is_plugin_code(&text[block_range.clone()]) {
+                units.push(LiveUnit {
+                    range: block_range,
+                    kind: LiveUnitKind::Code { language },
+                });
+            } else {
+                let body_end = if has_close { last } else { last + 1 };
+                let has_body = body_end > first + 1;
+                units.push(LiveUnit {
+                    range: lines[first].start..lines[first].end,
+                    kind: LiveUnitKind::CodeFenceOpen {
+                        language,
+                        has_body,
+                        has_close,
+                    },
+                });
+                for (offset, body_line) in lines[first + 1..body_end].iter().enumerate() {
+                    let is_last_unclosed = !has_close && first + 1 + offset == last;
+                    units.push(LiveUnit {
+                        range: body_line.start..body_line.end,
+                        kind: LiveUnitKind::CodeLine { is_last_unclosed },
+                    });
+                }
+                if has_close {
+                    units.push(LiveUnit {
+                        range: lines[last].start..lines[last].end,
+                        kind: LiveUnitKind::CodeFenceClose,
+                    });
+                }
+            }
             continue;
         }
 
@@ -305,28 +360,6 @@ pub fn split_live_units(text: &str) -> Vec<LiveUnit> {
     }
 
     units
-}
-
-/// Splits a fenced code block's raw Markdown source into
-/// `(body_lines, has_closing_fence)`. The first line is the opening fence; when
-/// the final line is a matching closing fence, it is omitted from `body_lines`
-/// and `has_closing_fence` is `true`.
-pub fn split_fenced_code_lines(source: &str) -> (Vec<&str>, bool) {
-    let lines: Vec<&str> = split_raw_lines(source).into_iter().map(|l| l.text).collect();
-    if lines.is_empty() {
-        return (Vec::new(), false);
-    }
-    let Some((marker, count, _)) = fence_info(lines[0]) else {
-        return (lines, false);
-    };
-    if lines.len() >= 2
-        && fence_info(lines[lines.len() - 1])
-            .is_some_and(|(m, c, rest)| m == marker && c >= count && rest.is_empty())
-    {
-        (lines[1..lines.len() - 1].to_vec(), true)
-    } else {
-        (lines[1..].to_vec(), false)
-    }
 }
 
 /// Concealed/rendered inline representation of a single non-active Markdown
@@ -1089,6 +1122,9 @@ mod tests {
                     LiveUnitKind::Rule => "rule",
                     LiveUnitKind::Paragraph => "para",
                     LiveUnitKind::FrontMatter => "frontmatter",
+                    LiveUnitKind::CodeFenceOpen { .. } => "code-open",
+                    LiveUnitKind::CodeLine { .. } => "code-line",
+                    LiveUnitKind::CodeFenceClose => "code-close",
                     LiveUnitKind::Code { .. } => "code",
                     LiveUnitKind::Table => "table",
                 };
@@ -1109,7 +1145,11 @@ mod tests {
                 ("quote", "> q1"),
                 ("quote", "> q2"),
                 ("blank", ""),
-                ("code", "```rust\nfn a() {}\n\nfn b() {}\n```"),
+                ("code-open", "```rust"),
+                ("code-line", "fn a() {}"),
+                ("code-line", ""),
+                ("code-line", "fn b() {}"),
+                ("code-close", "```"),
                 ("blank", ""),
                 ("table", "| a | b |\n|---|---|\n| 1 | 2 |"),
                 ("blank", ""),

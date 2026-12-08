@@ -2046,25 +2046,25 @@ fn rendered_can_exit_fenced_code_block_with_enter_or_down(cx: &mut TestAppContex
             .unwrap()
     });
 
-    // 1. Enter after closing fence releases the code block onto a new line.
+    // 1. Enter after closing fence (unit 2) releases the code block onto a new line.
     cx.update_window(handle, |_, window, cx| {
-        rendered.update(cx, |r, cx| r.edit_block(0, true, window, cx));
+        rendered.update(cx, |r, cx| r.edit_unit(2, true, window, cx));
         window.render_frame(cx);
         window.input("\n", cx);
     })
     .unwrap();
     cx.read(|cx| {
         assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
-        assert_eq!(rendered.read(cx).units().len(), 2);
+        assert_eq!(rendered.read(cx).units().len(), 4);
     });
 
-    // 2. Backspace merges back, then pressing Down on the closing fence also
-    // creates a new line below and exits the code block.
+    // 2. Backspace merges back onto the closing fence, then pressing Down at
+    // document end creates a new line below and exits the code block.
     press(cx, handle, "backspace");
     press(cx, handle, "down");
     cx.read(|cx| {
         assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
-        assert_eq!(rendered.read(cx).units().len(), 2);
+        assert_eq!(rendered.read(cx).units().len(), 4);
     });
 }
 
@@ -2094,15 +2094,23 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
             .clone()
             .unwrap()
     });
-    let (code_before, after_before, code_after, after_after) = cx
+    let (open_before, close_before, code_before, after_before, code_after, after_after) = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
+            let open_before = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 0))
+                .expect("opening fence cap should be rendered")
+                .bounds();
             let code_before = window
-                .try_find(ElementId::NamedInteger("rendered-code-line".into(), 0))
+                .try_find(ElementId::NamedInteger("rendered-code-line".into(), 1))
                 .expect("non-active code line should be rendered")
                 .bounds();
+            let close_before = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 2))
+                .expect("closing fence cap should be rendered")
+                .bounds();
             let after_before = window
-                .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 3))
                 .expect("paragraph after code block should be rendered")
                 .bounds();
             let click_pt = point(code_before.origin.x + px(24.), code_before.center().y);
@@ -2110,21 +2118,32 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
             window.pointer_up(click_pt, MouseButton::Left, cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            let code_start = "```rust\n".len();
-            let code_end = code_start + "fn main() {}".len();
+            let line_len = "fn main() {}".len();
             let code_after = rendered
                 .read(cx)
                 .input()
                 .read(cx)
-                .range_to_bounds(&(code_start..code_end))
+                .range_to_bounds(&(0..line_len))
                 .expect("active code line bounds should be laid out");
             let after_after = window
-                .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 3))
                 .expect("paragraph after code block should still be rendered")
                 .bounds();
-            (code_before, after_before, code_after, after_after)
+            (
+                open_before,
+                close_before,
+                code_before,
+                after_before,
+                code_after,
+                after_after,
+            )
         })
         .unwrap();
+    let total_code_height = f32::from(close_before.bottom()) - f32::from(open_before.top());
+    assert!(
+        total_code_height <= 56.0,
+        "one-line code block should stay compact, got {total_code_height}px"
+    );
     let dx = (f32::from(code_after.origin.x) - f32::from(code_before.origin.x)).abs();
     let dy = (f32::from(code_after.origin.y) - f32::from(code_before.origin.y)).abs();
     let following_dy = (f32::from(after_after.origin.y) - f32::from(after_before.origin.y)).abs();
