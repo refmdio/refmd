@@ -753,7 +753,9 @@ impl<B: Backend> DocumentEditor<B> {
             self.body
                 .update(cx, |body, cx| body.set_value(text.clone(), window, cx));
             self.synced_text = text;
-            self.sync_nvim_buffer(cx);
+            if self.nvim_was_focused {
+                self.sync_nvim_buffer(cx);
+            }
             self.update_nvim_marks(cx);
             cx.notify();
         }
@@ -1157,16 +1159,18 @@ impl<B: Backend> DocumentEditor<B> {
                 self.nvim_state.mode,
                 super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
             );
-        // Never push the user's own auto-save echo to Neovim mid-Insert:
-        // `flush_insert_to_nvim` owns syncing Insert-mode edits so `nvim_insert_base`
-        // never gets out of sync and duplicates typed text on `<Esc>`.
-        if !in_nvim_insert {
-            self.sync_nvim_buffer(cx);
-        } else if text_changed {
-            let new_cursor = self.body.read(cx).cursor();
-            let new_val = self.body.read(cx).value().to_string();
-            self.sync_nvim_buffer(cx);
-            self.nvim_insert_base = Some((new_val, new_cursor));
+        // Never let unfocused panes push to the shared NvimRuntime, and never
+        // push the user's own auto-save echo mid-Insert (`flush_insert_to_nvim`
+        // owns syncing Insert-mode edits so `nvim_insert_base` stays accurate).
+        if self.nvim_was_focused {
+            if !in_nvim_insert {
+                self.sync_nvim_buffer(cx);
+            } else if text_changed {
+                let new_cursor = self.body.read(cx).cursor();
+                let new_val = self.body.read(cx).value().to_string();
+                self.sync_nvim_buffer(cx);
+                self.nvim_insert_base = Some((new_val, new_cursor));
+            }
         }
         self.update_nvim_marks(cx);
         cx.notify();

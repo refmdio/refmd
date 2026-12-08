@@ -716,6 +716,53 @@ fn editor_nvim_visual_mode_and_external_change_during_insert(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn editor_nvim_unfocused_split_pane_refresh_preserves_active_insert_cursor(
+    cx: &mut TestAppContext,
+) {
+    let Some(h) = NvimEditorHarness::start(cx, "hello world") else {
+        return;
+    };
+    // Create a second unfocused DocumentEditor sharing the exact same NvimRuntime
+    // and Backend (as in `<C-w>v` split panes showing the same document).
+    let pane2 = cx
+        .update_window(h.window, |_, window, cx| {
+            let backend = h.backend.clone();
+            let runtime: Rc<dyn NvimRuntime> = h.runtime.clone();
+            cx.new(|cx| {
+                let mut ed = DocumentEditor::new(backend, WORKSPACE, DOC_A, "Test Note", window, cx);
+                ed.set_nvim(Some(runtime), window, cx);
+                ed
+            })
+        })
+        .unwrap();
+
+    h.press(cx, "o");
+    h.wait_mode(cx, NvimMode::Insert);
+    h.type_insert(cx, "Alpha line one\nBeta line two\nGamma line three");
+
+    // Auto-save + refresh BOTH the active pane and the unfocused split pane!
+    cx.executor()
+        .advance_clock(SAVE_DELAY + Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.update_window(h.window, |_, window, cx| {
+        h.editor.update(cx, |ed, cx| ed.refresh(window, cx));
+        pane2.update(cx, |ed, cx| ed.refresh(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    h.pump(cx, Duration::from_millis(120));
+
+    // Pressing Escape must keep cursor at end of line 3 (NOT jump to (0, 0) from pane2!)
+    h.press(cx, "escape");
+    h.assert_state(
+        cx,
+        "hello world\nAlpha line one\nBeta line two\nGamma line three",
+        NvimMode::Normal,
+        Some((3, 15)),
+    );
+}
+
+#[gpui_kit::test]
 fn editor_nvim_external_change_during_normal_and_insert(cx: &mut TestAppContext) {
     let Some(h) = NvimEditorHarness::start(cx, "one\ntwo") else {
         return;

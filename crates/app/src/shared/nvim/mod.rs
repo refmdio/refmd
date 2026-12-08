@@ -214,7 +214,9 @@ impl NvimBridge {
             text.split('\n').map(str::to_owned).collect()
         };
         if new_lines == self.lines {
-            return None;
+            return cursor
+                .filter(|&(line, col)| (line, col) != (self.state.line, self.state.col))
+                .map(|(line, col)| self.push_cursor(line, col));
         }
         let mut prefix = 0usize;
         let min_len = self.lines.len().min(new_lines.len());
