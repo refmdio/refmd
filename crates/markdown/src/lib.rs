@@ -6,6 +6,7 @@
 pub mod front_matter;
 pub mod media;
 pub mod outline;
+pub mod references;
 
 #[cfg(feature = "html")]
 use comrak::{Options, markdown_to_html};

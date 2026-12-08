@@ -79,6 +79,13 @@ impl Render for DragGhost {
     }
 }
 
+#[derive(Clone, Debug)]
+enum EmbedCacheEntry {
+    Loading,
+    Ready { lines: Vec<String> },
+    Missing,
+}
+
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
     editor: Entity<DocumentEditor<B>>,
@@ -98,6 +105,8 @@ pub struct RenderedEditor<B: Hooks> {
     table_menu: Option<TableGrabMenu>,
     /// Per-callout fold state keyed by opening byte offset.
     callout_collapsed: HashMap<usize, bool>,
+    /// Cached embedded-note excerpts keyed by raw embed spec (`target#heading`).
+    embed_cache: HashMap<String, EmbedCacheEntry>,
     input: Entity<TextareaState>,
     /// The client's rendering of blocks, by their Markdown.
     views: HashMap<String, AnyView>,
@@ -218,6 +227,7 @@ impl<B: Hooks> RenderedEditor<B> {
             active_table: None,
             table_menu: None,
             callout_collapsed: HashMap::new(),
+            embed_cache: HashMap::new(),
             input,
             views: HashMap::new(),
             carets: Vec::new(),
@@ -1161,6 +1171,90 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         self.decorate(cx);
         cx.notify();
+    }
+
+    /// Jumps to a heading (`# Heading`) within the current document.
+    fn jump_to_heading(&mut self, heading: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = heading.trim().to_ascii_lowercase();
+        if let Some(index) = self.units.iter().position(|u| {
+            matches!(u.kind, LiveUnitKind::Heading(_))
+                && self.text[u.range.clone()]
+                    .trim_start()
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_ascii_lowercase()
+                    == wanted
+        }) {
+            if self.read_only {
+                let frac = index as f32 / self.units.len().max(1) as f32;
+                self.set_scroll_fraction(frac, cx);
+            } else {
+                self.edit_unit(index, false, window, cx);
+            }
+        }
+    }
+
+    /// Jumps to a line carrying a trailing `^block-id` within the current document.
+    fn jump_to_block_id(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.units.iter().position(|u| {
+            super::rendered_markdown::split_trailing_block_id(&self.text[u.range.clone()]).1
+                == Some(block_id)
+        }) {
+            if self.read_only {
+                let frac = index as f32 / self.units.len().max(1) as f32;
+                self.set_scroll_fraction(frac, cx);
+            } else {
+                self.edit_unit(index, false, window, cx);
+            }
+        }
+    }
+
+    /// Loads an embedded note (`![[target#heading]]` / `![[target#^block]]`)
+    /// from the workspace backend once and caches its rendered excerpt.
+    fn ensure_embed_loaded(
+        &mut self,
+        cache_key: String,
+        embed: &refmd_markdown::references::Embed,
+        workspace: super::model::ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.embed_cache.contains_key(&cache_key) {
+            return;
+        }
+        self.embed_cache
+            .insert(cache_key.clone(), EmbedCacheEntry::Loading);
+        let backend = self.backend.clone();
+        let self_doc = self.editor.read(cx).resource();
+        let target_lower = embed.target.trim().to_ascii_lowercase();
+        let heading_filter = embed.heading.clone();
+        let block_filter = embed.block_id.clone();
+        cx.spawn(async move |this, cx| {
+            let docs = backend.documents(workspace).await.ok().unwrap_or_default();
+            let matched = docs.into_iter().find(|doc| {
+                doc.trashed.is_none()
+                    && doc.resource != self_doc
+                    && doc.title.trim().to_ascii_lowercase() == target_lower
+            });
+            let entry = match matched {
+                Some(doc) => match backend.document_text(workspace, doc.resource).await {
+                    Ok(body) => {
+                        let lines = extract_embed_excerpt(
+                            &body,
+                            heading_filter.as_deref(),
+                            block_filter.as_deref(),
+                        );
+                        EmbedCacheEntry::Ready { lines }
+                    }
+                    Err(_) => EmbedCacheEntry::Missing,
+                },
+                None => EmbedCacheEntry::Missing,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.embed_cache.insert(cache_key, entry);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Jumps to a footnote definition (`[^id]: ...`) within the current document.
@@ -2983,6 +3077,16 @@ impl<B: Hooks> RenderedEditor<B> {
                             let _ = entity.update(cx, |this, cx| {
                                 this.jump_to_footnote(&fn_id, window, cx);
                             });
+                        } else if let Some(block_id) = url.strip_prefix("#^") {
+                            let block_id = block_id.to_owned();
+                            let _ = entity.update(cx, |this, cx| {
+                                this.jump_to_block_id(&block_id, window, cx);
+                            });
+                        } else if let Some(heading) = url.strip_prefix('#') {
+                            let heading = heading.to_owned();
+                            let _ = entity.update(cx, |this, cx| {
+                                this.jump_to_heading(&heading, window, cx);
+                            });
                         } else {
                             super::links::activate(url, window, cx);
                         }
@@ -3687,6 +3791,137 @@ impl<B: Hooks> RenderedEditor<B> {
                     ))
                     .child(card)
                     .into_any_element();
+            }
+            LiveUnitKind::Embed(embed) => {
+                let cache_key = format!(
+                    "{}#{}#^{}",
+                    embed.target,
+                    embed.heading.as_deref().unwrap_or(""),
+                    embed.block_id.as_deref().unwrap_or("")
+                );
+                self.ensure_embed_loaded(cache_key.clone(), embed, workspace, cx);
+                let entry = self
+                    .embed_cache
+                    .get(&cache_key)
+                    .cloned()
+                    .unwrap_or(EmbedCacheEntry::Loading);
+                let (fs, lh, _) = unit_typography(ActiveBlockStyle::Body);
+                let (border, muted, radius, fg, bg) = {
+                    let t = cx.theme();
+                    (
+                        t.border,
+                        t.muted_foreground,
+                        t.radius,
+                        t.foreground,
+                        t.muted.opacity(0.28),
+                    )
+                };
+                let label = match (&embed.alias, &embed.heading, &embed.block_id) {
+                    (Some(alias), _, _) => alias.clone(),
+                    (None, Some(h), _) => format!("{} › {}", embed.target, h),
+                    (None, None, Some(b)) => format!("{} ^{}", embed.target, b),
+                    (None, None, None) => embed.target.clone(),
+                };
+                let mut card = v_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-embed".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .rounded(radius)
+                    .bg(bg)
+                    .border_l_2()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child(label),
+                    );
+                match entry {
+                    EmbedCacheEntry::Loading => {
+                        card = card.child(div().text_xs().text_color(muted).child("…"));
+                    }
+                    EmbedCacheEntry::Missing => {
+                        card = card.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(embed.target.clone()),
+                        );
+                    }
+                    EmbedCacheEntry::Ready { lines } => {
+                        for (line_idx, line) in lines.into_iter().enumerate() {
+                            card = card.child(
+                                div()
+                                    .w_full()
+                                    .min_h(lh)
+                                    .text_size(fs * 0.95)
+                                    .line_height(lh)
+                                    .text_color(fg)
+                                    .when(!line.is_empty(), |this| {
+                                        this.child(self.render_inline_for_unit(
+                                            ElementId::NamedInteger(
+                                                "rendered-embed-line".into(),
+                                                ((index as u64) << 16) | (line_idx as u64),
+                                            ),
+                                            &line,
+                                            false,
+                                            cx,
+                                        ))
+                                    }),
+                            );
+                        }
+                    }
+                }
+                div().w_full().py_1().child(card).into_any_element()
+            }
+            LiveUnitKind::Image(image) => {
+                let allowed = super::links::content_image(&image.url);
+                let muted = cx.theme().muted_foreground;
+                let radius = cx.theme().radius;
+                if let Some(safe_url) = allowed {
+                    let mut img_el = img(safe_url).rounded(radius).max_w_full();
+                    if let Some(w) = image.width {
+                        img_el = img_el.w(px(w as f32));
+                    }
+                    v_flex()
+                        .id(ElementId::NamedInteger(
+                            "rendered-image".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .w_full()
+                        .py_1()
+                        .gap_1()
+                        .child(img_el)
+                        .when(!image.alt.is_empty(), |this| {
+                            this.child(div().text_xs().text_color(muted).child(image.alt.clone()))
+                        })
+                        .into_any_element()
+                } else {
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "rendered-image".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .w_full()
+                        .py_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(if image.alt.is_empty() {
+                            image.url.clone()
+                        } else {
+                            image.alt.clone()
+                        })
+                        .into_any_element()
+                }
             }
             LiveUnitKind::FootnoteDef { id, content_start } => {
                 let (fs, lh, _) = unit_typography(ActiveBlockStyle::Body);
@@ -4589,6 +4824,60 @@ impl<B: Hooks> RenderedEditor<B> {
     pub fn block_index_at(&self, offset: usize) -> Option<usize> {
         block_at(&self.blocks, offset)
     }
+}
+
+/// Extracts an excerpt of `body` for `![[Note]]`, `![[Note#Heading]]`, or
+/// `![[Note#^block-id]]`.
+fn extract_embed_excerpt(
+    body: &str,
+    heading: Option<&str>,
+    block_id: Option<&str>,
+) -> Vec<String> {
+    let body = refmd_markdown::front_matter::split(body).1;
+    if let Some(wanted_id) = block_id {
+        for line in body.lines() {
+            let (text, id) = super::rendered_markdown::split_trailing_block_id(line);
+            if id == Some(wanted_id) {
+                return vec![text.to_owned()];
+            }
+        }
+        return Vec::new();
+    }
+    if let Some(wanted_heading) = heading {
+        let wanted = wanted_heading.trim().to_ascii_lowercase();
+        let mut collecting = false;
+        let mut level_limit = 0usize;
+        let mut out = Vec::new();
+        for line in body.lines() {
+            let trimmed = line.trim_start();
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            let is_heading = (1..=6).contains(&hashes)
+                && trimmed.as_bytes().get(hashes).is_some_and(|&b| b == b' ');
+            if is_heading {
+                let text = trimmed[hashes..].trim().to_ascii_lowercase();
+                if collecting && hashes <= level_limit {
+                    break;
+                }
+                if !collecting && text == wanted {
+                    collecting = true;
+                    level_limit = hashes;
+                    continue;
+                }
+            }
+            if collecting {
+                out.push(line.to_owned());
+                if out.len() >= 12 {
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+    body.lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(12)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Slices block-relative syntax highlight spans to a single line's local byte

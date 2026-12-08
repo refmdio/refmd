@@ -2493,3 +2493,43 @@ fn rendered_callouts_math_blocks_and_footnotes(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Note embeds (`![[Beta]]`) and external images with width (`![alt|240](url)`)
+/// render cleanly in Rendered editing.
+#[gpui_kit::test]
+fn rendered_embeds_and_external_images(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend
+        .texts
+        .borrow_mut()
+        .insert(BETA, "# Beta\n\nEmbedded paragraph".into());
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "![[Beta]]\n\n![sample|240](https://example.com/pic.png)".into(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-embed".into(), 0))
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-image".into(), 2))
+                .is_some()
+        );
+    })
+    .unwrap();
+}

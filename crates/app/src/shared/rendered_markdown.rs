@@ -90,6 +90,10 @@ pub enum LiveUnitKind {
         id: String,
         content_start: usize,
     },
+    /// Embedded note or attachment (`![[target#heading|alias]]` / `![[img|300]]`).
+    Embed(refmd_markdown::references::Embed),
+    /// Standalone external image with optional width (`![alt|300](https://...)`).
+    Image(refmd_markdown::references::ImageRef),
     Table,
 }
 
@@ -498,6 +502,12 @@ pub fn split_live_units_with(
             LiveUnitKind::Heading(level)
         } else if is_rule_line(line.text) && parse_list_item(line.text).is_none() {
             LiveUnitKind::Rule
+        } else if let Some(embed) = refmd_markdown::references::parse_embed_line(line.text) {
+            LiveUnitKind::Embed(embed)
+        } else if let Some(image) = refmd_markdown::references::parse_image_line(line.text)
+            .filter(|img| !img.url.starts_with("attachment:"))
+        {
+            LiveUnitKind::Image(image)
         } else if let Some((id, content_start)) = parse_footnote_def(line.text) {
             LiveUnitKind::FootnoteDef { id, content_start }
         } else if let Some(quote) = parse_quote_line(line.text) {
@@ -1974,6 +1984,8 @@ mod tests {
                     LiveUnitKind::MathBlock => "math",
                     LiveUnitKind::Callout { .. } => "callout",
                     LiveUnitKind::FootnoteDef { .. } => "footnote-def",
+                    LiveUnitKind::Embed(_) => "embed",
+                    LiveUnitKind::Image(_) => "image",
                     LiveUnitKind::Table => "table",
                 };
                 (kind, &doc[u.range.clone()])

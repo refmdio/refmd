@@ -599,6 +599,8 @@ impl Engine {
                 *field,
                 "tags"
                     | "links"
+                    | "embeds"
+                    | "block_ids"
                     | "headings"
                     | "front_matter"
                     | "tasks"
@@ -619,9 +621,10 @@ impl Engine {
         let needs_text = fields.iter().any(|field| {
             matches!(
                 *field,
-                "links" | "headings" | "front_matter" | "tasks" | "length"
+                "tags" | "links" | "embeds" | "block_ids" | "headings" | "front_matter" | "tasks" | "length"
             )
-        }) || filter_front.is_some();
+        }) || filter_front.is_some()
+            || filter_tag.is_some();
         let needs_document = needs_text
             || filter_tag.is_some()
             || fields
@@ -659,15 +662,23 @@ impl Engine {
                     document.resource,
                     &certificate,
                 )?;
-                let tags = loaded.tags();
-                if filter_tag.is_some_and(|wanted| !tags.iter().any(|tag| tag == wanted)) {
-                    continue;
-                }
+                let mut tags = loaded.tags();
                 let body = if needs_text {
                     loaded.body().to_string()
                 } else {
                     String::new()
                 };
+                if needs_text {
+                    for inline in refmd_markdown::references::inline_tags(&body) {
+                        if !tags.iter().any(|t| t == &inline) {
+                            tags.push(inline);
+                        }
+                    }
+                    tags.sort();
+                }
+                if filter_tag.is_some_and(|wanted| !tags.iter().any(|tag| tag == wanted)) {
+                    continue;
+                }
                 let front = front_matter_json(&body);
                 if let Some(wanted) = filter_front
                     && !wanted
@@ -692,6 +703,33 @@ impl Engine {
                     let value = match *field {
                         "tags" => json!(tags),
                         "links" => links_json(&body, workspace, &documents, &titles),
+                        "embeds" => Value::Array(
+                            refmd_markdown::references::embeds(&body)
+                                .into_iter()
+                                .map(|embed| {
+                                    json!({
+                                        "target": embed.target,
+                                        "heading": embed.heading,
+                                        "block_id": embed.block_id,
+                                        "alias": embed.alias,
+                                        "width": embed.width,
+                                        "offset": embed.offset,
+                                    })
+                                })
+                                .collect(),
+                        ),
+                        "block_ids" => Value::Array(
+                            refmd_markdown::references::block_ids(&body)
+                                .into_iter()
+                                .map(|bid| {
+                                    json!({
+                                        "id": bid.id,
+                                        "line": bid.line,
+                                        "offset": bid.offset,
+                                    })
+                                })
+                                .collect(),
+                        ),
                         "headings" => Value::Array(
                             refmd_markdown::outline::headings(&body)
                                 .into_iter()
