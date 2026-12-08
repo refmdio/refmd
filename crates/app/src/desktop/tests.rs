@@ -1831,7 +1831,7 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     let preview = cx.read(|cx| workbench.read(cx).preview().unwrap().clone());
-    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into())));
+    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into(), cx)));
 }
 
 /// An attached image among other text of a paragraph is drawn below the
@@ -1888,7 +1888,7 @@ fn shows_an_image_among_the_text_of_a_paragraph(cx: &mut TestAppContext) {
     })
     .unwrap();
     let preview = cx.read(|cx| workbench.read(cx).preview().unwrap().clone());
-    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into())));
+    assert!(cx.read(|cx| preview.read(cx).image_ready(attachment.into(), cx)));
 }
 
 /// In rendered editing, a block the preview draws, such as an attached
@@ -3345,10 +3345,8 @@ fn a_split_view_shows_the_text_as_it_is_typed(cx: &mut TestAppContext) {
         let workbench = workbench.read(cx);
         let view = workbench.layout().panes()[1].id;
         let preview = workbench.editing.open[&(view, workspace.into(), plan.into())]
-            .preview
+            .rendered
             .clone()
-            .unwrap()
-            .downcast::<crate::shared::preview::Preview>()
             .unwrap();
         preview.read(cx).text().to_owned()
     });
@@ -3406,10 +3404,8 @@ fn a_split_view_scrolls_in_step(cx: &mut TestAppContext) {
                 .body()
                 .clone();
             let preview = workbench.editing.open[&(view, document.0, document.1)]
-                .preview
+                .rendered
                 .clone()
-                .unwrap()
-                .downcast::<crate::shared::preview::Preview>()
                 .unwrap();
             (body, preview)
         })
@@ -3449,7 +3445,7 @@ fn a_split_view_scrolls_in_step(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.scroll(
-            "preview",
+            "rendered-editor",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                 gpui_kit::px(0.),
                 gpui_kit::px(100_000.),
@@ -3565,10 +3561,8 @@ fn comments_start_from_the_keyboard_and_mark_the_view(cx: &mut TestAppContext) {
         let workbench = workbench.read(cx);
         let view = workbench.layout().panes()[1].id;
         let preview = workbench.editing.open[&(view, workspace.into(), plan.into())]
-            .preview
+            .rendered
             .clone()
-            .unwrap()
-            .downcast::<crate::shared::preview::Preview>()
             .unwrap();
         preview.read(cx).marks().to_vec()
     });
@@ -3604,13 +3598,13 @@ fn comments_start_from_the_keyboard_and_mark_the_view(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         let view = workbench.read(cx).layout().panes()[1].id;
         let preview = workbench.read(cx).editing.open[&(view, workspace.into(), plan.into())]
-            .preview
+            .rendered
             .clone()
-            .unwrap()
-            .downcast::<crate::shared::preview::Preview>()
             .unwrap();
         workbench.update(cx, |workbench, cx| workbench.focus_pane(view, window, cx));
-        preview.update(cx, |preview, cx| preview.select_all(cx));
+        preview.update(cx, |preview, cx| {
+            preview.select_all(window, cx);
+        });
         window.render_frame(cx);
         window.click("add-comment", cx);
     })

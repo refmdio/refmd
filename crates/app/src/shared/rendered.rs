@@ -38,6 +38,10 @@ use crate::i18n::tr;
 
 type PendingClick = Rc<Cell<Option<(usize, Point<Pixels>)>>>;
 
+/// Emitted after the rendered/view page scrolls, so a split view keeps the
+/// paired plain-Markdown editor in step.
+pub struct Scrolled;
+
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
     editor: Entity<DocumentEditor<B>>,
@@ -343,8 +347,39 @@ impl<B: Hooks> RenderedEditor<B> {
         self.read_only
     }
 
+    /// Updates displayed text directly for a read-only view (e.g. the view pane
+    /// of a split view following live edits in the source pane).
+    pub fn preview_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.read_only && self.text != text {
+            self.set_text_local(text);
+            cx.notify();
+        }
+    }
+
     pub fn scroll_offset(&self) -> Point<Pixels> {
         self.scroll.offset()
+    }
+
+    pub fn scroll_fraction(&self) -> Option<f32> {
+        super::preview::scroll_fraction(-self.scroll.offset().y, self.scroll.max_offset().y)
+    }
+
+    pub fn set_scroll_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        let range = self.scroll.max_offset().y;
+        if range > px(1.) {
+            self.scroll
+                .set_offset(point(px(0.), -range * fraction.clamp(0., 1.)));
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn image_ready(&self, id: super::model::ItemId, cx: &App) -> bool {
+        self.views.values().any(|view| {
+            view.clone()
+                .downcast::<super::preview::Preview>()
+                .is_ok_and(|preview| preview.read(cx).image_ready(id))
+        })
     }
 
     /// The bytes of the text being edited as Markdown, if a block is.
@@ -2521,6 +2556,8 @@ impl<B: Hooks> Focusable for RenderedEditor<B> {
     }
 }
 
+impl<B: Hooks> EventEmitter<Scrolled> for RenderedEditor<B> {}
+
 impl<B: Hooks> Render for RenderedEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editor.read(cx).is_pending() {
@@ -2615,6 +2652,9 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |_, _, cx| cx.emit(Scrolled));
+            }))
             .flex()
             .flex_col()
             .items_center()

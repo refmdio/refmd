@@ -737,16 +737,12 @@ impl Workbench {
         self.open_settings(Some("account"), window, cx);
     }
 
-    /// The preview of the open document, while it is shown.
-    pub fn preview(&self) -> Option<Entity<Preview>> {
+    /// The read-only rendered view of the open document, while View mode is shown.
+    pub fn preview(&self) -> Option<Entity<crate::shared::rendered::RenderedEditor<Backend>>> {
         if self.mode() != Some(crate::shared::layout::Mode::Preview) {
             return None;
         }
-        self.active_tab()?
-            .preview
-            .clone()?
-            .downcast::<Preview>()
-            .ok()
+        self.active_tab()?.rendered.clone()
     }
 
     /// Asks for a file and attaches it to the open document at the cursor.

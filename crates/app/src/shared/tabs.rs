@@ -48,8 +48,6 @@ pub struct OpenTab<B: Hooks> {
     /// its plugin is missing or its text needs mending.
     pub as_text: bool,
     pub rendered: Option<Entity<RenderedEditor<B>>>,
-    /// The client's preview, when it has one.
-    pub preview: Option<AnyView>,
     /// A plugin's preview for a matching Markdown document (section 6.12).
     pub plugin_preview: Option<(String, String, Entity<super::plugins::view::PluginView>)>,
     /// Whether the user switched back to the client's own preview.
@@ -462,7 +460,6 @@ impl<B: Hooks> Workbench<B> {
                     view,
                     as_text: false,
                     rendered: None,
-                    preview: None,
                     plugin_preview: None,
                     use_builtin_preview: false,
                     _subscriptions: subscriptions,
@@ -509,47 +506,25 @@ impl<B: Hooks> Workbench<B> {
                     let input = rendered.read(cx).input().clone();
                     let subscription = cx.observe(&input, |this, _, cx| this.selection_moved(cx));
                     let links = super::doclinks::watch(&input, window, cx);
+                    let scrolled = cx.subscribe(
+                        &rendered,
+                        move |this, _, _: &super::rendered::Scrolled, cx| {
+                            this.view_scrolled(key, cx)
+                        },
+                    );
                     if let Some(open) = self.editing.open.get_mut(&key) {
                         open.rendered = Some(rendered);
                         open._subscriptions.push(subscription);
                         open._subscriptions.push(links);
+                        open._subscriptions.push(scrolled);
                     }
                     self.show_carets((key.1, key.2), cx);
-                }
-                if mode == Mode::Preview {
-                    let text: SharedString = editor.read(cx).body().read(cx).value();
-                    let existing_preview = self
-                        .editing
-                        .open
-                        .get(&key)
-                        .and_then(|open| open.preview.clone());
-                    match existing_preview {
-                        Some(view) => B::update_markdown_view(&view, text, cx),
-                        None => {
-                            let view = B::markdown_view(&self.backend, text, key.1, window, cx);
-                            let scrolled = view
-                                .clone()
-                                .and_then(|view| view.downcast::<super::preview::Preview>().ok())
-                                .map(|preview| {
-                                    cx.subscribe(
-                                        &preview,
-                                        move |this, _, _: &super::preview::Scrolled, cx| {
-                                            this.view_scrolled(key, cx)
-                                        },
-                                    )
-                                });
-                            if let Some(open) = self.editing.open.get_mut(&key) {
-                                open.preview = view;
-                                open._subscriptions.extend(scrolled);
-                            }
-                        }
-                    }
                 }
             }
         }
     }
 
-    /// Shows the tab's current text in its preview, if it has one.
+    /// Shows the tab's current text in its plugin preview, if it has one.
     fn follow_preview(&mut self, key: TabKey, cx: &mut Context<Self>) {
         let Some(open) = self.editing.open.get(&key) else {
             return;
@@ -563,9 +538,6 @@ impl<B: Hooks> Workbench<B> {
             && !open.use_builtin_preview
         {
             plugin_preview.update(cx, |view, cx| view.send_text(&text, selection, cx));
-        }
-        if let Some(view) = open.preview.clone() {
-            B::update_markdown_view(&view, text, cx);
         }
     }
 
@@ -790,21 +762,21 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// The view of a split view, and its preview, that follows the pane of
+    /// The view of a split view, and its rendered view, that follows the pane of
     /// `key` and shows the same document.
-    fn view_of(&self, key: TabKey) -> Option<(PaneId, Entity<super::preview::Preview>)> {
+    fn view_of(&self, key: TabKey) -> Option<(PaneId, Entity<RenderedEditor<B>>)> {
         let view = self.editing.layout.follower_of(key.0)?;
         let shown = self.editing.layout.pane(view)?.active_tab()?;
         if shown.mode != Mode::Preview || shown.document() != Some((key.1, key.2)) {
             return None;
         }
-        let preview = self
+        let rendered = self
             .editing
             .open
             .get(&(view, key.1, key.2))?
-            .preview
+            .rendered
             .clone()?;
-        Some((view, preview.downcast::<super::preview::Preview>().ok()?))
+        Some((view, rendered))
     }
 
     /// Whether a split view's pane `pane` was just scrolled to `fraction` to
@@ -891,15 +863,16 @@ impl<B: Hooks> Workbench<B> {
         else {
             return;
         };
-        let views: Vec<AnyView> = self
+        let views: Vec<Entity<RenderedEditor<B>>> = self
             .editing
             .open
             .iter()
             .filter(|(key, _)| (key.1, key.2) == (from.1, from.2) && **key != from)
-            .filter_map(|(_, open)| open.preview.clone())
+            .filter_map(|(_, open)| open.rendered.clone())
             .collect();
         for view in views {
-            B::update_markdown_view(&view, text.clone(), cx);
+            let next = text.to_string();
+            view.update(cx, |rendered, cx| rendered.preview_text(next, cx));
         }
     }
 

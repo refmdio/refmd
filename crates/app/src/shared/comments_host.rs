@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-use super::comments::{Mark, MemberComments};
+use super::comments::MemberComments;
 use super::comments_view::{CommentsEvent, CommentsView};
 use super::layout::Mode;
 use super::model::ItemId;
@@ -98,14 +98,7 @@ impl<B: Hooks> Workbench<B> {
         let tab = self.editing.layout.active_tab()?;
         let open = self.active_tab()?;
         match tab.mode {
-            Mode::Preview => open
-                .preview
-                .clone()?
-                .downcast::<super::preview::Preview>()
-                .ok()?
-                .read(cx)
-                .selection(cx),
-            Mode::Rendered => open.rendered.as_ref()?.read(cx).selected_chars(cx),
+            Mode::Preview | Mode::Rendered => open.rendered.as_ref()?.read(cx).selected_chars(cx),
             Mode::Source => open.editor.read(cx).selected_chars(cx),
         }
     }
@@ -223,15 +216,9 @@ impl<B: Hooks> Workbench<B> {
         let Some(open) = self.active_tab() else {
             return;
         };
-        let (editor, preview) = (open.editor.clone(), open.preview.clone());
-        match (tab.mode, preview) {
-            (Mode::Preview, Some(preview)) => {
-                if let Ok(preview) = preview.downcast::<super::preview::Preview>() {
-                    preview.update(cx, |preview, cx| preview.reveal(range, cx));
-                }
-            }
-            _ => editor.update(cx, |editor, cx| editor.reveal(range, window, cx)),
-        }
+        let editor = open.editor.clone();
+        let _ = tab;
+        editor.update(cx, |editor, cx| editor.reveal(range, window, cx));
     }
 
     /// Marks a document's commented ranges in every pane that shows it.
@@ -247,25 +234,13 @@ impl<B: Hooks> Workbench<B> {
             .open
             .iter()
             .filter(|(key, _)| (key.1, key.2) == document)
-            .map(|(_, open)| {
-                (
-                    open.editor.clone(),
-                    open.preview.clone(),
-                    open.rendered.clone(),
-                )
-            })
+            .map(|(_, open)| (open.editor.clone(), open.rendered.clone()))
             .collect();
-        for (editor, preview, rendered) in open {
+        for (editor, rendered) in open {
             editor.update(cx, |editor, cx| editor.set_comment_marks(&marks, cx));
             if let Some(rendered) = rendered {
                 let marks = marks.clone();
                 rendered.update(cx, |rendered, cx| rendered.set_marks(marks, cx));
-            }
-            if let Some(preview) =
-                preview.and_then(|view| view.downcast::<super::preview::Preview>().ok())
-            {
-                let marks: Vec<Mark> = marks.clone();
-                preview.update(cx, |preview, cx| preview.set_marks(marks, cx));
             }
         }
     }

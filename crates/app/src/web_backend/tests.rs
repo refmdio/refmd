@@ -663,8 +663,7 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let shown = |cx: &mut TestAppContext| {
         cx.read(|cx| {
-            let preview = workbench.read(cx).active_tab()?.preview.clone()?;
-            let preview = preview.downcast::<crate::shared::preview::Preview>().ok()?;
+            let preview = workbench.read(cx).active_tab()?.rendered.clone()?;
             Some(preview.read(cx).text().to_owned())
         })
     };
