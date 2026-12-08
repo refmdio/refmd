@@ -1772,3 +1772,102 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
         Some("Guest Alice")
     );
 }
+
+#[gpui_kit::test]
+fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let workspace = encode_id(&[1; 16]);
+    let resource = encode_id(&[2; 16]);
+    {
+        let mut w = worker.0.borrow_mut();
+        w.workspaces.push(Workspace {
+            id: workspace.clone(),
+            name: Some("Team".into()),
+            pending: false,
+            can_edit: true,
+        });
+        w.documents.insert(
+            workspace.clone(),
+            vec![Document {
+                id: resource.clone(),
+                title: "Doc".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            }],
+        );
+        w.texts
+            .insert((workspace.clone(), resource.clone()), "First\nSecond".into());
+    }
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| {
+                let mut wb = Workbench::new(backend, window, cx);
+                wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
+                wb.open_initial_document(ItemId([2; 16]), window, cx);
+                wb
+            })
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rendered = workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .expect("opened in Rendered mode");
+        assert_eq!(rendered.read(cx).text(), "First\nSecond");
+        // Focus first line as if member is editing line 0.
+        rendered.update(cx, |r, cx| r.edit_unit(0, false, window, cx));
+    })
+    .unwrap();
+
+    // Remote (guest) edits the document and worker emits Changed.
+    worker.0.borrow_mut().texts.insert(
+        (workspace.clone(), resource.clone()),
+        "First edited\nSecond edited".into(),
+    );
+    backend.report(WorkerMessage::Changed {
+        workspaces: Vec::new(),
+        documents: vec![(workspace.clone(), resource.clone())],
+        accounts: Vec::new(),
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rendered = workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .unwrap();
+        assert_eq!(
+            rendered.read(cx).text(),
+            "First edited\nSecond edited",
+            "RenderedEditor must reflect live remote edits"
+        );
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "First edited",
+            "Active line input must also reflect live remote edits"
+        );
+    })
+    .unwrap();
+}

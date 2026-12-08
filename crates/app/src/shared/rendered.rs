@@ -2933,26 +2933,49 @@ impl<B: Hooks> RenderedEditor<B> {
         {
             self.active = None;
         }
-        if let Some(active) = self.active.clone() {
+        let prev_active = self.active.clone();
+        let old_caret = self.input.read(cx).cursor();
+        let mapped = prev_active.as_ref().map(|active| {
             let start = boundary(&current, map_offset(&self.text, &current, active.start));
-            let end = boundary(&current, map_offset(&self.text, &current, active.end)).max(start);
-            let source = current[start..end].to_owned();
+            let caret = boundary(
+                &current,
+                map_offset(&self.text, &current, active.start + old_caret),
+            );
+            (start, caret)
+        });
+        self.set_text_local(current);
+        if let Some((mapped_start, mapped_caret)) = mapped {
+            // Snap the active range to the full enclosing live unit so text
+            // inserted at the start or end of the active line by a remote
+            // collaborator is included in the active input instead of hidden
+            // outside `start..end`.
+            let new_range = self
+                .units
+                .iter()
+                .find(|u| mapped_start >= u.range.start && mapped_start <= u.range.end)
+                .or_else(|| {
+                    self.units
+                        .iter()
+                        .find(|u| mapped_caret >= u.range.start && mapped_caret <= u.range.end)
+                })
+                .map(|u| u.range.clone())
+                .unwrap_or(0..self.text.len());
+            let source = self.text[new_range.clone()].to_owned();
+            let local_caret = boundary(&source, mapped_caret.saturating_sub(new_range.start));
+            self.preferred_col = None;
+            self.active = Some(new_range);
             let value = self.input.read(cx).value().to_string();
             if source != value {
-                let caret = map_offset(&value, &source, self.input.read(cx).cursor());
                 let focused = self.input.focus_handle(cx).is_focused(window);
                 self.input.update(cx, |input, cx| {
                     input.set_value(source.clone(), window, cx);
                     if focused {
-                        let (line, column) = line_and_column(&source, caret);
+                        let (line, column) = line_and_column(&source, local_caret);
                         input.set_cursor_position(Position::new(line, column), window, cx);
                     }
                 });
             }
-            self.preferred_col = None;
-        self.active = Some(start..end);
         }
-        self.set_text_local(current);
         self.decorate(cx);
         cx.notify();
     }
