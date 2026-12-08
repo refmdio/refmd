@@ -17,6 +17,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Position, TextareaState,
 };
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -2573,23 +2574,28 @@ impl<B: Hooks> Render for RenderedEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editor.read(cx).is_pending() {
             return div()
-                .id("rendered-editor")
-                .test_support()
-                .key_context("RenderedEditor")
-                .track_focus(&self.focus)
+                .relative()
                 .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .themed(&editor_chain("rendered"), cx)
                 .child(
-                    h_flex()
-                        .gap_2()
+                    div()
+                        .id("rendered-editor")
+                        .test_support()
+                        .key_context("RenderedEditor")
+                        .track_focus(&self.focus)
+                        .size_full()
+                        .flex()
                         .items_center()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(Spinner::new().color(cx.theme().muted_foreground))
-                        .child(tr("editor.loading")),
+                        .justify_center()
+                        .themed(&editor_chain("rendered"), cx)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(Spinner::new().color(cx.theme().muted_foreground))
+                                .child(tr("editor.loading")),
+                        ),
                 );
         }
         let doc_editable = self.editor.read(cx).editable();
@@ -2649,7 +2655,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let empty = self.units.is_empty() && active.is_none();
         let title = self.editor.read(cx).title_input().clone();
         let editor = self.editor.clone();
-        div()
+        let scroll_area = div()
             .id("rendered-editor")
             .test_support()
             .key_context("RenderedEditor")
@@ -2731,7 +2737,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                         this.edit_range(0..end, true, window, cx)
                     }),
                 )
-            })
+            });
+        div()
+            .relative()
+            .size_full()
+            .child(scroll_area)
+            .vertical_scrollbar(&self.scroll)
             .children(self.editor.read(cx).render_nvim_cmdline(cx))
     }
 }
