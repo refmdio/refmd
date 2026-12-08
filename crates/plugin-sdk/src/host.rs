@@ -351,12 +351,18 @@ pub fn folder_create(
 }
 
 pub fn folder_rename(folder: &str, title: &str) -> Result<(), Error> {
-    let _: Value = call("folder.rename", &json!({ "folder": folder, "title": title }))?;
+    let _: Value = call(
+        "folder.rename",
+        &json!({ "folder": folder, "title": title }),
+    )?;
     Ok(())
 }
 
 pub fn folder_move(folder: &str, parent: Option<&str>) -> Result<(), Error> {
-    let _: Value = call("folder.move", &json!({ "folder": folder, "parent": parent }))?;
+    let _: Value = call(
+        "folder.move",
+        &json!({ "folder": folder, "parent": parent }),
+    )?;
     Ok(())
 }
 

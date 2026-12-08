@@ -436,8 +436,7 @@ impl<B: Hooks> Workbench<B> {
                                 .iter()
                                 .find(|item| item.resource == resource)
                                 .map(|item| item.kind.clone());
-                            if let Some((plugin, id)) =
-                                kind.as_deref().and_then(super::parse_kind)
+                            if let Some((plugin, id)) = kind.as_deref().and_then(super::parse_kind)
                             {
                                 let view = cx.new(|cx| {
                                     PluginView::open(
@@ -493,7 +492,9 @@ impl<B: Hooks> Workbench<B> {
             return;
         }
         if let Some((_, position)) = self.plugins.pending_position.take() {
-            editor.update(cx, |editor, cx| editor.reveal_position(&position, window, cx));
+            editor.update(cx, |editor, cx| {
+                editor.reveal_position(&position, window, cx)
+            });
         }
     }
 
@@ -598,7 +599,12 @@ impl<B: Hooks> Workbench<B> {
             .chain(self.plugins.left_view.iter().map(|(_, view)| view.clone()))
             .chain(self.plugins.fullscreen.iter().cloned())
             .chain(self.plugins.panes.iter().map(|(_, view)| view.clone()))
-            .chain(self.plugins.status_items.iter().map(|(_, view)| view.clone()))
+            .chain(
+                self.plugins
+                    .status_items
+                    .iter()
+                    .map(|(_, view)| view.clone()),
+            )
             .chain(
                 self.plugins
                     .doc_headers
@@ -613,12 +619,11 @@ impl<B: Hooks> Workbench<B> {
                     .values()
                     .filter_map(|open| open.view.clone()),
             )
-            .chain(
-                self.editing
-                    .open
-                    .values()
-                    .filter_map(|open| open.plugin_preview.as_ref().map(|(_, _, view)| view.clone())),
-            )
+            .chain(self.editing.open.values().filter_map(|open| {
+                open.plugin_preview
+                    .as_ref()
+                    .map(|(_, _, view)| view.clone())
+            }))
             .collect()
     }
 

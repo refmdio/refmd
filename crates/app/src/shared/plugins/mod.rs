@@ -116,9 +116,12 @@ impl Position {
         } else {
             At::Offset(value["offset"].as_u64()? as usize)
         };
-        let select = value
-            .get("select")
-            .and_then(|select| Some((select["start"].as_u64()? as usize, select["end"].as_u64()? as usize)));
+        let select = value.get("select").and_then(|select| {
+            Some((
+                select["start"].as_u64()? as usize,
+                select["end"].as_u64()? as usize,
+            ))
+        });
         Some(Self { at, select })
     }
 
@@ -126,11 +129,7 @@ impl Position {
     pub fn offset_in(&self, text: &str) -> usize {
         let offset = match &self.at {
             At::Offset(offset) => *offset,
-            At::Line(line) => text
-                .split_inclusive('\n')
-                .take(*line)
-                .map(str::len)
-                .sum(),
+            At::Line(line) => text.split_inclusive('\n').take(*line).map(str::len).sum(),
             At::Heading(heading) => refmd_markdown::outline::headings(text)
                 .into_iter()
                 .find(|found| found.text.eq_ignore_ascii_case(heading.trim()))
@@ -648,9 +647,11 @@ impl DocumentMatch {
                 props.iter().any(|prop| {
                     prop.key.eq_ignore_ascii_case("tags")
                         && match &prop.value {
-                            refmd_markdown::front_matter::Value::List(list) => list
-                                .iter()
-                                .any(|tag| tag.trim_start_matches('#').eq_ignore_ascii_case(wanted)),
+                            refmd_markdown::front_matter::Value::List(list) => {
+                                list.iter().any(|tag| {
+                                    tag.trim_start_matches('#').eq_ignore_ascii_case(wanted)
+                                })
+                            }
                             refmd_markdown::front_matter::Value::Text(tag) => {
                                 tag.trim_start_matches('#').eq_ignore_ascii_case(wanted)
                             }

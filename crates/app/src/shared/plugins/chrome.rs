@@ -331,9 +331,7 @@ impl<B: Hooks> Workbench<B> {
                         continue;
                     };
                     let dec = merged.entry(item.to_owned()).or_default();
-                    if dec.icon.is_none()
-                        && entry.get("icon").is_some_and(|icon| !icon.is_null())
-                    {
+                    if dec.icon.is_none() && entry.get("icon").is_some_and(|icon| !icon.is_null()) {
                         dec.icon = Some(PluginIcon::parse(&entry["icon"]));
                     }
                     if dec.color.is_none()

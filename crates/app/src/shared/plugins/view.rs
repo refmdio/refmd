@@ -742,9 +742,9 @@ impl PluginView {
             return;
         }
         self.sending_text = true;
-        let delay = self.last_text_sent.and_then(|last| {
-            std::time::Duration::from_millis(50).checked_sub(last.elapsed())
-        });
+        let delay = self
+            .last_text_sent
+            .and_then(|last| std::time::Duration::from_millis(50).checked_sub(last.elapsed()));
         cx.spawn(async move |this, cx| {
             if let Some(delay) = delay {
                 cx.background_executor().timer(delay).await;
@@ -766,9 +766,13 @@ impl PluginView {
                             params["text"] = text.into();
                         }
                         this.give(&mut params);
-                        let reply =
-                            this.host
-                                .request(&this.plugin, "view.text", params, this.context(), cx);
+                        let reply = this.host.request(
+                            &this.plugin,
+                            "view.text",
+                            params,
+                            this.context(),
+                            cx,
+                        );
                         Some((this.host.clone(), reply))
                     })
                     .ok()

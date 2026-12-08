@@ -13,9 +13,7 @@ use serde_json::{Value, json};
 
 use super::decorations::Decoration;
 use super::view::PluginView;
-use super::{
-    document_id, editor_keys, editor_paste_handlers, enabled, inline_parts,
-};
+use super::{document_id, editor_keys, editor_paste_handlers, enabled, inline_parts};
 use crate::shared::theme_parts::dialog_part;
 use crate::shared::workbench::{Hooks, Workbench};
 
@@ -49,8 +47,7 @@ pub fn block_context(text: &str, offset: usize) -> (&'static str, Range<usize>) 
         let trimmed = line.trim();
         let inside = offset >= pos && (offset < end || (end == text.len() && offset == end));
         if let Some((ch, count, start)) = fence {
-            let closes = trimmed.len() >= count
-                && trimmed.chars().all(|c| c == ch);
+            let closes = trimmed.len() >= count && trimmed.chars().all(|c| c == ch);
             if closes {
                 if offset >= start && offset <= end {
                     return ("code", start..end);
@@ -92,15 +89,24 @@ pub fn block_context(text: &str, offset: usize) -> (&'static str, Range<usize>) 
         return ("heading", line_range);
     }
     if trimmed.starts_with('|') {
-        return ("table", expand_block(text, line_range, |l| l.trim_start().starts_with('|')));
+        return (
+            "table",
+            expand_block(text, line_range, |l| l.trim_start().starts_with('|')),
+        );
     }
     if is_list_item(trimmed) {
-        return ("list", expand_block(text, line_range, |l| {
-            let t = l.trim_start();
-            is_list_item(t) || (!t.is_empty() && l.starts_with([' ', '\t']))
-        }));
+        return (
+            "list",
+            expand_block(text, line_range, |l| {
+                let t = l.trim_start();
+                is_list_item(t) || (!t.is_empty() && l.starts_with([' ', '\t']))
+            }),
+        );
     }
-    ("paragraph", expand_block(text, line_range, |l| !l.trim().is_empty()))
+    (
+        "paragraph",
+        expand_block(text, line_range, |l| !l.trim().is_empty()),
+    )
 }
 
 fn is_heading(trimmed: &str) -> bool {
@@ -133,9 +139,7 @@ fn expand_block(text: &str, seed: Range<usize>, keep: impl Fn(&str) -> bool) -> 
     }
     let mut end = seed.end;
     while end < text.len() {
-        let next_end = text[end..]
-            .find('\n')
-            .map_or(text.len(), |i| end + i + 1);
+        let next_end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
         if keep(&text[end..next_end]) {
             end = next_end;
         } else {
@@ -426,7 +430,9 @@ impl<B: Hooks> Workbench<B> {
         });
         let replies: Vec<_> = matching
             .into_iter()
-            .map(|plugin| host.request(&plugin, "editor.key", params.clone(), vec![doc.clone()], cx))
+            .map(|plugin| {
+                host.request(&plugin, "editor.key", params.clone(), vec![doc.clone()], cx)
+            })
             .collect();
         cx.spawn_in(window, async move |this, cx| {
             for reply in replies {
@@ -516,7 +522,13 @@ impl<B: Hooks> Workbench<B> {
         let replies: Vec<_> = matching
             .into_iter()
             .map(|plugin| {
-                host.request(&plugin, "editor.paste", params.clone(), vec![doc.clone()], cx)
+                host.request(
+                    &plugin,
+                    "editor.paste",
+                    params.clone(),
+                    vec![doc.clone()],
+                    cx,
+                )
             })
             .collect();
         let backend = self.backend.clone();
@@ -550,7 +562,8 @@ impl<B: Hooks> Workbench<B> {
                         } else {
                             format!("[{name}](attachment:{})", id.encode())
                         };
-                        insert = insert.replace(&format!("{{{{attachment:{}}}}}", index + 1), &link);
+                        insert =
+                            insert.replace(&format!("{{{{attachment:{}}}}}", index + 1), &link);
                     }
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -598,7 +611,12 @@ impl<B: Hooks> Workbench<B> {
                 )
             });
             if let Ok(answer) = reply.await {
-                out.extend(parse_inline_results(&part.plugin, &part.id, &matches, &answer));
+                out.extend(parse_inline_results(
+                    &part.plugin,
+                    &part.id,
+                    &matches,
+                    &answer,
+                ));
             }
         }
         out

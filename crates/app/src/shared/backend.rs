@@ -135,12 +135,7 @@ pub trait Backend: 'static {
     }
 
     /// Attaches raw bytes to a document, returning the new attachment's id.
-    fn attach_bytes(
-        &self,
-        _workspace: ItemId,
-        _resource: ItemId,
-        _data: Vec<u8>,
-    ) -> Reply<ItemId> {
+    fn attach_bytes(&self, _workspace: ItemId, _resource: ItemId, _data: Vec<u8>) -> Reply<ItemId> {
         unsupported()
     }
 

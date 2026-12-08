@@ -225,10 +225,15 @@ impl<B: Hooks> Workbench<B> {
                 tr("command.split_down"),
                 move |this, window, cx| this.split_tab(pane, index, pane, Side::Bottom, window, cx),
             ));
-        if let Some(doc) = workbench
-            .upgrade()
-            .and_then(|wb| wb.read(cx).editing.layout.pane(pane)?.tabs.get(index)?.document())
-        {
+        if let Some(doc) = workbench.upgrade().and_then(|wb| {
+            wb.read(cx)
+                .editing
+                .layout
+                .pane(pane)?
+                .tabs
+                .get(index)?
+                .document()
+        }) {
             menu = Self::with_plugin_menu_commands(
                 workbench,
                 menu,

@@ -845,9 +845,7 @@ pub enum Start {
     /// The browser has no session with the server.
     SignedOut,
     /// The user has no account yet; this browser can create it.
-    NeedsAccount {
-        recovery_key: String,
-    },
+    NeedsAccount { recovery_key: String },
     /// The user's account was created on another device, which must add this
     /// browser.
     OtherDevice,

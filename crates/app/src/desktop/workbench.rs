@@ -287,15 +287,15 @@ impl Hooks for Backend {
             .unwrap_or_else(|| dirs_home().join(".cache"))
             .join("refmd/nvim")
             .join(super::nvim::NVIM_WASM_VERSION);
-        let candidates = [
-            std::path::PathBuf::from("priv/static/nvim"),
-            root.clone(),
-        ];
+        let candidates = [std::path::PathBuf::from("priv/static/nvim"), root.clone()];
         let dir = candidates
             .into_iter()
-            .find(|d| d.join("nvim-opt.wasm").exists() && d.join("nvim-runtime-min.tar.gz").exists())
+            .find(|d| {
+                d.join("nvim-opt.wasm").exists() && d.join("nvim-runtime-min.tar.gz").exists()
+            })
             .ok_or_else(|| {
-                "Neovim assets not found (run `mix refmd.nvim_assets` or install nvim-opt.wasm)".to_owned()
+                "Neovim assets not found (run `mix refmd.nvim_assets` or install nvim-opt.wasm)"
+                    .to_owned()
             })?;
         super::nvim::extract_runtime(&dir.join("nvim-runtime-min.tar.gz"), &root)?;
         let nvim = super::nvim::DesktopNvim::start(&dir.join("nvim-opt.wasm"), &root)?;

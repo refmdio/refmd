@@ -197,12 +197,7 @@ impl CompletionProvider for Suggestions {
                 let Ok(answer) = reply.await else {
                     continue;
                 };
-                for item in answer["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .take(MOST)
-                {
+                for item in answer["items"].as_array().into_iter().flatten().take(MOST) {
                     let Some(label) = item["label"].as_str() else {
                         continue;
                     };

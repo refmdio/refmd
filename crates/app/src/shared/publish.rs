@@ -277,7 +277,9 @@ pub async fn prepare(
                     Rendered::Pending => *slot = Some(Err("the plugin took too long".to_owned())),
                     Rendered::Failed(error) => *slot = Some(Err(error)),
                     Rendered::View { .. } => {
-                        *slot = Some(Err("interactive views are not published as images".to_owned()))
+                        *slot = Some(Err(
+                            "interactive views are not published as images".to_owned()
+                        ))
                     }
                     Rendered::Image(image, _, _) => {
                         let image = image.clone();

@@ -403,12 +403,7 @@ impl WebShell {
 
     /// Starts over with a new account for the signed-in user, who lost every
     /// device and the recovery key, then shows its recovery key once.
-    fn reset_account(
-        &mut self,
-        display_name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn reset_account(&mut self, display_name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge() else {
             return;
         };

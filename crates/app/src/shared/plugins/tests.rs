@@ -269,7 +269,10 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
 
     let md = "---\ntitle: Doc\n---\n# Heading\n\n| a | b |\n| - | - |\n\n- item\n\n```rust\nlet x = 1;\n```\n\n$$\nx^2\n$$\n\nPlain text\n";
     assert_eq!(block_context(md, 5).0, "front_matter");
-    assert_eq!(block_context(md, md.find("# Heading").unwrap() + 2).0, "heading");
+    assert_eq!(
+        block_context(md, md.find("# Heading").unwrap() + 2).0,
+        "heading"
+    );
     assert_eq!(block_context(md, md.find("| a").unwrap() + 1).0, "table");
     assert_eq!(block_context(md, md.find("- item").unwrap() + 2).0, "list");
     assert_eq!(block_context(md, md.find("let x").unwrap()).0, "code");
@@ -374,9 +377,7 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
     )];
     assert_eq!(attachment_viewers(&viewers_plugin).len(), 1);
     assert_eq!(
-        viewer_for(&viewers_plugin, "application/pdf")
-            .unwrap()
-            .id,
+        viewer_for(&viewers_plugin, "application/pdf").unwrap().id,
         "pdf"
     );
     assert!(viewer_for(&viewers_plugin, "image/png").is_none());

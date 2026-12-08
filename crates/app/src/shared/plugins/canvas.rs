@@ -6,7 +6,9 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -139,7 +141,11 @@ impl Shape {
             fill: value["fill"].as_str().map(str::to_owned),
             stroke_width: value["stroke_width"]
                 .as_f64()
-                .or_else(|| value["width"].as_f64().filter(|_| matches!(kind, ShapeKind::Path | ShapeKind::Line | ShapeKind::Arrow)))
+                .or_else(|| {
+                    value["width"].as_f64().filter(|_| {
+                        matches!(kind, ShapeKind::Path | ShapeKind::Line | ShapeKind::Arrow)
+                    })
+                })
                 .unwrap_or(2.) as f32,
             text: value["text"].as_str().map(str::to_owned),
             src: value["src"].as_str().map(str::to_owned),
@@ -152,12 +158,8 @@ impl Shape {
             "kind": self.kind.as_str(),
         });
         if !self.points.is_empty() {
-            obj["points"] = Value::Array(
-                self.points
-                    .iter()
-                    .map(|(x, y)| json!([*x, *y]))
-                    .collect(),
-            );
+            obj["points"] =
+                Value::Array(self.points.iter().map(|(x, y)| json!([*x, *y])).collect());
         }
         if matches!(
             self.kind,
@@ -196,7 +198,12 @@ impl Shape {
                     max_x = max_x.max(x);
                     max_y = max_y.max(y);
                 }
-                (min_x, min_y, (max_x - min_x).max(8.), (max_y - min_y).max(8.))
+                (
+                    min_x,
+                    min_y,
+                    (max_x - min_x).max(8.),
+                    (max_y - min_y).max(8.),
+                )
             }
             _ => {
                 let w = self.width.max(16.);
@@ -258,8 +265,14 @@ pub enum CanvasEvent {
 
 enum Dragging {
     Draw(Shape),
-    Move { id: String, last: (f32, f32), moved: bool },
-    Pan { last: Point<Pixels> },
+    Move {
+        id: String,
+        last: (f32, f32),
+        moved: bool,
+    },
+    Pan {
+        last: Point<Pixels>,
+    },
 }
 
 /// Interactive drawing surface for `refmd-canvas`.
@@ -335,7 +348,12 @@ impl PluginCanvas {
         let (x, y) = self.to_canvas(event.position);
         match self.active_tool {
             Tool::Select => {
-                let hit = self.shapes.iter().rev().find(|s| s.hit(x, y)).map(|s| s.id.clone());
+                let hit = self
+                    .shapes
+                    .iter()
+                    .rev()
+                    .find(|s| s.hit(x, y))
+                    .map(|s| s.id.clone());
                 self.selected = hit.clone();
                 if let Some(id) = hit {
                     self.dragging = Some(Dragging::Move {
@@ -546,15 +564,27 @@ fn parse_color(text: Option<&str>, fallback: Hsla) -> Hsla {
     };
     let (r, g, b) = match hex.len() {
         3 => {
-            let Ok(r) = u8::from_str_radix(&hex[0..1], 16) else { return fallback };
-            let Ok(g) = u8::from_str_radix(&hex[1..2], 16) else { return fallback };
-            let Ok(b) = u8::from_str_radix(&hex[2..3], 16) else { return fallback };
+            let Ok(r) = u8::from_str_radix(&hex[0..1], 16) else {
+                return fallback;
+            };
+            let Ok(g) = u8::from_str_radix(&hex[1..2], 16) else {
+                return fallback;
+            };
+            let Ok(b) = u8::from_str_radix(&hex[2..3], 16) else {
+                return fallback;
+            };
             (r * 17, g * 17, b * 17)
         }
         6 => {
-            let Ok(r) = u8::from_str_radix(&hex[0..2], 16) else { return fallback };
-            let Ok(g) = u8::from_str_radix(&hex[2..4], 16) else { return fallback };
-            let Ok(b) = u8::from_str_radix(&hex[4..6], 16) else { return fallback };
+            let Ok(r) = u8::from_str_radix(&hex[0..2], 16) else {
+                return fallback;
+            };
+            let Ok(g) = u8::from_str_radix(&hex[2..4], 16) else {
+                return fallback;
+            };
+            let Ok(b) = u8::from_str_radix(&hex[4..6], 16) else {
+                return fallback;
+            };
             (r, g, b)
         }
         _ => return fallback,
@@ -601,7 +631,14 @@ fn paint_shape(
                 .as_deref()
                 .map(|f| parse_color(Some(f), transparent_black()))
                 .unwrap_or_else(transparent_black);
-            window.paint_quad(quad(b, px(2.), bg, Edges::all(sw), stroke, BorderStyle::Solid));
+            window.paint_quad(quad(
+                b,
+                px(2.),
+                bg,
+                Edges::all(sw),
+                stroke,
+                BorderStyle::Solid,
+            ));
         }
         ShapeKind::Ellipse => {
             let b = Bounds::new(
@@ -614,7 +651,14 @@ fn paint_shape(
                 .as_deref()
                 .map(|f| parse_color(Some(f), transparent_black()))
                 .unwrap_or_else(transparent_black);
-            window.paint_quad(quad(b, radius, bg, Edges::all(sw), stroke, BorderStyle::Solid));
+            window.paint_quad(quad(
+                b,
+                radius,
+                bg,
+                Edges::all(sw),
+                stroke,
+                BorderStyle::Solid,
+            ));
         }
         ShapeKind::Path | ShapeKind::Line | ShapeKind::Arrow => {
             if shape.points.len() >= 2 {
@@ -759,9 +803,9 @@ impl Render for PluginCanvas {
                             this.on_down(event, window, cx)
                         }),
                     )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        this.on_move(event, cx)
-                    }))
+                    .on_mouse_move(
+                        cx.listener(|this, event: &MouseMoveEvent, _, cx| this.on_move(event, cx)),
+                    )
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.on_up(cx)),

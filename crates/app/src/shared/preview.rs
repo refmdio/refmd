@@ -305,8 +305,11 @@ pub struct Preview {
     marked: Option<(SharedString, Vec<Mark>)>,
     /// Plugin host and cached interactive views for code block renderers (6.3).
     plugin_host: Option<super::plugins::Host>,
-    block_views:
-        std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Entity<super::plugins::view::PluginView>>>>,
+    block_views: std::rc::Rc<
+        std::cell::RefCell<
+            std::collections::HashMap<String, Entity<super::plugins::view::PluginView>>,
+        >,
+    >,
 }
 
 /// The view was scrolled by the user.

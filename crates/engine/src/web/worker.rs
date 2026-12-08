@@ -610,7 +610,14 @@ async fn create_account(
         Ok(token) => token.user,
         Err(error) => return Err(error.to_string()),
     };
-    new_account(false, &user, &display_name, &default_workspace, Some(recovery)).await
+    new_account(
+        false,
+        &user,
+        &display_name,
+        &default_workspace,
+        Some(recovery),
+    )
+    .await
 }
 
 /// Starts over with a new account for the signed-in user, who lost every

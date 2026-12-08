@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::icon::PluginIcon;
 use super::{Host, localized};
 use crate::shared::commands;
-use crate::shared::theme_parts::{chain, dialog_part, Themed as _};
+use crate::shared::theme_parts::{Themed as _, chain, dialog_part};
 use crate::shared::workbench::{Hooks, Workbench};
 
 /// How often `choice.query` is sent while the user types (section 6.2).
@@ -50,10 +50,7 @@ impl Choice {
         if id.is_empty() {
             return None;
         }
-        let placeholder = choice
-            .get("placeholder")
-            .map(localized)
-            .unwrap_or_default();
+        let placeholder = choice.get("placeholder").map(localized).unwrap_or_default();
         let items = parse_items(choice.get("items"));
         let dynamic = choice.get("search").and_then(Value::as_str) == Some("dynamic");
         let text = choice.get("text").and_then(Value::as_bool).unwrap_or(false);
@@ -302,28 +299,20 @@ impl<B: Hooks> Workbench<B> {
                                                 this.after_plugin_request(window, cx);
                                                 match answer {
                                                     Ok(value) => this.handle_command_answer(
-                                                        host,
-                                                        plugin,
-                                                        view_id,
-                                                        title,
-                                                        value,
-                                                        docs,
+                                                        host, plugin, view_id, title, value, docs,
+                                                        window, cx,
+                                                    ),
+                                                    Err(error) => crate::shared::workbench::notify(
                                                         window,
+                                                        crate::i18n::tr_with(
+                                                            "plugins.request_failed",
+                                                            &[
+                                                                ("title", &title),
+                                                                ("error", &error.message),
+                                                            ],
+                                                        ),
                                                         cx,
                                                     ),
-                                                    Err(error) => {
-                                                        crate::shared::workbench::notify(
-                                                            window,
-                                                            crate::i18n::tr_with(
-                                                                "plugins.request_failed",
-                                                                &[
-                                                                    ("title", &title),
-                                                                    ("error", &error.message),
-                                                                ],
-                                                            ),
-                                                            cx,
-                                                        )
-                                                    }
                                                 }
                                             });
                                         })

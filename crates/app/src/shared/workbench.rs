@@ -718,20 +718,38 @@ impl<B: Hooks> Workbench<B> {
         use super::nvim::NvimWorkbenchAction;
         match action {
             NvimWorkbenchAction::Save => {}
-            NvimWorkbenchAction::Vsplit => self.run_command(super::commands::Command::SplitRight, window, cx),
-            NvimWorkbenchAction::Hsplit => self.run_command(super::commands::Command::SplitDown, window, cx),
-            NvimWorkbenchAction::ClosePane => self.run_command(super::commands::Command::ClosePane, window, cx),
-            NvimWorkbenchAction::NextPane | NvimWorkbenchAction::FocusRight | NvimWorkbenchAction::FocusDown => {
+            NvimWorkbenchAction::Vsplit => {
+                self.run_command(super::commands::Command::SplitRight, window, cx)
+            }
+            NvimWorkbenchAction::Hsplit => {
+                self.run_command(super::commands::Command::SplitDown, window, cx)
+            }
+            NvimWorkbenchAction::ClosePane => {
+                self.run_command(super::commands::Command::ClosePane, window, cx)
+            }
+            NvimWorkbenchAction::NextPane
+            | NvimWorkbenchAction::FocusRight
+            | NvimWorkbenchAction::FocusDown => {
                 self.run_command(super::commands::Command::FocusNextPane, window, cx)
             }
             NvimWorkbenchAction::FocusLeft | NvimWorkbenchAction::FocusUp => {
                 self.run_command(super::commands::Command::FocusPreviousPane, window, cx)
             }
-            NvimWorkbenchAction::NextTab => self.run_command(super::commands::Command::NextTab, window, cx),
-            NvimWorkbenchAction::PrevTab => self.run_command(super::commands::Command::PreviousTab, window, cx),
-            NvimWorkbenchAction::QuickOpen => self.run_command(super::commands::Command::ShowCommands, window, cx),
-            NvimWorkbenchAction::SearchAll => self.run_command(super::commands::Command::SearchDocuments, window, cx),
-            NvimWorkbenchAction::ToggleSidebar => self.run_command(super::commands::Command::ToggleLeftSidebar, window, cx),
+            NvimWorkbenchAction::NextTab => {
+                self.run_command(super::commands::Command::NextTab, window, cx)
+            }
+            NvimWorkbenchAction::PrevTab => {
+                self.run_command(super::commands::Command::PreviousTab, window, cx)
+            }
+            NvimWorkbenchAction::QuickOpen => {
+                self.run_command(super::commands::Command::ShowCommands, window, cx)
+            }
+            NvimWorkbenchAction::SearchAll => {
+                self.run_command(super::commands::Command::SearchDocuments, window, cx)
+            }
+            NvimWorkbenchAction::ToggleSidebar => {
+                self.run_command(super::commands::Command::ToggleLeftSidebar, window, cx)
+            }
         }
     }
 

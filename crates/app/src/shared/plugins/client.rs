@@ -55,8 +55,9 @@ pub struct Caller<'a> {
 impl Caller<'_> {
     /// Whether the plugin may read a document of `workspace` and `kind`.
     fn may_read(&self, document: &str, workspace: &str, kind: &str) -> bool {
-        let own = refmd_engine_kind(kind)
-            .is_some_and(|(plugin, id)| plugin == self.plugin && self.types.iter().any(|t| t == id));
+        let own = refmd_engine_kind(kind).is_some_and(|(plugin, id)| {
+            plugin == self.plugin && self.types.iter().any(|t| t == id)
+        });
         self.context.contains(document)
             || (self.reads && self.workspaces.contains(workspace))
             || (own && self.context.contains(workspace))
@@ -147,7 +148,12 @@ impl ClientCalls {
 
     /// Performs a host function for `caller`, after the dispatcher checked
     /// its grants and that `commands.run` answers the user.
-    pub fn call(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value, PluginError> {
+    pub fn call(
+        &self,
+        caller: &Caller,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, PluginError> {
         match method {
             "view.update" => {
                 let instance = params["instance"].as_str().unwrap_or_default();
@@ -301,12 +307,20 @@ mod tests {
         calls.set_view("8", Some("org.other"));
         assert!(
             calls
-                .call(&caller, "view.update", &json!({ "instance": "7", "updates": [] }))
+                .call(
+                    &caller,
+                    "view.update",
+                    &json!({ "instance": "7", "updates": [] })
+                )
                 .is_ok()
         );
         assert_eq!(
             calls
-                .call(&caller, "view.update", &json!({ "instance": "8", "updates": [] }))
+                .call(
+                    &caller,
+                    "view.update",
+                    &json!({ "instance": "8", "updates": [] })
+                )
                 .unwrap_err()
                 .code,
             "denied"
@@ -316,7 +330,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             calls
-                .call(&caller, "commands.run", &json!({ "command": "format_disk" }))
+                .call(
+                    &caller,
+                    "commands.run",
+                    &json!({ "command": "format_disk" })
+                )
                 .unwrap_err()
                 .code,
             "not_found"

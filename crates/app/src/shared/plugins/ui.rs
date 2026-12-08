@@ -357,9 +357,9 @@ impl<B: Hooks> Workbench<B> {
             this.update_in(cx, |this, window, cx| {
                 this.after_plugin_request(window, cx);
                 match result {
-                    Ok(answer) => {
-                        this.handle_command_answer(host, plugin, command, title, answer, documents, window, cx)
-                    }
+                    Ok(answer) => this.handle_command_answer(
+                        host, plugin, command, title, answer, documents, window, cx,
+                    ),
                     Err(error) => crate::shared::workbench::notify(
                         window,
                         tr_with(
@@ -1208,8 +1208,8 @@ impl<B: Hooks> Workbench<B> {
         pane: crate::shared::layout::PaneId,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        use gpui_kit::component::button::{Button, ButtonVariants as _};
         use gpui_kit::component::Selectable as _;
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
         let mut buttons = Vec::new();
         for (index, command) in self.plugin_commands_in("pane").into_iter().enumerate() {
             let title = PluginAction::Command(command.clone()).title();

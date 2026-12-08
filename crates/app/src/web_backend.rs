@@ -492,12 +492,7 @@ impl<T: Transport> Backend for WebBackend<T> {
         self.connected.get()
     }
 
-    fn attach_bytes(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        data: Vec<u8>,
-    ) -> Reply<ItemId> {
+    fn attach_bytes(&self, workspace: ItemId, resource: ItemId, data: Vec<u8>) -> Reply<ItemId> {
         let transport = self.transport.clone();
         Box::pin(async move {
             match transport

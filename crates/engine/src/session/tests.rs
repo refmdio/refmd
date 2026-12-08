@@ -351,7 +351,12 @@ fn create_account_with_profile_requires_name_and_creates_personal_workspace() {
     let recovery = refmd_protocol::account::RecoveryKey::generate().unwrap();
     let expected_key = recovery.to_text();
     let (session, actual_key) = signed_in(options, server)
-        .create_account_with_profile("Ada Lovelace", "Personal", Some(recovery), 1_700_000_000_000)
+        .create_account_with_profile(
+            "Ada Lovelace",
+            "Personal",
+            Some(recovery),
+            1_700_000_000_000,
+        )
         .unwrap();
     assert_eq!(actual_key.as_str(), expected_key.as_str());
     let engine = session.engine();

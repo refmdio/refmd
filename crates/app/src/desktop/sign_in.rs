@@ -341,8 +341,7 @@ impl SignInView {
             cx.notify();
             return;
         }
-        let recovery = match refmd_protocol::account::RecoveryKey::from_text(recovery_key)
-        {
+        let recovery = match refmd_protocol::account::RecoveryKey::from_text(recovery_key) {
             Ok(recovery) => recovery,
             Err(error) => {
                 self.error = Some(error.to_string().into());
@@ -356,8 +355,12 @@ impl SignInView {
         self.busy = true;
         cx.notify();
         let workspace = tr("sign_in.default_workspace");
-        match signed_in.create_account_with_profile(&display_name, &workspace, Some(recovery), now())
-        {
+        match signed_in.create_account_with_profile(
+            &display_name,
+            &workspace,
+            Some(recovery),
+            now(),
+        ) {
             Ok((session, _)) => {
                 self.busy = false;
                 self.error = None;
@@ -495,14 +498,16 @@ impl SignInView {
                                             .child(
                                                 Button::new("copy-recovery-key")
                                                     .label(tr("common.copy"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                copy_key.clone(),
-                                                            ),
-                                                        );
-                                                        this.mark_recovery_saved(cx);
-                                                    })),
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            cx.write_to_clipboard(
+                                                                ClipboardItem::new_string(
+                                                                    copy_key.clone(),
+                                                                ),
+                                                            );
+                                                            this.mark_recovery_saved(cx);
+                                                        },
+                                                    )),
                                             )
                                             .child(
                                                 Button::new("download-recovery-key")

@@ -442,14 +442,15 @@ fn plugins_entity<T: Transport>(
     if this.extra.plugins.is_none() {
         let admin = this.backend.plugin_admin()?;
         let panel = cx.new(|cx| PluginsPanel::new(admin, window, cx));
-        let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-            PluginsEvent::RunCommand { plugin, command } => {
-                this.run_plugin_command(plugin, command, window, cx);
-            }
-            PluginsEvent::OpenSettings { plugin } => {
-                this.open_plugin_settings(plugin, window, cx);
-            }
-        });
+        let subscription =
+            cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+                PluginsEvent::RunCommand { plugin, command } => {
+                    this.run_plugin_command(plugin, command, window, cx);
+                }
+                PluginsEvent::OpenSettings { plugin } => {
+                    this.open_plugin_settings(plugin, window, cx);
+                }
+            });
         this.subscriptions.push(subscription);
         this.extra.plugins = Some(panel);
     }
