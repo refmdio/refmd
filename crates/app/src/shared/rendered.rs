@@ -83,6 +83,7 @@ pub struct RenderedEditor<B: Hooks> {
     /// When true, renders the document with identical layout and typography as
     /// Live Preview without allowing inline edits (Reading / View mode).
     read_only: bool,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -178,6 +179,7 @@ impl<B: Hooks> RenderedEditor<B> {
             caret_marks: Vec::new(),
             block_texts: HashMap::new(),
             read_only: false,
+            scroll: ScrollHandle::new(),
             focus,
             _subscriptions: subscriptions,
         };
@@ -339,6 +341,10 @@ impl<B: Hooks> RenderedEditor<B> {
 
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    pub fn scroll_offset(&self) -> Point<Pixels> {
+        self.scroll.offset()
     }
 
     /// The bytes of the text being edited as Markdown, if a block is.
@@ -2520,6 +2526,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         if self.editor.read(cx).is_pending() {
             return div()
                 .id("rendered-editor")
+                .test_support()
                 .key_context("RenderedEditor")
                 .track_focus(&self.focus)
                 .size_full()
@@ -2596,6 +2603,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let editor = self.editor.clone();
         div()
             .id("rendered-editor")
+            .test_support()
             .key_context("RenderedEditor")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -2606,6 +2614,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .relative()
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .items_center()
@@ -2618,8 +2627,8 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                         "rendered-content"
                     })
                     .test_support()
+                    .flex_shrink_0()
                     .w_full()
-                    .min_h_full()
                     .max_w(rems(super::panes::READABLE))
                     .px_8()
                     .pt_8()
@@ -2655,8 +2664,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                         this.child(
                             div()
                                 .id("rendered-canvas-tail")
-                                .flex_1()
-                                .min_h(rems(8.))
+                                .h(rems(8.))
                                 .w_full()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.append_block(window, cx);

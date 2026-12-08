@@ -2221,3 +2221,72 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
         "navigating within code block shifted layout (dx={dx2}px, dy={dy2}px, following_dy={following_dy}px)"
     );
 }
+
+/// Long documents in Rendered editing and View mode must scroll vertically on
+/// wheel events.
+#[gpui_kit::test]
+fn rendered_editor_scrolls_long_documents(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point, px};
+    init(cx);
+    let (backend, _) = Memory::new();
+    let long_doc = (0..80)
+        .map(|i| format!("Paragraph line number {i}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    backend.texts.borrow_mut().insert(ALPHA, long_doc);
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+    let (before_y, after_y) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let before_y = rendered.read(cx).scroll_offset().y;
+            window.scroll(
+                "rendered-editor",
+                ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                cx,
+            );
+            window.render_frame(cx);
+            let after_y = rendered.read(cx).scroll_offset().y;
+            (before_y, after_y)
+        })
+        .unwrap();
+    assert!(
+        after_y < before_y,
+        "rendered editor did not scroll on wheel event: before={before_y:?}, after={after_y:?}"
+    );
+
+    // Switch to View (Preview) mode and verify scrolling still works.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(super::layout::Mode::Preview, window, cx);
+    });
+    let (view_before_y, view_after_y) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let before_y = rendered.read(cx).scroll_offset().y;
+            window.scroll(
+                "rendered-editor",
+                ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                cx,
+            );
+            window.render_frame(cx);
+            let after_y = rendered.read(cx).scroll_offset().y;
+            (before_y, after_y)
+        })
+        .unwrap();
+    assert!(
+        view_after_y < view_before_y,
+        "view mode did not scroll on wheel event: before={view_before_y:?}, after={view_after_y:?}"
+    );
+}
