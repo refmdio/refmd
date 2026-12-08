@@ -49,6 +49,8 @@ impl Drop for WebNvim {
         let _ = Atomics::store(&self.ring_ctrl, 2, 1);
         let _ = Atomics::add(&self.ring_ctrl, 3, 1);
         let _ = Atomics::notify(&self.ring_ctrl, 3);
+        self._worker.set_onmessage(None);
+        self._worker.terminate();
     }
 }
 

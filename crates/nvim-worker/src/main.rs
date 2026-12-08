@@ -325,6 +325,7 @@ mod wasm {
 
         let mut vfs = Vfs::new();
         vfs.unpack_tar_gz(&runtime_bytes)?;
+        drop(runtime_bytes);
 
         let state = Rc::new(RefCell::new(WasiState::new(
             vfs,
@@ -337,6 +338,7 @@ mod wasm {
         let instantiated = JsFuture::from(WebAssembly::instantiate_buffer(&wasm_bytes, &imports))
             .await
             .map_err(|e| format!("instantiate nvim.wasm: {e:?}"))?;
+        drop(wasm_bytes);
         let instance: WebAssembly::Instance = Reflect::get(&instantiated, &"instance".into())
             .map_err(|e| format!("{e:?}"))?
             .unchecked_into();
