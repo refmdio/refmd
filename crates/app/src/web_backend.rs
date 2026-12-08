@@ -1139,9 +1139,9 @@ impl<T: Transport> Hooks for WebBackend<T> {
     #[cfg(target_arch = "wasm32")]
     fn start_nvim(
         &self,
-        init_lua: Option<String>,
+        config: crate::shared::nvim::NvimConfig,
     ) -> Result<Rc<dyn crate::shared::nvim::NvimRuntime>, String> {
-        let nvim = crate::web::nvim::WebNvim::start(init_lua)?;
+        let nvim = crate::web::nvim::WebNvim::start(config)?;
         Ok(Rc::new(nvim))
     }
 

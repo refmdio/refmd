@@ -131,6 +131,31 @@ pub enum NvimEvent {
     Error(String),
 }
 
+/// A Pure Lua plugin module loaded into Neovim's `package.preload` table.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NvimPlugin {
+    /// Lua module name used with `require("<name>")`.
+    pub name: String,
+    /// Pure Lua source code of the module.
+    pub code: String,
+}
+
+/// User configuration passed when starting the Neovim WASI runtime.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NvimConfig {
+    /// User's `init.lua` executed after RefMD's bootstrap Lua.
+    pub init_lua: String,
+    /// Pure Lua plugins registered in `package.preload` before `init.lua` runs.
+    pub plugins: Vec<NvimPlugin>,
+}
+
+impl NvimConfig {
+    /// Whether no custom `init.lua` or Pure Lua plugins are configured.
+    pub fn is_empty(&self) -> bool {
+        self.init_lua.trim().is_empty() && self.plugins.is_empty()
+    }
+}
+
 /// Platform-neutral handle to a running Neovim WASI instance (Wasmtime on
 /// desktop, dedicated SAB Web Worker on web).
 pub trait NvimRuntime {

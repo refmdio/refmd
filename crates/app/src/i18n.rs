@@ -341,7 +341,7 @@ mod tests {
             "RefMD", "Markdown", "Git", "GitHub", "Mermaid", "LaTeX", "KaTeX", "I", "I've", "URL",
             "MCP", "ID", "CSV", "JSON", "TXT", "HTTPS", "OpenID", "Esc", "Enter", "Tab", "Ctrl",
             "Cmd", "Shift", "Alt", "English", "Japanese", "Noto", "Sans", "CJK", "JP", "UTC",
-            "Plugins", "OpenType", "TrueType",
+            "Plugins", "OpenType", "TrueType", "Neovim", "Lua",
         ];
         let path = format!("{}/locales/en.yml", env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(&path).unwrap();

@@ -192,6 +192,29 @@ pub fn encode_set_clipboard(msgid: u64, text: &str, keys: Option<&str>) -> Vec<u
     encode_exec_lua(msgid, "_G.__refmd_set_clipboard(...)", args)
 }
 
+/// Encodes `_G.__refmd_load_user_config(init_lua, plugins)` to register Pure
+/// Lua plugin modules in `package.preload` and execute the user's `init.lua`.
+pub fn encode_load_user_config(
+    msgid: u64,
+    init_lua: &str,
+    plugins: &[(String, String)],
+) -> Vec<u8> {
+    let plugin_vals = plugins
+        .iter()
+        .map(|(name, code)| {
+            Value::Array(vec![
+                Value::from(name.as_str()),
+                Value::from(code.as_str()),
+            ])
+        })
+        .collect();
+    encode_exec_lua(
+        msgid,
+        "_G.__refmd_load_user_config(...)",
+        vec![Value::from(init_lua), Value::Array(plugin_vals)],
+    )
+}
+
 /// Escapes literal text for `nvim_input` (turning `<` into `<LT>` and newlines
 /// into `<CR>`).
 pub fn escape_nvim_input(text: &str) -> String {
@@ -469,6 +492,38 @@ vim.keymap.set("n", "gT", function() vim.rpcnotify(0, "refmd_action", { action =
 vim.keymap.set("n", "<leader>ff", function() vim.rpcnotify(0, "refmd_action", { action = "quick_open" }) end)
 vim.keymap.set("n", "<leader>fg", function() vim.rpcnotify(0, "refmd_action", { action = "search_all" }) end)
 vim.keymap.set("n", "<leader>e", function() vim.rpcnotify(0, "refmd_action", { action = "toggle_sidebar" }) end)
+
+_G.__refmd_load_user_config = function(init_lua, plugins)
+  local compile = loadstring or load
+  if type(plugins) == "table" then
+    for _, entry in ipairs(plugins) do
+      local name = entry[1]
+      local code = entry[2]
+      if type(name) == "string" and name ~= "" and type(code) == "string" then
+        package.loaded[name] = nil
+        package.preload[name] = function()
+          local chunk, err = compile(code, "@" .. name .. ".lua")
+          if not chunk then
+            error(err)
+          end
+          return chunk()
+        end
+      end
+    end
+  end
+  if type(init_lua) == "string" and init_lua:match("%S") then
+    local chunk, err = compile(init_lua, "@init.lua")
+    if not chunk then
+      vim.rpcnotify(0, "refmd_error", { message = "init.lua: " .. tostring(err) })
+    else
+      local ok, run_err = pcall(chunk)
+      if not ok then
+        vim.rpcnotify(0, "refmd_error", { message = "init.lua: " .. tostring(run_err) })
+      end
+    end
+  end
+  notify_state()
+end
 
 action_cmd("RefmdSave", "save")
 notify_state()

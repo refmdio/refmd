@@ -280,7 +280,7 @@ impl Hooks for Backend {
 
     fn start_nvim(
         &self,
-        _init_lua: Option<String>,
+        config: crate::shared::nvim::NvimConfig,
     ) -> Result<std::rc::Rc<dyn crate::shared::nvim::NvimRuntime>, String> {
         let root = std::env::var_os("XDG_CACHE_HOME")
             .map(std::path::PathBuf::from)
@@ -298,7 +298,8 @@ impl Hooks for Backend {
                     .to_owned()
             })?;
         super::nvim::extract_runtime(&dir.join("nvim-runtime-min.tar.gz"), &root)?;
-        let nvim = super::nvim::DesktopNvim::start(&dir.join("nvim-opt.wasm"), &root)?;
+        let nvim =
+            super::nvim::DesktopNvim::start_with_config(&dir.join("nvim-opt.wasm"), &root, config)?;
         Ok(std::rc::Rc::new(nvim))
     }
 

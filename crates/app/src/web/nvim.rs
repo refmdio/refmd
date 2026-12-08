@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use js_sys::{Atomics, Int32Array, Object, Reflect, SharedArrayBuffer, Uint8Array};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsCast;
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::shared::nvim::msgpack::decode_nvim_rpc_one;
 use crate::shared::nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
-use crate::shared::nvim::{NvimBridge, NvimEvent, NvimRuntime};
+use crate::shared::nvim::{NvimBridge, NvimConfig, NvimEvent, NvimRuntime};
 
 const WORKER: &str = "nvim";
 const RING_HEADER: usize = 16;
@@ -53,8 +53,9 @@ impl Drop for WebNvim {
 }
 
 impl WebNvim {
-    /// Starts the `nvim` worker and boots `nvim-opt.wasm` with optional `init.lua`.
-    pub fn start(init_lua: Option<String>) -> Result<Self, String> {
+    /// Starts the `nvim` worker and boots `nvim-opt.wasm` with optional user
+    /// `init.lua` and Pure Lua plugins.
+    pub fn start(config: NvimConfig) -> Result<Self, String> {
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(&super::bridge::worker_url(WORKER)?, &options)
@@ -68,11 +69,13 @@ impl WebNvim {
         let mut bridge = NvimBridge::new();
         let id1 = bridge.next_id();
         let id2 = bridge.next_id();
+        let user_cfg_id = (!config.is_empty()).then(|| bridge.next_id());
+        let bootstrap_id = user_cfg_id.unwrap_or(id2);
 
         let shared = Rc::new(RefCell::new(Shared {
             bridge,
             buf: Vec::new(),
-            bootstrap_id: id2,
+            bootstrap_id,
             ready_sent: false,
             events: VecDeque::new(),
             wakers: Vec::new(),
@@ -91,9 +94,6 @@ impl WebNvim {
                     let boot = Object::new();
                     let _ = Reflect::set(&boot, &"type".into(), &"boot".into());
                     let _ = Reflect::set(&boot, &"sab".into(), &sab_for_boot);
-                    if let Some(code) = &init_lua {
-                        let _ = Reflect::set(&boot, &"initLua".into(), &JsValue::from_str(code));
-                    }
                     let _ = worker_for_boot.post_message(&boot);
                 }
                 Some("rpc") => {
@@ -169,6 +169,18 @@ impl WebNvim {
         };
         instance.write_stdin(&protocol::encode_ui_attach(id1, 120, 40));
         instance.write_stdin(&protocol::encode_exec_lua(id2, BOOTSTRAP_LUA, Vec::new()));
+        if let Some(id3) = user_cfg_id {
+            let plugins: Vec<(String, String)> = config
+                .plugins
+                .into_iter()
+                .map(|p| (p.name, p.code))
+                .collect();
+            instance.write_stdin(&protocol::encode_load_user_config(
+                id3,
+                &config.init_lua,
+                &plugins,
+            ));
+        }
         Ok(instance)
     }
 

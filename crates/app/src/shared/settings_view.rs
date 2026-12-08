@@ -286,56 +286,260 @@ impl Render for PagedView {
     }
 }
 
+/// The settings of the editor: how documents open, optional Neovim mode,
+/// `init.lua`, and Pure Lua plugins.
+struct EditorSettingsView<B: Hooks> {
+    workbench: WeakEntity<Workbench<B>>,
+    init_lua: Entity<gpui_kit::component::input::TextareaState>,
+    plugin_name: Entity<gpui_kit::component::input::InputState>,
+    plugin_code: Entity<gpui_kit::component::input::TextareaState>,
+}
+
+impl<B: Hooks> EditorSettingsView<B> {
+    fn new(
+        workbench: WeakEntity<Workbench<B>>,
+        initial_init_lua: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        use gpui_kit::component::input::{InputState, TextareaState};
+        let init_lua = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx)
+                .placeholder(tr("nvim.init_lua_placeholder"))
+                .rows(6);
+            if !initial_init_lua.is_empty() {
+                state.set_value(initial_init_lua, window, cx);
+            }
+            state
+        });
+        let plugin_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("nvim.plugin_name_placeholder")));
+        let plugin_code = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr("nvim.plugin_code_placeholder"))
+                .rows(5)
+        });
+        Self {
+            workbench,
+            init_lua,
+            plugin_name,
+            plugin_code,
+        }
+    }
+}
+
+impl<B: Hooks> Render for EditorSettingsView<B> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::button::ButtonVariants as _;
+        use gpui_kit::component::input::{Input, Textarea};
+
+        let (current, nvim_enabled, plugins) = self
+            .workbench
+            .upgrade()
+            .map(|wb| {
+                let read = wb.read(cx);
+                (
+                    read.editing.open_mode,
+                    read.nvim_enabled,
+                    read.nvim_plugins.clone(),
+                )
+            })
+            .unwrap_or_default();
+        let wb_mode = self.workbench.clone();
+        let wb_nvim = self.workbench.clone();
+        let mono = cx.theme().mono_font_family.clone();
+
+        v_flex()
+            .gap_4()
+            .child(setting_row(
+                tr("editor.open_mode"),
+                Some(tr("editor.open_mode_hint")),
+                open_mode_menu(current, move |mode, cx| {
+                    wb_mode
+                        .update(cx, |this, cx| this.set_open_mode(mode, cx))
+                        .ok();
+                }),
+                cx,
+            ))
+            .child(setting_row(
+                tr("nvim.enable"),
+                Some(tr("nvim.enable_hint")),
+                gpui_kit::component::switch::Switch::new("nvim-mode-toggle")
+                    .checked(nvim_enabled)
+                    .accessibility_label(tr("nvim.enable"))
+                    .on_click(move |checked, window, cx| {
+                        let enabled = *checked;
+                        wb_nvim
+                            .update(cx, |this, cx| this.set_nvim_mode(enabled, window, cx))
+                            .ok();
+                    }),
+                cx,
+            ))
+            .when(nvim_enabled, |this| {
+                let wb_save = self.workbench.clone();
+                let init_lua_state = self.init_lua.clone();
+                let wb_add = self.workbench.clone();
+                let plugin_name_state = self.plugin_name.clone();
+                let plugin_code_state = self.plugin_code.clone();
+                this.child(
+                    v_flex()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .gap_2()
+                        .child(div().text_sm().child(tr("nvim.init_lua")))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr("nvim.init_lua_hint")),
+                        )
+                        .child(
+                            Textarea::new(&self.init_lua)
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .aria_label(tr("nvim.init_lua")),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("nvim-save-init")
+                                    .small()
+                                    .primary()
+                                    .label(tr("nvim.save_init"))
+                                    .on_click(move |_, window, cx| {
+                                        let code = init_lua_state.read(cx).value().to_string();
+                                        wb_save
+                                            .update(cx, |this, cx| {
+                                                this.save_nvim_init_lua(code, window, cx)
+                                            })
+                                            .ok();
+                                    }),
+                            ),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .gap_2()
+                        .child(div().text_sm().child(tr("nvim.plugins_title")))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr("nvim.plugins_hint")),
+                        )
+                        .when(plugins.is_empty(), |list| {
+                            list.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(tr("nvim.plugins_empty")),
+                            )
+                        })
+                        .children(plugins.into_iter().enumerate().map(|(i, plugin)| {
+                            let wb_remove = self.workbench.clone();
+                            let name = plugin.name;
+                            let name_for_click = name.clone();
+                            h_flex()
+                                .w_full()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .child(format!("require(\"{name}\")")),
+                                )
+                                .child(
+                                    Button::new(ElementId::NamedInteger(
+                                        "nvim-plugin-remove".into(),
+                                        i as u64,
+                                    ))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(tr("nvim.plugin_remove"))
+                                    .on_click(move |_, window, cx| {
+                                        wb_remove
+                                            .update(cx, |this, cx| {
+                                                this.remove_nvim_plugin(
+                                                    &name_for_click,
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .ok();
+                                    }),
+                                )
+                        }))
+                        .child(
+                            v_flex()
+                                .pt_1()
+                                .gap_2()
+                                .child(
+                                    Input::new(&self.plugin_name)
+                                        .small()
+                                        .font_family(mono.clone())
+                                        .aria_label(tr("nvim.plugin_name")),
+                                )
+                                .child(
+                                    Textarea::new(&self.plugin_code)
+                                        .font_family(mono.clone())
+                                        .text_xs()
+                                        .aria_label(tr("nvim.plugin_code")),
+                                )
+                                .child(
+                                    h_flex().justify_end().child(
+                                        Button::new("nvim-plugin-add")
+                                            .small()
+                                            .label(tr("nvim.plugin_add"))
+                                            .on_click(move |_, window, cx| {
+                                                let name =
+                                                    plugin_name_state.read(cx).value().to_string();
+                                                let code =
+                                                    plugin_code_state.read(cx).value().to_string();
+                                                let added = wb_add
+                                                    .update(cx, |this, cx| {
+                                                        this.add_nvim_plugin(name, code, window, cx)
+                                                    })
+                                                    .unwrap_or(false);
+                                                if added {
+                                                    plugin_name_state.update(cx, |s, cx| {
+                                                        s.set_value("", window, cx);
+                                                    });
+                                                    plugin_code_state.update(cx, |s, cx| {
+                                                        s.set_value("", window, cx);
+                                                    });
+                                                }
+                                            }),
+                                    ),
+                                ),
+                        ),
+                )
+            })
+    }
+}
+
 /// The settings of the editor: how documents open and optional Neovim mode.
-fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
-    SettingsPage::new(
+fn editor_page<B: Hooks>(
+    workbench: WeakEntity<Workbench<B>>,
+    initial_init_lua: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> SettingsPage {
+    let view = cx.new(|cx| EditorSettingsView::new(workbench, initial_init_lua, window, cx));
+    SettingsPage::view(
         "editor",
         Icon::new(gpui_kit::assets::IconName::FileText),
         tr("settings.editor"),
-        move |_, cx| {
-            let (current, nvim_enabled) = workbench
-                .upgrade()
-                .map(|wb| {
-                    let read = wb.read(cx);
-                    (read.editing.open_mode, read.nvim_enabled)
-                })
-                .unwrap_or_default();
-            let wb_mode = workbench.clone();
-            let wb_nvim = workbench.clone();
-            v_flex()
-                .gap_3()
-                .child(setting_row(
-                    tr("editor.open_mode"),
-                    Some(tr("editor.open_mode_hint")),
-                    open_mode_menu(current, move |mode, cx| {
-                        wb_mode
-                            .update(cx, |this, cx| this.set_open_mode(mode, cx))
-                            .ok();
-                    }),
-                    cx,
-                ))
-                .child(setting_row(
-                    tr("nvim.enable"),
-                    Some(tr("nvim.enable_hint")),
-                    gpui_kit::component::switch::Switch::new("nvim-mode-toggle")
-                        .checked(nvim_enabled)
-                        .accessibility_label(tr("nvim.enable"))
-                        .on_click(move |checked, window, cx| {
-                            let enabled = *checked;
-                            wb_nvim
-                                .update(cx, |this, cx| this.set_nvim_mode(enabled, window, cx))
-                                .ok();
-                        }),
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(tr("nvim.licenses")),
-                )
-                .into_any_element()
-        },
+        view,
     )
 }
 
@@ -482,7 +686,12 @@ impl<B: Hooks> Workbench<B> {
                     .into_any_element()
             });
         }
-        pages.push(editor_page(cx.entity().downgrade()));
+        pages.push(editor_page(
+            cx.entity().downgrade(),
+            self.nvim_init_lua.clone(),
+            window,
+            cx,
+        ));
         let this = cx.entity().downgrade();
         let keymap = self.editing.keymap.clone();
         let shortcuts = cx.new(|cx| super::shortcuts::ShortcutsView::new(this, keymap, cx));

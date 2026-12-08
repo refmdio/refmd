@@ -188,7 +188,7 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
     /// Starts the optional Neovim WASI runtime for this client, if available.
     fn start_nvim(
         &self,
-        _init_lua: Option<String>,
+        _config: super::nvim::NvimConfig,
     ) -> Result<Rc<dyn super::nvim::NvimRuntime>, String> {
         Err("Neovim mode is not available in this client.".into())
     }
@@ -358,6 +358,10 @@ pub struct Workbench<B: Hooks> {
     pub link_preview: Option<super::link_preview::LinkPreview>,
     /// Whether optional Neovim mode is enabled for this device.
     pub nvim_enabled: bool,
+    /// User's `init.lua` stored on this device.
+    pub nvim_init_lua: String,
+    /// User's Pure Lua plugins stored on this device.
+    pub nvim_plugins: Vec<super::nvim::NvimPlugin>,
     /// Shared Neovim WASI runtime while Neovim mode is enabled.
     pub nvim_runtime: Option<Rc<dyn super::nvim::NvimRuntime>>,
     /// Debounced sidebar/metadata refresh for high-frequency live document edits.
@@ -442,6 +446,8 @@ impl<B: Hooks> Workbench<B> {
             dismissed_prompt: None,
             link_preview: None,
             nvim_enabled: false,
+            nvim_init_lua: String::new(),
+            nvim_plugins: Vec::new(),
             nvim_runtime: None,
             list_refresh: None,
         };
@@ -703,14 +709,143 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Loads the saved Neovim mode preference for this device.
+    /// Loads the saved Neovim configuration (`init.lua`, Pure Lua plugins, and
+    /// enabled toggle) for this device in order so the first boot uses them.
     fn load_nvim_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reply = self.backend.setting("nvim_mode");
-        super::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
-            if matches!(result, Ok(Some(ref val)) if val == "true") {
-                this.set_nvim_mode(true, window, cx);
+        let init_reply = self.backend.setting("nvim_init_lua");
+        super::backend::settle_in(self, window, cx, init_reply, |this, result, window, cx| {
+            if let Ok(Some(code)) = result {
+                this.nvim_init_lua = code;
             }
+            let plugins_reply = this.backend.setting("nvim_plugins");
+            super::backend::settle_in(
+                this,
+                window,
+                cx,
+                plugins_reply,
+                |this, result, window, cx| {
+                    if let Ok(Some(json)) = result
+                        && let Ok(plugins) =
+                            serde_json::from_str::<Vec<super::nvim::NvimPlugin>>(&json)
+                    {
+                        this.nvim_plugins = plugins;
+                    }
+                    let mode_reply = this.backend.setting("nvim_mode");
+                    super::backend::settle_in(
+                        this,
+                        window,
+                        cx,
+                        mode_reply,
+                        |this, result, window, cx| {
+                            if matches!(result, Ok(Some(ref val)) if val == "true") {
+                                this.set_nvim_mode(true, window, cx);
+                            }
+                        },
+                    );
+                },
+            );
         });
+    }
+
+    /// Current Neovim user configuration (`init.lua` + Pure Lua plugins).
+    fn nvim_config(&self) -> super::nvim::NvimConfig {
+        super::nvim::NvimConfig {
+            init_lua: self.nvim_init_lua.clone(),
+            plugins: self.nvim_plugins.clone(),
+        }
+    }
+
+    /// Restarts the Neovim runtime with the latest `init.lua` and Pure Lua
+    /// plugins if Neovim mode is currently enabled.
+    pub fn restart_nvim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.nvim_enabled {
+            return;
+        }
+        self.nvim_runtime = None;
+        match self.backend.start_nvim(self.nvim_config()) {
+            Ok(rt) => {
+                self.nvim_runtime = Some(rt);
+            }
+            Err(err) => {
+                self.nvim_enabled = false;
+                notify(window, err, cx);
+            }
+        }
+        let runtime = self.nvim_runtime.clone();
+        for view in self.editing.open.values() {
+            let rt = runtime.clone();
+            view.editor.update(cx, |editor, cx| {
+                editor.set_nvim(rt, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Saves `init.lua` on this device and restarts Neovim when enabled.
+    pub fn save_nvim_init_lua(
+        &mut self,
+        code: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.nvim_init_lua = code.clone();
+        let reply = self.backend.set_setting("nvim_init_lua", code);
+        super::backend::settle(self, cx, reply, |_, _, _| {});
+        self.restart_nvim(window, cx);
+        notify(window, tr("nvim.saved_init"), cx);
+    }
+
+    /// Adds or replaces a Pure Lua plugin module on this device and restarts
+    /// Neovim when enabled.
+    pub fn add_nvim_plugin(
+        &mut self,
+        name: String,
+        code: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let name = name.trim().to_owned();
+        if name.is_empty() || code.trim().is_empty() {
+            notify(window, tr("nvim.plugin_invalid"), cx);
+            return false;
+        }
+        if let Some(existing) = self.nvim_plugins.iter_mut().find(|p| p.name == name) {
+            existing.code = code;
+        } else {
+            self.nvim_plugins
+                .push(super::nvim::NvimPlugin { name, code });
+            self.nvim_plugins.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        if let Ok(json) = serde_json::to_string(&self.nvim_plugins) {
+            let reply = self.backend.set_setting("nvim_plugins", json);
+            super::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+        self.restart_nvim(window, cx);
+        notify(window, tr("nvim.plugin_added"), cx);
+        cx.notify();
+        true
+    }
+
+    /// Removes a Pure Lua plugin module by name on this device and restarts
+    /// Neovim when enabled.
+    pub fn remove_nvim_plugin(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.nvim_plugins.len();
+        self.nvim_plugins.retain(|p| p.name != name);
+        if self.nvim_plugins.len() == before {
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(&self.nvim_plugins) {
+            let reply = self.backend.set_setting("nvim_plugins", json);
+            super::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+        self.restart_nvim(window, cx);
+        notify(window, tr("nvim.plugin_removed"), cx);
+        cx.notify();
     }
 
     /// Toggles Neovim mode on or off and persists the choice.
@@ -728,7 +863,7 @@ impl<B: Hooks> Workbench<B> {
         super::backend::settle(self, cx, reply, |_, _, _| {});
         if enabled {
             if self.nvim_runtime.is_none() {
-                match self.backend.start_nvim(None) {
+                match self.backend.start_nvim(self.nvim_config()) {
                     Ok(rt) => {
                         self.nvim_runtime = Some(rt);
                     }

@@ -1711,3 +1711,52 @@ fn yank_emits_clipboard_write_and_set_clipboard_pastes() {
         "apple\nbanana\nfrom-host"
     );
 }
+
+#[test]
+fn init_lua_loads_pure_lua_plugin_via_require() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let nvim_dir = manifest_dir.join("../../priv/static/nvim");
+    let wasm = nvim_dir.join("nvim-opt.wasm");
+    let runtime_tar = nvim_dir.join("nvim-runtime-min.tar.gz");
+    if !wasm.exists() || !runtime_tar.exists() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    extract_runtime(&runtime_tar, tmp.path()).unwrap();
+    let config = crate::shared::nvim::NvimConfig {
+        init_lua: r#"require("my_plug").setup("hello-from-plugin")"#.to_owned(),
+        plugins: vec![crate::shared::nvim::NvimPlugin {
+            name: "my_plug".to_owned(),
+            code: r#"
+local M = {}
+function M.setup(msg)
+  vim.keymap.set("n", "<leader>x", function()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { msg })
+  end)
+end
+return M
+"#
+            .to_owned(),
+        }],
+    };
+    let nvim = DesktopNvim::start_with_config(&wasm, tmp.path(), config).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut ready = false;
+    while std::time::Instant::now() < deadline {
+        match nvim.recv_event(Duration::from_secs(1)) {
+            Some(NvimEvent::Ready) => {
+                ready = true;
+                break;
+            }
+            Some(NvimEvent::Error(err)) => panic!("nvim error: {err}"),
+            _ => {}
+        }
+    }
+    assert!(ready, "nvim-wasm did not become ready with user config");
+    sync_and_assert_no_echo(&nvim, "initial", Some((0, 0)));
+    nvim.send_input(" x");
+    assert_eq!(
+        wait_for_text(&nvim, "hello-from-plugin"),
+        "hello-from-plugin"
+    );
+}

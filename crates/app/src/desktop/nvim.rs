@@ -17,7 +17,7 @@ use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
 
 use crate::shared::nvim::msgpack::decode_nvim_rpc_one;
 use crate::shared::nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
-use crate::shared::nvim::{NvimBridge, NvimEvent};
+use crate::shared::nvim::{NvimBridge, NvimConfig, NvimEvent};
 
 /// Pinned `MuNeNiCK/nvim-wasm` release version and asset digests.
 pub const NVIM_WASM_VERSION: &str = "v0.1.2";
@@ -68,6 +68,16 @@ impl Drop for DesktopNvim {
 impl DesktopNvim {
     /// Starts `nvim-opt.wasm` with `runtime_root` preopened at `/nvim`.
     pub fn start(wasm_path: &Path, runtime_root: &Path) -> Result<Self, String> {
+        Self::start_with_config(wasm_path, runtime_root, NvimConfig::default())
+    }
+
+    /// Starts `nvim-opt.wasm` with `runtime_root` preopened at `/nvim` and
+    /// loads the given user `init.lua` and Pure Lua plugins after bootstrap.
+    pub fn start_with_config(
+        wasm_path: &Path,
+        runtime_root: &Path,
+        config: NvimConfig,
+    ) -> Result<Self, String> {
         let wasm_bytes = std::fs::read(wasm_path).map_err(|e| e.to_string())?;
         let stdin = Arc::new(StdinQueue::new());
         let (events_tx, events_rx) = std::sync::mpsc::channel::<NvimEvent>();
@@ -79,9 +89,24 @@ impl DesktopNvim {
             let mut b = bridge.lock().map_err(|_| "bridge lock poisoned")?;
             let id1 = b.next_id();
             let id2 = b.next_id();
-            bootstrap_id = id2;
             stdin.push(&protocol::encode_ui_attach(id1, 120, 40));
             stdin.push(&protocol::encode_exec_lua(id2, BOOTSTRAP_LUA, Vec::new()));
+            if !config.is_empty() {
+                let id3 = b.next_id();
+                bootstrap_id = id3;
+                let plugins: Vec<(String, String)> = config
+                    .plugins
+                    .into_iter()
+                    .map(|p| (p.name, p.code))
+                    .collect();
+                stdin.push(&protocol::encode_load_user_config(
+                    id3,
+                    &config.init_lua,
+                    &plugins,
+                ));
+            } else {
+                bootstrap_id = id2;
+            }
         }
 
         let stdin_for_guest = stdin.clone();
