@@ -379,49 +379,178 @@ pub struct RenderedInline {
     pub links: Vec<(Range<usize>, String)>,
 }
 
-/// Strips inline Markdown syntax delimiters (`**`, `*`, `~~`, `` ` ``,
-/// `[label](url)`, `[[target|alias]]`) and produces matching `HighlightStyle`
-/// runs for a non-active line.
+/// Strips inline Markdown syntax delimiters (`**`, `*`, `***`, `~~`, `==`,
+/// `` ` ``, `%%...%%`, `[label](url)`, `[[target|alias]]`, `[^1]`, `^[note]`,
+/// trailing `^block-id`) recursively so nested emphasis, inline code inside
+/// bold, highlights, hidden comments, and footnote references all render cleanly.
 pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
     let theme = cx.theme();
-    let bold_style = HighlightStyle {
-        font_weight: Some(FontWeight::BOLD),
-        ..Default::default()
-    };
-    let italic_style = HighlightStyle {
-        font_style: Some(FontStyle::Italic),
-        ..Default::default()
-    };
-    let strike_style = HighlightStyle {
-        color: Some(theme.muted_foreground),
-        strikethrough: Some(StrikethroughStyle {
-            thickness: px(1.),
+    let palette = RenderInlinePalette {
+        bold: HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        },
+        italic: HighlightStyle {
+            font_style: Some(FontStyle::Italic),
+            ..Default::default()
+        },
+        strike: HighlightStyle {
             color: Some(theme.muted_foreground),
-        }),
-        ..Default::default()
-    };
-    let code_style = HighlightStyle {
-        color: Some(theme.accent_foreground),
-        background_color: Some(theme.muted.opacity(0.85)),
-        ..Default::default()
-    };
-    let link_style = HighlightStyle {
-        color: Some(theme.link),
-        underline: Some(UnderlineStyle {
-            thickness: px(1.),
+            strikethrough: Some(StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(theme.muted_foreground),
+            }),
+            ..Default::default()
+        },
+        highlight: HighlightStyle {
+            background_color: Some(theme.warning.opacity(0.28)),
+            ..Default::default()
+        },
+        code: HighlightStyle {
+            color: Some(theme.accent_foreground),
+            background_color: Some(theme.muted.opacity(0.85)),
+            ..Default::default()
+        },
+        link: HighlightStyle {
             color: Some(theme.link),
-            wavy: false,
-        }),
-        ..Default::default()
-    };
-    let tag_style = HighlightStyle {
-        color: Some(theme.primary),
-        ..Default::default()
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(theme.link),
+                wavy: false,
+            }),
+            ..Default::default()
+        },
+        tag: HighlightStyle {
+            color: Some(theme.primary),
+            ..Default::default()
+        },
+        footnote: HighlightStyle {
+            color: Some(theme.link),
+            font_weight: Some(FontWeight::MEDIUM),
+            ..Default::default()
+        },
+        block_id: HighlightStyle {
+            color: Some(theme.muted_foreground.opacity(0.55)),
+            ..Default::default()
+        },
     };
 
+    let (body, trailing_block_id) = split_trailing_block_id(source);
     let mut out = String::with_capacity(source.len());
     let mut highlights = Vec::new();
     let mut links = Vec::new();
+
+    render_inline_span(
+        body,
+        HighlightStyle::default(),
+        &palette,
+        0,
+        &mut out,
+        &mut highlights,
+        &mut links,
+    );
+
+    if let Some(block_id) = trailing_block_id {
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        let s = out.len();
+        out.push('^');
+        out.push_str(block_id);
+        let e = out.len();
+        push_highlight(&mut highlights, s..e, palette.block_id);
+    }
+
+    RenderedInline {
+        text: out,
+        highlights,
+        links,
+    }
+}
+
+struct RenderInlinePalette {
+    bold: HighlightStyle,
+    italic: HighlightStyle,
+    strike: HighlightStyle,
+    highlight: HighlightStyle,
+    code: HighlightStyle,
+    link: HighlightStyle,
+    tag: HighlightStyle,
+    footnote: HighlightStyle,
+    block_id: HighlightStyle,
+}
+
+fn merge_highlight(base: HighlightStyle, overlay: HighlightStyle) -> HighlightStyle {
+    HighlightStyle {
+        color: overlay.color.or(base.color),
+        font_weight: overlay.font_weight.or(base.font_weight),
+        font_style: overlay.font_style.or(base.font_style),
+        background_color: overlay.background_color.or(base.background_color),
+        underline: overlay.underline.or(base.underline),
+        strikethrough: overlay.strikethrough.or(base.strikethrough),
+        fade_out: overlay.fade_out.or(base.fade_out),
+    }
+}
+
+fn push_highlight(
+    highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
+    range: Range<usize>,
+    style: HighlightStyle,
+) {
+    if range.is_empty() || style == HighlightStyle::default() {
+        return;
+    }
+    if let Some((last_range, last_style)) = highlights.last_mut()
+        && last_range.end == range.start
+        && *last_style == style
+    {
+        last_range.end = range.end;
+        return;
+    }
+    highlights.push((range, style));
+}
+
+/// Splits an optional trailing ` ^block-id` marker off a line.
+pub fn split_trailing_block_id(source: &str) -> (&str, Option<&str>) {
+    let trimmed_end = source.trim_end_matches([' ', '\t']);
+    let Some(caret_pos) = trimmed_end.rfind('^') else {
+        return (source, None);
+    };
+    if caret_pos == 0 {
+        return (source, None);
+    }
+    let before_caret = trimmed_end.as_bytes()[caret_pos - 1];
+    if before_caret != b' ' && before_caret != b'\t' {
+        return (source, None);
+    }
+    let id = &trimmed_end[caret_pos + 1..];
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return (source, None);
+    }
+    let body = trimmed_end[..caret_pos].trim_end_matches([' ', '\t']);
+    (body, Some(id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_inline_span(
+    source: &str,
+    base: HighlightStyle,
+    palette: &RenderInlinePalette,
+    depth: u8,
+    out: &mut String,
+    highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
+    links: &mut Vec<(Range<usize>, String)>,
+) {
+    if depth > 8 {
+        let s = out.len();
+        out.push_str(source);
+        push_highlight(highlights, s..out.len(), base);
+        return;
+    }
     let bytes = source.as_bytes();
     let to = bytes.len();
     let mut i = 0;
@@ -430,8 +559,21 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
         match bytes[i] {
             b'\\' if i + 1 < to => {
                 let ch = source[i + 1..to].chars().next().unwrap();
+                let s = out.len();
                 out.push(ch);
+                push_highlight(highlights, s..out.len(), base);
                 i += 1 + ch.len_utf8();
+            }
+            b'%' if i + 1 < to && bytes[i + 1] == b'%' => {
+                // Hidden comment `%%comment%%`: stripped in non-active view.
+                if let Some(rel_close) = source[i + 2..to].find("%%") {
+                    i = i + 2 + rel_close + 2;
+                    continue;
+                }
+                let s = out.len();
+                out.push_str("%%");
+                push_highlight(highlights, s..out.len(), base);
+                i += 2;
             }
             b'`' => {
                 let ticks = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
@@ -439,14 +581,56 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
                     let s = out.len();
                     out.push_str(&source[i + ticks..close]);
                     let e = out.len();
-                    if s < e {
-                        highlights.push((s..e, code_style));
-                    }
+                    push_highlight(highlights, s..e, merge_highlight(base, palette.code));
                     i = close + ticks;
                 } else {
+                    let s = out.len();
                     out.push_str(&source[i..i + ticks]);
+                    push_highlight(highlights, s..out.len(), base);
                     i += ticks;
                 }
+            }
+            b'^' if i + 1 < to && bytes[i + 1] == b'[' => {
+                // Inline footnote `^[note text]`.
+                if let Some(rel_close) = source[i + 2..to].find(']') {
+                    let close = i + 2 + rel_close;
+                    if close > i + 2 {
+                        let note = &source[i + 2..close];
+                        let s = out.len();
+                        out.push('(');
+                        out.push_str(note);
+                        out.push(')');
+                        push_highlight(highlights, s..out.len(), merge_highlight(base, palette.block_id));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                let s = out.len();
+                out.push('^');
+                push_highlight(highlights, s..out.len(), base);
+                i += 1;
+            }
+            b'[' if i + 1 < to && bytes[i + 1] == b'^' => {
+                // Footnote reference `[^id]`.
+                if let Some(rel_close) = source[i + 2..to].find(']') {
+                    let close = i + 2 + rel_close;
+                    let id = &source[i + 2..close];
+                    if !id.is_empty() && !id.contains(char::is_whitespace) {
+                        let s = out.len();
+                        out.push('[');
+                        out.push_str(id);
+                        out.push(']');
+                        let e = out.len();
+                        push_highlight(highlights, s..e, merge_highlight(base, palette.footnote));
+                        links.push((s..e, format!("#fn:{id}")));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                let s = out.len();
+                out.push('[');
+                push_highlight(highlights, s..out.len(), base);
+                i += 1;
             }
             b'[' if i + 1 < to && bytes[i + 1] == b'[' => {
                 if let Some(rel_close) = source[i + 2..to].find("]]") {
@@ -461,14 +645,16 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
                         out.push_str(display);
                         let e = out.len();
                         if s < e {
-                            highlights.push((s..e, link_style));
+                            push_highlight(highlights, s..e, merge_highlight(base, palette.link));
                             links.push((s..e, target.to_owned()));
                         }
                         i = close + 2;
                         continue;
                     }
                 }
+                let s = out.len();
                 out.push_str("[[");
+                push_highlight(highlights, s..out.len(), base);
                 i += 2;
             }
             b'[' => {
@@ -479,55 +665,121 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
                         let label = &source[i + 1..label_end];
                         let url = &source[label_end + 2..url_end];
                         let s = out.len();
-                        out.push_str(label);
+                        render_inline_span(
+                            label,
+                            merge_highlight(base, palette.link),
+                            palette,
+                            depth + 1,
+                            out,
+                            highlights,
+                            links,
+                        );
                         let e = out.len();
                         if s < e {
-                            highlights.push((s..e, link_style));
                             links.push((s..e, url.to_owned()));
                         }
                         i = url_end + 1;
                         continue;
                     }
                 }
+                let s = out.len();
                 out.push('[');
+                push_highlight(highlights, s..out.len(), base);
                 i += 1;
+            }
+            b'=' if i + 1 < to && bytes[i + 1] == b'=' => {
+                if let Some(rel_close) = source[i + 2..to].find("==") {
+                    let close = i + 2 + rel_close;
+                    if close > i + 2 {
+                        render_inline_span(
+                            &source[i + 2..close],
+                            merge_highlight(base, palette.highlight),
+                            palette,
+                            depth + 1,
+                            out,
+                            highlights,
+                            links,
+                        );
+                        i = close + 2;
+                        continue;
+                    }
+                }
+                let s = out.len();
+                out.push_str("==");
+                push_highlight(highlights, s..out.len(), base);
+                i += 2;
             }
             b'~' if i + 1 < to && bytes[i + 1] == b'~' => {
                 if let Some(rel_close) = source[i + 2..to].find("~~") {
                     let close = i + 2 + rel_close;
                     if close > i + 2 {
-                        let s = out.len();
-                        out.push_str(&source[i + 2..close]);
-                        let e = out.len();
-                        if s < e {
-                            highlights.push((s..e, strike_style));
-                        }
+                        render_inline_span(
+                            &source[i + 2..close],
+                            merge_highlight(base, palette.strike),
+                            palette,
+                            depth + 1,
+                            out,
+                            highlights,
+                            links,
+                        );
                         i = close + 2;
                         continue;
                     }
                 }
+                let s = out.len();
                 out.push_str("~~");
+                push_highlight(highlights, s..out.len(), base);
                 i += 2;
             }
             b'*' | b'_' => {
                 let ch = bytes[i];
+                let is_triple =
+                    i + 2 < to && bytes[i + 1] == ch && bytes[i + 2] == ch;
                 let is_double = i + 1 < to && bytes[i + 1] == ch;
+                if is_triple {
+                    let delim = if ch == b'*' { "***" } else { "___" };
+                    if let Some(rel_close) = source[i + 3..to].find(delim) {
+                        let close = i + 3 + rel_close;
+                        if close > i + 3 && bytes[i + 3] != b' ' {
+                            let merged = merge_highlight(
+                                merge_highlight(base, palette.bold),
+                                palette.italic,
+                            );
+                            render_inline_span(
+                                &source[i + 3..close],
+                                merged,
+                                palette,
+                                depth + 1,
+                                out,
+                                highlights,
+                                links,
+                            );
+                            i = close + 3;
+                            continue;
+                        }
+                    }
+                }
                 if is_double {
                     let delim = if ch == b'*' { "**" } else { "__" };
                     if let Some(rel_close) = source[i + 2..to].find(delim) {
                         let close = i + 2 + rel_close;
                         if close > i + 2 && bytes[i + 2] != b' ' {
-                            let s = out.len();
-                            out.push_str(&source[i + 2..close]);
-                            let e = out.len();
-                            if s < e {
-                                highlights.push((s..e, bold_style));
-                            }
+                            render_inline_span(
+                                &source[i + 2..close],
+                                merge_highlight(base, palette.bold),
+                                palette,
+                                depth + 1,
+                                out,
+                                highlights,
+                                links,
+                            );
                             i = close + 2;
                             continue;
                         }
                     }
+                    let s = out.len();
                     out.push_str(delim);
+                    push_highlight(highlights, s..out.len(), base);
                     i += 2;
                 } else {
                     let prev_word = ch == b'_' && i > 0 && bytes[i - 1].is_ascii_alphanumeric();
@@ -536,16 +788,21 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
                         && close > i + 1
                         && bytes[i + 1] != b' '
                     {
-                        let s = out.len();
-                        out.push_str(&source[i + 1..close]);
-                        let e = out.len();
-                        if s < e {
-                            highlights.push((s..e, italic_style));
-                        }
+                        render_inline_span(
+                            &source[i + 1..close],
+                            merge_highlight(base, palette.italic),
+                            palette,
+                            depth + 1,
+                            out,
+                            highlights,
+                            links,
+                        );
                         i = close + 1;
                         continue;
                     }
+                    let s = out.len();
                     out.push(ch as char);
+                    push_highlight(highlights, s..out.len(), base);
                     i += 1;
                 }
             }
@@ -569,27 +826,24 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
                     if end > i + 1 {
                         let s = out.len();
                         out.push_str(&source[i..end]);
-                        let e = out.len();
-                        highlights.push((s..e, tag_style));
+                        push_highlight(highlights, s..out.len(), merge_highlight(base, palette.tag));
                         i = end;
                         continue;
                     }
                 }
+                let s = out.len();
                 out.push('#');
+                push_highlight(highlights, s..out.len(), base);
                 i += 1;
             }
             _ => {
                 let ch = source[i..to].chars().next().unwrap();
+                let s = out.len();
                 out.push(ch);
+                push_highlight(highlights, s..out.len(), base);
                 i += ch.len_utf8();
             }
         }
-    }
-
-    RenderedInline {
-        text: out,
-        highlights,
-        links,
     }
 }
 
@@ -778,18 +1032,46 @@ pub fn inline_decorations(source: &str, cx: &App) -> Vec<TextDecoration> {
             }
         }
 
-        // Inline Markdown tokens within the rest of the line.
+        // Inline Markdown tokens within the rest of the line (with trailing
+        // `^block-id` dimmed separately).
         let line_end = line_start + line.len();
-        if content_start < line_end {
+        let (body_slice, trailing_id) = split_trailing_block_id(&source[content_start..line_end]);
+        let scan_end = if trailing_id.is_some() {
+            let id_start = content_start + body_slice.len();
+            if id_start < line_end {
+                out.push(TextDecoration::new(id_start..line_end, syntax));
+            }
+            id_start
+        } else {
+            line_end
+        };
+        if content_start < scan_end {
+            let highlight_style = HighlightStyle {
+                background_color: Some(theme.warning.opacity(0.28)),
+                ..Default::default()
+            };
+            let comment_style = HighlightStyle {
+                color: Some(theme.muted_foreground.opacity(0.55)),
+                font_style: Some(FontStyle::Italic),
+                ..Default::default()
+            };
+            let bold_italic_style = HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                font_style: Some(FontStyle::Italic),
+                ..Default::default()
+            };
             scan_inline(
                 source,
                 content_start,
-                line_end,
+                scan_end,
                 &InlineStyles {
                     syntax,
                     bold: bold_style,
                     italic: italic_style,
+                    bold_italic: bold_italic_style,
                     strike: strike_style,
+                    highlight: highlight_style,
+                    comment: comment_style,
                     code: code_style,
                     link: link_style,
                     tag: tag_style,
@@ -837,7 +1119,10 @@ struct InlineStyles {
     syntax: HighlightStyle,
     bold: HighlightStyle,
     italic: HighlightStyle,
+    bold_italic: HighlightStyle,
     strike: HighlightStyle,
+    highlight: HighlightStyle,
+    comment: HighlightStyle,
     code: HighlightStyle,
     link: HighlightStyle,
     tag: HighlightStyle,
@@ -863,6 +1148,55 @@ fn scan_inline(
                     .next()
                     .map_or(1, char::len_utf8);
                 i += 1 + next_len;
+            }
+            b'%' if i + 1 < to && bytes[i + 1] == b'%' => {
+                if let Some(rel_close) = source[i + 2..to].find("%%") {
+                    let close = i + 2 + rel_close;
+                    out.push(TextDecoration::new(i..close + 2, styles.comment));
+                    i = close + 2;
+                    continue;
+                }
+                i += 2;
+            }
+            b'^' if i + 1 < to && bytes[i + 1] == b'[' => {
+                if let Some(rel_close) = source[i + 2..to].find(']') {
+                    let close = i + 2 + rel_close;
+                    if close > i + 2 {
+                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
+                        out.push(TextDecoration::new(i + 2..close, styles.comment));
+                        out.push(TextDecoration::new(close..close + 1, styles.syntax));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            b'[' if i + 1 < to && bytes[i + 1] == b'^' => {
+                if let Some(rel_close) = source[i + 2..to].find(']') {
+                    let close = i + 2 + rel_close;
+                    let id = &source[i + 2..close];
+                    if !id.is_empty() && !id.contains(char::is_whitespace) {
+                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
+                        out.push(TextDecoration::new(i + 2..close, styles.link));
+                        out.push(TextDecoration::new(close..close + 1, styles.syntax));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            b'=' if i + 1 < to && bytes[i + 1] == b'=' => {
+                if let Some(rel_close) = source[i + 2..to].find("==") {
+                    let close = i + 2 + rel_close;
+                    if close > i + 2 {
+                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
+                        out.push(TextDecoration::new(i + 2..close, styles.highlight));
+                        out.push(TextDecoration::new(close..close + 2, styles.syntax));
+                        i = close + 2;
+                        continue;
+                    }
+                }
+                i += 2;
             }
             b'`' => {
                 let ticks = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
@@ -931,7 +1265,21 @@ fn scan_inline(
             }
             b'*' | b'_' => {
                 let ch = bytes[i];
+                let is_triple = i + 2 < to && bytes[i + 1] == ch && bytes[i + 2] == ch;
                 let is_double = i + 1 < to && bytes[i + 1] == ch;
+                if is_triple {
+                    let delim = if ch == b'*' { "***" } else { "___" };
+                    if let Some(rel_close) = source[i + 3..to].find(delim) {
+                        let close = i + 3 + rel_close;
+                        if close > i + 3 && bytes[i + 3] != b' ' {
+                            out.push(TextDecoration::new(i..i + 3, styles.syntax));
+                            out.push(TextDecoration::new(i + 3..close, styles.bold_italic));
+                            out.push(TextDecoration::new(close..close + 3, styles.syntax));
+                            i = close + 3;
+                            continue;
+                        }
+                    }
+                }
                 if is_double {
                     let delim = if ch == b'*' { "**" } else { "__" };
                     if let Some(rel_close) = source[i + 2..to].find(delim) {
@@ -1495,5 +1843,46 @@ mod tests {
         assert_eq!(table.insert_col(0), 0);
         assert_eq!(table.col_count(), 3);
         assert_eq!(table.row_count(), 4);
+    }
+
+    #[gpui_kit::test]
+    fn renders_nested_inline_highlight_comment_footnotes_and_block_id(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            // Nested bold + italic + inline code + link.
+            let nested = render_inline_styled("***bi*** and **bold `code` [lnk](https://a.b)**", cx);
+            assert_eq!(nested.text, "bi and bold code lnk");
+            assert_eq!(nested.links.len(), 1);
+            assert_eq!(nested.links[0].1, "https://a.b");
+            // Highlights must be strictly non-overlapping and sorted.
+            for pair in nested.highlights.windows(2) {
+                assert!(pair[0].0.end <= pair[1].0.start, "overlapping highlights: {pair:?}");
+            }
+            let bi_style = nested
+                .highlights
+                .iter()
+                .find(|(r, _)| r.start == 0 && r.end == 2)
+                .expect("bold-italic span")
+                .1;
+            assert_eq!(bi_style.font_weight, Some(FontWeight::BOLD));
+            assert_eq!(bi_style.font_style, Some(FontStyle::Italic));
+
+            // Highlight ==text== and hidden %%comment%%.
+            let hl = render_inline_styled("a ==mark== %%secret%% b", cx);
+            assert_eq!(hl.text, "a mark  b");
+            assert!(
+                hl.highlights
+                    .iter()
+                    .any(|(r, s)| &hl.text[r.clone()] == "mark" && s.background_color.is_some())
+            );
+
+            // Footnote reference, inline footnote, and trailing ^block-id.
+            let fn_line = render_inline_styled("text[^1] ^[note] ^my-block", cx);
+            assert_eq!(fn_line.text, "text[1] (note) ^my-block");
+            assert_eq!(fn_line.links.len(), 1);
+            assert_eq!(fn_line.links[0].1, "#fn:1");
+        });
     }
 }
