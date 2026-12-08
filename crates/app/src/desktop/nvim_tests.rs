@@ -1725,9 +1725,9 @@ fn init_lua_loads_pure_lua_plugin_via_require() {
     extract_runtime(&runtime_tar, tmp.path()).unwrap();
     let config = crate::shared::nvim::NvimConfig {
         init_lua: r#"require("my_plug").setup("hello-from-plugin")"#.to_owned(),
-        plugins: vec![crate::shared::nvim::NvimPlugin {
-            name: "my_plug".to_owned(),
-            code: r#"
+        plugins: vec![crate::shared::nvim::NvimPlugin::single(
+            "my_plug".to_owned(),
+            r#"
 local M = {}
 function M.setup(msg)
   vim.keymap.set("n", "<leader>x", function()
@@ -1737,7 +1737,7 @@ end
 return M
 "#
             .to_owned(),
-        }],
+        )],
     };
     let nvim = DesktopNvim::start_with_config(&wasm, tmp.path(), config).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(15);

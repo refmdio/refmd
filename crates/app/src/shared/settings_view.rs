@@ -322,13 +322,34 @@ impl<B: Hooks> Render for NvimPluginsDialog<B> {
             .map(|wb| wb.read(cx).nvim_plugins.clone())
             .unwrap_or_default();
 
+        let wb_import = self.workbench.clone();
         v_flex()
             .gap_3()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr("nvim.plugins_hint")),
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("nvim.plugins_hint")),
+                    )
+                    .child(
+                        Button::new("nvim-plugin-import-zip")
+                            .small()
+                            .primary()
+                            .label(tr("nvim.plugin_import_zip"))
+                            .on_click(move |_, window, cx| {
+                                wb_import
+                                    .update(cx, |wb, cx| wb.import_nvim_plugin_zip(window, cx))
+                                    .ok();
+                            }),
+                    ),
             )
             .child(
                 h_flex()
@@ -346,7 +367,6 @@ impl<B: Hooks> Render for NvimPluginsDialog<B> {
                     .child(
                         Button::new("nvim-plugin-add")
                             .small()
-                            .primary()
                             .label(tr("nvim.plugin_add"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let name = this.plugin_name.read(cx).value().to_string();
@@ -376,9 +396,17 @@ impl<B: Hooks> Render for NvimPluginsDialog<B> {
             .children(plugins.into_iter().enumerate().map(|(i, plugin)| {
                 let wb_edit = self.workbench.clone();
                 let wb_remove = self.workbench.clone();
+                let is_single = plugin.single_code().is_some();
+                let module_count = plugin.modules.len();
                 let name = plugin.name;
+                let module = plugin.module;
                 let name_for_edit = name.clone();
                 let name_for_remove = name.clone();
+                let subtitle = if module_count > 1 {
+                    format!("require(\"{module}\") · {module_count} files")
+                } else {
+                    format!("require(\"{module}\")")
+                };
                 h_flex()
                     .w_full()
                     .px_3()
@@ -390,37 +418,48 @@ impl<B: Hooks> Render for NvimPluginsDialog<B> {
                     .justify_between()
                     .gap_2()
                     .child(
-                        div()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .child(format!("require(\"{name}\")")),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().truncate().child(name))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(mono.clone())
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
                     )
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(
-                                Button::new(ElementId::NamedInteger(
-                                    "nvim-plugin-edit".into(),
-                                    i as u64,
-                                ))
-                                .ghost()
-                                .xsmall()
-                                .label(tr("nvim.plugin_edit"))
-                                .on_click(move |_, window, cx| {
-                                    let opened = wb_edit
-                                        .update(cx, |wb, cx| {
-                                            wb.open_nvim_plugin_editor(
-                                                name_for_edit.clone(),
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .unwrap_or(false);
-                                    if opened {
-                                        window.close_all_dialogs(cx);
-                                    }
-                                }),
-                            )
+                            .when(is_single, |row| {
+                                row.child(
+                                    Button::new(ElementId::NamedInteger(
+                                        "nvim-plugin-edit".into(),
+                                        i as u64,
+                                    ))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(tr("nvim.plugin_edit"))
+                                    .on_click(move |_, window, cx| {
+                                        let opened = wb_edit
+                                            .update(cx, |wb, cx| {
+                                                wb.open_nvim_plugin_editor(
+                                                    name_for_edit.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .unwrap_or(false);
+                                        if opened {
+                                            window.close_all_dialogs(cx);
+                                        }
+                                    }),
+                                )
+                            })
                             .child(
                                 Button::new(ElementId::NamedInteger(
                                     "nvim-plugin-remove".into(),
@@ -492,7 +531,7 @@ fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
             let wb_init = workbench.clone();
             let wb_plugins = workbench.clone();
             v_flex()
-                .gap_3()
+                .gap_5()
                 .child(setting_row(
                     tr("editor.open_mode"),
                     Some(tr("editor.open_mode_hint")),
@@ -503,47 +542,77 @@ fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
                     }),
                     cx,
                 ))
-                .child(setting_row(
-                    tr("nvim.enable"),
-                    Some(tr("nvim.enable_hint")),
-                    gpui_kit::component::switch::Switch::new("nvim-mode-toggle")
-                        .checked(nvim_enabled)
-                        .accessibility_label(tr("nvim.enable"))
-                        .on_click(move |checked, window, cx| {
-                            let enabled = *checked;
-                            wb_nvim
-                                .update(cx, |this, cx| this.set_nvim_mode(enabled, window, cx))
-                                .ok();
+                .child(
+                    v_flex()
+                        .pt_4()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr("nvim.title")),
+                        )
+                        .child(setting_row(
+                            tr("nvim.enable"),
+                            Some(tr("nvim.enable_hint")),
+                            gpui_kit::component::switch::Switch::new("nvim-mode-toggle")
+                                .checked(nvim_enabled)
+                                .accessibility_label(tr("nvim.enable"))
+                                .on_click(move |checked, window, cx| {
+                                    let enabled = *checked;
+                                    wb_nvim
+                                        .update(cx, |this, cx| {
+                                            this.set_nvim_mode(enabled, window, cx)
+                                        })
+                                        .ok();
+                                }),
+                            cx,
+                        ))
+                        .when(nvim_enabled, |this| {
+                            this.child(
+                                v_flex()
+                                    .ml_2()
+                                    .pl_3()
+                                    .border_l_2()
+                                    .border_color(cx.theme().border)
+                                    .gap_3()
+                                    .child(setting_row(
+                                        tr("nvim.init_lua"),
+                                        Some(tr("nvim.init_lua_hint")),
+                                        Button::new("nvim-edit-init")
+                                            .small()
+                                            .label(tr("nvim.edit_init"))
+                                            .on_click(move |_, window, cx| {
+                                                window.close_all_dialogs(cx);
+                                                wb_init
+                                                    .update(cx, |wb, cx| {
+                                                        wb.open_nvim_init_editor(window, cx)
+                                                    })
+                                                    .ok();
+                                            }),
+                                        cx,
+                                    ))
+                                    .child(setting_row(
+                                        tr("nvim.plugins_title"),
+                                        Some(tr("nvim.plugins_hint")),
+                                        Button::new("nvim-manage-plugins")
+                                            .small()
+                                            .label(tr("nvim.manage_plugins"))
+                                            .on_click(move |_, window, cx| {
+                                                open_nvim_plugins_dialog(
+                                                    wb_plugins.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        cx,
+                                    )),
+                            )
                         }),
-                    cx,
-                ))
-                .when(nvim_enabled, |this| {
-                    this.child(setting_row(
-                        tr("nvim.init_lua"),
-                        Some(tr("nvim.init_lua_hint")),
-                        Button::new("nvim-edit-init")
-                            .small()
-                            .label(tr("nvim.edit_init"))
-                            .on_click(move |_, window, cx| {
-                                window.close_all_dialogs(cx);
-                                wb_init
-                                    .update(cx, |wb, cx| wb.open_nvim_init_editor(window, cx))
-                                    .ok();
-                            }),
-                        cx,
-                    ))
-                    .child(setting_row(
-                        tr("nvim.plugins_title"),
-                        Some(tr("nvim.plugins_hint")),
-                        Button::new("nvim-manage-plugins")
-                            .small()
-                            .label(tr("nvim.manage_plugins"))
-                            .on_click(move |_, window, cx| {
-                                open_nvim_plugins_dialog(wb_plugins.clone(), window, cx);
-                            }),
-                        cx,
-                    ))
-                })
+                )
                 .into_any_element()
         },
     )

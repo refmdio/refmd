@@ -170,11 +170,7 @@ impl WebNvim {
         instance.write_stdin(&protocol::encode_ui_attach(id1, 120, 40));
         instance.write_stdin(&protocol::encode_exec_lua(id2, BOOTSTRAP_LUA, Vec::new()));
         if let Some(id3) = user_cfg_id {
-            let plugins: Vec<(String, String)> = config
-                .plugins
-                .into_iter()
-                .map(|p| (p.name, p.code))
-                .collect();
+            let plugins = config.flattened_modules();
             instance.write_stdin(&protocol::encode_load_user_config(
                 id3,
                 &config.init_lua,

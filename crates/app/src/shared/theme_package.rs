@@ -365,6 +365,35 @@ fn manifest(value: &Value) -> Result<(Manifest, Vec<ThemeConfig>), PackageError>
 
 /// A reader of the ZIP archives packages are: one disk, no encryption, no
 /// ZIP64, entries stored or deflated.
+/// Reads `.lua` text files from a ZIP archive (e.g. a GitHub repository ZIP
+/// of a Pure Lua Neovim plugin), skipping non-Lua entries.
+pub(crate) fn read_zip_lua_files(bytes: &[u8]) -> Result<Vec<(String, String)>, PackageError> {
+    const MAX_LUA_ZIP_ENTRIES: usize = 2048;
+    const MAX_LUA_TOTAL: usize = 4 * 1024 * 1024;
+    if bytes.len() > MAX_PACKAGE {
+        return Err(PackageError::TooLarge);
+    }
+    let entries = zip::entries_up_to(bytes, MAX_LUA_ZIP_ENTRIES)?;
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for entry in &entries {
+        if entry.name.ends_with('/') || !entry.name.ends_with(".lua") {
+            continue;
+        }
+        if entry.size > MAX_TEXT as u64 {
+            return Err(PackageError::TooLarge);
+        }
+        let data = zip::read(bytes, entry)?;
+        total = total.saturating_add(data.len());
+        if total > MAX_LUA_TOTAL {
+            return Err(PackageError::TooLarge);
+        }
+        let text = String::from_utf8(data).map_err(|_| PackageError::Unreadable)?;
+        out.push((entry.name.clone(), text));
+    }
+    Ok(out)
+}
+
 mod zip {
     use super::{MAX_ENTRIES, PackageError};
 
@@ -397,6 +426,10 @@ mod zip {
 
     /// The entries of the central directory.
     pub fn entries(bytes: &[u8]) -> Result<Vec<Entry>, PackageError> {
+        entries_up_to(bytes, MAX_ENTRIES)
+    }
+
+    pub fn entries_up_to(bytes: &[u8], max_entries: usize) -> Result<Vec<Entry>, PackageError> {
         // The end of central directory record, followed by a comment of at
         // most 65535 bytes.
         let lowest = bytes.len().saturating_sub(22 + 0xffff);
@@ -420,7 +453,7 @@ mod zip {
         if total == 0xffff || directory_size == u32::MAX || directory_offset == u32::MAX {
             return Err(PackageError::Unreadable);
         }
-        if total as usize > MAX_ENTRIES {
+        if total as usize > max_entries {
             return Err(PackageError::TooLarge);
         }
         let directory_offset = directory_offset as usize;

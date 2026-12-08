@@ -798,8 +798,8 @@ impl<B: Hooks> Workbench<B> {
         notify(window, tr("nvim.saved_init"), cx);
     }
 
-    /// Adds or replaces a Pure Lua plugin module on this device and restarts
-    /// Neovim when enabled.
+    /// Adds or replaces a single-file Pure Lua plugin module on this device
+    /// and restarts Neovim when enabled.
     pub fn add_nvim_plugin(
         &mut self,
         name: String,
@@ -812,11 +812,25 @@ impl<B: Hooks> Workbench<B> {
             notify(window, tr("nvim.plugin_invalid"), cx);
             return false;
         }
-        if let Some(existing) = self.nvim_plugins.iter_mut().find(|p| p.name == name) {
-            existing.code = code;
+        self.install_nvim_plugin(super::nvim::NvimPlugin::single(name, code), window, cx);
+        true
+    }
+
+    /// Installs or updates a Pure Lua plugin package (single-file or ZIP) on
+    /// this device and restarts Neovim when enabled.
+    pub fn install_nvim_plugin(
+        &mut self,
+        plugin: super::nvim::NvimPlugin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = plugin.name.clone();
+        let module = plugin.module.clone();
+        let count = plugin.modules.len();
+        if let Some(existing) = self.nvim_plugins.iter_mut().find(|p| p.name == plugin.name) {
+            *existing = plugin;
         } else {
-            self.nvim_plugins
-                .push(super::nvim::NvimPlugin { name, code });
+            self.nvim_plugins.push(plugin);
             self.nvim_plugins.sort_by(|a, b| a.name.cmp(&b.name));
         }
         if let Ok(json) = serde_json::to_string(&self.nvim_plugins) {
@@ -824,9 +838,42 @@ impl<B: Hooks> Workbench<B> {
             super::backend::settle(self, cx, reply, |_, _, _| {});
         }
         self.restart_nvim(window, cx);
-        notify(window, tr("nvim.plugin_added"), cx);
+        if count > 1 {
+            notify(
+                window,
+                tr_with(
+                    "nvim.plugin_imported",
+                    &[
+                        ("name", &label),
+                        ("module", &module),
+                        ("count", &count.to_string()),
+                    ],
+                ),
+                cx,
+            );
+        } else {
+            notify(window, tr("nvim.plugin_added"), cx);
+        }
         cx.notify();
-        true
+    }
+
+    /// Opens a file picker for a `.zip` archive of a Pure Lua Neovim plugin
+    /// (such as a GitHub "Download ZIP" archive) and installs all `lua/**/*.lua`
+    /// modules it contains.
+    pub fn import_nvim_plugin_zip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let file = B::open_file(self, vec!["zip".into()], window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((name, bytes)) = file.await else {
+                return;
+            };
+            let parsed = super::nvim::NvimPlugin::from_zip(&name, &bytes);
+            this.update_in(cx, |this, window, cx| match parsed {
+                Ok(plugin) => this.install_nvim_plugin(plugin, window, cx),
+                Err(err) => notify(window, err, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Removes a Pure Lua plugin module by name on this device and restarts
@@ -885,7 +932,8 @@ impl<B: Hooks> Workbench<B> {
             .nvim_plugins
             .iter()
             .find(|p| p.name == name)
-            .map(|p| p.code.clone())
+            .and_then(|p| p.single_code())
+            .map(str::to_owned)
             .unwrap_or_default();
         let this = cx.entity().downgrade();
         let view = cx.new(|cx| {

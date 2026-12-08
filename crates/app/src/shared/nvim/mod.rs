@@ -131,13 +131,129 @@ pub enum NvimEvent {
     Error(String),
 }
 
-/// A Pure Lua plugin module loaded into Neovim's `package.preload` table.
+/// A Pure Lua plugin package loaded into Neovim's `package.preload` table.
+/// May hold a single user-written module or multiple modules imported from a
+/// third-party plugin ZIP archive.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NvimPlugin {
-    /// Lua module name used with `require("<name>")`.
+    /// Display / package name (e.g. `"Comment.nvim"` or `"my_plugin"`).
     pub name: String,
-    /// Pure Lua source code of the module.
-    pub code: String,
+    /// Primary Lua module name for `require("<module>")`.
+    pub module: String,
+    /// All `(lua_module_name, lua_source)` pairs registered in `package.preload`.
+    pub modules: Vec<(String, String)>,
+}
+
+impl NvimPlugin {
+    /// Creates a single-module Pure Lua plugin.
+    pub fn single(name: String, code: String) -> Self {
+        Self {
+            module: name.clone(),
+            modules: vec![(name.clone(), code)],
+            name,
+        }
+    }
+
+    /// Returns the single module's source code if this is a 1-file plugin.
+    pub fn single_code(&self) -> Option<&str> {
+        if self.modules.len() == 1 {
+            Some(self.modules[0].1.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// Extracts a Pure Lua plugin package from a ZIP archive (such as a GitHub
+    /// repository "Download ZIP" archive).
+    ///
+    /// Scans `lua/**/*.lua` (stripping any single top-level wrapper folder) and
+    /// maps `lua/foo/init.lua` -> `"foo"`, `lua/foo/bar.lua` -> `"foo.bar"`.
+    /// Falls back to top-level `*.lua` files when no `lua/` directory exists.
+    pub fn from_zip(file_name: &str, bytes: &[u8]) -> Result<Self, String> {
+        let files = super::theme_package::read_zip_lua_files(bytes)
+            .map_err(|_| "Could not read ZIP archive.".to_owned())?;
+        if files.is_empty() {
+            return Err("No .lua files found in ZIP archive.".to_owned());
+        }
+
+        // Strip a common single top-level directory (e.g. `Comment.nvim-master/`).
+        let common_prefix = files
+            .first()
+            .and_then(|(p, _)| p.split_once('/').map(|(head, _)| format!("{head}/")))
+            .filter(|prefix| files.iter().all(|(p, _)| p.starts_with(prefix.as_str())));
+
+        let stripped: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, code)| {
+                let rel = common_prefix
+                    .as_deref()
+                    .and_then(|pre| p.strip_prefix(pre))
+                    .unwrap_or(p.as_str());
+                (rel, code.as_str())
+            })
+            .collect();
+
+        let mut modules: Vec<(String, String)> = Vec::new();
+        for &(rel, code) in &stripped {
+            if let Some(under_lua) = rel.strip_prefix("lua/")
+                && let Some(mod_name) = lua_path_to_module(under_lua)
+            {
+                modules.push((mod_name, code.to_owned()));
+            }
+        }
+        if modules.is_empty() {
+            for &(rel, code) in &stripped {
+                if !rel.contains('/')
+                    && let Some(mod_name) = lua_path_to_module(rel)
+                {
+                    modules.push((mod_name, code.to_owned()));
+                }
+            }
+        }
+        if modules.is_empty() {
+            return Err("No Lua modules found under lua/ in ZIP archive.".to_owned());
+        }
+        modules.sort_by(|a, b| a.0.cmp(&b.0));
+        modules.dedup_by(|a, b| a.0 == b.0);
+
+        let primary = modules
+            .iter()
+            .min_by_key(|(m, _)| (m.matches('.').count(), m.len()))
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default();
+
+        let clean_name = file_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(file_name)
+            .strip_suffix(".zip")
+            .unwrap_or(file_name);
+        let clean_name = clean_name
+            .strip_suffix("-main")
+            .or_else(|| clean_name.strip_suffix("-master"))
+            .unwrap_or(clean_name)
+            .trim();
+        let name = if clean_name.is_empty() {
+            primary.clone()
+        } else {
+            clean_name.to_owned()
+        };
+
+        Ok(Self {
+            name,
+            module: primary,
+            modules,
+        })
+    }
+}
+
+fn lua_path_to_module(rel: &str) -> Option<String> {
+    let stem = rel.strip_suffix(".lua")?;
+    let stem = stem.strip_suffix("/init").unwrap_or(stem);
+    if stem.is_empty() || stem.starts_with('.') {
+        return None;
+    }
+    Some(stem.replace('/', "."))
 }
 
 /// User configuration passed when starting the Neovim WASI runtime.
@@ -153,6 +269,14 @@ impl NvimConfig {
     /// Whether no custom `init.lua` or Pure Lua plugins are configured.
     pub fn is_empty(&self) -> bool {
         self.init_lua.trim().is_empty() && self.plugins.is_empty()
+    }
+
+    /// Flattens all plugin modules into `(module_name, lua_source)` pairs.
+    pub fn flattened_modules(&self) -> Vec<(String, String)> {
+        self.plugins
+            .iter()
+            .flat_map(|p| p.modules.iter().cloned())
+            .collect()
     }
 }
 

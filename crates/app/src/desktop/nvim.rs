@@ -94,11 +94,7 @@ impl DesktopNvim {
             if !config.is_empty() {
                 let id3 = b.next_id();
                 bootstrap_id = id3;
-                let plugins: Vec<(String, String)> = config
-                    .plugins
-                    .into_iter()
-                    .map(|p| (p.name, p.code))
-                    .collect();
+                let plugins = config.flattened_modules();
                 stdin.push(&protocol::encode_load_user_config(
                     id3,
                     &config.init_lua,
