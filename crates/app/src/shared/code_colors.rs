@@ -8,14 +8,18 @@
 //! GPUI Kit draws code with the theme's highlight theme, so the colors in
 //! effect are kept there, whenever the theme or the rules change.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
-use gpui_kit::component::Theme;
+use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::component::highlighter::{
     FontStyle, FontWeightContent, HighlightThemeStyle, SyntaxColors, ThemeStyle,
 };
-use gpui_kit::{App, Hsla, transparent_black};
+use gpui_kit::{App, HighlightStyle, Hsla, transparent_black};
 use serde_json::{Value, json};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::util::LinesWithEndings;
 
 use super::appearance::Appearance;
 use super::contrast::{self, ContrastReport};
@@ -302,6 +306,218 @@ pub fn keep(cx: &mut App) {
     theme_parts::observe_rules(apply, cx);
 }
 
+/// Highlights `code` in `language` using the active theme's highlight tokens.
+/// Returns ordered, non-overlapping `(byte_range, HighlightStyle)` runs.
+pub fn highlight_code_block(
+    language: &str,
+    code: &str,
+    cx: &App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if language.is_empty() || code.is_empty() {
+        return Vec::new();
+    }
+    let Some(syntax) = find_syntax(language) else {
+        return Vec::new();
+    };
+    let highlight_theme = &cx.theme().highlight_theme;
+    let syntaxes = &*SYNTAXES;
+    let mut parser = ParseState::new(syntax);
+    let mut scopes = ScopeStack::new();
+    let mut names = HashMap::<Scope, Option<&'static str>>::new();
+    let mut spans: Vec<(Range<usize>, &'static str)> = Vec::new();
+    let mut offset = 0;
+
+    let mut push = |range: Range<usize>,
+                    scopes: &ScopeStack,
+                    spans: &mut Vec<(Range<usize>, &'static str)>| {
+        if range.is_empty() {
+            return;
+        }
+        let name = scopes
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| *names.entry(*scope).or_insert_with(|| semantic_name(*scope)));
+        if let Some(name) = name {
+            match spans.last_mut() {
+                Some((last, last_name)) if last.end == range.start && *last_name == name => {
+                    last.end = range.end;
+                }
+                _ => spans.push((range, name)),
+            }
+        }
+    };
+
+    for line in LinesWithEndings::from(code) {
+        if let Ok(operations) = parser.parse_line(line, syntaxes) {
+            let mut cursor = 0;
+            for (index, operation) in operations {
+                push(offset + cursor..offset + index, &scopes, &mut spans);
+                let _ = scopes.apply(&operation);
+                cursor = index;
+            }
+            push(offset + cursor..offset + line.len(), &scopes, &mut spans);
+        }
+        offset += line.len();
+    }
+
+    spans
+        .into_iter()
+        .filter_map(|(range, name)| {
+            let style = highlight_theme.style(name)?;
+            if style == HighlightStyle::default() {
+                None
+            } else {
+                Some((range, style))
+            }
+        })
+        .collect()
+}
+
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
+    let syntaxes = &*SYNTAXES;
+    let lower = language.trim().to_ascii_lowercase();
+    let alias = match lower.as_str() {
+        "" | "text" | "plain" | "plaintext" | "txt" => return None,
+        "sh" | "bash" | "zsh" | "shell" | "console" | "shellsession" => "bash",
+        "rs" => "rust",
+        "ts" => "ts",
+        "tsx" => "tsx",
+        "js" => "js",
+        "jsx" => "jsx",
+        "py" => "python",
+        "yml" => "yaml",
+        "cs" | "csharp" => "cs",
+        "make" | "makefile" => "Makefile",
+        "ex" | "exs" => "elixir",
+        other => other,
+    };
+    [language, lower.as_str(), alias]
+        .into_iter()
+        .find_map(|token| syntaxes.find_syntax_by_token(token))
+        .filter(|syntax| syntax.name != "Plain Text")
+}
+
+fn semantic_name(scope: Scope) -> Option<&'static str> {
+    let scope = scope.build_string();
+    let is = |prefix: &str| {
+        scope == prefix
+            || scope
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('.'))
+    };
+
+    if is("punctuation.definition.string")
+        || is("punctuation.definition.comment")
+        || is("invalid")
+        || is("meta")
+        || is("source")
+        || is("text")
+    {
+        return None;
+    }
+    if is("comment.block.documentation") || is("comment.line.documentation") {
+        Some("comment.doc")
+    } else if is("comment") {
+        Some("comment")
+    } else if is("constant.character.escape") {
+        Some("string.escape")
+    } else if is("string.regexp") {
+        Some("string.regex")
+    } else if is("string") {
+        Some("string")
+    } else if is("constant.numeric") {
+        Some("number")
+    } else if is("constant.language.boolean") {
+        Some("boolean")
+    } else if is("constant") || is("support.constant") || is("entity.name.constant") {
+        Some("constant")
+    } else if is("keyword.operator") {
+        Some("operator")
+    } else if is("keyword.control.import") || is("meta.preprocessor") {
+        Some("preproc")
+    } else if is("keyword") || is("storage.modifier") {
+        Some("keyword")
+    } else if is("storage.type") {
+        if [
+            "class",
+            "enum",
+            "function",
+            "impl",
+            "interface",
+            "module",
+            "namespace",
+            "struct",
+            "trait",
+            "type",
+            "let",
+            "var",
+            "const",
+        ]
+        .iter()
+        .any(|word| scope.contains(word))
+        {
+            Some("keyword")
+        } else {
+            Some("type")
+        }
+    } else if is("entity.name.function")
+        || is("support.function")
+        || is("variable.function")
+    {
+        Some("function")
+    } else if is("entity.name.type")
+        || is("entity.name.class")
+        || is("entity.name.struct")
+        || is("entity.name.enum")
+        || is("entity.name.trait")
+        || is("entity.name.interface")
+        || is("entity.other.inherited-class")
+        || is("support.type")
+        || is("support.class")
+    {
+        Some("type")
+    } else if is("entity.name.tag") {
+        Some("tag")
+    } else if is("entity.other.attribute-name") {
+        Some("attribute")
+    } else if is("entity.name.label") {
+        Some("label")
+    } else if is("entity.name.section") || is("markup.heading") {
+        Some("title")
+    } else if is("variable.language") {
+        Some("variable.special")
+    } else if is("variable.other.member")
+        || is("variable.other.property")
+        || is("support.variable.property")
+        || is("meta.mapping.key")
+    {
+        Some("property")
+    } else if is("variable") {
+        Some("variable")
+    } else if is("markup.bold") {
+        Some("emphasis.strong")
+    } else if is("markup.italic") {
+        Some("emphasis")
+    } else if is("markup.underline.link") {
+        Some("link_uri")
+    } else if is("markup.raw") {
+        Some("text.literal")
+    } else if is("punctuation.section") || is("punctuation.definition.block") {
+        Some("punctuation.bracket")
+    } else if is("punctuation.separator") || is("punctuation.terminator") {
+        Some("punctuation.delimiter")
+    } else if is("punctuation.definition.list") {
+        Some("punctuation.list_marker")
+    } else if is("punctuation") {
+        Some("punctuation")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -388,6 +604,32 @@ mod tests {
             assert_ne!(
                 color_of(&own(false, false), "keyword"),
                 color_of(&own(true, false), "keyword")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn highlights_bash_code_blocks_with_standard_scopes(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::keep(cx);
+            let code = "apt install \"pkg\" # note";
+            let spans = super::highlight_code_block("bash", code, cx);
+            let has_span_covering = |needle: &str| {
+                let start = code.find(needle).unwrap();
+                let end = start + needle.len();
+                spans
+                    .iter()
+                    .any(|(r, style)| r.start <= start && r.end >= end && style.color.is_some())
+            };
+            assert!(has_span_covering("apt"), "apt not highlighted: {spans:?}");
+            assert!(
+                has_span_covering("\"pkg\""),
+                "quoted string not highlighted: {spans:?}"
+            );
+            assert!(
+                has_span_covering("# note"),
+                "comment not highlighted: {spans:?}"
             );
         });
     }

@@ -87,6 +87,10 @@ pub struct RenderedEditor<B: Hooks> {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Block-level syntax highlight cache entry keyed by opening-fence byte offset:
+/// `(body_start_byte, block_relative_spans)`.
+type CodeBlockHighlights = HashMap<usize, (usize, Vec<(Range<usize>, gpui_kit::HighlightStyle)>)>;
+
 /// A rendered block's text, as its Markdown view holds it.
 struct BlockText {
     generation: u64,
@@ -217,6 +221,107 @@ impl<B: Hooks> RenderedEditor<B> {
             | LiveUnitKind::CodeFenceClose { block_start } => Some(block_start),
             _ => None,
         }
+    }
+
+    /// Computes syntax highlights for a single `CodeLine` by highlighting its
+    /// enclosing fenced code block as a whole and slicing to `line_range`.
+    fn code_line_highlights(
+        &self,
+        block_start: usize,
+        line_range: &Range<usize>,
+        cx: &App,
+    ) -> Vec<(Range<usize>, gpui_kit::HighlightStyle)> {
+        if line_range.is_empty() {
+            return Vec::new();
+        }
+        let mut language = "";
+        let mut body_start = None;
+        let mut body_end = 0;
+        for unit in &self.units {
+            match &unit.kind {
+                LiveUnitKind::CodeFenceOpen {
+                    block_start: bs,
+                    language: lang,
+                    ..
+                } if *bs == block_start => {
+                    language = lang.as_str();
+                }
+                LiveUnitKind::CodeLine { block_start: bs, .. } if *bs == block_start => {
+                    if body_start.is_none() {
+                        body_start = Some(unit.range.start);
+                    }
+                    body_end = unit.range.end;
+                }
+                _ => {}
+            }
+        }
+        let Some(body_start) = body_start else {
+            return Vec::new();
+        };
+        if language.is_empty()
+            || body_end > self.text.len()
+            || line_range.start < body_start
+            || line_range.end > body_end
+        {
+            return Vec::new();
+        }
+        let spans = super::code_colors::highlight_code_block(
+            language,
+            &self.text[body_start..body_end],
+            cx,
+        );
+        slice_code_highlights(&spans, body_start, line_range)
+    }
+
+    /// Highlights every normal fenced code block once per frame so per-line
+    /// rendering does not re-parse the block for every line.
+    fn compute_code_block_highlights(&self, cx: &App) -> CodeBlockHighlights {
+        let mut out = HashMap::new();
+        let mut i = 0;
+        while i < self.units.len() {
+            if let LiveUnitKind::CodeFenceOpen {
+                block_start,
+                language,
+                ..
+            } = &self.units[i].kind
+            {
+                let block_start = *block_start;
+                let mut body_start = None;
+                let mut body_end = 0;
+                let mut j = i + 1;
+                while j < self.units.len() {
+                    if let LiveUnitKind::CodeLine {
+                        block_start: bs, ..
+                    } = self.units[j].kind
+                        && bs == block_start
+                    {
+                        if body_start.is_none() {
+                            body_start = Some(self.units[j].range.start);
+                        }
+                        body_end = self.units[j].range.end;
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if !language.is_empty()
+                    && let Some(body_start) = body_start
+                    && body_end <= self.text.len()
+                    && body_start < body_end
+                {
+                    let spans = super::code_colors::highlight_code_block(
+                        language,
+                        &self.text[body_start..body_end],
+                        cx,
+                    );
+                    out.insert(block_start, (body_start, spans));
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        out
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -1289,7 +1394,13 @@ impl<B: Hooks> RenderedEditor<B> {
                 let start = presence::char_offset(&self.text, active.start);
                 self.caret_marks = presence::caret_marks(&source, start, &self.carets, cx);
                 let mut decorations = match self.active_unit().map(|u| &u.kind) {
-                    Some(LiveUnitKind::CodeLine { .. }) => Vec::new(),
+                    Some(LiveUnitKind::CodeLine { block_start, .. }) => self
+                        .code_line_highlights(*block_start, active, cx)
+                        .into_iter()
+                        .map(|(range, style)| {
+                            gpui_kit::component::input::TextDecoration::new(range, style)
+                        })
+                        .collect(),
                     Some(
                         LiveUnitKind::CodeFenceOpen { .. } | LiveUnitKind::CodeFenceClose { .. },
                     ) => {
@@ -1660,10 +1771,11 @@ impl<B: Hooks> RenderedEditor<B> {
         index: usize,
         unit: &LiveUnit,
         char_range: (usize, usize),
-        workspace: super::model::ItemId,
+        code_highlights: &CodeBlockHighlights,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let workspace = self.editor.read(cx).workspace();
         let editable = self.editor.read(cx).editable();
         let source = self.text[unit.range.clone()].to_owned();
         let (start, end) = char_range;
@@ -2086,12 +2198,19 @@ impl<B: Hooks> RenderedEditor<B> {
                     .into_any_element();
             }
             LiveUnitKind::CodeLine {
-                is_last_unclosed, ..
+                block_start,
+                is_last_unclosed,
             } => {
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
                 let mono = cx.theme().mono_font_family.clone();
                 let code_bg = cx.theme().muted.opacity(0.45);
                 let code_border = cx.theme().border;
+                let line_highlights = code_highlights
+                    .get(block_start)
+                    .map(|(body_start, spans)| {
+                        slice_code_highlights(spans, *body_start, &unit.range)
+                    })
+                    .unwrap_or_default();
                 return h_flex()
                     .id(ElementId::NamedInteger(
                         "rendered-block".into(),
@@ -2145,7 +2264,10 @@ impl<B: Hooks> RenderedEditor<B> {
                                         ))
                                         .test_support()
                                         .w_full()
-                                        .child(StyledText::new(source.clone())),
+                                        .child(
+                                            StyledText::new(source.clone())
+                                                .with_highlights(line_highlights),
+                                        ),
                                 )
                             })
                             .children(self.render_remote_carets_overlay(
@@ -2415,11 +2537,11 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                         .child(tr("editor.loading")),
                 );
         }
-        let workspace = self.editor.read(cx).workspace();
         let doc_editable = self.editor.read(cx).editable();
         let editable = !self.read_only && doc_editable;
         let units = self.units.clone();
         let char_ranges = unit_char_ranges(&self.text, &units);
+        let code_highlights = self.compute_code_block_highlights(cx);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut input_shown = false;
         let active = self.active.clone();
@@ -2445,7 +2567,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 index,
                 unit,
                 char_ranges[index],
-                workspace,
+                &code_highlights,
                 window,
                 cx,
             ));
@@ -2852,6 +2974,28 @@ impl<B: Hooks> RenderedEditor<B> {
     pub fn block_index_at(&self, offset: usize) -> Option<usize> {
         block_at(&self.blocks, offset)
     }
+}
+
+/// Slices block-relative syntax highlight spans to a single line's local byte
+/// range within the block.
+fn slice_code_highlights(
+    spans: &[(Range<usize>, gpui_kit::HighlightStyle)],
+    body_start: usize,
+    line_range: &Range<usize>,
+) -> Vec<(Range<usize>, gpui_kit::HighlightStyle)> {
+    if line_range.is_empty() || line_range.start < body_start {
+        return Vec::new();
+    }
+    let rel_start = line_range.start - body_start;
+    let rel_end = line_range.end - body_start;
+    spans
+        .iter()
+        .filter_map(|(r, style)| {
+            let s = r.start.max(rel_start);
+            let e = r.end.min(rel_end);
+            (s < e).then(|| ((s - rel_start)..(e - rel_start), *style))
+        })
+        .collect()
 }
 
 #[cfg(test)]

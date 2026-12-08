@@ -55,6 +55,10 @@ minijinja = { version = "3.1.0", default-features = false, features = ["builtins
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
 regex = "1.13.2"
+# Syntax highlighting for line-native code blocks in RenderedEditor (same
+# crates and features GPUI Kit already links).
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
