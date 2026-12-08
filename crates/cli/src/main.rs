@@ -11,6 +11,7 @@ mod error;
 mod mcp;
 mod path;
 mod remote;
+mod share;
 #[cfg(test)]
 mod testing;
 
@@ -243,6 +244,8 @@ enum Command {
         #[arg(long, conflicts_with = "withdraw")]
         allow_search_engines: bool,
     },
+    /// Works with documents through an E2EE share link as a guest.
+    Share(share::ShareArgs),
 }
 
 #[derive(Args)]
@@ -392,6 +395,7 @@ fn print_report(report: &Report, json: bool) {
 /// The settings shared by every command.
 struct Context {
     options: SessionOptions,
+    guest_root: PathBuf,
     server: Option<String>,
     timeout: Duration,
 }
@@ -404,6 +408,7 @@ impl Context {
                 .ok_or_else(|| CliError::failure("no data directory; use --data-dir"))?
                 .join("refmd-cli"),
         };
+        let guest_root = root.join("guests");
         let paths = Paths::at(root);
         let keys: Arc<dyn KeyStorage + Send + Sync> = Arc::new(PlatformKeyStorage::new(
             KEY_SERVICE,
@@ -415,6 +420,7 @@ impl Context {
                 keys,
                 client: auth::CLI_CLIENT,
             },
+            guest_root,
             server: global.server.clone(),
             timeout: Duration::from_secs(global.timeout),
         })
@@ -687,6 +693,12 @@ fn run(cli: Cli) -> Result<Report, CliError> {
         } => change(&context, &options, |remote| {
             commands::import(remote, &source, &path, overwrite)
         }),
+        Command::Share(args) => share::run(
+            args,
+            context.guest_root.clone(),
+            &*context.options.keys,
+            context.timeout,
+        ),
         Command::Publish {
             path,
             withdraw,
@@ -1252,6 +1264,7 @@ fn publish(
         let options = refmd_engine::session::api::PublishOptions {
             listed: allow_search_engines,
             language: None,
+            theme: None,
         };
         let url = run_blocking(api.publish_text(workspace, item.resource, &draft, &options))?
             .map_err(publication_error)?;

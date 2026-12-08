@@ -10,6 +10,7 @@
 pub mod api;
 pub mod auth;
 pub mod fetch;
+pub mod guest;
 pub mod http;
 pub mod profile;
 mod sync;

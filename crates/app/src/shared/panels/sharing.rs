@@ -368,8 +368,16 @@ impl<B: Manage> SharingPanel<B> {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_link(false, window, cx);
+    }
+
+    fn create_for_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_link(true, window, cx);
+    }
+
+    fn create_link(&mut self, for_agent: bool, window: &mut Window, cx: &mut Context<Self>) {
         let level = LEVELS[self.level].0;
-        let settings = match self.settings(cx) {
+        let mut settings = match self.settings(cx) {
             Ok(settings) => settings,
             Err(message) => {
                 self.link_message = Some((message, true));
@@ -377,6 +385,9 @@ impl<B: Manage> SharingPanel<B> {
                 return;
             }
         };
+        if for_agent && settings.invitee_name.is_none() && settings.guest_limit.is_none() {
+            settings.guest_limit = Some(1);
+        }
         let password = self
             .password
             .as_ref()
@@ -395,6 +406,7 @@ impl<B: Manage> SharingPanel<B> {
             this.link_message = Some(match result {
                 Ok((_, url)) => {
                     if let Some(url) = url {
+                        let password_protected = !password.is_empty();
                         let copied = if password.is_empty() {
                             Ok(url)
                         } else {
@@ -404,8 +416,18 @@ impl<B: Manage> SharingPanel<B> {
                         };
                         match copied {
                             Ok(url) => {
-                                cx.write_to_clipboard(ClipboardItem::new_string(url));
-                                (tr("share.link_created"), false)
+                                let clipboard = if for_agent {
+                                    agent_share_prompt(&url, level, password_protected)
+                                } else {
+                                    url
+                                };
+                                cx.write_to_clipboard(ClipboardItem::new_string(clipboard));
+                                let key = if for_agent {
+                                    "share.agent_prompt_created"
+                                } else {
+                                    "share.link_created"
+                                };
+                                (tr(key), false)
                             }
                             Err(_) => (tr("share.password_wrap_failed"), true),
                         }
@@ -425,6 +447,18 @@ impl<B: Manage> SharingPanel<B> {
             if let Ok(Some(url)) = result {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
                 this.link_message = Some((tr("share.link_copied"), false));
+            }
+            cx.notify();
+        });
+    }
+
+    fn copy_agent_prompt(&mut self, link: ItemId, level: ShareLevel, cx: &mut Context<Self>) {
+        let reply = self.backend.share_link_url(self.workspace, link);
+        settle(self, cx, reply, move |this, result, cx| {
+            if let Ok(Some(url)) = result {
+                let prompt = agent_share_prompt(&url, level, false);
+                cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+                this.link_message = Some((tr("share.agent_prompt_copied"), false));
             }
             cx.notify();
         });
@@ -542,6 +576,7 @@ impl<B: Manage> SharingPanel<B> {
                     .find(|(level, _)| *level == link.level)
                     .map_or_else(|| tr("share.shared"), |(_, label)| tr(label));
                 let (title, details) = describe_link(link, level, now);
+                let link_level = link.level;
                 let copy = Button::new(("copy-link", index))
                     .small()
                     .outline()
@@ -551,6 +586,17 @@ impl<B: Manage> SharingPanel<B> {
                         this.tooltip(tr("share.copy_unavailable"))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.copy(id, cx)));
+                let copy_ai = Button::new(("copy-agent-prompt", index))
+                    .small()
+                    .outline()
+                    .label(tr("share.copy_agent_prompt"))
+                    .disabled(!link.has_secret)
+                    .when(!link.has_secret, |this| {
+                        this.tooltip(tr("share.copy_unavailable"))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_agent_prompt(id, link_level, cx)
+                    }));
                 h_flex()
                     .id(("share-link", index))
                     .gap_2()
@@ -567,6 +613,7 @@ impl<B: Manage> SharingPanel<B> {
                             ),
                     )
                     .child(copy)
+                    .child(copy_ai)
                     .when(self.can_share, |this| {
                         this.child(
                             Button::new(("revoke-link", index))
@@ -732,16 +779,27 @@ impl<B: Manage> SharingPanel<B> {
             // action, on a line of its own.
             .children(status_line("share-message", self.link_message.clone(), cx))
             .child(
-                h_flex().justify_end().child(
-                    Button::new("create-link")
-                        .primary()
-                        .label(if inviting {
-                            tr("share.create_invitation")
-                        } else {
-                            tr("share.create_link")
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
-                ),
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("create-agent-link")
+                            .outline()
+                            .label(tr("share.create_for_agent"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create_for_agent(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("create-link")
+                            .primary()
+                            .label(if inviting {
+                                tr("share.create_invitation")
+                            } else {
+                                tr("share.create_link")
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -957,4 +1015,75 @@ fn describe_link(link: &LinkItem, level: SharedString, now: u64) -> (SharedStrin
         });
     }
     (title.into(), details.join(" · ").into())
+}
+
+/// Formats a ready-to-paste prompt carrying an E2EE share link and local
+/// `refmd share` CLI instructions for an AI agent.
+pub(crate) fn agent_share_prompt(
+    url: &str,
+    level: ShareLevel,
+    password_protected: bool,
+) -> String {
+    let permission = match level {
+        ShareLevel::View => "view (read-only)",
+        ShareLevel::Comment => "comment (read + comment)",
+        ShareLevel::Edit => "edit (read + comment + edit)",
+    };
+    let mut commands = format!("export REFMD_SHARE_LINK=\"{url}\"\n");
+    if password_protected {
+        commands.push_str("export REFMD_SHARE_PASSWORD=\"<password provided separately>\"\n");
+    }
+    commands.push_str(
+        "refmd share info\n\
+         refmd share read\n\
+         refmd share comments\n",
+    );
+    if matches!(level, ShareLevel::Comment | ShareLevel::Edit) {
+        commands.push_str("refmd share comment \"Your feedback\"\n");
+    }
+    if level == ShareLevel::Edit {
+        commands.push_str(
+            "refmd share edit --old \"exact text to replace\" --new \"replacement text\"\n",
+        );
+    }
+    commands.push_str("# Or run a scoped MCP server over stdio:\nrefmd share mcp\n");
+
+    format!(
+        "You have temporary access to RefMD content via an end-to-end encrypted share link.\n\n\
+         - Permission: {permission}\n\
+         - Share link: {url}\n\n\
+         Use the local `refmd` CLI to inspect and work with it (all encryption/decryption happens locally):\n\n\
+         ```sh\n\
+         {commands}\
+         ```\n"
+    )
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::agent_share_prompt;
+    use crate::shared::manage::ShareLevel;
+
+    #[test]
+    fn agent_prompt_matches_link_permission_level() {
+        let view = agent_share_prompt(
+            "https://refmd.example/s/ws/ln#sec",
+            ShareLevel::View,
+            false,
+        );
+        assert!(view.contains("refmd share read"));
+        assert!(view.contains("refmd share comments"));
+        assert!(!view.contains("refmd share comment "));
+        assert!(!view.contains("refmd share edit"));
+
+        let edit = agent_share_prompt(
+            "https://refmd.example/s/ws/ln#p.wrapped",
+            ShareLevel::Edit,
+            true,
+        );
+        assert!(edit.contains("REFMD_SHARE_PASSWORD"));
+        assert!(edit.contains("refmd share comment"));
+        assert!(edit.contains("refmd share edit --old"));
+        assert!(edit.contains("refmd share mcp"));
+    }
 }
