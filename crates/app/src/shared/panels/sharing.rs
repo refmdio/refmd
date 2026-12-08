@@ -75,10 +75,11 @@ pub struct SharingPanel<B: Manage> {
     level: usize,
     audience: Audience,
     expiry: usize,
-    /// The guest limit and the invited guest's name of a new link, made
-    /// when the panel is first drawn.
+    /// The guest limit, invited guest's name, and optional password of a new
+    /// link, made when the panel is first drawn.
     guest_limit: Option<Entity<InputState>>,
     invitee: Option<Entity<InputState>>,
+    password: Option<Entity<InputState>>,
     /// The outcome of the last change on each page, and whether it failed.
     link_message: Option<(SharedString, bool)>,
     publish_message: Option<(SharedString, bool)>,
@@ -114,6 +115,7 @@ impl<B: Manage> SharingPanel<B> {
             expiry: 0,
             guest_limit: None,
             invitee: None,
+            password: None,
             link_message: None,
             publish_message: None,
             can_publish: false,
@@ -366,19 +368,41 @@ impl<B: Manage> SharingPanel<B> {
                 return;
             }
         };
-        for input in [&self.guest_limit, &self.invitee].into_iter().flatten() {
+        let password = self
+            .password
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        for input in [&self.guest_limit, &self.invitee, &self.password]
+            .into_iter()
+            .flatten()
+        {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         let reply =
             self.backend
                 .create_share_link_with(self.workspace, self.resource, level, settings);
-        settle(self, cx, reply, |this, result, cx| {
+        settle(self, cx, reply, move |this, result, cx| {
             this.link_message = Some(match result {
                 Ok((_, url)) => {
                     if let Some(url) = url {
-                        cx.write_to_clipboard(ClipboardItem::new_string(url));
+                        let copied = if password.is_empty() {
+                            Ok(url)
+                        } else {
+                            refmd_protocol::keys::ShareLinkUrl::parse(&url)
+                                .and_then(|parsed| parsed.to_password_url(&password))
+                                .map(|wrapped| (*wrapped).clone())
+                        };
+                        match copied {
+                            Ok(url) => {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                                (tr("share.link_created"), false)
+                            }
+                            Err(_) => (tr("share.password_wrap_failed"), true),
+                        }
+                    } else {
+                        (tr("share.link_created"), false)
                     }
-                    (tr("share.link_created"), false)
                 }
                 Err(error) => (error.into(), true),
             });
@@ -562,6 +586,16 @@ impl<B: Manage> SharingPanel<B> {
             .invitee
             .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
             .clone();
+        let password = self
+            .password
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder(tr("share.password_optional"))
+                })
+            })
+            .clone();
         let inviting = self.audience == Audience::Named;
         let choices = |id: &'static str,
                        label: SharedString,
@@ -672,6 +706,19 @@ impl<B: Manage> SharingPanel<B> {
                     cx,
                 ),
             ))
+            .child(
+                field(
+                    tr("share.password"),
+                    Input::new(&password)
+                        .id("share-password")
+                        .aria_label(tr("share.password")),
+                )
+                .child(
+                    Label::new(tr("share.password_hint"))
+                        .text_xs()
+                        .text_color(muted),
+                ),
+            )
             // What creating, copying, or revoking a link did, above the
             // action, on a line of its own.
             .children(status_line("share-message", self.link_message.clone(), cx))

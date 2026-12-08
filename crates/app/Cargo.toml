@@ -59,6 +59,7 @@ regex = "1.13.2"
 # crates and features GPUI Kit already links).
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+refmd-protocol = { path = "../protocol" }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
@@ -67,7 +68,6 @@ refmd-engine = { path = "../engine", features = ["platform-keys"] }
 # Local times in plugin views (src/shared/plugins/template.rs).
 jiff = "1.1.0"
 sys-locale = "0.3.2"
-refmd-protocol = { path = "../protocol" }
 serde_json = "1.0.154"
 zeroize = "1.9.2"
 # Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.

@@ -80,6 +80,13 @@ enum Screen {
         options: Option<serde_json::Value>,
         busy: bool,
     },
+    /// A password-protected share link waiting for its password.
+    UnlockLink {
+        url: String,
+        password: Entity<InputState>,
+        error: Option<SharedString>,
+        _subscription: Subscription,
+    },
 }
 
 /// The root view of the web client.
@@ -273,6 +280,27 @@ impl WebShell {
     }
 
     fn open_link(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if refmd_protocol::keys::ShareLinkUrl::is_password_protected(&url) {
+            let password = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(tr("share.unlock_placeholder"))
+            });
+            let subscription = cx.subscribe_in(&password, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.unlock_link(window, cx);
+                }
+            });
+            password.update(cx, |input, cx| input.focus(window, cx));
+            self.screen = Screen::UnlockLink {
+                url,
+                password,
+                error: None,
+                _subscription: subscription,
+            };
+            cx.notify();
+            return;
+        }
         let Some(bridge) = self.bridge() else {
             return;
         };
@@ -296,6 +324,30 @@ impl WebShell {
             })
             .ok();
         }));
+    }
+
+    fn unlock_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (url, entered) = match &self.screen {
+            Screen::UnlockLink { url, password, .. } => {
+                (url.clone(), password.read(cx).value().to_string())
+            }
+            _ => return,
+        };
+        if entered.is_empty() {
+            return;
+        }
+        match refmd_protocol::keys::ShareLinkUrl::parse_with_password(&url, &entered) {
+            Ok(parsed) => {
+                let plain = (*parsed.to_url()).clone();
+                self.open_link(plain, window, cx);
+            }
+            Err(_) => {
+                if let Screen::UnlockLink { error, .. } = &mut self.screen {
+                    *error = Some(tr("share.unlock_wrong"));
+                    cx.notify();
+                }
+            }
+        }
     }
 
     /// Asks the tab that has the notes open to release them, then opens them
@@ -852,6 +904,7 @@ impl Render for WebShell {
         let choose = matches!(
             self.screen,
             Screen::Passkey { .. }
+                | Screen::UnlockLink { .. }
                 | Screen::NeedsAccount { .. }
                 | Screen::OtherDevice
                 | Screen::OpenElsewhere
@@ -1084,6 +1137,36 @@ impl Render for WebShell {
                                         this.sign_in_with_passkey(window, cx)
                                     })),
                             ),
+                    )
+                    .into_any_element()
+            }
+            Screen::UnlockLink {
+                password, error, ..
+            } => {
+                let mut content = panel(&tr("share.unlock_title"), &tr("share.unlock_body"), cx)
+                    .child(
+                        Input::new(password)
+                            .id("share-unlock-password")
+                            .aria_label(tr("share.password")),
+                    );
+                if let Some(message) = error {
+                    content = content.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(message.clone()),
+                    );
+                }
+                content
+                    .child(
+                        h_flex().justify_end().child(
+                            Button::new("share-unlock-submit")
+                                .primary()
+                                .label(tr("share.unlock_action"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.unlock_link(window, cx)),
+                                ),
+                        ),
                     )
                     .into_any_element()
             }

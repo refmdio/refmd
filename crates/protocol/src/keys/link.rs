@@ -430,6 +430,15 @@ pub struct ShareLinkUrl {
     pub secret: zeroize::Zeroizing<[u8; 32]>,
 }
 
+const PASSWORD_FRAGMENT_PREFIX: &str = "p.";
+const PASSWORD_PBKDF2_ITERATIONS: u32 = 600_000;
+const PASSWORD_SALT_LEN: usize = 16;
+const PASSWORD_NONCE_LEN: usize = 12;
+const PASSWORD_CIPHERTEXT_LEN: usize = 32 + 16;
+const PASSWORD_PAYLOAD_LEN: usize =
+    PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN + PASSWORD_CIPHERTEXT_LEN;
+const PASSWORD_AAD_DOMAIN: &[u8] = b"refmd:share-link-password:v1";
+
 impl ShareLinkUrl {
     /// The URL text.
     pub fn to_url(&self) -> zeroize::Zeroizing<String> {
@@ -443,32 +452,166 @@ impl ShareLinkUrl {
         ))
     }
 
+    /// The URL text with the fragment secret encrypted under a key derived
+    /// from `password` (PBKDF2-HMAC-SHA256 + AES-256-GCM), bound to this
+    /// workspace and link.
+    pub fn to_password_url(&self, password: &str) -> Result<zeroize::Zeroizing<String>, Error> {
+        use aes_gcm::aead::{Aead, KeyInit, Payload};
+        use aes_gcm::{Aes256Gcm, Nonce};
+
+        let mut salt = [0u8; PASSWORD_SALT_LEN];
+        let mut nonce_bytes = [0u8; PASSWORD_NONCE_LEN];
+        getrandom::fill(&mut salt).map_err(|_| Error::InvalidValue)?;
+        getrandom::fill(&mut nonce_bytes).map_err(|_| Error::InvalidValue)?;
+
+        let key = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PASSWORD_PBKDF2_ITERATIONS);
+        let cipher = Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| Error::InvalidValue)?;
+        let nonce = Nonce::try_from(nonce_bytes.as_slice()).map_err(|_| Error::InvalidLength)?;
+        let aad = password_aad(self.workspace, self.link);
+        let ciphertext = cipher
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: self.secret.as_slice(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| Error::InvalidValue)?;
+        if ciphertext.len() != PASSWORD_CIPHERTEXT_LEN {
+            return Err(Error::InvalidLength);
+        }
+        let mut payload = [0u8; PASSWORD_PAYLOAD_LEN];
+        payload[..PASSWORD_SALT_LEN].copy_from_slice(&salt);
+        payload[PASSWORD_SALT_LEN..PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN]
+            .copy_from_slice(&nonce_bytes);
+        payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..].copy_from_slice(&ciphertext);
+        Ok(zeroize::Zeroizing::new(format!(
+            "{}://{}/s/{}/{}#{PASSWORD_FRAGMENT_PREFIX}{}",
+            if self.loopback_http { "http" } else { "https" },
+            self.host,
+            Base64UrlUnpadded::encode_string(&self.workspace.0),
+            Base64UrlUnpadded::encode_string(&self.link.0),
+            Base64UrlUnpadded::encode_string(&payload),
+        )))
+    }
+
+    /// Whether `url` is a share link whose fragment is password-wrapped (`#p.…`).
+    pub fn is_password_protected(url: &str) -> bool {
+        let Ok((_, _, _, _, fragment)) = split_share_url(url) else {
+            return false;
+        };
+        fragment
+            .strip_prefix(PASSWORD_FRAGMENT_PREFIX)
+            .is_some_and(|encoded| decode_fixed::<PASSWORD_PAYLOAD_LEN>(encoded).is_ok())
+    }
+
     /// Parses a share link URL.
     pub fn parse(url: &str) -> Result<Self, Error> {
-        let (loopback_http, rest) = match url.strip_prefix("https://") {
-            Some(rest) => (false, rest),
-            None => (
-                true,
-                url.strip_prefix("http://").ok_or(Error::InvalidValue)?,
-            ),
-        };
-        let (host, rest) = rest.split_once("/s/").ok_or(Error::InvalidValue)?;
-        if loopback_http && !is_loopback(host) {
-            return Err(Error::InvalidValue);
-        }
-        let (path, fragment) = rest.split_once('#').ok_or(Error::InvalidValue)?;
-        let (workspace, link) = path.split_once('/').ok_or(Error::InvalidValue)?;
-        if host.is_empty() || host.contains('/') {
-            return Err(Error::InvalidValue);
-        }
+        let (host, loopback_http, workspace, link, fragment) = split_share_url(url)?;
         Ok(Self {
             host: host.to_owned(),
             loopback_http,
-            workspace: Id(decode_fixed(workspace)?),
-            link: Id(decode_fixed(link)?),
+            workspace,
+            link,
             secret: zeroize::Zeroizing::new(decode_fixed(fragment)?),
         })
     }
+
+    /// Parses a password-protected share link URL (`#p.…`) using `password`.
+    pub fn parse_with_password(url: &str, password: &str) -> Result<Self, Error> {
+        use aes_gcm::aead::{Aead, KeyInit, Payload};
+        use aes_gcm::{Aes256Gcm, Nonce};
+
+        let (host, loopback_http, workspace, link, fragment) = split_share_url(url)?;
+        let encoded = fragment
+            .strip_prefix(PASSWORD_FRAGMENT_PREFIX)
+            .ok_or(Error::InvalidValue)?;
+        let payload = decode_fixed::<PASSWORD_PAYLOAD_LEN>(encoded)?;
+        let salt = &payload[..PASSWORD_SALT_LEN];
+        let nonce_bytes = &payload[PASSWORD_SALT_LEN..PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN];
+        let ciphertext = &payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..];
+
+        let key = pbkdf2_hmac_sha256(password.as_bytes(), salt, PASSWORD_PBKDF2_ITERATIONS);
+        let cipher = Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| Error::InvalidValue)?;
+        let nonce = Nonce::try_from(nonce_bytes).map_err(|_| Error::InvalidLength)?;
+        let aad = password_aad(workspace, link);
+        let plaintext = cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| Error::InvalidValue)?;
+        let secret: [u8; 32] = plaintext.try_into().map_err(|_| Error::InvalidLength)?;
+        Ok(Self {
+            host: host.to_owned(),
+            loopback_http,
+            workspace,
+            link,
+            secret: zeroize::Zeroizing::new(secret),
+        })
+    }
+}
+
+fn split_share_url(url: &str) -> Result<(&str, bool, Id, Id, &str), Error> {
+    let (loopback_http, rest) = match url.strip_prefix("https://") {
+        Some(rest) => (false, rest),
+        None => (
+            true,
+            url.strip_prefix("http://").ok_or(Error::InvalidValue)?,
+        ),
+    };
+    let (host, rest) = rest.split_once("/s/").ok_or(Error::InvalidValue)?;
+    if loopback_http && !is_loopback(host) {
+        return Err(Error::InvalidValue);
+    }
+    let (path, fragment) = rest.split_once('#').ok_or(Error::InvalidValue)?;
+    let (workspace, link) = path.split_once('/').ok_or(Error::InvalidValue)?;
+    if host.is_empty() || host.contains('/') {
+        return Err(Error::InvalidValue);
+    }
+    Ok((
+        host,
+        loopback_http,
+        Id(decode_fixed(workspace)?),
+        Id(decode_fixed(link)?),
+        fragment,
+    ))
+}
+
+fn password_aad(workspace: Id, link: Id) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(PASSWORD_AAD_DOMAIN.len() + 32);
+    aad.extend_from_slice(PASSWORD_AAD_DOMAIN);
+    aad.extend_from_slice(&workspace.0);
+    aad.extend_from_slice(&link.0);
+    aad
+}
+
+fn pbkdf2_hmac_sha256(
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+) -> zeroize::Zeroizing<[u8; 32]> {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts any key length");
+    mac.update(salt);
+    mac.update(&1u32.to_be_bytes());
+    let mut u: [u8; 32] = mac.finalize().into_bytes().into();
+    let mut out = zeroize::Zeroizing::new(u);
+    for _ in 1..iterations {
+        let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts any key length");
+        mac.update(&u);
+        u = mac.finalize().into_bytes().into();
+        for (dst, src) in out.iter_mut().zip(u.iter()) {
+            *dst ^= *src;
+        }
+    }
+    out
 }
 
 impl core::fmt::Debug for ShareLinkUrl {
@@ -662,5 +805,31 @@ impl Decode for GuestRenewalContent {
             guest_certificate: Hash::decode(reader)?,
             created: reader.u64()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod password_url_tests {
+    use super::*;
+
+    #[test]
+    fn password_wrapped_share_link_round_trips_and_rejects_wrong_password() {
+        let original = ShareLinkUrl {
+            host: "refmd.example".to_owned(),
+            loopback_http: false,
+            workspace: Id([3; 16]),
+            link: Id([4; 16]),
+            secret: zeroize::Zeroizing::new([9; 32]),
+        };
+        let plain = original.to_url();
+        assert!(!ShareLinkUrl::is_password_protected(&plain));
+
+        let protected = original.to_password_url("s3cr3t-pass").unwrap();
+        assert!(ShareLinkUrl::is_password_protected(&protected));
+        assert!(ShareLinkUrl::parse(&protected).is_err());
+
+        let unwrapped = ShareLinkUrl::parse_with_password(&protected, "s3cr3t-pass").unwrap();
+        assert_eq!(unwrapped, original);
+        assert!(ShareLinkUrl::parse_with_password(&protected, "wrong-pass").is_err());
     }
 }
