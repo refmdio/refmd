@@ -1637,8 +1637,7 @@ fn integ_09_system_clipboard_provider() {
     }
     assert_eq!(yanked.as_deref(), Some("apple\n"));
 
-    nvim.set_clipboard("from-host");
-    nvim.send_input("Go<Esc>\"+p");
+    nvim.set_clipboard("from-host", Some("Go<Esc>\"+p"));
     assert_eq!(
         wait_for_text(&nvim, "apple\nbanana\ncherry\nfrom-host"),
         "apple\nbanana\ncherry\nfrom-host"
@@ -1684,5 +1683,31 @@ fn visual_all_yank_and_delete_transition_to_insert_promptly() {
     assert!(
         dt_i2 < Duration::from_millis(500),
         "delete->insert too slow: {dt_i2:?}"
+    );
+}
+
+#[test]
+fn yank_emits_clipboard_write_and_set_clipboard_pastes() {
+    let Some((_tmp, nvim)) = start_test_nvim() else {
+        return;
+    };
+    sync_and_assert_no_echo(&nvim, "apple\nbanana", Some((0, 0)));
+    nvim.send_input("yy");
+    let mut yanked = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let Some(NvimEvent::ClipboardWrite(text)) =
+            nvim.recv_event(Duration::from_millis(80))
+        {
+            yanked = Some(text);
+            break;
+        }
+    }
+    assert_eq!(yanked.as_deref(), Some("apple\n"));
+
+    nvim.set_clipboard("from-host\n", Some("Gp"));
+    assert_eq!(
+        wait_for_text(&nvim, "apple\nbanana\nfrom-host"),
+        "apple\nbanana\nfrom-host"
     );
 }

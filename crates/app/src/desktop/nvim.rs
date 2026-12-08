@@ -170,9 +170,9 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
         }
     }
 
-    fn set_clipboard(&self, text: &str) {
+    fn set_clipboard(&self, text: &str, keys: Option<&str>) {
         if let Ok(mut bridge) = self.bridge.lock() {
-            let frame = bridge.push_clipboard(text);
+            let frame = bridge.push_clipboard(text, keys);
             self.stdin.push(&frame);
         }
     }

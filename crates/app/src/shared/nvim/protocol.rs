@@ -181,14 +181,15 @@ pub fn encode_set_cursor(msgid: u64, row: usize, col: usize) -> Vec<u8> {
     )
 }
 
-/// Encodes `_G.__refmd_set_clipboard(text)` to populate Neovim's `+` and `*`
-/// registers from the host system clipboard.
-pub fn encode_set_clipboard(msgid: u64, text: &str) -> Vec<u8> {
-    encode_exec_lua(
-        msgid,
-        "_G.__refmd_set_clipboard(...)",
-        vec![Value::from(text)],
-    )
+/// Encodes `_G.__refmd_set_clipboard(text, keys)` to populate Neovim's
+/// unnamed / `+` / `*` registers from the host system clipboard, optionally
+/// running `keys` via `nvim_input` strictly after `setreg` completes.
+pub fn encode_set_clipboard(msgid: u64, text: &str, keys: Option<&str>) -> Vec<u8> {
+    let mut args = vec![Value::from(text)];
+    if let Some(keys) = keys {
+        args.push(Value::from(keys));
+    }
+    encode_exec_lua(msgid, "_G.__refmd_set_clipboard(...)", args)
 }
 
 /// Escapes literal text for `nvim_input` (turning `<` into `<LT>` and newlines
@@ -389,18 +390,44 @@ vim.g.clipboard = {
   cache_enabled = 0,
 }
 
-_G.__refmd_set_clipboard = function(text)
+_G.__refmd_set_clipboard = function(text, keys)
   local normalized = (text or ""):gsub("\r\n", "\n")
   local regtype = "v"
   local lines = vim.split(normalized, "\n", { plain = true })
   if normalized:sub(-1) == "\n" then
     regtype = "V"
+    if #lines > 1 and lines[#lines] == "" then
+      table.remove(lines)
+    end
   end
   _G.__refmd_clipboard_lines = lines
   _G.__refmd_clipboard_regtype = regtype
+  pcall(vim.fn.setreg, '"', lines, regtype)
+  if keys ~= nil and keys ~= "" then
+    vim.api.nvim_input(keys)
+  end
 end
 
 local grp = vim.api.nvim_create_augroup("RefmdBridge", { clear = true })
+vim.api.nvim_create_autocmd("TextYankPost", {
+  group = grp,
+  callback = function()
+    local ev = vim.v.event
+    if not ev or not ev.regcontents then
+      return
+    end
+    local reg = ev.regname or ""
+    if reg == "" or reg == "+" or reg == "*" then
+      local text = table.concat(ev.regcontents, "\n")
+      if ev.regtype == "V" then
+        text = text .. "\n"
+      end
+      _G.__refmd_clipboard_lines = ev.regcontents
+      _G.__refmd_clipboard_regtype = ev.regtype or "v"
+      vim.rpcnotify(0, "refmd_clipboard_write", { text = text })
+    end
+  end,
+})
 vim.api.nvim_create_autocmd(
   { "CursorMoved", "CursorMovedI", "ModeChanged", "TextChanged", "TextChangedI" },
   { group = grp, callback = notify_state }

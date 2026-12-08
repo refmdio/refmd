@@ -219,8 +219,8 @@ impl NvimRuntime for WebNvim {
         self.write_stdin(&frame);
     }
 
-    fn set_clipboard(&self, text: &str) {
-        let frame = self.shared.borrow_mut().bridge.push_clipboard(text);
+    fn set_clipboard(&self, text: &str, keys: Option<&str>) {
+        let frame = self.shared.borrow_mut().bridge.push_clipboard(text, keys);
         self.write_stdin(&frame);
     }
 

@@ -202,19 +202,28 @@ impl<B: Backend> DocumentEditor<B> {
         ))
     }
 
-    fn sync_host_clipboard_to_nvim(&mut self, cx: &App) {
+    /// Syncs the host system clipboard into Neovim synchronously when available
+    /// (desktop). If `paste_keys` is provided and the clipboard changed, passes
+    /// them to `_G.__refmd_set_clipboard` so `setreg` completes before `p`/`P`.
+    /// Returns `(sync_available, keys_already_sent)`.
+    fn sync_host_clipboard_to_nvim(&mut self, paste_keys: Option<&str>, cx: &App) -> (bool, bool) {
         let Some(rt) = &self.nvim else {
-            return;
+            return (false, false);
         };
         if !self.nvim_ready {
-            return;
+            return (false, false);
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            && self.nvim_last_clipboard.as_deref() != Some(text.as_str())
-        {
-            rt.set_clipboard(&text);
-            self.nvim_last_clipboard = Some(text);
+        if let Some(item) = cx.read_from_clipboard() {
+            if let Some(text) = item.text()
+                && self.nvim_last_clipboard.as_deref() != Some(text.as_str())
+            {
+                rt.set_clipboard(&text, paste_keys);
+                self.nvim_last_clipboard = Some(text);
+                return (true, paste_keys.is_some());
+            }
+            return (true, false);
         }
+        (false, false)
     }
 
     fn flush_insert_to_nvim(
@@ -528,7 +537,7 @@ impl<B: Backend> DocumentEditor<B> {
             if is_insert_ctrl {
                 self.poll_nvim(window, cx);
                 if ks.key == "r" {
-                    self.sync_host_clipboard_to_nvim(cx);
+                    let _ = self.sync_host_clipboard_to_nvim(None, cx);
                 }
                 let ctrl_key = format!("<C-{}>", ks.key);
                 self.flush_insert_to_nvim(rt.as_ref(), &ctrl_key, cx);
@@ -538,8 +547,83 @@ impl<B: Backend> DocumentEditor<B> {
             }
             return;
         }
-        if ks.key_char.as_deref() == Some("\"") || matches!(ks.key.as_str(), "p" | "P") {
-            self.sync_host_clipboard_to_nvim(cx);
+        let in_command = matches!(self.nvim_state.mode, super::nvim::NvimMode::Command);
+        let is_plain_paste = !in_command
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+            && matches!(ks.key.as_str(), "p" | "P");
+        let is_register_prefix = !in_command && ks.key_char.as_deref() == Some("\"");
+        if is_register_prefix || is_plain_paste {
+            let paste_keys = is_plain_paste.then(|| {
+                super::nvim::protocol::keystroke_to_nvim(
+                    &ks.key,
+                    ks.key_char.as_deref(),
+                    ks.modifiers.control,
+                    ks.modifiers.alt,
+                    ks.modifiers.platform,
+                    ks.modifiers.shift,
+                )
+            }).flatten();
+            let (synced_sync, keys_sent) =
+                self.sync_host_clipboard_to_nvim(paste_keys.as_deref(), cx);
+            if keys_sent {
+                if !in_command {
+                    self.nvim_state.message = None;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                self.poll_nvim(window, cx);
+                return;
+            }
+            if !synced_sync {
+                // On Web, `read_from_clipboard` is always `None`; start an async
+                // read synchronously inside the keydown event to keep browser
+                // user activation.
+                let read = cx.read_from_clipboard_async();
+                if let Some(keys) = paste_keys {
+                    if !in_command {
+                        self.nvim_state.message = None;
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let clip_text = read
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|item| item.text());
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if let Some(text) = clip_text
+                                && this.nvim_last_clipboard.as_deref() != Some(text.as_str())
+                            {
+                                rt.set_clipboard(&text, Some(&keys));
+                                this.nvim_last_clipboard = Some(text);
+                            } else {
+                                rt.send_input(&keys);
+                            }
+                            this.poll_nvim(window, cx);
+                        });
+                    })
+                    .detach();
+                    return;
+                } else {
+                    let rt_bg = rt.clone();
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Some(item)) = read.await
+                            && let Some(text) = item.text()
+                        {
+                            let _ = this.update(cx, |this, _| {
+                                if this.nvim_last_clipboard.as_deref() != Some(text.as_str()) {
+                                    rt_bg.set_clipboard(&text, None);
+                                    this.nvim_last_clipboard = Some(text);
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            }
         }
         if let Some(keys) = super::nvim::protocol::keystroke_to_nvim(
             &ks.key,

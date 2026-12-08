@@ -142,8 +142,9 @@ pub trait NvimRuntime {
     fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>);
     /// Moves Neovim's cursor to `(0-based line, 0-based UTF-8 byte column)`.
     fn set_cursor(&self, line: usize, col: usize);
-    /// Syncs the host system clipboard into Neovim's `+` and `*` registers.
-    fn set_clipboard(&self, text: &str);
+    /// Syncs the host system clipboard into Neovim's unnamed, `+`, and `*`
+    /// registers, optionally executing `keys` right after `setreg` completes.
+    fn set_clipboard(&self, text: &str, keys: Option<&str>);
     /// Drains all pending events without blocking.
     fn drain_events(&self) -> Vec<NvimEvent>;
     /// Returns a channel signaled immediately whenever new events arrive so
@@ -247,9 +248,9 @@ impl NvimBridge {
     }
 
     /// Encodes a system clipboard sync (`_G.__refmd_set_clipboard`).
-    pub fn push_clipboard(&mut self, text: &str) -> Vec<u8> {
+    pub fn push_clipboard(&mut self, text: &str, keys: Option<&str>) -> Vec<u8> {
         let id = self.next_id();
-        protocol::encode_set_clipboard(id, text)
+        protocol::encode_set_clipboard(id, text, keys)
     }
 
     /// Handles one decoded RPC message from Neovim and returns any UI events.

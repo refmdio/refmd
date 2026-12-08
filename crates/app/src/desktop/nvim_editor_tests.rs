@@ -177,8 +177,8 @@ impl NvimRuntime for TestNvimRuntime {
         self.inner.set_cursor(line, col);
     }
 
-    fn set_clipboard(&self, text: &str) {
-        self.inner.set_clipboard(text);
+    fn set_clipboard(&self, text: &str, keys: Option<&str>) {
+        self.inner.set_clipboard(text, keys);
     }
 
     fn drain_events(&self) -> Vec<crate::shared::nvim::NvimEvent> {
