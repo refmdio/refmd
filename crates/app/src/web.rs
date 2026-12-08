@@ -9,8 +9,6 @@ pub(crate) mod appearance;
 mod bridge;
 mod enroll;
 mod fonts;
-mod guest;
-mod guest_comments;
 pub(crate) mod nvim;
 mod passkeys;
 mod plugins;
@@ -29,7 +27,6 @@ use refmd_web_api::{Call, Enrolling, Reply, Start, Status, WorkerMessage};
 
 use bridge::Bridge;
 use enroll::{EnrollEvent, EnrollView};
-use guest::GuestView;
 
 use crate::i18n::{Language, tr, tr_with};
 use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
@@ -77,8 +74,6 @@ enum Screen {
     Incompatible(Entity<crate::shared::incompatible::IncompatibleView>),
     Failed(SharedString),
     Workbench(Entity<Workbench<Backend>>, Rc<Backend>),
-    /// What a share link shares, opened as its guest.
-    Guest(Entity<GuestView>),
     /// Signing in with a passkey, with the server's options once they are
     /// fetched.
     Passkey {
@@ -286,19 +281,18 @@ impl WebShell {
         let request = bridge.call(Call::OpenLink { url });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
-            this.update_in(cx, |this, window, cx| {
-                this.screen = match result {
-                    Ok(Reply::Guest { guest }) => {
-                        let bridge = this.bridge.clone().expect("the engine started");
-                        let status = this.status.clone();
-                        let view = cx.new(|cx| GuestView::new(bridge, guest, status, window, cx));
-                        this.keep_storage(window, cx);
-                        Screen::Guest(view)
-                    }
-                    Ok(_) => Screen::Failed(tr("web.unexpected")),
-                    Err(error) => Screen::Failed(error.into()),
-                };
-                cx.notify();
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(Reply::Guest { guest }) => {
+                    this.show_guest_workbench(guest, window, cx);
+                }
+                Ok(_) => {
+                    this.screen = Screen::Failed(tr("web.unexpected"));
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.screen = Screen::Failed(error.into());
+                    cx.notify();
+                }
             })
             .ok();
         }));
@@ -587,6 +581,51 @@ impl WebShell {
         self.keep_storage(window, cx);
     }
 
+    /// Opens a share link directly inside the shared `Workbench`, using
+    /// `WebBackend::new_guest` so the editor, rendered preview, renderers,
+    /// outline, comments, presence, and chrome are 100% shared with accounts.
+    fn show_guest_workbench(
+        &mut self,
+        guest: refmd_web_api::Guest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        let initial_resource = guest
+            .resource
+            .as_deref()
+            .and_then(crate::shared::ItemId::decode);
+        let initial_name = guest.display_name.clone().unwrap_or_default();
+        let backend = Rc::new(WebBackend::new_guest(
+            bridge,
+            guest,
+            bridge::origin(),
+            web_backend::status(self.status.clone()),
+        ));
+        backend.set_language_store(LANGUAGE_STORE);
+        let plugins = self
+            .plugins
+            .get_or_insert_with(plugins::WebPlugins::new)
+            .clone();
+        let renderers = plugins::WebRenderers::start(&plugins, cx);
+        let languages = renderers.languages();
+        backend.set_plugins(plugins, renderers, languages);
+        let view = cx.new(|cx| {
+            let mut workbench = Workbench::new(backend.clone(), window, cx);
+            workbench.extra.init_guest_name(initial_name, window, cx);
+            if let Some(doc) = initial_resource {
+                workbench.open_initial_document(doc, window, cx);
+            }
+            workbench
+        });
+        self._subscriptions.clear();
+        self.screen = Screen::Workbench(view, backend);
+        cx.notify();
+        self.keep_storage(window, cx);
+    }
+
     /// Asks the browser to keep this origin's storage, once per page, and
     /// tells the user what may be lost if it does not.
     fn keep_storage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -700,13 +739,8 @@ impl WebShell {
             return;
         }
         // The shared workbench shows the rest, signing in again included.
-        match &self.screen {
-            Screen::Workbench(_, backend) => backend.report(message),
-            Screen::Guest(view) => {
-                let view = view.clone();
-                view.update(cx, |view, cx| view.on_message(message, window, cx));
-            }
-            _ => {}
+        if let Screen::Workbench(_, backend) = &self.screen {
+            backend.report(message);
         }
     }
 }
@@ -802,7 +836,7 @@ fn panel(title: &str, description: &str, cx: &App) -> Div {
 }
 
 impl Render for WebShell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.fonts_ready {
             return div()
                 .size_full()
@@ -810,12 +844,9 @@ impl Render for WebShell {
                 .into_any_element();
         }
         // The screens before the notes open are protected with their fields
-        // (themes section 8); the workbench releases them after sign-in, and
-        // a guest view, which is not the workbench, here.
-        match &self.screen {
-            Screen::Workbench(..) => {}
-            Screen::Guest(_) => crate::shared::theme_parts::release_protected_controls(window, cx),
-            _ => crate::shared::theme_parts::protect_controls(cx),
+        // (themes section 8); the workbench releases them once shown.
+        if !matches!(self.screen, Screen::Workbench(..)) {
+            crate::shared::theme_parts::protect_controls(cx);
         }
         // The screens before the notes open offer the choice of language.
         let choose = matches!(
@@ -1032,7 +1063,6 @@ impl Render for WebShell {
                 )
                 .into_any_element(),
             Screen::Workbench(view, _) => view.clone().into_any_element(),
-            Screen::Guest(view) => view.clone().into_any_element(),
             Screen::Passkey { options, busy } => {
                 let ready = options.is_some() && !*busy;
                 panel(&tr("passkey.title"), &tr("passkey.hint"), cx)

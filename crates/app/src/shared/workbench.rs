@@ -458,6 +458,9 @@ impl<B: Hooks> Workbench<B> {
             list_refresh: None,
             pending_open: None,
         };
+        if workbench.is_guest() {
+            workbench.editing.open_mode = super::layout::OpenMode::Rendered;
+        }
         workbench.refresh_lists(cx);
         workbench.load_nvim_setting(window, cx);
         window.focus(&workbench.focus, cx);
@@ -480,6 +483,11 @@ impl<B: Hooks> Workbench<B> {
 
     pub fn backend(&self) -> &Rc<B> {
         &self.backend
+    }
+
+    /// Whether this workbench is opened from a share link as a guest.
+    pub fn is_guest(&self) -> bool {
+        self.backend.features().guest
     }
 
     /// Opens `resource` as soon as the workspace's document list has loaded.
@@ -1659,6 +1667,21 @@ impl<B: Hooks> Render for Workbench<B> {
         {
             self.pending_open = None;
             self.open_document(resource, window, cx);
+        } else if self.is_guest()
+            && self.workspace.is_some()
+            && self.editor.is_none()
+            && self.editing.layout.tabs().iter().all(|(_, _, tab)| tab.is_blank())
+            && let Some(first) = self
+                .documents
+                .iter()
+                .find(|doc| !doc.is_folder())
+                .map(|doc| doc.resource)
+        {
+            self.pending_open = None;
+            if self.documents.len() <= 1 {
+                self.shell.left_open = false;
+            }
+            self.open_document(first, window, cx);
         }
         self.apply_pending_position(window, cx);
         if self.lists_loaded {

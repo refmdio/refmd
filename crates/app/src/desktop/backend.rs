@@ -301,6 +301,7 @@ pub(crate) mod shared_backend {
                 history: true,
                 attachments: true,
                 preview: true,
+                guest: false,
             }
         }
 

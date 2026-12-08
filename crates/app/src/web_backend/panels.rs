@@ -3,13 +3,16 @@
 //! and attachments.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Transport, WebBackend};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::shared::history::{HistoryEvent, HistoryPanel};
 use crate::shared::panels::devices::{AccountEvent, AccountPanel};
 use crate::shared::panels::members::{MembersEvent, MembersPanel};
@@ -25,6 +28,8 @@ pub struct WebPanels<T: Transport> {
     pub trash: Option<Entity<TrashView<WebBackend<T>>>>,
     pub history: Option<Entity<HistoryPanel<WebBackend<T>>>>,
     pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
+    pub guest_name: Option<Entity<InputState>>,
+    _guest_name_sub: Option<Subscription>,
 }
 
 impl<T: Transport> Default for WebPanels<T> {
@@ -36,7 +41,66 @@ impl<T: Transport> Default for WebPanels<T> {
             trash: None,
             history: None,
             plugins: None,
+            guest_name: None,
+            _guest_name_sub: None,
         }
+    }
+}
+
+pub fn extra<T: Transport>(
+    _window: &mut Window,
+    _cx: &mut Context<Bench<T>>,
+) -> WebPanels<T> {
+    WebPanels::default()
+}
+
+impl<T: Transport> WebPanels<T> {
+    /// Prepares the guest's display-name field, saving on Enter or blur.
+    pub fn init_guest_name(
+        &mut self,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Bench<T>>,
+    ) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("guest.your_name"))
+                .default_value(initial)
+        });
+        let sub = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let name = input.read(cx).value().trim().to_owned();
+            let current = this
+                .backend
+                .guest()
+                .and_then(|guest| guest.display_name)
+                .unwrap_or_default();
+            if current == name {
+                return;
+            }
+            let reply = this.backend.set_guest_display_name(name.clone());
+            cx.spawn_in(window, async move |this, cx| {
+                let result = reply.await;
+                this.update_in(cx, |_, window, cx| match result {
+                    Ok(()) => {
+                        if !name.is_empty() {
+                            window.push_notification(
+                                tr_with("guest.named", &[("name", &name)]),
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => window.push_notification(error, cx),
+                })
+                .ok();
+            })
+            .detach();
+        });
+        self.guest_name = Some(input);
+        self._guest_name_sub = Some(sub);
     }
 }
 
@@ -196,6 +260,70 @@ pub fn show_trash<T: Transport>(
     cx: &mut Context<Bench<T>>,
 ) {
     this.open_workspace_dialog(Some("trash"), window, cx);
+}
+
+/// The guest display-name popover and Comments command for a share link.
+pub fn guest_document_commands<T: Transport>(
+    this: &Bench<T>,
+    cx: &mut Context<Bench<T>>,
+) -> Vec<AnyElement> {
+    let mut commands = Vec::new();
+    if let (Some(guest), Some(name_input)) = (this.backend.guest(), this.extra.guest_name.clone()) {
+        let level_text = if guest.revoked {
+            tr("guest.turned_off")
+        } else {
+            match guest.level {
+                refmd_web_api::ShareLevel::View => tr("guest.view_only"),
+                refmd_web_api::ShareLevel::Comment => tr("guest.can_comment"),
+                refmd_web_api::ShareLevel::Edit => tr("guest.can_edit"),
+            }
+        };
+        let display_name = guest.display_name.clone().unwrap_or_default();
+        let trigger = Button::new("guest-name-trigger")
+            .ghost()
+            .small()
+            .icon(gpui_kit::component::Icon::new(
+                gpui_kit::assets::IconName::User,
+            ))
+            .when(!display_name.is_empty(), |btn| btn.label(display_name))
+            .tooltip(tr("guest.your_name"))
+            .accessibility_label(tr("guest.your_name"));
+        commands.push(
+            Popover::new("guest-name-popover")
+                .anchor(Anchor::TopRight)
+                .trigger(trigger)
+                .content(move |_, _, cx| {
+                    v_flex()
+                        .w(rems(15.))
+                        .gap_2()
+                        .child(
+                            Label::new(level_text.clone())
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(Input::new(&name_input).small())
+                })
+                .into_any_element(),
+        );
+    }
+    if this.editor.is_some() {
+        let comments = this.comments_shown();
+        commands.push(
+            Button::new("toggle-comments")
+                .small()
+                .ghost()
+                .icon(gpui_kit::component::Icon::new(
+                    gpui_kit::assets::IconName::MessageSquare,
+                ))
+                .tooltip(tr("comments.title"))
+                .accessibility_label(tr("comments.title"))
+                .selected(comments)
+                .toggled(comments)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
+                .into_any_element(),
+        );
+    }
+    commands
 }
 
 /// The Share and Comments commands for the open document, in its pane's

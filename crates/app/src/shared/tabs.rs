@@ -288,7 +288,12 @@ impl<B: Hooks> Workbench<B> {
             .position((workspace, resource))
             .is_some();
         let mut tab = Tab::new(workspace, resource, title);
-        tab.mode = open_mode.mode();
+        let initial_mode = if self.can_edit_in(workspace) {
+            open_mode.mode()
+        } else {
+            Mode::Preview
+        };
+        tab.mode = initial_mode;
         if std::mem::take(&mut self.editing.new_tab) {
             self.editing.layout.open(tab);
         } else {
@@ -297,8 +302,8 @@ impl<B: Hooks> Workbench<B> {
         if !open_already {
             let pane = self.editing.layout.focused_pane();
             let (id, index) = (pane.id, pane.active);
-            self.editing.layout.set_mode(id, index, open_mode.mode());
-            if open_mode == OpenMode::Split {
+            self.editing.layout.set_mode(id, index, initial_mode);
+            if open_mode == OpenMode::Split && self.can_edit_in(workspace) {
                 self.ensure_view_pane();
             }
         }
@@ -1412,10 +1417,12 @@ impl<B: Hooks> Workbench<B> {
     /// The commands that can run now, in the palette's order.
     fn available_commands(&self) -> Vec<Command> {
         let open = self.editing.layout.active_tab().is_some();
+        let guest = self.is_guest();
         Command::ALL
             .into_iter()
             .filter(|command| *command != Command::ShowCommands)
             .filter(|command| open || !command.needs_document())
+            .filter(|command| !guest || *command != Command::NewDocument)
             .collect()
     }
 

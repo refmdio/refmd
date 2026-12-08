@@ -53,6 +53,8 @@ pub struct WebBackend<T: Transport> {
     images: RefCell<std::collections::HashMap<ItemId, std::sync::Arc<WebImages>>>,
     /// The plugins sheet's view of the client's plugins.
     plugin_admin: RefCell<Option<Rc<dyn crate::shared::plugins::panel::PluginAdmin>>>,
+    /// When opened from a share link, the guest's state; `None` for an account.
+    guest: Rc<RefCell<Option<refmd_web_api::Guest>>>,
 }
 
 /// How a client adds a passkey to the account.
@@ -99,7 +101,48 @@ impl<T: Transport> WebBackend<T> {
             unindexed: Rc::default(),
             images: RefCell::default(),
             plugin_admin: RefCell::new(None),
+            guest: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// A backend for a guest opening a share link, sharing the same workbench
+    /// UI and renderer pipeline as an account.
+    pub fn new_guest(
+        transport: Rc<T>,
+        guest: refmd_web_api::Guest,
+        label: impl Into<SharedString>,
+        status: Status,
+    ) -> Self {
+        let backend = Self::new(transport, label, status);
+        *backend.guest.borrow_mut() = Some(guest);
+        backend
+    }
+
+    /// Whether this backend is opened from a share link as a guest.
+    pub fn is_guest(&self) -> bool {
+        self.guest.borrow().is_some()
+    }
+
+    /// The guest's current share-link state, if opened as a guest.
+    pub fn guest(&self) -> Option<refmd_web_api::Guest> {
+        self.guest.borrow().clone()
+    }
+
+    /// Updates the guest's display name for presence and comments.
+    pub fn set_guest_display_name(&self, name: String) -> Reply<()> {
+        let answer = self.transport.call(Call::SetDisplayName { name: name.clone() });
+        let guest = self.guest.clone();
+        Box::pin(async move {
+            match answer.await? {
+                Answer::Done => {
+                    if let Some(slot) = guest.borrow_mut().as_mut() {
+                        slot.display_name = (!name.is_empty()).then_some(name);
+                    }
+                    Ok(())
+                }
+                _ => Err(crate::i18n::tr("web.unexpected").to_string()),
+            }
+        })
     }
 
     /// Lets the account menu open the plugins sheet.
@@ -297,6 +340,14 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 
     fn features(&self) -> Features {
+        if self.is_guest() {
+            return Features {
+                comments: true,
+                preview: true,
+                guest: true,
+                ..Features::default()
+            };
+        }
         Features {
             tree_operations: true,
             members: true,
@@ -306,6 +357,9 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 
     fn waiting_invitations(&self) -> Reply<u32> {
+        if self.is_guest() {
+            return Box::pin(futures::future::ready(Ok(0)));
+        }
         self.ask(Call::WaitingInvitations, |answer| match answer {
             Answer::WaitingInvitations { count } => Some(count),
             _ => None,
@@ -313,6 +367,28 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 
     fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+        if self.is_guest() {
+            let answer = self.transport.call(Call::GuestInfo);
+            let slot = self.guest.clone();
+            return Box::pin(async move {
+                let info = match answer.await? {
+                    Answer::Guest { guest } => {
+                        *slot.borrow_mut() = Some(guest.clone());
+                        guest
+                    }
+                    _ => return Err(crate::i18n::tr("web.unexpected").to_string()),
+                };
+                let Some(workspace) = ItemId::decode(&info.workspace) else {
+                    return Ok(Vec::new());
+                };
+                Ok(vec![WorkspaceItem {
+                    workspace,
+                    name: Some(crate::i18n::tr("guest.shared_with_you").to_string()),
+                    pending: false,
+                    can_edit: info.level == refmd_web_api::ShareLevel::Edit && !info.revoked,
+                }])
+            });
+        }
         self.ask(Call::Workspaces, |answer| match answer {
             Answer::Workspaces { workspaces } => Some(
                 workspaces
@@ -457,6 +533,9 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 
     fn forks(&self) -> Reply<Vec<crate::shared::forks::ForkItem>> {
+        if self.is_guest() {
+            return Box::pin(futures::future::ready(Ok(Vec::new())));
+        }
         self.ask(Call::Forks, |answer| match answer {
             Answer::Forks { forks } => Some(
                 forks
@@ -1235,8 +1314,11 @@ impl<T: Transport> Hooks for WebBackend<T> {
 
     type Extra = panels::WebPanels<T>;
 
-    fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) -> Self::Extra {
-        panels::WebPanels::default()
+    fn extra(
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Self::Extra {
+        panels::extra(window, cx)
     }
 
     /// The web client's own commands, which the command palette lists.
@@ -1244,13 +1326,19 @@ impl<T: Transport> Hooks for WebBackend<T> {
         workbench: &Workbench<Self>,
         cx: &gpui_kit::App,
     ) -> Vec<crate::shared::workbench::ClientCommand<Self>> {
+        if workbench.is_guest() {
+            return Vec::new();
+        }
         palette::commands(workbench, cx)
     }
 
     fn ribbon_actions(
-        _: &Workbench<Self>,
+        workbench: &Workbench<Self>,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) -> Vec<gpui_kit::AnyElement> {
+        if workbench.is_guest() {
+            return Vec::new();
+        }
         vec![
             crate::shared::shell::ribbon_button(
                 "ribbon-members",
@@ -1271,6 +1359,9 @@ impl<T: Transport> Hooks for WebBackend<T> {
         workbench: &Workbench<Self>,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) -> Vec<gpui_kit::AnyElement> {
+        if workbench.is_guest() {
+            return panels::guest_document_commands(workbench, cx);
+        }
         panels::document_commands(workbench, cx)
     }
 
@@ -1280,6 +1371,12 @@ impl<T: Transport> Hooks for WebBackend<T> {
         _: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
     ) -> gpui_kit::component::menu::PopupMenu {
+        if this
+            .upgrade()
+            .is_some_and(|workbench| workbench.read(cx).is_guest())
+        {
+            return menu;
+        }
         let editable = this
             .upgrade()
             .is_none_or(|workbench| workbench.read(cx).can_edit_open(cx));
@@ -1291,6 +1388,9 @@ impl<T: Transport> Hooks for WebBackend<T> {
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) {
+        if workbench.is_guest() {
+            return;
+        }
         crate::shared::tags::side_details(workbench, window, cx);
     }
 
@@ -1300,6 +1400,9 @@ impl<T: Transport> Hooks for WebBackend<T> {
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        if workbench.is_guest() {
+            return Vec::new();
+        }
         panels::workspace_pages(workbench, workspace, window, cx)
     }
 
@@ -1308,6 +1411,9 @@ impl<T: Transport> Hooks for WebBackend<T> {
         document: (ItemId, ItemId),
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) -> Option<gpui_kit::AnyView> {
+        if workbench.is_guest() {
+            return None;
+        }
         Some(panels::sharing_entity(workbench, document, cx).into())
     }
 
@@ -1316,6 +1422,9 @@ impl<T: Transport> Hooks for WebBackend<T> {
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) -> Vec<crate::shared::settings_view::SettingsPage> {
+        if workbench.is_guest() {
+            return Vec::new();
+        }
         panels::settings_pages(workbench, window, cx)
     }
 
@@ -1325,6 +1434,9 @@ impl<T: Transport> Hooks for WebBackend<T> {
         _: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) {
+        if workbench.is_guest() {
+            return;
+        }
         panels::changed(workbench, event, cx);
     }
 }
@@ -1527,12 +1639,62 @@ fn comment_thread(
     })
 }
 
+fn guest_comment_thread(
+    thread: refmd_web_api::GuestThread,
+) -> Option<crate::shared::comments::CommentThread> {
+    Some(crate::shared::comments::CommentThread {
+        thread: ItemId::decode(&thread.id)?,
+        resolved: thread.resolved,
+        range: thread
+            .range
+            .map(|range| range.start as usize..range.end as usize),
+        comments: thread
+            .comments
+            .into_iter()
+            .filter_map(|comment| {
+                Some(crate::shared::comments::Comment {
+                    comment: ItemId::decode(&comment.id)?,
+                    author: if comment.member {
+                        crate::shared::comments::Author::Member
+                    } else {
+                        crate::shared::comments::Author::Guest {
+                            name: comment.guest_name,
+                        }
+                    },
+                    text: comment.text,
+                    created: comment.created,
+                    edited: comment.edited,
+                    deleted: comment.deleted,
+                    mine: comment.mine,
+                    pending: comment.pending,
+                })
+            })
+            .collect(),
+    })
+}
+
 impl<T: Transport> crate::shared::comments::Comments for WebBackend<T> {
     fn comments(
         &self,
         workspace: ItemId,
         resource: ItemId,
     ) -> Reply<Vec<crate::shared::comments::CommentThread>> {
+        if self.is_guest() {
+            return self.ask(
+                Call::GuestComments {
+                    resource: resource.encode(),
+                },
+                |answer| match answer {
+                    Answer::Comments { threads } => Some(
+                        threads
+                            .into_iter()
+                            .filter_map(guest_comment_thread)
+                            .collect(),
+                    ),
+                    _ => None,
+                },
+            );
+        }
         self.ask(
             Call::DocumentComments {
                 workspace: workspace.encode(),
@@ -1555,6 +1717,15 @@ impl<T: Transport> crate::shared::comments::Comments for WebBackend<T> {
         range: Option<std::ops::Range<usize>>,
         text: String,
     ) -> Reply<()> {
+        if self.is_guest() {
+            let answer = self.transport.call(Call::GuestComment {
+                resource: resource.encode(),
+                thread: thread.map(|thread| thread.encode()),
+                range: range.map(|range| range.start as u64..range.end as u64),
+                text,
+            });
+            return Box::pin(async move { answer.await.map(|_| ()) });
+        }
         self.done(Call::PostComment {
             workspace: workspace.encode(),
             resource: resource.encode(),
@@ -1571,6 +1742,13 @@ impl<T: Transport> crate::shared::comments::Comments for WebBackend<T> {
         comment: ItemId,
         text: String,
     ) -> Reply<()> {
+        if self.is_guest() {
+            return self.done(Call::GuestEditComment {
+                resource: resource.encode(),
+                comment: comment.encode(),
+                text,
+            });
+        }
         self.done(Call::EditComment {
             workspace: workspace.encode(),
             resource: resource.encode(),
@@ -1580,6 +1758,12 @@ impl<T: Transport> crate::shared::comments::Comments for WebBackend<T> {
     }
 
     fn delete_comment(&self, workspace: ItemId, resource: ItemId, comment: ItemId) -> Reply<()> {
+        if self.is_guest() {
+            return self.done(Call::GuestDeleteComment {
+                resource: resource.encode(),
+                comment: comment.encode(),
+            });
+        }
         self.done(Call::DeleteComment {
             workspace: workspace.encode(),
             resource: resource.encode(),
@@ -1594,12 +1778,37 @@ impl<T: Transport> crate::shared::comments::Comments for WebBackend<T> {
         thread: ItemId,
         resolved: bool,
     ) -> Reply<()> {
+        if self.is_guest() {
+            return self.done(Call::GuestResolveThread {
+                resource: resource.encode(),
+                thread: thread.encode(),
+                resolved,
+            });
+        }
         self.done(Call::ResolveThread {
             workspace: workspace.encode(),
             resource: resource.encode(),
             thread: thread.encode(),
             resolved,
         })
+    }
+
+    fn comment_abilities(&self) -> crate::shared::comments::Abilities {
+        let comment = self
+            .guest
+            .borrow()
+            .as_ref()
+            .is_none_or(|guest| guest.can_comment);
+        crate::shared::comments::Abilities {
+            comment,
+            edit_own: comment,
+            delete_own: comment,
+            resolve: comment,
+        }
+    }
+
+    fn comment_mentions(&self) -> bool {
+        !self.is_guest()
     }
 }
 

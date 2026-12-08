@@ -959,9 +959,10 @@ impl<B: Hooks> Workbench<B> {
                     cx.listener(move |this, _, window, cx| this.run_command(command, window, cx)),
                 )
         };
-        let editable = self
-            .workspace
-            .is_some_and(|workspace| self.can_edit_in(workspace));
+        let editable = !self.is_guest()
+            && self
+                .workspace
+                .is_some_and(|workspace| self.can_edit_in(workspace));
         // A document of each plugin's type, as a journal, after Markdown.
         let types: Vec<AnyElement> = if editable {
             self.document_types()

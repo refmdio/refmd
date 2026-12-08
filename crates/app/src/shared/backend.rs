@@ -22,6 +22,9 @@ pub struct Features {
     pub history: bool,
     pub attachments: bool,
     pub preview: bool,
+    /// Opened from a share link as a guest: no account management, workspace
+    /// switching, or document creation.
+    pub guest: bool,
 }
 
 /// What the shared interface needs from a client's engine.

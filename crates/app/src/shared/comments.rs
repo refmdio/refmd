@@ -110,6 +110,20 @@ pub trait Comments: Backend {
     ) -> Reply<()> {
         unsupported()
     }
+    /// What this client may do on comments; every member role may comment,
+    /// while a guest of a view-only share link may only read them.
+    fn comment_abilities(&self) -> Abilities {
+        Abilities {
+            comment: true,
+            edit_own: true,
+            delete_own: true,
+            resolve: true,
+        }
+    }
+    /// Whether `@` mentions list workspace members.
+    fn comment_mentions(&self) -> bool {
+        true
+    }
 }
 
 /// Where the comments view reads and writes the comments of one document.
@@ -194,19 +208,15 @@ impl<B: Comments + super::manage::Manage> CommentSource for MemberComments<B> {
             .resolve_thread(self.workspace, self.resource, thread, resolved)
     }
 
-    // Every role of a workspace may comment; the engine refuses a device
-    // that may not, and says so.
     fn abilities(&self) -> Abilities {
-        Abilities {
-            comment: true,
-            edit_own: true,
-            delete_own: true,
-            resolve: true,
-        }
+        self.backend.comment_abilities()
     }
 
     // The other members, whose addresses this device knows.
     fn people(&self) -> Reply<Vec<Person>> {
+        if !self.backend.comment_mentions() {
+            return Box::pin(futures::future::ready(Ok(Vec::new())));
+        }
         let members = self.backend.members(self.workspace);
         Box::pin(async move {
             Ok(members

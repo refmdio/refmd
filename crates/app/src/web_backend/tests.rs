@@ -275,6 +275,31 @@ impl Worker {
                 }),
             },
             Call::SetMemberDisplayName { .. } => Answer::Done,
+            Call::GuestInfo => Answer::Guest {
+                guest: refmd_web_api::Guest {
+                    workspace: self
+                        .workspaces
+                        .first()
+                        .map(|w| w.id.clone())
+                        .unwrap_or_else(|| encode_id(&[1; 16])),
+                    resource: self
+                        .documents
+                        .values()
+                        .next()
+                        .and_then(|docs| docs.first())
+                        .map(|doc| doc.id.clone()),
+                    level: refmd_web_api::ShareLevel::Edit,
+                    link: encode_id(&[3; 16]),
+                    display_name: None,
+                    names: Vec::new(),
+                    revoked: false,
+                    can_comment: true,
+                },
+            },
+            Call::SetDisplayName { .. } => Answer::Done,
+            Call::GuestComments { .. } => Answer::Comments {
+                threads: Vec::new(),
+            },
             Call::SkippedObjects => Answer::SkippedObjects { count: 2 },
             other => return Err(format!("unsupported request: {other:?}")),
         })
@@ -1645,4 +1670,105 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let workspace = encode_id(&[1; 16]);
+    let resource = encode_id(&[2; 16]);
+    {
+        let mut w = worker.0.borrow_mut();
+        w.workspaces.push(Workspace {
+            id: workspace.clone(),
+            name: Some("Shared".into()),
+            pending: false,
+            can_edit: true,
+        });
+        w.documents.insert(
+            workspace.clone(),
+            vec![Document {
+                id: resource.clone(),
+                title: "Shared note".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            }],
+        );
+        w.texts
+            .insert((workspace.clone(), resource.clone()), "First line\nSecond line".into());
+    }
+    let guest = refmd_web_api::Guest {
+        workspace: workspace.clone(),
+        resource: Some(resource.clone()),
+        level: refmd_web_api::ShareLevel::Edit,
+        link: encode_id(&[3; 16]),
+        display_name: None,
+        names: Vec::new(),
+        revoked: false,
+        can_comment: true,
+    };
+    let backend = Rc::new(WebBackend::new_guest(
+        worker.clone(),
+        guest,
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = backend.clone();
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| {
+                let mut wb = Workbench::new(backend, window, cx);
+                wb.extra.init_guest_name(String::new(), window, cx);
+                wb
+            })
+        })
+        .expect("open guest test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let wb = workbench.read(cx);
+        assert!(wb.is_guest());
+        assert!(wb.editor().is_some(), "shared document should open automatically");
+        let rendered = wb
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .expect("edit link should open in Rendered mode");
+        rendered.update(cx, |r, cx| r.edit_unit(0, false, window, cx));
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        let rendered = workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .unwrap();
+        let active = rendered.read(cx).active_range();
+        assert_eq!(
+            active,
+            Some("First line\n".len().."First line\nSecond line".len()),
+            "Down arrow in guest Workbench must move cursor to the next line"
+        );
+    })
+    .unwrap();
+    // Guest display name update goes through the worker.
+    futures::executor::block_on(backend.set_guest_display_name("Guest Alice".into())).unwrap();
+    assert_eq!(
+        backend.guest().and_then(|g| g.display_name).as_deref(),
+        Some("Guest Alice")
+    );
 }

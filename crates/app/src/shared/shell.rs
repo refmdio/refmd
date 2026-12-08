@@ -591,9 +591,10 @@ impl<B: Hooks> Workbench<B> {
     /// The files of the selected workspace, with the commands for them.
     fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
-        let editable = self
-            .workspace
-            .is_some_and(|workspace| self.can_edit_in(workspace));
+        let editable = !self.is_guest()
+            && self
+                .workspace
+                .is_some_and(|workspace| self.can_edit_in(workspace));
         let action = |id: &'static str, icon: Icon, label: SharedString| {
             Button::new(id)
                 .ghost()
@@ -709,9 +710,10 @@ impl<B: Hooks> Workbench<B> {
         } else {
             let open = this.clone();
             let menu = this.clone();
-            let editable_tree = self
-                .workspace
-                .is_some_and(|workspace| self.can_edit_in(workspace));
+            let editable_tree = !self.is_guest()
+                && self
+                    .workspace
+                    .is_some_and(|workspace| self.can_edit_in(workspace));
             KeyboardTree::new(
                 "documents-tree",
                 tr("workbench.documents"),
@@ -879,9 +881,10 @@ impl<B: Hooks> Workbench<B> {
                 .documents
                 .iter()
                 .any(|document| document.resource == resource && document.is_folder());
-            let editable = workbench
-                .workspace
-                .is_some_and(|workspace| workbench.can_edit_in(workspace));
+            let editable = !workbench.is_guest()
+                && workbench
+                    .workspace
+                    .is_some_and(|workspace| workbench.can_edit_in(workspace));
             (folder, editable, types, commands)
         };
         let run =
@@ -1302,6 +1305,21 @@ impl<B: Hooks> Workbench<B> {
                 }
                 popup
             });
+        let left_control: AnyElement = if self.is_guest() {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .pl(rems(0.3125))
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(Lucide::Link2).xsmall())
+                .child(div().truncate().child(name))
+                .into_any_element()
+        } else {
+            switcher.into_any_element()
+        };
         let settings = Button::new("open-settings")
             .ghost()
             .small()
@@ -1321,7 +1339,7 @@ impl<B: Hooks> Workbench<B> {
             .border_t_1()
             .border_color(cx.theme().sidebar_border)
             .themed(&chain(&["window", "sidebar", "workspace-switcher"]), cx)
-            .child(div().flex_1().min_w_0().child(switcher))
+            .child(div().flex_1().min_w_0().child(left_control))
             .children(B::status_actions(self, cx))
             .child(settings)
             .into_any_element()
