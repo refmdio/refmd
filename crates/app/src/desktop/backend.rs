@@ -571,21 +571,39 @@ pub(crate) mod shared_backend {
             &self,
             workspace: ItemId,
             resource: ItemId,
+            name: String,
             data: Vec<u8>,
-        ) -> Reply<ItemId> {
+        ) -> Reply<(ItemId, String)> {
             let result = self
                 .engine()
-                .add_attachment(
+                .add_named_attachment(
                     refmd_engine::Id::from(workspace),
                     refmd_engine::Id::from(resource),
+                    &name,
                     &data,
                     now(),
                 )
-                .map(ItemId::from)
+                .map(|(id, path)| (ItemId::from(id), path))
                 .map_err(|error| error.to_string());
             if result.is_ok() {
                 self.changed();
             }
+            Box::pin(ready(result))
+        }
+
+        fn document_attachments(
+            &self,
+            workspace: ItemId,
+            resource: ItemId,
+        ) -> Reply<std::collections::BTreeMap<String, ItemId>> {
+            let result = self
+                .engine()
+                .document_attachments(
+                    refmd_engine::Id::from(workspace),
+                    refmd_engine::Id::from(resource),
+                )
+                .map(|map| map.into_iter().map(|(k, v)| (k, ItemId::from(v))).collect())
+                .map_err(|error| describe(&error));
             Box::pin(ready(result))
         }
 

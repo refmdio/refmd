@@ -549,18 +549,21 @@ impl<B: Hooks> Workbench<B> {
                         let Ok(bytes) = Base64::decode_vec(content) else {
                             continue;
                         };
-                        let Ok(id) = backend.attach_bytes(workspace, resource, bytes).await else {
-                            continue;
-                        };
                         let name = att["name"]
                             .as_str()
                             .unwrap_or("attachment")
                             .replace(['[', ']'], "");
+                        let Ok((_, path)) = backend
+                            .attach_bytes(workspace, resource, name.clone(), bytes)
+                            .await
+                        else {
+                            continue;
+                        };
                         let media = att["type"].as_str().unwrap_or("application/octet-stream");
                         let link = if media.starts_with("image/") {
-                            format!("![{name}](attachment:{})", id.encode())
+                            format!("![{name}]({path})")
                         } else {
-                            format!("[{name}](attachment:{})", id.encode())
+                            format!("[{name}]({path})")
                         };
                         insert =
                             insert.replace(&format!("{{{{attachment:{}}}}}", index + 1), &link);

@@ -311,14 +311,19 @@ pub async fn create_imported<B: Backend + ?Sized>(
             .await?;
         let mut text = document.text;
         for (index, attachment) in document.attachments.into_iter().enumerate() {
-            let id = backend
-                .attach_bytes(workspace, resource, attachment.content)
+            let (_, path) = backend
+                .attach_bytes(
+                    workspace,
+                    resource,
+                    attachment.name.clone(),
+                    attachment.content,
+                )
                 .await?;
             let label = attachment.name.replace(['[', ']'], "");
             let link = if attachment.media_type.starts_with("image/") {
-                format!("![{label}](attachment:{})", id.encode())
+                format!("![{label}]({path})")
             } else {
-                format!("[{label}](attachment:{})", id.encode())
+                format!("[{label}]({path})")
             };
             let placeholder = format!("{{{{attachment:{}}}}}", index + 1);
             text = text.replace(&placeholder, &link);

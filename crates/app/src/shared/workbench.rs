@@ -226,6 +226,14 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
     /// Shows new text in a view from [`Hooks::markdown_view`].
     fn update_markdown_view(_view: &AnyView, _text: SharedString, _cx: &mut App) {}
 
+    /// Updates the relative-path attachment map for a view from [`Hooks::markdown_view`].
+    fn set_markdown_attachments(
+        _view: &AnyView,
+        _attachments: std::collections::BTreeMap<String, ItemId>,
+        _cx: &mut App,
+    ) {
+    }
+
     /// The client's attachments, for saving and opening files that aren't
     /// images; `None` offers neither.
     fn attachment_source(

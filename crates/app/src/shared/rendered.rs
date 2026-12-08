@@ -112,6 +112,9 @@ pub struct RenderedEditor<B: Hooks> {
     input: Entity<TextareaState>,
     /// The client's rendering of blocks, by their Markdown.
     views: HashMap<String, AnyView>,
+    /// Relative attachment paths (`attachments/<name>`) mapped to their
+    /// encrypted attachment identifiers for the current document.
+    attachments: std::collections::BTreeMap<String, super::model::ItemId>,
     carets: Vec<Caret>,
     /// A change from others arrived while text was being composed.
     remote_waiting: bool,
@@ -233,6 +236,7 @@ impl<B: Hooks> RenderedEditor<B> {
             embed_cache: HashMap::new(),
             input,
             views: HashMap::new(),
+            attachments: std::collections::BTreeMap::new(),
             carets: Vec::new(),
             remote_waiting: false,
             language: None,
@@ -251,6 +255,7 @@ impl<B: Hooks> RenderedEditor<B> {
             focus,
             _subscriptions: subscriptions,
         };
+        editor_view.refresh_attachments(window, cx);
         if editor_view.text.trim().is_empty() {
             editor_view.edit_range(0..editor_view.text.len(), false, window, cx);
         } else if editor_view.editor.read(cx).nvim_ready() {
@@ -269,6 +274,32 @@ impl<B: Hooks> RenderedEditor<B> {
 
     pub fn units(&self) -> &[LiveUnit] {
         &self.units
+    }
+
+    /// Loads this document's relative attachment map (`attachments/<name>` -> id)
+    /// and forwards it to all mounted preview blocks.
+    fn refresh_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (workspace, resource) = {
+            let ed = self.editor.read(cx);
+            (ed.workspace(), ed.resource())
+        };
+        let reply = self.backend.document_attachments(workspace, resource);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(map) = reply.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.attachments != map {
+                    this.attachments = map.clone();
+                    for view in this.views.values() {
+                        B::set_markdown_attachments(view, map.clone(), cx);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn set_text_local(&mut self, text: String) {
@@ -1269,6 +1300,9 @@ impl<B: Hooks> RenderedEditor<B> {
         let current = self.editor.read(cx).body().read(cx).value().to_string();
         if current != self.text && !self.input.read(cx).is_composing() {
             self.set_text_local(current);
+        if super::preview::embeds_attachment(&self.text) {
+            self.refresh_attachments(window, cx);
+        }
         }
         let doc_offset = super::nvim::nvim_pos_to_byte_offset(&self.text, line, col);
         let target_range = self
@@ -2944,6 +2978,9 @@ impl<B: Hooks> RenderedEditor<B> {
             (start, caret)
         });
         self.set_text_local(current);
+        if super::preview::embeds_attachment(&self.text) {
+            self.refresh_attachments(window, cx);
+        }
         if let Some((mapped_start, mapped_caret)) = mapped {
             // Snap the active range to the full enclosing live unit so text
             // inserted at the start or end of the active line by a remote
@@ -3513,6 +3550,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 cx,
                             );
                             if let Some(view) = &created {
+                                B::set_markdown_attachments(view, self.attachments.clone(), cx);
                                 if let Ok(preview) =
                                     view.clone().downcast::<super::preview::Preview>()
                                 {
@@ -4358,6 +4396,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             cx,
                         );
                         if let Some(view) = &created {
+                            B::set_markdown_attachments(view, self.attachments.clone(), cx);
                             if let Ok(preview) =
                                 view.clone().downcast::<super::preview::Preview>()
                             {

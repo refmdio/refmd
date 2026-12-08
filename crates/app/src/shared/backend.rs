@@ -137,9 +137,26 @@ pub trait Backend: 'static {
         None
     }
 
-    /// Attaches raw bytes to a document, returning the new attachment's id.
-    fn attach_bytes(&self, _workspace: ItemId, _resource: ItemId, _data: Vec<u8>) -> Reply<ItemId> {
+    /// Attaches raw bytes to a document under a preferred filename, returning
+    /// the new attachment's id and its `./attachments/<unique>` relative path.
+    fn attach_bytes(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _name: String,
+        _data: Vec<u8>,
+    ) -> Reply<(ItemId, String)> {
         unsupported()
+    }
+
+    /// The relative attachment paths (`attachments/<name>`) mapped to their
+    /// encrypted attachment identifiers for a document.
+    fn document_attachments(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+    ) -> Reply<std::collections::BTreeMap<String, ItemId>> {
+        Box::pin(futures::future::ready(Ok(std::collections::BTreeMap::new())))
     }
 
     /// The display name the signed-in user set for themselves, if any.

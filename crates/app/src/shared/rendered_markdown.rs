@@ -505,7 +505,7 @@ pub fn split_live_units_with(
         } else if let Some(embed) = refmd_markdown::references::parse_embed_line(line.text) {
             LiveUnitKind::Embed(embed)
         } else if let Some(image) = refmd_markdown::references::parse_image_line(line.text)
-            .filter(|img| !img.url.starts_with("attachment:"))
+            .filter(|img| crate::shared::preview::attachment_key(&img.url).is_none())
         {
             LiveUnitKind::Image(image)
         } else if let Some((id, content_start)) = parse_footnote_def(line.text) {

@@ -4,7 +4,6 @@ use super::{
     AttachmentKind, AttachmentStatus, TextPreview, code_block, describe_size, first_lines,
     format_size, media_type, name_in,
 };
-use crate::shared::model::ItemId;
 
 #[test]
 fn kinds_come_from_names_and_from_contents_when_names_say_nothing() {
@@ -114,13 +113,12 @@ fn previews_start_with_the_first_lines() {
 
 #[test]
 fn names_come_from_the_links_that_embed_attachments() {
-    let attachment = ItemId([1; 16]);
-    let text = format!(
-        "Intro [notes v2.pdf](attachment:{}) and more",
-        attachment.encode()
+    let text = "Intro [notes v2.pdf](./attachments/notes-v2.pdf) and more";
+    assert_eq!(
+        name_in(text, "attachments/notes-v2.pdf"),
+        Some("notes v2.pdf".into())
     );
-    assert_eq!(name_in(&text, attachment), Some("notes v2.pdf".into()));
-    assert_eq!(name_in(&text, ItemId([2; 16])), None);
+    assert_eq!(name_in(text, "attachments/other.pdf"), None);
 }
 
 mod workbench {
@@ -202,10 +200,17 @@ mod workbench {
             }])
         }
         fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-            now(format!(
-                "# Plan\n\n[notes.txt](attachment:{})\n",
-                NOTES.encode()
-            ))
+            now("# Plan\n\n[notes.txt](./attachments/notes.txt)\n".to_owned())
+        }
+        fn document_attachments(
+            &self,
+            _: ItemId,
+            _: ItemId,
+        ) -> Reply<std::collections::BTreeMap<String, ItemId>> {
+            now(std::collections::BTreeMap::from([(
+                "attachments/notes.txt".to_owned(),
+                NOTES,
+            )]))
         }
         fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
             now(Vec::new())
@@ -254,6 +259,20 @@ mod workbench {
                 cx.new(|cx| Preview::new(text, Arc::new(NoRenderer), cx).with_files(files, cx))
                     .into(),
             )
+        }
+
+        fn renders_block(source: &str) -> bool {
+            crate::shared::preview::embeds_attachment(source)
+        }
+
+        fn set_markdown_attachments(
+            view: &AnyView,
+            attachments: std::collections::BTreeMap<String, ItemId>,
+            cx: &mut gpui_kit::App,
+        ) {
+            if let Ok(preview) = view.clone().downcast::<Preview>() {
+                preview.update(cx, |preview, cx| preview.set_attachments(attachments, cx));
+            }
         }
 
         fn attachment_source(_: &Rc<Self>) -> Option<Rc<dyn AttachmentSource>> {
@@ -346,7 +365,7 @@ mod workbench {
                 .advance_clock(std::time::Duration::from_millis(100));
             cx.run_until_parked();
         }
-        let key = "# Plan\n\n".len();
+        let key = 0usize;
         step(cx, handle, |window, _| {
             assert!(window.find(("attachment-card", key)).visible());
         });
@@ -421,9 +440,8 @@ mod workbench {
 
         // A link in text shows the file with its actions, named as the
         // document names it.
-        let url = format!("attachment:{}", NOTES.encode());
         step(cx, handle, |window, cx| {
-            crate::shared::links::activate(&url, window, cx)
+            crate::shared::links::activate("./attachments/notes.txt", window, cx)
         });
         step(cx, handle, |window, cx| window.click("attachment-save", cx));
         step(cx, handle, |window, cx| window.click("ok", cx));

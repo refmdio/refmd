@@ -508,8 +508,16 @@ pub enum Call {
     Attach {
         workspace: String,
         resource: String,
+        /// The preferred file name (e.g. `photo.png`).
+        name: String,
         /// The file's contents, in base64.
         data: String,
+    },
+    /// The relative attachment paths (`attachments/<name>`) mapped to their
+    /// attachment identifiers for a document.
+    DocumentAttachments {
+        workspace: String,
+        resource: String,
     },
     /// An attachment's contents, downloaded first if this browser lacks
     /// them; answered with [`Reply::Attachment`].
@@ -1155,6 +1163,13 @@ pub enum Reply {
     Attachment {
         /// The contents in base64, or `None` if they can't be had now.
         data: Option<String>,
+    },
+    Attached {
+        id: String,
+        path: String,
+    },
+    DocumentAttachments {
+        entries: Vec<(String, String)>,
     },
     AttachmentStatus {
         /// `None` if the attachment's manifest isn't in this browser.

@@ -69,6 +69,31 @@ pub const KIND_FOLDER: &str = "folder";
 pub const KIND_PLUGIN_DATA: &str = "plugin-data";
 /// The map of plugin data in a document's collaborative state.
 const PLUGINS: &str = "plugins";
+/// The map of relative attachment paths (`attachments/<name>`) to their
+/// 16-byte attachment identifiers in a document's collaborative state.
+const ATTACHMENTS: &str = "attachments";
+
+/// Normalizes a proposed attachment filename so it is safe as a single path
+/// segment inside `./attachments/<name>` and valid in Markdown link targets.
+pub fn sanitize_attachment_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| match c {
+            '[' | ']' | '(' | ')' | '<' | '>' | '#' | '?' | '%' | '"' | '\'' | '`' | ':' | '*'
+            | '|' | '/' | '\\' => '-',
+            c if c.is_control() => '-',
+            c if c.is_whitespace() => '-',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(['.', '-']);
+    if trimmed.is_empty() {
+        "attachment".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
 
 /// The span that turns `old` into `new`: the byte offset where they start to
 /// differ, the number of bytes of `old` to remove there, and the text to
@@ -380,6 +405,54 @@ impl Document {
             .get_map(META)
             .insert(key, value)
             .map_err(|_| Error::Internal("metadata"))
+    }
+
+    /// Relative attachment paths (`attachments/<name>`) mapped to their
+    /// encrypted attachment identifiers in this document.
+    pub fn attachments(&self) -> std::collections::BTreeMap<String, Id> {
+        let mut out = std::collections::BTreeMap::new();
+        let map = self.doc.get_map(ATTACHMENTS);
+        if let Ok(entries) = map.get_deep_value().into_map() {
+            for (key, value) in entries.iter() {
+                if let LoroValue::Binary(bytes) = value
+                    && let Ok(id) = bytes.as_slice().try_into()
+                {
+                    out.insert(key.clone(), Id(id));
+                }
+            }
+        }
+        out
+    }
+
+    /// Registers `attachment` under a unique `./attachments/<filename>` path
+    /// derived from `preferred_name`, returning the Markdown relative path
+    /// (`./attachments/<unique>`).
+    pub fn register_attachment(
+        &self,
+        preferred_name: &str,
+        attachment: Id,
+    ) -> Result<String, Error> {
+        let existing = self.attachments();
+        let clean = sanitize_attachment_name(preferred_name);
+        let (stem, ext) = match clean.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() && !e.is_empty() && e.len() <= 8 => (s, Some(e)),
+            _ => (clean.as_str(), None),
+        };
+        let mut candidate = clean.clone();
+        let mut suffix = 2u32;
+        while existing.contains_key(&format!("attachments/{candidate}")) {
+            candidate = match ext {
+                Some(e) => format!("{stem}-{suffix}.{e}"),
+                None => format!("{stem}-{suffix}"),
+            };
+            suffix += 1;
+        }
+        let key = format!("attachments/{candidate}");
+        self.doc
+            .get_map(ATTACHMENTS)
+            .insert(&key, attachment.0.to_vec())
+            .map_err(|_| Error::Internal("attachment map"))?;
+        Ok(format!("./{key}"))
     }
 
     /// The changes made on this device since the last batch, if any.

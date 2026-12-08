@@ -128,17 +128,34 @@ pub fn fenced_language(source: &str) -> Option<String> {
 /// Whether a block of Markdown embeds an attachment, which rendered editing
 /// draws as the preview does, with its images.
 pub fn embeds_attachment(source: &str) -> bool {
-    source.contains("](attachment:")
+    source.contains("](./attachments/") || source.contains("](attachments/")
 }
 
-/// The attachment an image's URL names: `attachment:{id}`.
-pub fn attachment_of(url: &str) -> Option<ItemId> {
-    ItemId::decode(url.strip_prefix("attachment:")?)
+/// The normalized attachment map key (`attachments/<name>`) for a relative
+/// attachment URL (`./attachments/<name>` or `attachments/<name>`).
+pub fn attachment_key(url: &str) -> Option<&str> {
+    let trimmed = url.trim().split(['#', '?']).next()?;
+    let key = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let rest = key.strip_prefix("attachments/")?;
+    if rest.is_empty() || rest.contains('/') || rest.contains('\\') || rest == ".." || rest == "." {
+        return None;
+    }
+    Some(key)
 }
 
-/// The link that embeds an attachment in Markdown, given the file's name: an
-/// image for image files, a link otherwise.
-pub fn attachment_link(name: &str, attachment: ItemId) -> String {
+/// Resolves a relative attachment URL (`./attachments/<name>`) against the
+/// document's attachment map.
+pub fn resolve_attachment(
+    url: &str,
+    attachments: &std::collections::BTreeMap<String, ItemId>,
+) -> Option<ItemId> {
+    let key = attachment_key(url)?;
+    attachments.get(key).copied()
+}
+
+/// The link that embeds an attachment in Markdown using its relative path
+/// (`./attachments/<name>`): an image for image files, a link otherwise.
+pub fn attachment_link(name: &str, relative_path: &str) -> String {
     let extension = name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
@@ -148,7 +165,7 @@ pub fn attachment_link(name: &str, attachment: ItemId) -> String {
     );
     let name = if name.is_empty() { "attachment" } else { name }.replace(['[', ']'], "");
     let prefix = if image { "!" } else { "" };
-    format!("{prefix}[{name}](attachment:{})", attachment.encode())
+    format!("{prefix}[{name}]({relative_path})")
 }
 
 /// The image format of a file's contents, from its first bytes.
@@ -259,6 +276,7 @@ fn paragraph_parts(
     children: &[markdown_ast::Node],
     source: &str,
     start: usize,
+    attachments: &std::collections::BTreeMap<String, ItemId>,
 ) -> Option<Vec<ParagraphPart>> {
     let mut parts = Vec::new();
     let mut from = 0;
@@ -267,7 +285,7 @@ fn paragraph_parts(
         let markdown_ast::Node::Image(image) = child else {
             continue;
         };
-        let Some(attachment) = attachment_of(&image.url) else {
+        let Some(attachment) = resolve_attachment(&image.url, attachments) else {
             continue;
         };
         let position = child.position()?;
@@ -363,6 +381,9 @@ pub struct Preview {
     renderer: Arc<dyn BlockRenderer>,
     images: Option<Arc<dyn AttachedImages>>,
     files: Option<Arc<super::attachments::AttachedFiles>>,
+    /// Relative attachment paths (`attachments/<name>`) mapped to their
+    /// encrypted attachment identifiers for the current document.
+    attachments: std::collections::BTreeMap<String, ItemId>,
     /// Drawn as one block among others, in rendered editing: without the
     /// page's padding and scrolling, so that it lines up with the blocks
     /// around it.
@@ -405,6 +426,7 @@ impl Preview {
             renderer,
             images: None,
             files: None,
+            attachments: std::collections::BTreeMap::new(),
             inline: false,
             scroll: ScrollHandle::new(),
             state: None,
@@ -509,6 +531,20 @@ impl Preview {
                 let masked = super::properties::mask(&text).into_owned();
                 state.update(cx, |state, cx| state.set_text(&masked, cx));
             }
+            cx.notify();
+        }
+    }
+
+    /// Updates the document's relative attachment map (`attachments/<name>` -> id)
+    /// and re-parses the Markdown view so relative attachment links resolve.
+    pub fn set_attachments(
+        &mut self,
+        attachments: std::collections::BTreeMap<String, ItemId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attachments != attachments {
+            self.attachments = attachments;
+            self.state = None;
             cx.notify();
         }
     }
@@ -679,6 +715,7 @@ impl Render for Preview {
         let files = self.files.clone();
         // Blocks are drawn with the theme in use, and again when it changes.
         let theme: Arc<str> = crate::shared::plugins::view_theme(cx).to_string().into();
+        let attachments_for_parser = self.attachments.clone();
         let view = super::theme_parts::text_view(
             crate::shared::links::guard(TextView::new(&state)),
             &content_chain("preview"),
@@ -697,7 +734,7 @@ impl Render for Preview {
         .markdown_block_parser(move |node, context| match node {
             markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
                 [markdown_ast::Node::Image(image)] => {
-                    let attachment = attachment_of(&image.url)?;
+                    let attachment = resolve_attachment(&image.url, &attachments_for_parser)?;
                     let embedded = EmbeddedImage::from_markdown(attachment, &image.alt);
                     let label = if embedded.alt.is_empty() {
                         tr("preview.attached_image").to_string()
@@ -713,7 +750,7 @@ impl Render for Preview {
                 // A link alone to a file that isn't an image is drawn as the
                 // file's card.
                 [markdown_ast::Node::Link(link)] => {
-                    let attachment = attachment_of(&link.url)?;
+                    let attachment = resolve_attachment(&link.url, &attachments_for_parser)?;
                     let name: String = link
                         .children
                         .iter()
@@ -738,7 +775,8 @@ impl Render for Preview {
                 children => {
                     let source = context.node_source(node)?;
                     let start = node.position()?.start.offset;
-                    let parts = paragraph_parts(children, source, start)?;
+                    let parts =
+                        paragraph_parts(children, source, start, &attachments_for_parser)?;
                     Some(
                         MarkdownNode::new(MIXED_NODE, parts)
                             .text(source.to_owned())
@@ -1009,10 +1047,22 @@ mod tests {
     #[test]
     fn links_attachments_as_images_or_files() {
         let id = crate::shared::model::ItemId([1; 16]);
-        assert!(super::attachment_link("Photo.PNG", id).starts_with("![Photo.PNG](attachment:"));
-        assert!(super::attachment_link("notes [v2].pdf", id).starts_with("[notes v2.pdf]("));
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("attachments/Photo.PNG".to_owned(), id);
         assert_eq!(
-            super::attachment_of(&format!("attachment:{}", id.encode())),
+            super::attachment_link("Photo.PNG", "./attachments/Photo.PNG"),
+            "![Photo.PNG](./attachments/Photo.PNG)"
+        );
+        assert_eq!(
+            super::attachment_link("notes [v2].pdf", "./attachments/notes-v2.pdf"),
+            "[notes v2.pdf](./attachments/notes-v2.pdf)"
+        );
+        assert_eq!(
+            super::resolve_attachment("./attachments/Photo.PNG", &map),
+            Some(id)
+        );
+        assert_eq!(
+            super::resolve_attachment("attachments/Photo.PNG", &map),
             Some(id)
         );
         assert_eq!(

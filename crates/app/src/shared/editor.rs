@@ -1402,10 +1402,12 @@ impl<B: Backend> DocumentEditor<B> {
         cx.spawn_in(window, async move |this, cx| {
             let mut next_offset = at_offset;
             for (name, bytes) in items {
-                let result = backend.attach_bytes(workspace, resource, bytes).await;
+                let result = backend
+                    .attach_bytes(workspace, resource, name.clone(), bytes)
+                    .await;
                 let ok = this.update_in(cx, |this, window, cx| match result {
-                    Ok(attachment) => {
-                        let link = super::preview::attachment_link(&name, attachment);
+                    Ok((_, relative_path)) => {
+                        let link = super::preview::attachment_link(&name, &relative_path);
                         let before_len = this.body.read(cx).value().len();
                         let pos = next_offset.unwrap_or_else(|| this.body.read(cx).cursor());
                         this.insert_attachment_link_at(pos, &link, window, cx);
@@ -2139,7 +2141,7 @@ mod paragraph_tests {
 
     #[test]
     fn images_are_inserted_as_paragraphs_of_their_own() {
-        let image = "![a.png](attachment:x)";
+        let image = "![a.png](./attachments/a.png)";
         // Into an empty document.
         assert_eq!(
             as_paragraph("", 0, image),
@@ -2166,7 +2168,10 @@ mod paragraph_tests {
     /// drawn as its card, not links run together in one line.
     #[test]
     fn files_attached_in_a_row_are_separate_paragraphs() {
-        let (first, second) = ("[a.txt](attachment:x)", "[b.pdf](attachment:y)");
+        let (first, second) = (
+            "[a.txt](./attachments/a.txt)",
+            "[b.pdf](./attachments/b.pdf)",
+        );
         let (text, next) = as_paragraph("Notes", 5, first);
         let (text, _) = as_paragraph(&text, next, second);
         assert_eq!(text, format!("Notes\n\n{first}\n\n{second}\n"));

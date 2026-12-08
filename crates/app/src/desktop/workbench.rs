@@ -249,6 +249,16 @@ impl Hooks for Backend {
         }
     }
 
+    fn set_markdown_attachments(
+        view: &AnyView,
+        attachments: std::collections::BTreeMap<String, ItemId>,
+        cx: &mut App,
+    ) {
+        if let Ok(preview) = view.clone().downcast::<Preview>() {
+            preview.update(cx, |preview, cx| preview.set_attachments(attachments, cx));
+        }
+    }
+
     /// Rendered editing draws diagrams, formulas, and attached images as the
     /// preview does.
     fn renders_block(source: &str) -> bool {
@@ -794,19 +804,20 @@ impl Workbench {
             let editor = editor.read(cx);
             (editor.workspace(), editor.resource())
         };
-        let attached = self.backend.engine().add_attachment(
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let attached = self.backend.engine().add_named_attachment(
             Id::from(workspace),
             Id::from(resource),
+            &name,
             &data,
             now(),
         );
         match attached {
-            Ok(attachment) => {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let link = crate::shared::preview::attachment_link(&name, attachment.into());
+            Ok((_, relative_path)) => {
+                let link = crate::shared::preview::attachment_link(&name, &relative_path);
                 editor.update(cx, |editor, cx| {
                     editor.insert_attachment_link(&link, window, cx)
                 });

@@ -258,8 +258,12 @@ impl Worker {
                 self.settings.insert(name, value);
                 Answer::Done
             }
-            Call::Attach { .. } => Answer::Created {
+            Call::Attach { name, .. } => Answer::Attached {
                 id: encode_id(&[9; 16]),
+                path: format!("./attachments/{name}"),
+            },
+            Call::DocumentAttachments { .. } => Answer::DocumentAttachments {
+                entries: Vec::new(),
             },
             Call::AttachmentStatus { .. } => Answer::AttachmentStatus {
                 status: Some(refmd_web_api::AttachmentStatus {
@@ -1956,7 +1960,7 @@ fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut
             .unwrap();
         let text = rendered.read(cx).text().to_owned();
         assert!(
-            text.contains("![pasted-image.png](attachment:"),
+            text.contains("![pasted-image.png](./attachments/pasted-image.png)"),
             "pasting an image from clipboard must attach it and insert its Markdown link: {text:?}"
         );
     })

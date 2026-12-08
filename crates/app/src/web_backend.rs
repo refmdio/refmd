@@ -571,23 +571,62 @@ impl<T: Transport> Backend for WebBackend<T> {
         self.connected.get()
     }
 
-    fn attach_bytes(&self, workspace: ItemId, resource: ItemId, data: Vec<u8>) -> Reply<ItemId> {
+    fn attach_bytes(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        name: String,
+        data: Vec<u8>,
+    ) -> Reply<(ItemId, String)> {
+        if self.is_guest() {
+            return Box::pin(futures::future::ready(Err(
+                "This isn't available in this client yet.".to_owned(),
+            )));
+        }
         let transport = self.transport.clone();
         Box::pin(async move {
             match transport
                 .call(Call::Attach {
                     workspace: workspace.encode(),
                     resource: resource.encode(),
+                    name,
                     data: refmd_web_api::encode_bytes(&data),
                 })
                 .await?
             {
-                refmd_web_api::Reply::Created { id } => {
-                    ItemId::decode(&id).ok_or_else(|| "invalid attachment id".to_owned())
+                refmd_web_api::Reply::Attached { id, path } => {
+                    let id = ItemId::decode(&id)
+                        .ok_or_else(|| "invalid attachment id".to_owned())?;
+                    Ok((id, path))
                 }
                 _ => Err("unexpected reply".to_owned()),
             }
         })
+    }
+
+    fn document_attachments(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+    ) -> Reply<std::collections::BTreeMap<String, ItemId>> {
+        if self.is_guest() {
+            return Box::pin(futures::future::ready(Ok(std::collections::BTreeMap::new())));
+        }
+        self.ask(
+            Call::DocumentAttachments {
+                workspace: workspace.encode(),
+                resource: resource.encode(),
+            },
+            |answer| match answer {
+                Answer::DocumentAttachments { entries } => Some(
+                    entries
+                        .into_iter()
+                        .filter_map(|(path, id)| Some((path, ItemId::decode(&id)?)))
+                        .collect(),
+                ),
+                _ => None,
+            },
+        )
     }
 
     fn own_display_name(&self) -> Reply<Option<String>> {
@@ -1304,6 +1343,16 @@ impl<T: Transport> Hooks for WebBackend<T> {
         }
     }
 
+    fn set_markdown_attachments(
+        view: &gpui_kit::AnyView,
+        attachments: std::collections::BTreeMap<String, ItemId>,
+        cx: &mut gpui_kit::App,
+    ) {
+        if let Ok(preview) = view.clone().downcast::<crate::shared::preview::Preview>() {
+            preview.update(cx, |preview, cx| preview.set_attachments(attachments, cx));
+        }
+    }
+
     /// Rendered editing draws the blocks the renderer plugins draw, and
     /// attached images, as the preview does.
     fn renders_block(source: &str) -> bool {
@@ -1484,20 +1533,10 @@ impl<T: Transport> WebBackend<T> {
             let Some((name, bytes)) = transfer::picker::pick_file().await? else {
                 return Ok(None);
             };
-            let call = Call::Attach {
-                workspace: workspace.encode(),
-                resource: resource.encode(),
-                data: refmd_web_api::encode_bytes(&bytes),
-            };
-            let attachment = this
-                .ask(call, |answer| match answer {
-                    Answer::Created { id } => item(&id),
-                    _ => None,
-                })
+            let (_, path) = this
+                .attach_bytes(workspace, resource, name.clone(), bytes)
                 .await?;
-            Ok(Some(crate::shared::preview::attachment_link(
-                &name, attachment,
-            )))
+            Ok(Some(crate::shared::preview::attachment_link(&name, &path)))
         })
     }
 

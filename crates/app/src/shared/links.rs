@@ -8,8 +8,9 @@
 //!   it in a dialog that shows the whole address. Addresses with user
 //!   information, control characters, or invisible formatting characters are
 //!   refused, since they can make an address look like another.
-//! - A link to an attachment, `attachment:{id}`, shows the file with its
-//!   actions, which ask before writing it without encryption.
+//! - A link to an attachment, `./attachments/{name}` (or `attachments/{name}`),
+//!   shows the file with its actions, which ask before writing it without
+//!   encryption.
 //! - Every other link, such as `javascript:`, `file:`, or `data:`, is refused.
 //! - Resting the pointer on a link to a document shows a preview of it
 //!   ([`on_document_hover`]); on an address, the address itself.
@@ -46,8 +47,9 @@ pub enum LinkTarget {
     /// Opens the address in the system's browser or mail client, after the
     /// user confirms it.
     External(String),
-    /// Shows an attachment of the document with its actions.
-    Attachment(ItemId),
+    /// Shows an attachment of the document (normalized key `attachments/<name>`)
+    /// with its actions.
+    Attachment(String),
     /// Nothing happens but a notice.
     Refused,
 }
@@ -76,15 +78,12 @@ pub fn classify(url: &str) -> LinkTarget {
             None => LinkTarget::Refused,
         };
     }
+    if let Some(key) = super::preview::attachment_key(url) {
+        return LinkTarget::Attachment(key.to_owned());
+    }
     let Some((scheme, rest)) = url.split_once(':') else {
         return LinkTarget::Refused;
     };
-    if scheme.eq_ignore_ascii_case("attachment") {
-        return match ItemId::decode(rest) {
-            Some(attachment) => LinkTarget::Attachment(attachment),
-            None => LinkTarget::Refused,
-        };
-    }
     match scheme.to_ascii_lowercase().as_str() {
         "http" | "https" => {
             let Some(authority) = rest.strip_prefix("//") else {
@@ -211,11 +210,9 @@ impl Render for HoverReporter {
 
 /// Does what clicking `url` in content does.
 pub fn activate(url: &str, window: &mut Window, cx: &mut App) {
-    if let LinkTarget::Attachment(attachment) = classify(url) {
-        return super::attachments::activate(
-            None,
-            attachment,
-            None,
+    if let LinkTarget::Attachment(key) = classify(url) {
+        return super::attachments::activate_by_key(
+            key,
             super::attachments::Request::Choose,
             window,
             cx,
@@ -389,10 +386,13 @@ mod tests {
             classify("mailto:someone@example.com"),
             LinkTarget::External("mailto:someone@example.com".into())
         );
-        let attachment = ItemId([1; 16]);
         assert_eq!(
-            classify(&format!("attachment:{}", attachment.encode())),
-            LinkTarget::Attachment(attachment)
+            classify("./attachments/report.pdf"),
+            LinkTarget::Attachment("attachments/report.pdf".into())
+        );
+        assert_eq!(
+            classify("attachments/report.pdf"),
+            LinkTarget::Attachment("attachments/report.pdf".into())
         );
         for refused in [
             "javascript:alert(1)",
@@ -402,7 +402,8 @@ mod tests {
             "smb://server/share",
             "vscode://file/x",
             "ms-settings:",
-            "attachment:not-an-id",
+            "./attachments/../secret.txt",
+            "attachments/",
             "other.md",
             "#heading",
             "https://bank.example@evil.example/",

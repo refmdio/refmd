@@ -132,6 +132,38 @@ impl Engine {
         Ok(attachment)
     }
 
+    /// Encrypts a file for a document and registers its relative path
+    /// (`./attachments/<unique>`) inside the document's collaborative state.
+    pub fn add_named_attachment(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        name: &str,
+        data: &[u8],
+        created: Timestamp,
+    ) -> Result<(Id, String), Error> {
+        let attachment = self.add_attachment(workspace, resource, data, created)?;
+        let mut relative_path = String::new();
+        self.edit_document(workspace, resource, created, |doc| {
+            relative_path = doc.register_attachment(name, attachment)?;
+            Ok(())
+        })?;
+        Ok((attachment, relative_path))
+    }
+
+    /// The relative attachment paths (`attachments/<name>`) mapped to their
+    /// encrypted attachment identifiers for `resource`.
+    pub fn document_attachments(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<std::collections::BTreeMap<String, Id>, Error> {
+        let certificate = self.own_certificate()?.ok_or(Error::NoAccount)?;
+        let document =
+            document::load(self.store().connection(), workspace, resource, &certificate)?;
+        Ok(document.attachments())
+    }
+
     /// The chunks that wait to be uploaded, oldest attachment first.
     pub fn pending_chunks(&self) -> Result<Vec<PendingChunk>, Error> {
         let mut statement = self.store().connection().prepare(

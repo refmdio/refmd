@@ -749,7 +749,7 @@ fn plugins_attach_and_read_files() {
     assert!(created.wrote);
     let link = created.value["link"].as_str().unwrap().to_owned();
     assert!(
-        link.starts_with("![chart \\[1\\].png](attachment:"),
+        link.starts_with("![chart \\[1\\].png](./attachments/"),
         "{link}"
     );
     let attachment = created.value["attachment"].as_str().unwrap().to_owned();

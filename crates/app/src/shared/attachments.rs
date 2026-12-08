@@ -421,11 +421,20 @@ pub enum Request {
 /// Handles requests about attachments in one window.
 type Handler = Rc<dyn Fn(Option<ItemId>, ItemId, Option<String>, Request, &mut Window, &mut App)>;
 
+/// Handles requests about attachments addressed by relative key (`attachments/<name>`).
+type KeyHandler = Rc<dyn Fn(String, Request, &mut Window, &mut App)>;
+
 /// The request handlers of the windows' workbenches.
 #[derive(Default)]
 struct Handlers(HashMap<WindowId, Handler>);
 
 impl Global for Handlers {}
+
+/// The key-based request handlers of the windows' workbenches.
+#[derive(Default)]
+struct KeyHandlers(HashMap<WindowId, KeyHandler>);
+
+impl Global for KeyHandlers {}
 
 /// Lets requests about attachments in `window` reach `handle`.
 pub fn on_attachment(
@@ -435,6 +444,18 @@ pub fn on_attachment(
 ) {
     let id = window.window_handle().window_id();
     cx.default_global::<Handlers>()
+        .0
+        .insert(id, Rc::new(handle));
+}
+
+/// Lets requests about attachments addressed by relative key in `window` reach `handle`.
+pub fn on_attachment_key(
+    window: &Window,
+    cx: &mut App,
+    handle: impl Fn(String, Request, &mut Window, &mut App) + 'static,
+) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<KeyHandlers>()
         .0
         .insert(id, Rc::new(handle));
 }
@@ -459,6 +480,19 @@ pub fn activate(
     }
 }
 
+/// Asks for an attachment of the open document by its normalized relative key
+/// (`attachments/<name>`).
+pub fn activate_by_key(key: String, request: Request, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    match cx
+        .try_global::<KeyHandlers>()
+        .and_then(|handlers| handlers.0.get(&id).cloned())
+    {
+        Some(handle) => handle(key, request, window, cx),
+        None => window.push_notification(tr("attachments.unavailable"), cx),
+    }
+}
+
 /// Lets the workbench in `window` answer requests about attachments.
 pub fn register<B: Hooks>(window: &Window, cx: &mut Context<Workbench<B>>) {
     let this = cx.entity().downgrade();
@@ -472,15 +506,61 @@ pub fn register<B: Hooks>(window: &Window, cx: &mut Context<Workbench<B>>) {
             .ok();
         },
     );
+    let this = cx.entity().downgrade();
+    on_attachment_key(window, cx, move |key, request, window, cx| {
+        this.update(cx, |this, cx| {
+            handle_key(this, key, request, window, cx)
+        })
+        .ok();
+    });
 }
 
 /// The name a document's text gives an attachment, as its link's text.
-pub fn name_in(text: &str, attachment: ItemId) -> Option<String> {
-    let target = format!("](attachment:{})", attachment.encode());
-    let end = text.find(&target)?;
-    let start = text[..end].rfind('[')? + 1;
-    let name = text[start..end].trim();
-    (!name.is_empty() && !name.contains('\n')).then(|| name.to_owned())
+pub fn name_in(text: &str, key: &str) -> Option<String> {
+    let key = key.trim().strip_prefix("./").unwrap_or(key.trim());
+    for target in [format!("](./{key})"), format!("]({key})")] {
+        if let Some(end) = text.find(&target)
+            && let Some(open) = text[..end].rfind('[')
+        {
+            let name = text[open + 1..end].trim();
+            if !name.is_empty() && !name.contains('\n') {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn handle_key<B: Hooks>(
+    this: &mut Workbench<B>,
+    key: String,
+    request: Request,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    let Some(editor) = this.editor().cloned() else {
+        return;
+    };
+    let workspace = editor.read(cx).workspace();
+    let resource = editor.read(cx).resource();
+    let name = name_in(&editor.read(cx).body().read(cx).value(), &key)
+        .or_else(|| key.strip_prefix("attachments/").map(str::to_owned));
+    let reply = this.backend().document_attachments(workspace, resource);
+    settle_in(this, window, cx, reply, move |this, result, window, cx| {
+        let Some(attachment) = result.ok().and_then(|map| map.get(&key).copied()) else {
+            window.push_notification(tr("attachments.not_here"), cx);
+            return;
+        };
+        handle(
+            this,
+            Some(workspace),
+            attachment,
+            name.clone(),
+            request,
+            window,
+            cx,
+        );
+    });
 }
 
 fn handle<B: Hooks>(
@@ -502,12 +582,7 @@ fn handle<B: Hooks>(
     else {
         return;
     };
-    let name = name
-        .or_else(|| {
-            let editor = editor.as_ref()?;
-            name_in(&editor.read(cx).body().read(cx).value(), attachment)
-        })
-        .unwrap_or_else(|| tr("attachments.unnamed").to_string());
+    let name = name.unwrap_or_else(|| tr("attachments.unnamed").to_string());
     let file = File {
         source,
         workspace,

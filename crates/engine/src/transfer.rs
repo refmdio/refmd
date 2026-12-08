@@ -10,11 +10,11 @@
 //! Import makes a document of each Markdown file and a folder of each
 //! directory on the way to one. Links between the files become links between
 //! the documents (`refmd://items/{workspace}/{item}`), wiki links included,
-//! and files
-//! that documents embed or link to become their attachments
-//! (`attachment:{id}`). Tags in YAML front matter or written as `#tag` become
-//! the documents' tags. Export reverses this: links become relative paths,
-//! and attachments are written to an `attachments` directory.
+//! and files that documents embed or link to are encrypted as attachments
+//! referenced by their relative path (`./attachments/<name>`). Tags in YAML
+//! front matter or written as `#tag` become the documents' tags. Export keeps
+//! those `./attachments/<name>` paths intact and writes each document's
+//! attachments into an `attachments` directory beside that document.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -298,25 +298,6 @@ pub fn item_reference(url: &str) -> Option<(Id, Id)> {
     Some((decode(workspace)?, decode(item)?))
 }
 
-fn attachment_url(attachment: Id) -> String {
-    format!(
-        "attachment:{}",
-        Base64UrlUnpadded::encode_string(&attachment.0)
-    )
-}
-
-/// The attachment an `attachment:{id}` URL names.
-pub fn attachment_reference(url: &str) -> Option<Id> {
-    reference(url, "attachment")
-}
-
-fn reference(url: &str, scheme: &str) -> Option<Id> {
-    let encoded = url.strip_prefix(scheme)?.strip_prefix(':')?;
-    let encoded = encoded.split(['#', '?']).next()?;
-    let bytes = Base64UrlUnpadded::decode_vec(encoded).ok()?;
-    Some(Id(bytes.try_into().ok()?))
-}
-
 fn has_scheme(url: &str) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| {
         !scheme.is_empty()
@@ -525,14 +506,16 @@ impl Engine {
             }
         }
 
-        // Attachments are added as their links are found.
-        let mut attachments: BTreeMap<String, Option<Id>> = BTreeMap::new();
+        // Attachments are added as their links are found, keyed by source path
+        // to their relative `./attachments/<name>` URL in the document.
+        let mut attachments: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut failure = None;
-        let mut attach = |engine: &mut Engine, path: &[String]| -> Option<Id> {
+        let mut attach = |engine: &mut Engine, path: &[String]| -> Option<String> {
             let file_key = key(path);
             if let Some(known) = attachments.get(&file_key) {
-                return *known;
+                return known.clone();
             }
+            let preferred = path.last().map(String::as_str).unwrap_or("attachment");
             let attached = match source.read(path) {
                 Ok(bytes) if bytes.len() > MAX_ATTACHMENT => {
                     summary
@@ -540,11 +523,13 @@ impl Engine {
                         .push((display(path), "larger than 100 MiB".into()));
                     None
                 }
-                Ok(bytes) => match engine.add_attachment(workspace, resource, &bytes, created) {
-                    Ok(attachment) => {
+                Ok(bytes) => match engine.add_named_attachment(
+                    workspace, resource, preferred, &bytes, created,
+                ) {
+                    Ok((_, relative_path)) => {
                         summary.attachments += 1;
                         embedded.insert(file_key.clone());
-                        Some(attachment)
+                        Some(relative_path)
                     }
                     Err(error) => {
                         failure = Some(error);
@@ -556,7 +541,7 @@ impl Engine {
                     None
                 }
             };
-            attachments.insert(file_key, attached);
+            attachments.insert(file_key, attached.clone());
             attached
         };
 
@@ -585,7 +570,7 @@ impl Engine {
                             Some(format!("[{shown}]({url})"))
                         } else {
                             let path = index.file(directory, name)?;
-                            let attachment = attach(engine, &path)?;
+                            let relative_path = attach(engine, &path)?;
                             let shown = match label {
                                 // A label of digits, or digits around an `x`,
                                 // is the image's size.
@@ -597,7 +582,7 @@ impl Engine {
                                 _ => path.last().map(String::as_str).unwrap_or(name),
                             };
                             let bang = if embed { "!" } else { "" };
-                            Some(format!("{bang}[{shown}]({})", attachment_url(attachment)))
+                            Some(format!("{bang}[{shown}]({relative_path})"))
                         }
                     }
                     Link::Markdown {
@@ -625,11 +610,8 @@ impl Engine {
                             Some(format!("{bang}[{text}]({new}{rest})"))
                         } else {
                             let path = index.file(directory, &target)?;
-                            let attachment = attach(engine, &path)?;
-                            Some(format!(
-                                "{bang}[{text}]({}{rest})",
-                                attachment_url(attachment)
-                            ))
+                            let relative_path = attach(engine, &path)?;
+                            Some(format!("{bang}[{text}]({relative_path}{rest})"))
                         }
                     }
                 }
@@ -677,9 +659,7 @@ impl Engine {
                 }
             }
         }
-        let attachments_directory = unique(ATTACHMENTS.to_owned(), &mut used_at_root);
-        let mut attachment_paths: BTreeMap<Id, Option<String>> = BTreeMap::new();
-        let mut used_attachment_names = BTreeSet::new();
+        let mut emitted_attachments: BTreeSet<Vec<String>> = BTreeSet::new();
         let mut attachment_files = Vec::new();
         let mut missing = 0;
 
@@ -694,6 +674,29 @@ impl Engine {
             }
             let directory = &path[..path.len() - 1];
             let text = self.document_text(workspace, *resource)?;
+            let doc_attachments = self.document_attachments(workspace, *resource)?;
+            for (rel_key, attachment) in &doc_attachments {
+                let Some(name) = rel_key.strip_prefix("attachments/") else {
+                    continue;
+                };
+                let mut out_path = directory.to_vec();
+                out_path.push(ATTACHMENTS.to_owned());
+                out_path.push(name.to_owned());
+                if !emitted_attachments.insert(out_path.clone()) {
+                    continue;
+                }
+                match self.attachment_data(workspace, *attachment).ok().flatten() {
+                    Some(data) => {
+                        attachment_files.push(TreeFile {
+                            path: out_path,
+                            bytes: data.to_vec(),
+                        });
+                    }
+                    None => {
+                        missing += 1;
+                    }
+                }
+            }
             let converted = rewrite_links(&text, |link| {
                 let Link::Markdown {
                     image,
@@ -705,51 +708,21 @@ impl Engine {
                     return None;
                 };
                 let bang = if image { "!" } else { "" };
-                if let Some((_, target)) =
-                    item_reference(url).filter(|(linked, _)| *linked == workspace)
-                {
-                    let fragment = url.split_once('#').map(|(_, fragment)| fragment);
-                    return Some(match paths.get(&target) {
-                        Some(target_path) => {
-                            let mut relative = relative_path(directory, target_path);
-                            if let Some(fragment) = fragment {
-                                relative.push('#');
-                                relative.push_str(fragment);
-                            }
-                            format!("{bang}[{text}]({relative}{rest})")
+                let (_, target) =
+                    item_reference(url).filter(|(linked, _)| *linked == workspace)?;
+                let fragment = url.split_once('#').map(|(_, fragment)| fragment);
+                Some(match paths.get(&target) {
+                    Some(target_path) => {
+                        let mut relative = relative_path(directory, target_path);
+                        if let Some(fragment) = fragment {
+                            relative.push('#');
+                            relative.push_str(fragment);
                         }
-                        // A document outside the export keeps its text.
-                        None => text.to_owned(),
-                    });
-                }
-                let attachment = reference(url, "attachment")?;
-                let name = attachment_paths.entry(attachment).or_insert_with(|| {
-                    match self.attachment_data(workspace, attachment).ok().flatten() {
-                        Some(data) => {
-                            let name = file_name(&attachment_name(text, attachment, &data));
-                            let name = match name.rsplit_once('.') {
-                                Some((stem, extension)) if !stem.is_empty() => unique_file(
-                                    stem.to_owned(),
-                                    extension,
-                                    &mut used_attachment_names,
-                                ),
-                                _ => unique(name, &mut used_attachment_names),
-                            };
-                            attachment_files.push(TreeFile {
-                                path: vec![attachments_directory.clone(), name.clone()],
-                                bytes: data.to_vec(),
-                            });
-                            Some(name)
-                        }
-                        None => {
-                            missing += 1;
-                            None
-                        }
+                        format!("{bang}[{text}]({relative}{rest})")
                     }
-                });
-                let name = name.clone()?;
-                let relative = relative_path(directory, &[attachments_directory.clone(), name]);
-                Some(format!("{bang}[{text}]({relative}{rest})"))
+                    // A document outside the export keeps its text.
+                    None => text.to_owned(),
+                })
             });
             export.files.push(TreeFile {
                 path: path.clone(),
@@ -757,6 +730,7 @@ impl Engine {
             });
         }
         export.files.sort_by(|a, b| a.path.cmp(&b.path));
+        attachment_files.sort_by(|a, b| a.path.cmp(&b.path));
         export.files.extend(attachment_files);
         export.missing_attachments = missing;
         Ok(export)
@@ -836,39 +810,6 @@ fn relative_path(directory: &[String], target: &[String]) -> String {
     let mut parts: Vec<&str> = vec![".."; directory.len() - common];
     parts.extend(target[common..].iter().map(String::as_str));
     percent_encode_path(&parts.join("/"))
-}
-
-/// A file name for an attachment: its link's text when that names a file,
-/// otherwise one made from its identifier and the type of its data.
-fn attachment_name(text: &str, attachment: Id, data: &[u8]) -> String {
-    let text = text.trim();
-    if extension(text).is_some_and(|extension| extension.len() <= 5) {
-        return text.to_owned();
-    }
-    let extension = if data.starts_with(b"\x89PNG") {
-        "png"
-    } else if data.starts_with(&[0xff, 0xd8]) {
-        "jpg"
-    } else if data.starts_with(b"GIF8") {
-        "gif"
-    } else if data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        "webp"
-    } else if data.starts_with(b"%PDF") {
-        "pdf"
-    } else if String::from_utf8_lossy(&data[..data.len().min(512)]).contains("<svg") {
-        "svg"
-    } else {
-        "bin"
-    };
-    let base = if text.is_empty() {
-        format!(
-            "attachment-{}",
-            &Base64UrlUnpadded::encode_string(&attachment.0)[..8]
-        )
-    } else {
-        text.to_owned()
-    };
-    format!("{base}.{extension}")
 }
 
 #[cfg(test)]

@@ -1800,18 +1800,13 @@ fn attaches_an_image_and_shows_it_in_the_preview(cx: &mut TestAppContext) {
         .document_text(workspace, plan)
         .unwrap();
     // An image is inserted as a paragraph of its own.
-    assert!(text.starts_with("![logo.svg](attachment:"), "{text}");
-    assert!(text.ends_with(")\n"), "{text:?}");
-    let attachment = refmd_engine::Id::from(
-        crate::shared::preview::attachment_of(
-            text.split('(')
-                .nth(1)
-                .unwrap()
-                .trim_end()
-                .trim_end_matches(')'),
-        )
-        .unwrap(),
-    );
+    assert_eq!(text, "![logo.svg](./attachments/logo.svg)\n");
+    let attachments = engine
+        .lock()
+        .unwrap()
+        .document_attachments(workspace, plan)
+        .unwrap();
+    let attachment = *attachments.get("attachments/logo.svg").unwrap();
     assert!(
         engine
             .lock()
@@ -1852,12 +1847,12 @@ fn shows_an_image_among_the_text_of_a_paragraph(cx: &mut TestAppContext) {
         .unwrap();
     backend.changed();
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
-    let attachment = engine
+    let (attachment, path) = engine
         .lock()
         .unwrap()
-        .add_attachment(workspace, plan, svg, 4)
+        .add_named_attachment(workspace, plan, "logo.svg", svg, 4)
         .unwrap();
-    let link = crate::shared::preview::attachment_link("logo.svg", attachment.into());
+    let link = crate::shared::preview::attachment_link("logo.svg", &path);
     engine
         .lock()
         .unwrap()
@@ -1907,7 +1902,7 @@ fn rendered_attachments_line_up_with_the_text(cx: &mut TestAppContext) {
         .unwrap()
         .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
         .unwrap();
-    let link = crate::shared::preview::attachment_link("logo.svg", crate::shared::ItemId([7; 16]));
+    let link = crate::shared::preview::attachment_link("logo.svg", "./attachments/logo.svg");
     engine
         .lock()
         .unwrap()

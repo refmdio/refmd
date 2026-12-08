@@ -7,6 +7,8 @@
 //! [`Engine::sign_publication`], so that the request binds exactly what is
 //! published.
 
+use std::collections::BTreeMap;
+
 use base64ct::{Base64, Encoding};
 use refmd_protocol::sync::{ServerOperation, ServerRequest, publication_hash};
 use refmd_protocol::wire::{Id, Timestamp};
@@ -55,7 +57,8 @@ impl Engine {
             .map(|document| document.title)
             .ok_or(Error::NoWorkspace)?;
         let text = self.document_text(workspace, resource)?;
-        let markdown = inline_attachments(&text, |attachment| {
+        let attachments = self.document_attachments(workspace, resource)?;
+        let markdown = inline_attachments(&text, &attachments, |attachment| {
             self.attachment_data(workspace, attachment)
                 .ok()
                 .flatten()
@@ -116,23 +119,26 @@ impl Engine {
     }
 }
 
-/// Replaces `attachment:` image URLs with `data:` URLs of the attachments
-/// this device holds; others are left as they are, and the server shows
-/// nothing for them.
-pub fn inline_attachments(text: &str, data: impl Fn(Id) -> Option<Vec<u8>>) -> String {
+/// Replaces relative attachment image URLs (`./attachments/<name>` or
+/// `attachments/<name>`) with `data:` URLs of the attachments this device
+/// holds; others are left as they are, and the server shows nothing for them.
+pub fn inline_attachments(
+    text: &str,
+    attachments: &BTreeMap<String, Id>,
+    data: impl Fn(Id) -> Option<Vec<u8>>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(index) = rest.find("](attachment:") {
+    while let Some(index) = rest.find("](") {
         let (before, after) = rest.split_at(index + 2);
         out.push_str(before);
         let url_end = after.find(')').unwrap_or(after.len());
         let url = &after[..url_end];
-        let id = url.strip_prefix("attachment:").and_then(|encoded| {
-            base64ct::Base64UrlUnpadded::decode_vec(encoded)
-                .ok()
-                .and_then(|bytes| bytes.try_into().ok())
-                .map(Id)
-        });
+        let key = url.trim().strip_prefix("./").unwrap_or(url.trim());
+        let id = key
+            .strip_prefix("attachments/")
+            .filter(|name| !name.is_empty() && !name.contains("..") && !name.contains('\\'))
+            .and_then(|_| attachments.get(key).copied());
         match id.and_then(&data) {
             Some(bytes) => {
                 out.push_str("data:");
@@ -174,13 +180,13 @@ mod tests {
     #[test]
     fn inlines_attached_images() {
         let id = Id([1; 16]);
-        let encoded = base64ct::Base64UrlUnpadded::encode_string(&id.0);
-        let text = format!("A ![logo](attachment:{encoded}) and ![x](attachment:missing).");
-        let out = inline_attachments(&text, |attachment| {
+        let attachments = BTreeMap::from([("attachments/logo.png".to_owned(), id)]);
+        let text = "A ![logo](./attachments/logo.png) and ![x](./attachments/missing.png).";
+        let out = inline_attachments(text, &attachments, |attachment| {
             (attachment == id).then(|| b"\x89PNG data".to_vec())
         });
         assert!(out.starts_with("A ![logo](data:image/png;base64,"));
-        assert!(out.ends_with("![x](attachment:missing)."));
+        assert!(out.ends_with("![x](./attachments/missing.png)."));
     }
 
     #[test]

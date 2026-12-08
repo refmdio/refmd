@@ -614,17 +614,34 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
         Call::Attach {
             workspace,
             resource,
+            name,
             data,
         } => {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             let data = super::messages::decode_bytes(&data)
                 .ok_or_else(|| "the file is not base64".to_owned())?;
-            let attachment =
-                with_engine(|engine| engine.add_attachment(workspace, resource, &data, now()))?;
+            let (attachment, path) = with_engine(|engine| {
+                engine.add_named_attachment(workspace, resource, &name, &data, now())
+            })?;
             changed();
-            Ok(Reply::Created {
+            Ok(Reply::Attached {
                 id: encode_id(&attachment),
+                path,
             })
+        }
+        Call::DocumentAttachments {
+            workspace,
+            resource,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            let entries = with_engine(|engine| {
+                Ok(engine
+                    .document_attachments(workspace, resource)?
+                    .into_iter()
+                    .map(|(path, attachment)| (path, encode_id(&attachment)))
+                    .collect())
+            })?;
+            Ok(Reply::DocumentAttachments { entries })
         }
         Call::Attachment {
             workspace,

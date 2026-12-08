@@ -21,7 +21,7 @@ use crate::attachments::MAX_ATTACHMENT;
 use crate::document::{KIND_FOLDER, KIND_MARKDOWN};
 use crate::plugins::DataPlace;
 use crate::transfer::markdown::{Link, rewrite_links};
-use crate::transfer::{attachment_reference, item_reference};
+use crate::transfer::item_reference;
 use crate::{DocumentSummary, Engine, Error};
 
 /// The prefix that marks a document given in a request as one the plugin
@@ -929,13 +929,17 @@ impl Engine {
     /// The attachments a document's text refers to, once each.
     fn attached(&self, workspace: Id, resource: Id) -> Result<Vec<(Id, String)>, HostError> {
         let text = self.document_text(workspace, resource)?;
+        let map = self.document_attachments(workspace, resource)?;
         let mut found: Vec<(Id, String)> = Vec::new();
         rewrite_links(&text, |link| {
-            if let Link::Markdown { text, url, .. } = link
-                && let Some(attachment) = attachment_reference(url)
-                && !found.iter().any(|(known, _)| *known == attachment)
-            {
-                found.push((attachment, unescape(text)));
+            if let Link::Markdown { text, url, .. } = link {
+                let key = url.trim().split(['#', '?']).next().unwrap_or("");
+                let key = key.strip_prefix("./").unwrap_or(key);
+                if let Some(&attachment) = map.get(key)
+                    && !found.iter().any(|(known, _)| *known == attachment)
+                {
+                    found.push((attachment, unescape(text)));
+                }
             }
             None
         });
@@ -1014,7 +1018,8 @@ impl Engine {
         }
         let data = Base64::decode_vec(content)
             .map_err(|_| HostError::invalid("the content is not base64"))?;
-        let attachment = self.add_attachment(workspace, resource, &data, created)?;
+        let (attachment, url) =
+            self.add_named_attachment(workspace, resource, name, &data, created)?;
         let kind = params["type"]
             .as_str()
             .unwrap_or_else(|| refmd_markdown::media::media_type(name));
@@ -1022,10 +1027,6 @@ impl Engine {
             .replace('\\', "\\\\")
             .replace('[', "\\[")
             .replace(']', "\\]");
-        let url = format!(
-            "attachment:{}",
-            Base64UrlUnpadded::encode_string(&attachment.0)
-        );
         let link = if kind.starts_with("image/") {
             format!("![{label}]({url})")
         } else {

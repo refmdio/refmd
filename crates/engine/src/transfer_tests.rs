@@ -1,6 +1,6 @@
 //! Tests of importing and exporting trees of Markdown files.
 
-use super::{MemoryTree, TreeFile, attachment_reference, item_link};
+use super::{MemoryTree, TreeFile, item_link};
 use crate::store::{DatabaseKey, Store};
 use crate::testing::LocalServer;
 use crate::{Engine, Id};
@@ -100,7 +100,9 @@ fn imports_a_folder_of_notes_with_links_embeds_and_tags() {
         .nth(1)
         .and_then(|rest| rest.split(')').next())
         .unwrap();
-    let attachment = attachment_reference(embed).unwrap();
+    assert_eq!(embed, "./attachments/diagram.png");
+    let attachments = engine.document_attachments(workspace, plan).unwrap();
+    let attachment = *attachments.get("attachments/diagram.png").unwrap();
     assert_eq!(
         engine
             .attachment_data(workspace, attachment)
@@ -145,7 +147,7 @@ fn exports_links_as_relative_paths_and_attachments_as_files() {
             "Notes/Ideas.md",
             "Notes/Plan.md",
             "Readme.md",
-            "attachments/diagram.png"
+            "Notes/attachments/diagram.png"
         ]
     );
     assert_eq!(export.files[3].bytes, PNG);
@@ -154,24 +156,25 @@ fn exports_links_as_relative_paths_and_attachments_as_files() {
     assert!(plan.contains("[Ideas#Later](Ideas.md#Later)"), "{plan}");
     assert!(plan.contains("[the readme](../Readme.md)"), "{plan}");
     assert!(
-        plan.contains("![diagram.png](../attachments/diagram.png)"),
+        plan.contains("![diagram.png](./attachments/diagram.png)"),
         "{plan}"
     );
     let readme = String::from_utf8(export.files[2].bytes.clone()).unwrap();
     assert_eq!(readme, "Start at [the plan](Notes/Plan.md).\n");
 
     // A single document: links to documents outside the export keep their
-    // text.
+    // text, and attachment paths stay `./attachments/...` beside the file.
     let plan_id = find(&engine, workspace, "Plan");
     let single = engine.export_tree(workspace, Some(plan_id)).unwrap();
     let text = String::from_utf8(single.files[0].bytes.clone()).unwrap();
     assert_eq!(single.files[0].path, ["Plan.md"]);
+    assert_eq!(single.files[1].path, ["attachments", "diagram.png"]);
     assert!(
         text.contains("See the ideas, Ideas#Later, and the readme."),
         "{text}"
     );
     assert!(
-        text.contains("![diagram.png](attachments/diagram.png)"),
+        text.contains("![diagram.png](./attachments/diagram.png)"),
         "{text}"
     );
 
