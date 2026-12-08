@@ -451,7 +451,7 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
         "# Alpha\n\nFirst paragraph more\n\n- one\n- two"
     );
 
-    // The arrow keys move line by line (including blank lines), like Obsidian.
+    // The arrow keys move line by line (including blank lines).
     press(cx, handle, "up");
     cx.read(|cx| {
         let input = rendered.read(cx).input().read(cx).value();
@@ -810,7 +810,7 @@ fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
     };
     assert_eq!(block(cx), "- one\n- two");
     // Pressing Enter creates a new list item line; previous items render and
-    // only the new `- ` line stays active (Obsidian line-native Live Preview).
+    // only the new `- ` line stays active.
     press(cx, handle, "enter");
     assert_eq!(block(cx), "- ");
     press(cx, handle, "tab");
@@ -1371,8 +1371,8 @@ fn the_open_mode_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     );
 }
 
-/// Plain Markdown shows line numbers in a gutter before the text, which
-/// shows the text's background in every theme.
+/// Plain Markdown hides line numbers in single Source view and shows them in
+/// Split view, with a transparent gutter background in every theme.
 #[gpui_kit::test]
 fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
     init(cx);
@@ -1395,11 +1395,24 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
         wb.open_document(ALPHA, window, cx);
         wb.set_mode(Mode::Source, window, cx);
     });
+    // Single Source view: no line-number gutter.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
         let gutter = body.read(cx).text_origin_offset().unwrap();
-        assert!(gutter > gpui_kit::px(12.), "{gutter:?}");
+        assert!(gutter <= gpui_kit::px(12.), "expected no gutter in single Source view, got {gutter:?}");
+    })
+    .unwrap();
+    // Split view: line-number gutter is shown.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.split_view(window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
+        let gutter = body.read(cx).text_origin_offset().unwrap();
+        assert!(gutter > gpui_kit::px(12.), "expected gutter in Split view, got {gutter:?}");
     })
     .unwrap();
 }
@@ -1612,9 +1625,9 @@ fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
     });
 }
 
-/// Obsidian-style Live Preview: blank lines split into a new active block,
-/// Backspace/Delete merge adjacent blocks, Left/Right cross block boundaries,
-/// formatting shortcuts wrap selections, and clicking below appends a block.
+/// Line-native Live Preview: blank lines split into a new active line,
+/// Backspace/Delete merge adjacent lines, Left/Right cross line boundaries,
+/// formatting shortcuts wrap selections, and clicking below appends a line.
 #[gpui_kit::test]
 fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppContext) {
     init(cx);
@@ -1863,4 +1876,94 @@ fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext)
         "Escape in Insert mode should be forwarded to Neovim: {:?}",
         mock.sent.borrow()
     );
+}
+
+/// Clicking a rendered line must not shift the layout of following lines
+/// (0px vertical jump) and must place the caret near the clicked column rather
+/// than jumping to the end of the line.
+#[gpui_kit::test]
+fn rendered_click_has_zero_vertical_jump_and_accurate_caret(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestEventExt as _;
+    use gpui_kit::{MouseButton, point, px};
+    init(cx);
+    let (backend, _) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+    let (u3_before, u3_after) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let u2 = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 2))
+                .unwrap()
+                .bounds();
+            let u3_before = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 3))
+                .unwrap()
+                .bounds();
+            // Click near the 5th character of unit 2 ("First paragraph").
+            let click_pt = point(u2.origin.x + px(40.), u2.center().y);
+            window.pointer_down(click_pt, MouseButton::Left, cx);
+            window.pointer_up(click_pt, MouseButton::Left, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let u3_after = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 3))
+                .unwrap()
+                .bounds();
+            (u3_before, u3_after)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let cursor = cx.read(|cx| rendered.read(cx).input().read(cx).cursor());
+    let y_delta = (f32::from(u3_after.origin.y) - f32::from(u3_before.origin.y)).abs();
+    assert!(
+        y_delta <= 1.0,
+        "clicking paragraph shifted following line by {y_delta}px (before={:?}, after={:?})",
+        u3_before.origin.y,
+        u3_after.origin.y
+    );
+    assert!(
+        cursor > 0 && cursor < "First paragraph".len(),
+        "clicking middle of line should place caret inside text, got cursor={cursor}"
+    );
+
+    // Clicking a Heading must also cause 0px vertical jump.
+    cx.update_window(handle, |_, window, cx| {
+        let u0 = window
+            .try_find(ElementId::NamedInteger("rendered-block".into(), 0))
+            .unwrap()
+            .bounds();
+        let u1_before = window
+            .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+            .unwrap()
+            .bounds();
+        window.pointer_down(u0.center(), MouseButton::Left, cx);
+        window.pointer_up(u0.center(), MouseButton::Left, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let u1_after = window
+            .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+            .unwrap()
+            .bounds();
+        let h_delta = (f32::from(u1_after.origin.y) - f32::from(u1_before.origin.y)).abs();
+        assert!(
+            h_delta <= 1.0,
+            "clicking heading shifted following line by {h_delta}px (before={:?}, after={:?})",
+            u1_before.origin.y,
+            u1_after.origin.y
+        );
+    })
+    .unwrap();
 }

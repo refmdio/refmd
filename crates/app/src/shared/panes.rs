@@ -1136,7 +1136,12 @@ impl<B: Hooks> Workbench<B> {
             top.extend(self.render_plugin_editor_bars(&open.editor, cx));
         }
         let main = match tab.mode {
-            Mode::Source => open.editor.clone().into_any_element(),
+            Mode::Source => {
+                let split = self.is_split_view(id);
+                open.editor
+                    .update(cx, |ed, cx| ed.set_show_line_numbers(split, cx));
+                open.editor.clone().into_any_element()
+            }
             Mode::Rendered => match &open.rendered {
                 Some(rendered) => rendered.clone().into_any_element(),
                 None => open.editor.clone().into_any_element(),

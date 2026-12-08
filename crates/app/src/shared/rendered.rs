@@ -8,15 +8,15 @@
 //! merges changes from others, and changes from others reach the rendered
 //! blocks and the block being edited without moving its caret.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Enter, IndentInline, OutdentInline, Position, Textarea, TextareaState,
+    Enter, IndentInline, OutdentInline, Position, TextareaState,
 };
-use gpui_kit::component::label::Label;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -35,6 +35,8 @@ use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
 use super::workbench::Hooks;
 use crate::i18n::tr;
+
+type PendingClick = Rc<Cell<Option<(usize, Point<Pixels>)>>>;
 
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
@@ -59,8 +61,11 @@ pub struct RenderedEditor<B: Hooks> {
     /// The block edited last, which Enter edits again.
     last_block: usize,
     /// Remembered horizontal character column while stepping across lines
-    /// (including empty lines) with Up/Down, matching Obsidian.
+    /// (including empty lines) with Up/Down.
     preferred_col: Option<usize>,
+    /// Window click coordinates waiting for the newly mounted active line's
+    /// `Textarea` layout so the caret lands on the exact clicked character.
+    pending_click: PendingClick,
     /// The block a document dragged over the editor is over.
     drag_block: Option<usize>,
     /// The ranges comments are on, in characters of the document, and
@@ -155,6 +160,7 @@ impl<B: Hooks> RenderedEditor<B> {
             language: None,
             last_block: 0,
             preferred_col: None,
+            pending_click: Rc::new(Cell::new(None)),
             drag_block: None,
             marks: Vec::new(),
             plugin_marks: Vec::new(),
@@ -363,35 +369,12 @@ impl<B: Hooks> RenderedEditor<B> {
         let unit_start = range.start;
         self.last_block = index;
         self.edit_range(range, true, window, cx);
-        let input = self.input.clone();
-        let editor = self.editor.clone();
-        let focus = self.focus.clone();
-        let nvim_non_insert = editor.read(cx).nvim_ready() && !editor.read(cx).nvim_is_insert();
+        self.pending_click.set(Some((unit_start, point)));
+        let nvim_non_insert =
+            self.editor.read(cx).nvim_ready() && !self.editor.read(cx).nvim_is_insert();
         if nvim_non_insert {
-            window.focus(&focus, cx);
+            window.focus(&self.focus, cx);
         }
-        window.defer(cx, move |window, cx| {
-            let hit = input.read(cx).hit_test(point);
-            let mut doc_offset = unit_start + input.read(cx).cursor();
-            if let Some(gpui_kit::component::input::InputHit {
-                area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
-                ..
-            }) = hit
-            {
-                doc_offset = unit_start + offset;
-                input.update(cx, |input, cx| {
-                    input.set_selected_range(offset..offset, cx);
-                });
-            }
-            if editor.read(cx).nvim_ready() {
-                editor.update(cx, |ed, cx| {
-                    ed.set_nvim_cursor_at_offset(doc_offset, cx);
-                });
-                if !editor.read(cx).nvim_is_insert() {
-                    window.focus(&focus, cx);
-                }
-            }
-        });
     }
 
     /// Toggles a task checkbox at an exact document byte range (`[ ]` <-> `[x]`)
@@ -843,9 +826,8 @@ impl<B: Hooks> RenderedEditor<B> {
 
     /// Releases completed lines back to rendered view as soon as the user
     /// presses Enter inside a single-line unit (Paragraph, Heading, ListItem,
-    /// Quote, Blank), matching Obsidian's line-native Live Preview.
-    /// Multi-line blocks (`FrontMatter`, `Code`, `Table`) stay whole until
-    /// the caret leaves them.
+    /// Quote, Blank). Multi-line blocks (`FrontMatter`, `Code`, `Table`) stay
+    /// whole until the caret leaves them.
     fn snap_active_to_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self.active.clone() else {
             return;
@@ -1176,6 +1158,117 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
+    /// Paints normal vertical caret bars + compact name pills for remote
+    /// collaborators positioned on a non-active rendered line.
+    fn render_remote_carets_overlay(
+        &self,
+        display_text: String,
+        line_start_char: usize,
+        content_char_offset: usize,
+        here: &[Caret],
+        cx: &App,
+    ) -> Option<AnyElement> {
+        if here.is_empty() {
+            return None;
+        }
+        let marks: Vec<(usize, Hsla, SharedString)> = here
+            .iter()
+            .map(|caret| {
+                let rel_char = caret
+                    .head
+                    .saturating_sub(line_start_char + content_char_offset);
+                let byte_at = display_text
+                    .char_indices()
+                    .nth(rel_char)
+                    .map_or(display_text.len(), |(b, _)| b);
+                (
+                    byte_at,
+                    presence::color(caret.color, cx),
+                    SharedString::from(caret.name.clone()),
+                )
+            })
+            .collect();
+        let fg = cx.theme().primary_foreground;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let style = window.text_style();
+                    let font = style.font();
+                    let font_size = style.font_size.to_pixels(window.rem_size());
+                    let shaped = if display_text.is_empty() {
+                        None
+                    } else {
+                        Some(window.text_system().shape_line(
+                            SharedString::from(display_text.clone()),
+                            font_size,
+                            &[TextRun {
+                                len: display_text.len(),
+                                font: font.clone(),
+                                color: style.color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }],
+                            None,
+                        ))
+                    };
+                    let mut badge_font = font;
+                    badge_font.weight = FontWeight::MEDIUM;
+                    let badge_font_size = px(10.5);
+                    let badge_h = px(15.);
+                    let pad_x = px(4.);
+                    for (idx, (byte_at, color, name)) in marks.iter().enumerate() {
+                        let x = shaped
+                            .as_ref()
+                            .map_or(px(0.), |line| line.x_for_index(*byte_at));
+                        let caret_x = bounds.origin.x + x;
+                        let bar = Bounds::new(
+                            point(caret_x, bounds.origin.y),
+                            size(px(2.), bounds.size.height.max(px(14.))),
+                        );
+                        window.paint_quad(fill(bar, *color));
+
+                        if !name.is_empty() {
+                            let label = window.text_system().shape_line(
+                                name.clone(),
+                                badge_font_size,
+                                &[TextRun {
+                                    len: name.len(),
+                                    font: badge_font.clone(),
+                                    color: fg,
+                                    background_color: None,
+                                    underline: None,
+                                    strikethrough: None,
+                                }],
+                                None,
+                            );
+                            let pill_w = label.width + pad_x * 2.;
+                            let pill_y = bounds.origin.y
+                                - badge_h
+                                - px(1.)
+                                - (badge_h + px(2.)) * (idx as f32);
+                            let pill =
+                                Bounds::new(point(caret_x, pill_y), size(pill_w, badge_h));
+                            window.paint_quad(fill(pill, *color).corner_radii(px(3.)));
+                            let _ = label.paint(
+                                point(caret_x + pad_x, pill_y + px(1.)),
+                                badge_h,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
     fn render_unit(
         &mut self,
         index: usize,
@@ -1194,18 +1287,24 @@ impl<B: Hooks> RenderedEditor<B> {
             .filter(|caret| (start..=end).contains(&caret.head))
             .cloned()
             .collect();
-        let border = here
-            .first()
-            .map(|caret| presence::color(caret.color, cx))
-            .unwrap_or(transparent_black());
         let nvim_selected = {
             let ed = self.editor.read(cx);
             if ed.nvim_ready()
                 && let Some(sel) = ed.nvim_state().selection
             {
-                super::nvim::visual_byte_ranges(&self.text, ed.nvim_state().mode, sel)
-                    .into_iter()
-                    .any(|r| r.start < unit.range.end && r.end > unit.range.start)
+                if unit.range.is_empty() {
+                    let min_line = sel.anchor_line.min(sel.head_line);
+                    let max_line = sel.anchor_line.max(sel.head_line);
+                    let unit_line = self.text[..unit.range.start.min(self.text.len())]
+                        .bytes()
+                        .filter(|&b| b == b'\n')
+                        .count();
+                    unit_line >= min_line && unit_line <= max_line
+                } else {
+                    super::nvim::visual_byte_ranges(&self.text, ed.nvim_state().mode, sel)
+                        .into_iter()
+                        .any(|r| r.start < unit.range.end && r.end > unit.range.start)
+                }
             } else {
                 false
             }
@@ -1216,16 +1315,35 @@ impl<B: Hooks> RenderedEditor<B> {
         let content: AnyElement = match &unit.kind {
             LiveUnitKind::Blank => {
                 let (_, lh, _) = unit_typography(ActiveBlockStyle::Body);
-                div().h(lh).w_full().into_any_element()
+                div()
+                    .relative()
+                    .h(lh)
+                    .w_full()
+                    .children(self.render_remote_carets_overlay(
+                        String::new(),
+                        start,
+                        0,
+                        &here,
+                        cx,
+                    ))
+                    .into_any_element()
             }
             LiveUnitKind::Rule => {
                 let (_, lh, _) = unit_typography(ActiveBlockStyle::Body);
                 div()
+                    .relative()
                     .h(lh)
                     .w_full()
                     .flex()
                     .items_center()
                     .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+                    .children(self.render_remote_carets_overlay(
+                        String::new(),
+                        start,
+                        0,
+                        &here,
+                        cx,
+                    ))
                     .into_any_element()
             }
             LiveUnitKind::Heading(level) => {
@@ -1233,7 +1351,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 let trimmed = source.trim_start();
                 let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
                 let body = trimmed[hashes..].trim_start();
+                let prefix_chars = source[..source.len() - body.len()].chars().count();
+                let display_text = render_inline_styled(body, cx).text;
                 div()
+                    .relative()
                     .w_full()
                     .min_h(lh)
                     .text_size(fs)
@@ -1245,11 +1366,20 @@ impl<B: Hooks> RenderedEditor<B> {
                         false,
                         cx,
                     ))
+                    .children(self.render_remote_carets_overlay(
+                        display_text,
+                        start,
+                        prefix_chars,
+                        &here,
+                        cx,
+                    ))
                     .into_any_element()
             }
             LiveUnitKind::Paragraph => {
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Body);
+                let display_text = render_inline_styled(&source, cx).text;
                 div()
+                    .relative()
                     .w_full()
                     .min_h(lh)
                     .text_size(fs)
@@ -1261,6 +1391,13 @@ impl<B: Hooks> RenderedEditor<B> {
                         false,
                         cx,
                     ))
+                    .children(self.render_remote_carets_overlay(
+                        display_text,
+                        start,
+                        0,
+                        &here,
+                        cx,
+                    ))
                     .into_any_element()
             }
             LiveUnitKind::Quote {
@@ -1269,7 +1406,10 @@ impl<B: Hooks> RenderedEditor<B> {
             } => {
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Quote);
                 let body = source.get(*content_start..).unwrap_or("");
+                let prefix_chars = source[..(*content_start).min(source.len())].chars().count();
+                let display_text = render_inline_styled(body, cx).text;
                 let mut inner = div()
+                    .relative()
                     .w_full()
                     .min_h(lh)
                     .text_size(fs)
@@ -1280,6 +1420,13 @@ impl<B: Hooks> RenderedEditor<B> {
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         body,
                         false,
+                        cx,
+                    ))
+                    .children(self.render_remote_carets_overlay(
+                        display_text,
+                        start,
+                        prefix_chars,
+                        &here,
                         cx,
                     ));
                 for _ in 0..(*depth).max(1) {
@@ -1300,6 +1447,8 @@ impl<B: Hooks> RenderedEditor<B> {
             } => {
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Body);
                 let body = source.get(*content_start..).unwrap_or("");
+                let prefix_chars = source[..(*content_start).min(source.len())].chars().count();
+                let display_text = render_inline_styled(body, cx).text;
                 let indent_rem = rems((*indent as f32) * 0.6);
                 let muted = cx.theme().muted_foreground;
                 let link_color = cx.theme().link;
@@ -1377,6 +1526,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(prefix)
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .text_size(fs)
@@ -1386,6 +1536,13 @@ impl<B: Hooks> RenderedEditor<B> {
                                 ElementId::NamedInteger("rendered-inline".into(), index as u64),
                                 body,
                                 checked,
+                                cx,
+                            ))
+                            .children(self.render_remote_carets_overlay(
+                                display_text,
+                                start,
+                                prefix_chars,
+                                &here,
                                 cx,
                             )),
                     )
@@ -1464,7 +1621,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .pl_2()
             .py(px(1.))
             .border_l_2()
-            .border_color(border)
+            .border_color(transparent_black())
             .rounded(cx.theme().radius)
             .when(nvim_selected, |this| this.bg(visual_bg))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1478,13 +1635,6 @@ impl<B: Hooks> RenderedEditor<B> {
                 },
             ))
             .child(div().flex_1().min_w_0().child(content))
-            .when(!here.is_empty(), |row| {
-                row.child(v_flex().children(here.iter().map(|caret| {
-                    Label::new(caret.name.clone())
-                        .text_xs()
-                        .text_color(presence::color(caret.color, cx))
-                })))
-            })
             .into_any_element()
     }
 }
@@ -1689,7 +1839,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     )
                     .children(children)
                     // Empty canvas below the last block: clicking it appends a
-                    // new paragraph and starts editing immediately, like Obsidian.
+                    // new paragraph and starts editing immediately.
                     .when(editable, |this| {
                         this.child(
                             div()
@@ -1717,23 +1867,129 @@ impl<B: Hooks> Render for RenderedEditor<B> {
 }
 
 impl<B: Hooks> RenderedEditor<B> {
+    fn render_empty_line_nvim_cursor(&self, cx: &App) -> Option<AnyElement> {
+        let ed = self.editor.read(cx);
+        if !ed.nvim_ready() || matches!(ed.nvim_state().mode, super::nvim::NvimMode::Insert) {
+            return None;
+        }
+        let active = self.active.as_ref()?;
+        let st = ed.nvim_state();
+        if super::nvim::block_cursor_byte_range(&self.text, st.line, st.col).is_some() {
+            return None;
+        }
+        let doc_offset = super::nvim::nvim_pos_to_byte_offset(&self.text, st.line, st.col);
+        if doc_offset < active.start || doc_offset > active.end {
+            return None;
+        }
+        let local_offset = doc_offset - active.start;
+        let input = self.input.clone();
+        let color = cx.theme().primary;
+        let is_replace = matches!(st.mode, super::nvim::NvimMode::Replace);
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let Some(at) = input.read(cx).range_to_bounds(&(local_offset..local_offset))
+                    else {
+                        return;
+                    };
+                    let cursor_bounds = if is_replace {
+                        Bounds::new(
+                            point(at.origin.x, at.bottom() - px(2.)),
+                            size(px(8.), px(2.)),
+                        )
+                    } else {
+                        Bounds::new(at.origin, size(px(8.), at.size.height.max(px(14.))))
+                    };
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        window.paint_quad(fill(cursor_bounds, color).corner_radii(px(1.)));
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
     fn render_input(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.input.read(cx).value();
         let style = active_block_style(value.as_ref());
         let (fs, lh, fw) = unit_typography(style);
         let mono = cx.theme().mono_font_family.clone();
-        let mut textarea = Textarea::new(&self.input)
-            .accessibility_id("rendered-source")
-            .readonly(!self.editor.read(cx).editable())
-            .appearance(false)
+        let editable = self.editor.read(cx).editable();
+        self.input.update(cx, |input, _| {
+            input.set_editor_paddings(Edges::default());
+        });
+        let mut field = div()
+            .relative()
+            .w_full()
+            .min_h(lh)
             .text_size(fs)
             .line_height(lh)
             .font_weight(fw)
-            .aria_label(tr("rendered.block_source"));
+            .text_color(cx.theme().foreground);
         if matches!(style, ActiveBlockStyle::Code | ActiveBlockStyle::Table) {
-            textarea = textarea.font_family(mono);
+            field = field.font_family(mono);
         }
-        let mut container = div().id("rendered-source").w_full().py(px(1.));
+        let pending_click = self.pending_click.clone();
+        let input_for_click = self.input.clone();
+        let editor_for_click = self.editor.clone();
+        let focus_for_click = self.focus.clone();
+        let click_resolver = canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                let Some((unit_start, pt)) = pending_click.get() else {
+                    return;
+                };
+                if input_for_click.read(cx).text_bounds().is_none() {
+                    window.refresh();
+                    return;
+                }
+                pending_click.set(None);
+                let hit = input_for_click.read(cx).hit_test(pt);
+                let offset = match hit {
+                    Some(gpui_kit::component::input::InputHit {
+                        area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
+                        ..
+                    }) => Some(offset),
+                    _ => None,
+                };
+                let input = input_for_click.clone();
+                let editor = editor_for_click.clone();
+                let focus = focus_for_click.clone();
+                window.defer(cx, move |window, cx| {
+                    let doc_offset = if let Some(offset) = offset {
+                        input.update(cx, |input, cx| {
+                            input.set_selected_range(offset..offset, cx);
+                        });
+                        unit_start + offset
+                    } else {
+                        unit_start + input.read(cx).cursor()
+                    };
+                    if editor.read(cx).nvim_ready() {
+                        editor.update(cx, |ed, cx| {
+                            ed.set_nvim_cursor_at_offset(doc_offset, cx);
+                        });
+                        if !editor.read(cx).nvim_is_insert() {
+                            window.focus(&focus, cx);
+                        }
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        field = field
+            .child(gpui_kit::base::input::Textarea::new(&self.input))
+            .child(presence::caret_layer(&self.input, self.caret_marks.clone()))
+            .children(self.render_empty_line_nvim_cursor(cx))
+            .child(click_resolver);
+        let mut container = div()
+            .id("rendered-source")
+            .test_support()
+            .w_full()
+            .py(px(1.));
         container = match style {
             ActiveBlockStyle::Code => container
                 .px_3()
@@ -1751,13 +2007,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 .border_l_2()
                 .border_color(transparent_black()),
         };
+        let _ = editable;
         container
-            .child(
-                div()
-                    .relative()
-                    .child(textarea)
-                    .child(presence::caret_layer(&self.input, self.caret_marks.clone())),
-            )
+            .child(field)
             // Before the text field takes them: Enter, Tab, and Shift+Tab in
             // Markdown lists and quotes, as in the source.
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {

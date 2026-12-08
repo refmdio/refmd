@@ -99,6 +99,10 @@ pub struct DocumentEditor<B: Backend> {
     focus_title_on_load: bool,
     /// Whether this device may change the document.
     editable: bool,
+    /// Whether line numbers are shown (only in split view, hidden in single
+    /// source view).
+    show_line_numbers: bool,
+    applied_line_numbers: bool,
     /// The plugins' commands of the editor's menu.
     menu_commands: Option<MenuCommands>,
     /// Optional Neovim WASI runtime shared from the workbench.
@@ -741,42 +745,103 @@ impl<B: Backend> DocumentEditor<B> {
         }
     }
 
-    /// Block cursor overlay shown on empty lines (where no character exists to
-    /// highlight via `TextDecoration`) in Normal / Visual / Command modes.
+    /// Overlay shown on empty lines in Neovim Normal / Visual / Command modes:
+    /// paints Visual selection highlights on selected empty lines (where
+    /// `TextDecoration` has no characters to color) and the block cursor when
+    /// the caret sits on an empty line.
     fn render_empty_line_nvim_cursor(&self, cx: &App) -> Option<AnyElement> {
         self.nvim.as_ref()?;
         if !self.nvim_ready || matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert) {
             return None;
         }
-        let body = self.body.read(cx);
-        let text = body.value();
-        if super::nvim::block_cursor_byte_range(
+        let body = self.body.clone();
+        let text = body.read(cx).value();
+        let mode = self.nvim_state.mode;
+        let is_visual_line = matches!(mode, super::nvim::NvimMode::VisualLine);
+
+        // Empty lines covered by a Visual selection need an explicit quad
+        // because there are zero characters for `TextDecoration` to highlight.
+        let mut visual_empty_offsets: Vec<usize> = Vec::new();
+        if let Some(sel) = self.nvim_state.selection {
+            let min_line = sel.anchor_line.min(sel.head_line);
+            let max_line = sel.anchor_line.max(sel.head_line);
+            let mut offset = 0usize;
+            for (line_idx, raw) in text.split('\n').enumerate() {
+                if line_idx > max_line {
+                    break;
+                }
+                if line_idx >= min_line && raw.trim_end_matches('\r').is_empty() {
+                    visual_empty_offsets.push(offset);
+                }
+                offset += raw.len() + 1;
+            }
+        }
+
+        let cursor_offset = super::nvim::block_cursor_byte_range(
             text.as_ref(),
             self.nvim_state.line,
             self.nvim_state.col,
         )
-        .is_some()
-        {
+        .is_none()
+        .then(|| {
+            super::nvim::nvim_pos_to_byte_offset(
+                text.as_ref(),
+                self.nvim_state.line,
+                self.nvim_state.col,
+            )
+        });
+
+        if visual_empty_offsets.is_empty() && cursor_offset.is_none() {
             return None;
         }
-        let (mut caret, line_height) = body.cursor_layout()?;
-        caret.origin.y += body.scroll_offset().y;
-        let viewport = body.input_bounds();
-        if caret.top() < viewport.top() - px(1.) || caret.bottom() > viewport.bottom() + px(1.) {
-            return None;
-        }
+
+        let color = cx.theme().primary;
+        let visual_color = color.opacity(0.24);
+        let is_replace = matches!(mode, super::nvim::NvimMode::Replace);
         Some(
-            gpui_kit::anchored()
-                .position(caret.origin)
-                .child(
-                    div()
-                        .id("nvim-empty-cursor")
-                        .w(px(8.))
-                        .h(line_height)
-                        .bg(cx.theme().primary)
-                        .rounded(px(1.)),
-                )
-                .into_any_element(),
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let body_ref = body.read(cx);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        for &off in &visual_empty_offsets {
+                            if let Some(at) = body_ref.range_to_bounds(&(off..off))
+                                && at.bottom() >= bounds.top()
+                                && at.top() <= bounds.bottom()
+                            {
+                                let width = if is_visual_line {
+                                    (bounds.right() - at.origin.x).max(px(8.))
+                                } else {
+                                    px(8.)
+                                };
+                                let rect = Bounds::new(
+                                    at.origin,
+                                    size(width, at.size.height.max(px(14.))),
+                                );
+                                window.paint_quad(fill(rect, visual_color));
+                            }
+                        }
+                        if let Some(off) = cursor_offset
+                            && let Some(at) = body_ref.range_to_bounds(&(off..off))
+                            && at.bottom() >= bounds.top()
+                            && at.top() <= bounds.bottom()
+                        {
+                            let cursor_bounds = if is_replace {
+                                Bounds::new(
+                                    point(at.origin.x, at.bottom() - px(2.)),
+                                    size(px(8.), px(2.)),
+                                )
+                            } else {
+                                Bounds::new(at.origin, size(px(8.), at.size.height.max(px(14.))))
+                            };
+                            window.paint_quad(fill(cursor_bounds, color).corner_radii(px(1.)));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
         )
     }
 
@@ -868,6 +933,7 @@ impl<B: Backend> DocumentEditor<B> {
             // typed brackets stay as typed, as in prose.
             EditorState::new(window, cx)
                 .language("markdown")
+                .line_number(false)
                 .folding(false)
                 .auto_close(false)
                 .soft_wrap(true)
@@ -911,6 +977,8 @@ impl<B: Backend> DocumentEditor<B> {
             pending,
             focus_title_on_load: false,
             editable: true,
+            show_line_numbers: false,
+            applied_line_numbers: false,
             menu_commands: None,
             nvim: None,
             nvim_ready: false,
@@ -949,6 +1017,15 @@ impl<B: Backend> DocumentEditor<B> {
     /// Whether the document's text is still being fetched from the backend.
     pub fn is_pending(&self) -> bool {
         self.pending
+    }
+
+    /// Controls whether line numbers are shown in the gutter (enabled only
+    /// when this editor is part of a split view).
+    pub fn set_show_line_numbers(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_line_numbers != show {
+            self.show_line_numbers = show;
+            cx.notify();
+        }
     }
 
     /// Makes the document read only, or editable again, as this device's
@@ -1557,6 +1634,12 @@ impl<B: Backend> DocumentEditor<B> {
 impl<B: Backend> Render for DocumentEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_language(window, cx);
+        if self.applied_line_numbers != self.show_line_numbers {
+            let show = self.show_line_numbers;
+            self.applied_line_numbers = show;
+            self.body
+                .update(cx, |body, cx| body.set_line_number(show, window, cx));
+        }
         if self.pending {
             // The text arrives asynchronously; nothing can be typed before.
             return v_flex()
@@ -1640,7 +1723,12 @@ impl<B: Backend> Render for DocumentEditor<B> {
                     .children(self.render_empty_line_nvim_cursor(cx))
                     .child(
                         Editor::new(&self.body)
-                            .gutter_style(line_numbers(cx))
+                            .when(self.show_line_numbers, |ed| {
+                                ed.gutter_style(line_numbers(cx))
+                            })
+                            .when(!self.show_line_numbers, |ed| {
+                                ed.gutter_style(GutterStyle::default().with_gap(px(0.)))
+                            })
                             // Its usual commands, and commenting on the
                             // selection.
                             .context_menu({

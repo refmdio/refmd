@@ -4,7 +4,7 @@
 //! Computes block-level typography (headings, fenced code, quotes, tables) and
 //! byte-range [`TextDecoration`]s for inline Markdown syntax so that the active
 //! block keeps its visual hierarchy while editing, with Markdown delimiters
-//! dimmed like Obsidian's Live Preview.
+//! dimmed in live preview.
 
 use std::ops::Range;
 
@@ -32,7 +32,7 @@ pub fn unit_typography(style: ActiveBlockStyle) -> (Rems, Rems, FontWeight) {
     }
 }
 
-/// Line-native Live Preview unit kind, matching Obsidian's granularity:
+/// Line-native Live Preview unit kind:
 /// - Single-line units: Blank, Heading, ListItem, Quote, Rule, Paragraph
 /// - Multi-line block units: FrontMatter, Code (fenced), Table (GFM pipe)
 #[derive(Clone, Debug, PartialEq, Eq)]
