@@ -71,6 +71,9 @@ pub struct DocumentEditor<B: Backend> {
     presence_marks: Option<TextDecorationCollection>,
     /// Others' carets, drawn as bars over the text.
     carets: Vec<super::presence::CaretMark>,
+    /// Latest raw peer carets, kept so remote text merges immediately
+    /// reposition any caret that arrived ahead of the text update.
+    remote_carets: Vec<super::presence::Caret>,
     plugin_marks: Option<TextDecorationCollection>,
     /// The ranges threads comment on.
     comment_marks: Option<TextDecorationCollection>,
@@ -710,6 +713,7 @@ impl<B: Backend> DocumentEditor<B> {
             body,
             presence_marks: None,
             carets: Vec::new(),
+            remote_carets: Vec::new(),
             plugin_marks: None,
             comment_marks: None,
             synced_text: text,
@@ -796,6 +800,24 @@ impl<B: Backend> DocumentEditor<B> {
             self.update_nvim_marks(cx);
             cx.notify();
         }
+    }
+
+    /// Stores others' raw carets and renders their selection/caret layers
+    /// against the current document text.
+    pub fn set_presence_carets(
+        &mut self,
+        carets: Vec<super::presence::Caret>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_carets = carets;
+        self.refresh_presence_marks(cx);
+    }
+
+    fn refresh_presence_marks(&mut self, cx: &mut Context<Self>) {
+        let text = self.body.read(cx).value().to_string();
+        let decorations = super::presence::decorations(&text, 0, &self.remote_carets, cx);
+        let marks = super::presence::caret_marks(&text, 0, &self.remote_carets, cx);
+        self.set_presence_marks(decorations, marks, cx);
     }
 
     /// Draws others' selections over the text, and their carets as bars.
@@ -1257,6 +1279,9 @@ impl<B: Backend> DocumentEditor<B> {
                 self.sync_nvim_buffer(cx);
                 self.nvim_insert_base = Some((new_val, new_cursor));
             }
+        }
+        if text_changed && !self.remote_carets.is_empty() {
+            self.refresh_presence_marks(cx);
         }
         self.update_nvim_marks(cx);
         cx.notify();

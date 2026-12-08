@@ -662,12 +662,7 @@ impl GuestView {
             return;
         };
         let carets = self.peers.of(document);
-        let text = editor.read(cx).body().read(cx).value().to_string();
-        let selections = crate::shared::presence::decorations(&text, 0, &carets, cx);
-        let marks = crate::shared::presence::caret_marks(&text, 0, &carets, cx);
-        editor.update(cx, |editor, cx| {
-            editor.set_presence_marks(selections, marks, cx)
-        });
+        editor.update(cx, |editor, cx| editor.set_presence_carets(carets, cx));
     }
 
     /// Sends the guest's caret shortly after it moves, at most once in that
@@ -676,9 +671,10 @@ impl GuestView {
         if self.sending.is_some() {
             return;
         }
+        self.send_presence(cx);
         self.sending = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(100))
+                .timer(std::time::Duration::from_millis(50))
                 .await;
             this.update(cx, |this, cx| {
                 this.sending = None;

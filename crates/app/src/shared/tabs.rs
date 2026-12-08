@@ -32,7 +32,7 @@ use crate::i18n::tr;
 /// How long the layout waits for more changes before it is saved.
 const SAVE_LAYOUT_DELAY: Duration = Duration::from_millis(300);
 /// The shortest time between two presence messages.
-const PRESENCE_INTERVAL: Duration = Duration::from_millis(100);
+const PRESENCE_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) type Document = (ItemId, ItemId);
 pub(crate) type TabKey = (PaneId, ItemId, ItemId);
@@ -2018,11 +2018,8 @@ impl<B: Hooks> Workbench<B> {
                 continue;
             }
             let editor = open.editor.clone();
-            let text = editor.read(cx).body().read(cx).value().to_string();
-            let decorations = presence::decorations(&text, 0, &carets, cx);
-            let marks = presence::caret_marks(&text, 0, &carets, cx);
             editor.update(cx, |editor, cx| {
-                editor.set_presence_marks(decorations, marks, cx)
+                editor.set_presence_carets(carets.clone(), cx)
             });
             if let Some(rendered) = &open.rendered {
                 rendered.update(cx, |rendered, cx| rendered.set_carets(carets.clone(), cx));
@@ -2037,6 +2034,9 @@ impl<B: Hooks> Workbench<B> {
 
     fn selection_moved(&mut self, cx: &mut Context<Self>) {
         if self.editing.send.is_none() {
+            // Leading edge: send immediately (0ms) so remote cursors move in
+            // lockstep with live text edits, then coalesce bursts at 50ms.
+            self.send_presence(cx);
             self.editing.send = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PRESENCE_INTERVAL).await;
                 this.update(cx, |this, cx| {
