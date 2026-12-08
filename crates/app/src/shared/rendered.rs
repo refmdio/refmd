@@ -24,7 +24,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::blocks::{Block, BlockKind, block_at, split};
-use super::editor::DocumentEditor;
+use super::editor::{DocumentEditor, EditorEvent};
 use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::rendered_markdown::{
@@ -108,6 +108,11 @@ impl<B: Hooks> RenderedEditor<B> {
                 .auto_grow(1, 4000)
                 .placeholder(tr("editor.placeholder"))
         });
+        let focus = cx.focus_handle();
+        let input_focus = input.focus_handle(cx);
+        editor.update(cx, |editor, _| {
+            editor.set_nvim_external_focus(Some((focus.clone(), input_focus)));
+        });
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
                 if let gpui_kit::component::input::InputEvent::Change = event {
@@ -119,6 +124,11 @@ impl<B: Hooks> RenderedEditor<B> {
             }),
             cx.observe_in(&body, window, |this, _, window, cx| {
                 this.sync_from_source(window, cx)
+            }),
+            cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, window, cx| {
+                if matches!(event, EditorEvent::NvimStateChanged) {
+                    this.sync_nvim_state(window, cx);
+                }
             }),
             // The caret moves without changing the text.
             cx.observe(&input, |_, _, cx| cx.notify()),
@@ -141,11 +151,13 @@ impl<B: Hooks> RenderedEditor<B> {
             plugin_marks: Vec::new(),
             caret_marks: Vec::new(),
             block_texts: HashMap::new(),
-            focus: cx.focus_handle(),
+            focus,
             _subscriptions: subscriptions,
         };
         if editor_view.text.trim().is_empty() {
             editor_view.edit_range(0..editor_view.text.len(), false, window, cx);
+        } else if editor_view.editor.read(cx).nvim_ready() {
+            editor_view.sync_nvim_state(window, cx);
         }
         editor_view
     }
@@ -165,6 +177,111 @@ impl<B: Hooks> RenderedEditor<B> {
 
     pub fn input(&self) -> &Entity<TextareaState> {
         &self.input
+    }
+
+    /// Whether focus is in the rendered editor or its active block input.
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window) || self.input.focus_handle(cx).is_focused(window)
+    }
+
+    /// Forwards keystrokes to the document's Neovim runtime when Neovim mode
+    /// is enabled.
+    fn handle_nvim_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .editor
+            .read(cx)
+            .title_input()
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return;
+        }
+        if !self.editor.read(cx).nvim_active() {
+            return;
+        }
+        let composing = self.input.read(cx).is_composing();
+        if self.editor.read(cx).nvim_is_insert()
+            && let Some(active) = &self.active
+        {
+            let doc_cursor = active.start + self.input.read(cx).cursor().min(active.len());
+            self.editor.update(cx, |editor, cx| {
+                editor.sync_body_cursor_offset(doc_cursor, window, cx);
+            });
+        }
+        self.editor.update(cx, |editor, cx| {
+            editor.forward_nvim_key(event, composing, window, cx);
+        });
+    }
+
+    /// Synchronizes the active block, caret, focus, and Visual/block-cursor
+    /// decorations with Neovim's latest state.
+    fn sync_nvim_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (ready, mode, line, col) = {
+            let ed = self.editor.read(cx);
+            let st = ed.nvim_state();
+            (ed.nvim_ready(), st.mode, st.line, st.col)
+        };
+        if !ready {
+            self.decorate(cx);
+            cx.notify();
+            return;
+        }
+        // Pull any text change emitted by Neovim into our local mirror first.
+        let current = self.editor.read(cx).body().read(cx).value().to_string();
+        if current != self.text && !self.input.read(cx).is_composing() {
+            self.text = current;
+            self.blocks = split(&self.text);
+        }
+        let doc_offset = super::nvim::nvim_pos_to_byte_offset(&self.text, line, col);
+        let target_range = self
+            .blocks
+            .iter()
+            .enumerate()
+            .find(|(_, b)| doc_offset >= b.range.start && doc_offset <= b.range.end)
+            .map(|(idx, b)| {
+                self.last_block = idx;
+                b.range.clone()
+            })
+            .unwrap_or(doc_offset..doc_offset);
+        let local_caret = doc_offset.saturating_sub(target_range.start);
+        let source = self.text[target_range.clone()].to_owned();
+        let is_insert = matches!(
+            mode,
+            super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+        );
+        let was_focused = self.is_focused(window, cx)
+            || self.editor.read(cx).body().focus_handle(cx).is_focused(window);
+
+        self.active = Some(target_range);
+        if !self.input.read(cx).is_composing() {
+            let needs_value = self.input.read(cx).value().as_ref() != source.as_str();
+            let needs_cursor = needs_value || !is_insert || self.input.read(cx).cursor() != local_caret;
+            if needs_value || needs_cursor {
+                self.input.update(cx, |input, cx| {
+                    if needs_value {
+                        input.set_value(source.clone(), window, cx);
+                    }
+                    let (l, c) = line_and_column(&source, boundary(&source, local_caret));
+                    input.set_cursor_position(Position::new(l, c), window, cx);
+                });
+            }
+        }
+        if was_focused {
+            if is_insert {
+                if !self.input.focus_handle(cx).is_focused(window) {
+                    self.input.update(cx, |input, cx| input.focus(window, cx));
+                }
+            } else if !self.focus.is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+        }
+        self.decorate(cx);
+        cx.notify();
     }
 
     /// Shows the carets of others.
@@ -223,16 +340,33 @@ impl<B: Hooks> RenderedEditor<B> {
     ) {
         self.edit_block(index, true, window, cx);
         let input = self.input.clone();
-        window.defer(cx, move |_window, cx| {
+        let editor = self.editor.clone();
+        let focus = self.focus.clone();
+        let block_start = self.blocks.get(index).map_or(0, |b| b.range.start);
+        let nvim_non_insert = editor.read(cx).nvim_ready() && !editor.read(cx).nvim_is_insert();
+        if nvim_non_insert {
+            window.focus(&focus, cx);
+        }
+        window.defer(cx, move |window, cx| {
             let hit = input.read(cx).hit_test(point);
+            let mut doc_offset = block_start + input.read(cx).cursor();
             if let Some(gpui_kit::component::input::InputHit {
                 area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
                 ..
             }) = hit
             {
+                doc_offset = block_start + offset;
                 input.update(cx, |input, cx| {
                     input.set_selected_range(offset..offset, cx);
                 });
+            }
+            if editor.read(cx).nvim_ready() {
+                editor.update(cx, |ed, cx| {
+                    ed.set_nvim_cursor_at_offset(doc_offset, cx);
+                });
+                if !editor.read(cx).nvim_is_insert() {
+                    window.focus(&focus, cx);
+                }
             }
         });
     }
@@ -653,7 +787,19 @@ impl<B: Hooks> RenderedEditor<B> {
         self.blocks = split(&self.text);
         self.editor
             .update(cx, |editor, cx| editor.replace_text(text, window, cx));
-        self.snap_active_to_cursor(window, cx);
+        let nvim_non_insert =
+            self.editor.read(cx).nvim_ready() && !self.editor.read(cx).nvim_is_insert();
+        if !nvim_non_insert {
+            self.snap_active_to_cursor(window, cx);
+        }
+        if self.editor.read(cx).nvim_is_insert()
+            && let Some(active) = &self.active
+        {
+            let doc_cursor = active.start + self.input.read(cx).cursor().min(active.len());
+            self.editor.update(cx, |editor, cx| {
+                editor.sync_body_cursor_offset(doc_cursor, window, cx);
+            });
+        }
         self.decorate(cx);
         cx.notify();
     }
@@ -820,6 +966,61 @@ impl<B: Hooks> RenderedEditor<B> {
                             super::comments::byte_range(&source, &(from..to)),
                             comment_mark(warning, mark.active),
                         ));
+                    }
+                }
+                // Neovim Visual selection and block cursor inside the active block.
+                if self.editor.read(cx).nvim_ready() {
+                    let (mode, line, col, selection) = {
+                        let st = self.editor.read(cx).nvim_state();
+                        (st.mode, st.line, st.col, st.selection)
+                    };
+                    let primary = cx.theme().primary;
+                    if let Some(sel) = selection {
+                        for doc_range in
+                            super::nvim::visual_byte_ranges(&self.text, mode, sel)
+                        {
+                            let s = doc_range.start.max(active.start);
+                            let e = doc_range.end.min(active.end);
+                            if s < e {
+                                decorations.push(gpui_kit::component::input::TextDecoration::new(
+                                    (s - active.start)..(e - active.start),
+                                    gpui_kit::HighlightStyle {
+                                        background_color: Some(primary.opacity(0.24)),
+                                        ..Default::default()
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    if !matches!(mode, super::nvim::NvimMode::Insert)
+                        && let Some(doc_range) =
+                            super::nvim::block_cursor_byte_range(&self.text, line, col)
+                    {
+                        let s = doc_range.start.max(active.start);
+                        let e = doc_range.end.min(active.end);
+                        if s < e {
+                            let style = if matches!(mode, super::nvim::NvimMode::Replace) {
+                                gpui_kit::HighlightStyle {
+                                    background_color: Some(primary.opacity(0.28)),
+                                    underline: Some(gpui_kit::UnderlineStyle {
+                                        thickness: px(2.),
+                                        color: Some(primary),
+                                        wavy: false,
+                                    }),
+                                    ..Default::default()
+                                }
+                            } else {
+                                gpui_kit::HighlightStyle {
+                                    color: Some(cx.theme().primary_foreground),
+                                    background_color: Some(primary),
+                                    ..Default::default()
+                                }
+                            };
+                            decorations.push(gpui_kit::component::input::TextDecoration::new(
+                                (s - active.start)..(e - active.start),
+                                style,
+                            ));
+                        }
                     }
                 }
                 decorations
@@ -1016,6 +1217,19 @@ impl<B: Hooks> RenderedEditor<B> {
             .first()
             .map(|caret| presence::color(caret.color, cx))
             .unwrap_or(transparent_black());
+        let nvim_selected = {
+            let ed = self.editor.read(cx);
+            if ed.nvim_ready()
+                && let Some(sel) = ed.nvim_state().selection
+            {
+                super::nvim::visual_byte_ranges(&self.text, ed.nvim_state().mode, sel)
+                    .into_iter()
+                    .any(|r| r.start < block.range.end && r.end > block.range.start)
+            } else {
+                false
+            }
+        };
+        let visual_bg = cx.theme().primary.opacity(0.18);
         h_flex()
             .id(ElementId::NamedInteger(
                 "rendered-block".into(),
@@ -1029,6 +1243,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .border_l_2()
             .border_color(border)
             .rounded(cx.theme().radius)
+            .when(nvim_selected, |this| this.bg(visual_bg))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.edit_block_at_point(index, event.position(), window, cx);
             }))
@@ -1203,6 +1418,10 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .id("rendered-editor")
             .key_context("RenderedEditor")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_nvim_key(event, window, cx);
+            }))
+            .relative()
             .size_full()
             .overflow_y_scroll()
             .flex()
@@ -1272,6 +1491,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     }),
                 )
             })
+            .children(self.editor.read(cx).render_nvim_cmdline(cx))
     }
 }
 
@@ -1328,17 +1548,27 @@ impl<B: Hooks> RenderedEditor<B> {
             // Before the text field takes them: Enter, Tab, and Shift+Tab in
             // Markdown lists and quotes, as in the source.
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                if !action.secondary && !action.shift && this.list_key(ListKey::Enter, window, cx) {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if !nvim_non_insert
+                    && !action.secondary
+                    && !action.shift
+                    && this.list_key(ListKey::Enter, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.list_key(ListKey::Indent, window, cx) {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if !nvim_non_insert && this.list_key(ListKey::Indent, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
-                if this.list_key(ListKey::Outdent, window, cx) {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if !nvim_non_insert && this.list_key(ListKey::Outdent, window, cx) {
                     cx.stop_propagation();
                 }
             }))

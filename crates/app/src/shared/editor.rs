@@ -117,6 +117,9 @@ pub struct DocumentEditor<B: Backend> {
     nvim_flushing_insert: bool,
     nvim_pending_flush_text: Option<String>,
     nvim_last_clipboard: Option<String>,
+    /// Focus handles of an attached rendered editor view (`outer`, `input`) so
+    /// Neovim stays active and polls while the tab is in Rendered mode.
+    nvim_external_focus: Option<(FocusHandle, FocusHandle)>,
     _nvim_poll: Option<Task<()>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -174,6 +177,75 @@ impl<B: Backend> DocumentEditor<B> {
         self.update_nvim_marks(cx);
         cx.emit(EditorEvent::NvimStateChanged);
         cx.notify();
+    }
+
+    /// Registers the focus handles of an attached rendered editor so Neovim
+    /// polls and stays synced while the tab is in Rendered mode.
+    pub fn set_nvim_external_focus(&mut self, focus: Option<(FocusHandle, FocusHandle)>) {
+        self.nvim_external_focus = focus;
+    }
+
+    pub fn nvim_active(&self) -> bool {
+        self.nvim.is_some()
+    }
+
+    pub fn nvim_ready(&self) -> bool {
+        self.nvim.is_some() && self.nvim_ready
+    }
+
+    pub fn nvim_state(&self) -> &super::nvim::NvimState {
+        &self.nvim_state
+    }
+
+    pub fn nvim_is_insert(&self) -> bool {
+        self.nvim.is_some()
+            && self.nvim_ready
+            && matches!(
+                self.nvim_state.mode,
+                super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+            )
+    }
+
+    /// Updates the hidden source editor's caret byte offset to match edits
+    /// performed in Rendered mode before flushing Insert mode back to Neovim.
+    pub fn sync_body_cursor_offset(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.body.read(cx).value().to_string();
+        let pos = position(&text, offset.min(text.len()));
+        self.body.update(cx, |body, cx| {
+            body.set_cursor_position(pos, window, cx);
+        });
+    }
+
+    /// Moves Neovim's cursor to the document byte `offset` (e.g. after clicking
+    /// a block in Rendered mode).
+    pub fn set_nvim_cursor_at_offset(&mut self, offset: usize, cx: &App) {
+        if let Some(rt) = &self.nvim
+            && self.nvim_ready
+        {
+            let text = self.body.read(cx).value().to_string();
+            let (line, col) = super::nvim::byte_offset_to_nvim_pos(&text, offset.min(text.len()));
+            rt.set_cursor(line, col);
+        }
+    }
+
+    /// Forwards a key event from Rendered mode to this document's Neovim
+    /// instance, respecting the rendered editor's IME composition state.
+    pub fn forward_nvim_key(
+        &mut self,
+        event: &KeyDownEvent,
+        composing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if composing {
+            return;
+        }
+        self.handle_nvim_key(event, window, cx);
     }
 
     /// Current Neovim readiness, mode, live cursor `(line, col)`, and pending
@@ -352,8 +424,12 @@ impl<B: Backend> DocumentEditor<B> {
         let Some(rt) = self.nvim.clone() else {
             return;
         };
-        let focused =
+        let external_focused = self.nvim_external_focus.as_ref().is_some_and(|(outer, input)| {
+            outer.is_focused(window) || input.is_focused(window)
+        });
+        let source_focused =
             self.body.focus_handle(cx).is_focused(window) || self.focus.is_focused(window);
+        let focused = source_focused || external_focused;
         let mut changed = false;
 
         if !self.nvim_ready && rt.is_ready() {
@@ -361,7 +437,10 @@ impl<B: Backend> DocumentEditor<B> {
             if focused {
                 self.sync_nvim_buffer(cx);
                 self.nvim_was_focused = true;
-                if self.nvim_is_non_insert() && self.body.focus_handle(cx).is_focused(window) {
+                if source_focused
+                    && self.nvim_is_non_insert()
+                    && self.body.focus_handle(cx).is_focused(window)
+                {
                     window.focus(&self.focus, cx);
                 }
             }
@@ -372,7 +451,10 @@ impl<B: Backend> DocumentEditor<B> {
         } else if self.nvim_ready && focused && !self.nvim_was_focused {
             self.nvim_was_focused = true;
             self.sync_nvim_buffer(cx);
-            if self.nvim_is_non_insert() && self.body.focus_handle(cx).is_focused(window) {
+            if source_focused
+                && self.nvim_is_non_insert()
+                && self.body.focus_handle(cx).is_focused(window)
+            {
                 window.focus(&self.focus, cx);
             }
         }
@@ -385,7 +467,8 @@ impl<B: Backend> DocumentEditor<B> {
                     if focused {
                         self.sync_nvim_buffer(cx);
                         self.nvim_was_focused = true;
-                        if self.nvim_is_non_insert()
+                        if source_focused
+                            && self.nvim_is_non_insert()
                             && self.body.focus_handle(cx).is_focused(window)
                         {
                             window.focus(&self.focus, cx);
@@ -473,7 +556,7 @@ impl<B: Backend> DocumentEditor<B> {
         if changed {
             // Reconcile focus AFTER any `body.set_value` / `set_cursor_position`
             // calls (which focus `body` internally).
-            if self.nvim_ready && focused {
+            if self.nvim_ready && source_focused {
                 let is_insert = matches!(
                     self.nvim_state.mode,
                     super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
@@ -482,6 +565,19 @@ impl<B: Backend> DocumentEditor<B> {
                     self.body.update(cx, |body, cx| body.focus(window, cx));
                 } else if !is_insert && self.body.focus_handle(cx).is_focused(window) {
                     window.focus(&self.focus, cx);
+                }
+            } else if self.nvim_ready
+                && external_focused
+                && let Some((outer, input)) = self.nvim_external_focus.clone()
+            {
+                let is_insert = matches!(
+                    self.nvim_state.mode,
+                    super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+                );
+                if is_insert && !input.is_focused(window) {
+                    window.focus(&input, cx);
+                } else if !is_insert && !outer.is_focused(window) {
+                    window.focus(&outer, cx);
                 }
             }
             self.update_nvim_marks(cx);
@@ -687,7 +783,7 @@ impl<B: Backend> DocumentEditor<B> {
     /// Floating command-line pill shown only while typing `:`, `/`, or `?` in
     /// Neovim mode (or briefly for an Ex message). Mode and cursor live in the
     /// workbench's existing status bar.
-    fn render_nvim_cmdline(&self, cx: &App) -> Option<AnyElement> {
+    pub(crate) fn render_nvim_cmdline(&self, cx: &App) -> Option<AnyElement> {
         self.nvim.as_ref()?;
         if !self.nvim_ready {
             return None;
@@ -826,6 +922,7 @@ impl<B: Backend> DocumentEditor<B> {
             nvim_flushing_insert: false,
             nvim_pending_flush_text: None,
             nvim_last_clipboard: None,
+            nvim_external_focus: None,
             _nvim_poll: None,
             language: None,
             focus: cx.focus_handle(),

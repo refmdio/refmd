@@ -1149,12 +1149,17 @@ impl<B: Hooks> Workbench<B> {
         match (mode, &open.rendered) {
             (Mode::Rendered, Some(rendered)) => {
                 let rendered = rendered.clone();
-                match rendered.read(cx).active_range() {
-                    Some(_) => {
-                        let input = rendered.read(cx).input().clone();
-                        input.update(cx, |input, cx| input.focus(window, cx));
+                let nvim_non_insert = self.nvim_enabled && !open.editor.read(cx).nvim_is_insert();
+                if nvim_non_insert {
+                    window.focus(&rendered.focus_handle(cx), cx);
+                } else {
+                    match rendered.read(cx).active_range() {
+                        Some(_) => {
+                            let input = rendered.read(cx).input().clone();
+                            input.update(cx, |input, cx| input.focus(window, cx));
+                        }
+                        None => window.focus(&rendered.focus_handle(cx), cx),
                     }
-                    None => window.focus(&rendered.focus_handle(cx), cx),
                 }
             }
             (Mode::Preview, _) => window.focus(&self.focus, cx),
@@ -1332,11 +1337,12 @@ impl<B: Hooks> Workbench<B> {
         if !self.focus.contains_focused(window, cx) {
             return false;
         }
-        // When Neovim mode is active and the document body is focused, yield
-        // standard Vim Ctrl-* keys to Neovim instead of triggering workbench
-        // shortcuts such as CloseTab (ctrl-w) or GoToDocument (ctrl-o).
+        // When Neovim mode is active and the document editor (Source or
+        // Rendered) is focused, yield standard Vim Ctrl-* keys to Neovim
+        // instead of triggering workbench shortcuts such as CloseTab (ctrl-w)
+        // or GoToDocument (ctrl-o).
         let nvim_claims_ctrl = self.nvim_enabled
-            && self.mode() == Some(Mode::Source)
+            && matches!(self.mode(), Some(Mode::Source | Mode::Rendered))
             && keystroke.modifiers.control
             && !keystroke.modifiers.shift
             && !keystroke.modifiers.alt
@@ -1361,9 +1367,14 @@ impl<B: Hooks> Workbench<B> {
                     | "t"
                     | "["
             )
-            && self
-                .active_tab()
-                .is_some_and(|open| open.editor.read(cx).is_body_focused(window, cx));
+            && self.active_tab().is_some_and(|open| match self.mode() {
+                Some(Mode::Source) => open.editor.read(cx).is_body_focused(window, cx),
+                Some(Mode::Rendered) => open
+                    .rendered
+                    .as_ref()
+                    .is_some_and(|r| r.read(cx).is_focused(window, cx)),
+                _ => false,
+            });
         if !nvim_claims_ctrl
             && let Some(command) = self.editing.keymap.command_for(&shortcut)
         {
@@ -1394,8 +1405,9 @@ impl<B: Hooks> Workbench<B> {
             .active_tab()
             .and_then(|open| open.rendered.clone())
             .filter(|_| self.mode() == Some(Mode::Rendered));
-        // Enter starts editing a document drawn rendered.
+        // Enter starts editing a document drawn rendered (when Neovim is off).
         if let Some(rendered) = &rendered
+            && !self.nvim_enabled
             && plain
             && keystroke.key == "enter"
             && rendered.focus_handle(cx).is_focused(window)
@@ -1411,7 +1423,7 @@ impl<B: Hooks> Workbench<B> {
                 .is_focused(window)
         {
             let secondary = keystroke.modifiers.secondary(cx) && !keystroke.modifiers.alt;
-            if secondary {
+            if secondary && !nvim_claims_ctrl {
                 let marker = match (keystroke.modifiers.shift, keystroke.key.as_str()) {
                     (false, "b") => Some("**"),
                     (false, "i") => Some("*"),
@@ -1425,32 +1437,34 @@ impl<B: Hooks> Workbench<B> {
                     });
                 }
             }
-            match (plain, keystroke.key.as_str()) {
-                (true, "up" | "down") => {
-                    let up = keystroke.key == "up";
-                    return rendered.update(cx, |rendered, cx| rendered.navigate(up, window, cx));
+            if !self.nvim_enabled {
+                match (plain, keystroke.key.as_str()) {
+                    (true, "up" | "down") => {
+                        let up = keystroke.key == "up";
+                        return rendered.update(cx, |rendered, cx| rendered.navigate(up, window, cx));
+                    }
+                    (true, "left" | "right") => {
+                        let left = keystroke.key == "left";
+                        return rendered.update(cx, |rendered, cx| {
+                            rendered.navigate_horizontal(left, window, cx)
+                        });
+                    }
+                    (true, "backspace") => {
+                        return rendered.update(cx, |rendered, cx| {
+                            rendered.merge_backward(window, cx)
+                        });
+                    }
+                    (true, "delete") => {
+                        return rendered.update(cx, |rendered, cx| {
+                            rendered.merge_forward(window, cx)
+                        });
+                    }
+                    (true, "escape") => {
+                        rendered.update(cx, |rendered, cx| rendered.stop_editing(window, cx));
+                        return true;
+                    }
+                    _ => {}
                 }
-                (true, "left" | "right") => {
-                    let left = keystroke.key == "left";
-                    return rendered.update(cx, |rendered, cx| {
-                        rendered.navigate_horizontal(left, window, cx)
-                    });
-                }
-                (true, "backspace") => {
-                    return rendered.update(cx, |rendered, cx| {
-                        rendered.merge_backward(window, cx)
-                    });
-                }
-                (true, "delete") => {
-                    return rendered.update(cx, |rendered, cx| {
-                        rendered.merge_forward(window, cx)
-                    });
-                }
-                (true, "escape") => {
-                    rendered.update(cx, |rendered, cx| rendered.stop_editing(window, cx));
-                    return true;
-                }
-                _ => {}
             }
         }
         false

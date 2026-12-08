@@ -1712,3 +1712,139 @@ fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppCon
         assert!(rendered.read(cx).text().ends_with("\n\nTail note"));
     });
 }
+
+/// Neovim mode inside Rendered (Live Preview) editing: Normal motions move
+/// the active block across the document without typing into the Textarea,
+/// Insert mode focuses the active block's input, and `<Esc>` returns to Normal.
+#[gpui_kit::test]
+fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    use std::cell::RefCell;
+
+    struct MockNvim {
+        sent: RefCell<Vec<String>>,
+        events: RefCell<Vec<super::nvim::NvimEvent>>,
+        wakers: RefCell<Vec<futures::channel::mpsc::UnboundedSender<()>>>,
+    }
+    impl MockNvim {
+        fn new() -> Rc<Self> {
+            Rc::new(Self {
+                sent: RefCell::new(Vec::new()),
+                events: RefCell::new(vec![super::nvim::NvimEvent::Ready]),
+                wakers: RefCell::new(Vec::new()),
+            })
+        }
+        fn push(&self, ev: super::nvim::NvimEvent) {
+            self.events.borrow_mut().push(ev);
+            for w in self.wakers.borrow().iter() {
+                let _ = w.unbounded_send(());
+            }
+        }
+    }
+    impl super::nvim::NvimRuntime for MockNvim {
+        fn is_ready(&self) -> bool {
+            true
+        }
+        fn send_input(&self, keys: &str) {
+            self.sent.borrow_mut().push(keys.to_owned());
+        }
+        fn sync_text(&self, _text: &str, _cursor: Option<(usize, usize)>) {}
+        fn set_cursor(&self, _line: usize, _col: usize) {}
+        fn set_clipboard(&self, _text: &str, _keys: Option<&str>) {}
+        fn drain_events(&self) -> Vec<super::nvim::NvimEvent> {
+            self.events.borrow_mut().drain(..).collect()
+        }
+        fn subscribe_wake(&self) -> futures::channel::mpsc::UnboundedReceiver<()> {
+            let (tx, rx) = futures::channel::mpsc::unbounded();
+            if !self.events.borrow().is_empty() {
+                let _ = tx.unbounded_send(());
+            }
+            self.wakers.borrow_mut().push(tx);
+            rx
+        }
+    }
+
+    init(cx);
+    let (backend, _) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    let mock = MockNvim::new();
+    let mock_rt: Rc<dyn super::nvim::NvimRuntime> = mock.clone();
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+        wb.nvim_enabled = true;
+        let editor = wb.active_tab().unwrap().editor.clone();
+        editor.update(cx, |ed, cx| ed.set_nvim(Some(mock_rt), window, cx));
+        let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
+        window.focus(&rendered.focus_handle(cx), cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // Moving Neovim's cursor to line 2 (`First paragraph`) activates block 1
+    // in Normal mode with focus staying on the rendered editor (not input).
+    mock.push(super::nvim::NvimEvent::StateChanged(
+        super::nvim::NvimState {
+            mode: super::nvim::NvimMode::Normal,
+            line: 2,
+            col: 0,
+            ..Default::default()
+        },
+    ));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "First paragraph"
+        );
+    });
+
+    // Pressing `j` in Normal mode forwards to Neovim without typing into input.
+    press(cx, handle, "j");
+    assert!(
+        mock.sent.borrow().iter().any(|k| k == "j"),
+        "Normal mode key should be forwarded to Neovim: {:?}",
+        mock.sent.borrow()
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "First paragraph"
+        );
+    });
+
+    // Entering Insert mode focuses the active block's input; `<Esc>` flushes
+    // and sends `<Esc>` to Neovim.
+    mock.push(super::nvim::NvimEvent::StateChanged(
+        super::nvim::NvimState {
+            mode: super::nvim::NvimMode::Insert,
+            line: 2,
+            col: 15,
+            ..Default::default()
+        },
+    ));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            rendered
+                .read(cx)
+                .input()
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    assert!(
+        mock.sent.borrow().iter().any(|k| k.contains("<Esc>")),
+        "Escape in Insert mode should be forwarded to Neovim: {:?}",
+        mock.sent.borrow()
+    );
+}
