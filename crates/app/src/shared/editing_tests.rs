@@ -2416,4 +2416,40 @@ fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
             "| A | B |\n| ---: | --- |\n| 10 | 2 |\n| 3 |  |"
         );
     });
+
+    // Open column 0 Grab menu and move column 0 to the right (swaps A and B).
+    cx.update_window(handle, |_, window, cx| {
+        window.click(ElementId::NamedInteger("table-col-grab".into(), 0), cx);
+        window.render_frame(cx);
+        window.click(
+            ElementId::NamedInteger("table-menu-move-col-right".into(), 0),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "| B | A |\n| --- | ---: |\n| 2 | 10 |\n|  | 3 |"
+        );
+    });
+
+    // Open body row 1 Grab menu and move row 1 down (swaps rows 1 and 2).
+    cx.update_window(handle, |_, window, cx| {
+        window.click(ElementId::NamedInteger("table-row-grab".into(), 1), cx);
+        window.render_frame(cx);
+        window.click(
+            ElementId::NamedInteger("table-menu-move-row-down".into(), 0),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "| B | A |\n| --- | ---: |\n|  | 3 |\n| 2 | 10 |"
+        );
+    });
 }

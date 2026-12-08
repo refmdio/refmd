@@ -1142,6 +1142,29 @@ impl ParsedTable {
         }
     }
 
+    /// Inserts a blank body row at `body_index` (`0` = first body row).
+    /// Returns the new 1-based table row index.
+    pub fn insert_row(&mut self, body_index: usize) -> usize {
+        let idx = body_index.min(self.rows.len());
+        self.rows.insert(idx, vec![String::new(); self.headers.len()]);
+        idx + 1
+    }
+
+    /// Moves a body row (`1..row_count`) from `from_row` to `to_row`.
+    pub fn move_row(&mut self, from_row: usize, to_row: usize) -> bool {
+        if from_row == 0
+            || to_row == 0
+            || from_row > self.rows.len()
+            || to_row > self.rows.len()
+            || from_row == to_row
+        {
+            return false;
+        }
+        let row = self.rows.remove(from_row - 1);
+        self.rows.insert(to_row - 1, row);
+        true
+    }
+
     /// Deletes a body row (`row >= 1`). Returns `false` if `row == 0` (header)
     /// or out of bounds.
     pub fn delete_row(&mut self, row: usize) -> bool {
@@ -1153,12 +1176,45 @@ impl ParsedTable {
     }
 
     pub fn add_col(&mut self) -> usize {
-        self.headers.push(String::new());
-        self.alignments.push(TableAlign::None);
+        self.insert_col(self.headers.len())
+    }
+
+    /// Inserts a blank column at `at_col`.
+    pub fn insert_col(&mut self, at_col: usize) -> usize {
+        let idx = at_col.min(self.headers.len());
+        self.headers.insert(idx, String::new());
+        self.alignments.insert(idx, TableAlign::None);
         for row in &mut self.rows {
-            row.push(String::new());
+            if row.len() < idx {
+                row.resize(idx, String::new());
+            }
+            row.insert(idx, String::new());
         }
-        self.headers.len() - 1
+        idx
+    }
+
+    /// Moves column `from_col` to `to_col`, keeping headers, alignments, and
+    /// all body rows in sync.
+    pub fn move_col(&mut self, from_col: usize, to_col: usize) -> bool {
+        let cols = self.headers.len();
+        if from_col >= cols || to_col >= cols || from_col == to_col {
+            return false;
+        }
+        let h = self.headers.remove(from_col);
+        self.headers.insert(to_col, h);
+        if self.alignments.len() < cols {
+            self.alignments.resize(cols, TableAlign::None);
+        }
+        let a = self.alignments.remove(from_col);
+        self.alignments.insert(to_col, a);
+        for row in &mut self.rows {
+            if row.len() < cols {
+                row.resize(cols, String::new());
+            }
+            let c = row.remove(from_col);
+            row.insert(to_col, c);
+        }
+        true
     }
 
     /// Deletes column `col` when the table has at least 2 columns.
@@ -1426,5 +1482,18 @@ mod tests {
         assert!(table.delete_col(2));
         assert!(table.delete_row(3));
         assert!(!table.delete_row(0));
+
+        // Reorder rows and columns.
+        assert!(table.move_row(1, 2));
+        assert_eq!(table.cell(1, 0), "Bob");
+        assert_eq!(table.cell(2, 0), "Alice");
+        assert!(table.move_col(0, 1));
+        assert_eq!(table.cell(0, 0), "Score");
+        assert_eq!(table.cell(0, 1), "Name");
+        assert_eq!(table.alignments, vec![TableAlign::Right, TableAlign::Left]);
+        assert_eq!(table.insert_row(0), 1);
+        assert_eq!(table.insert_col(0), 0);
+        assert_eq!(table.col_count(), 3);
+        assert_eq!(table.row_count(), 4);
     }
 }

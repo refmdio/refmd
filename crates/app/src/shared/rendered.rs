@@ -52,6 +52,33 @@ struct ActiveTableCell {
     col: usize,
 }
 
+/// Which row or column Grab menu is currently open on a table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TableGrabMenu {
+    Row { unit_index: usize, row: usize },
+    Col { unit_index: usize, col: usize },
+}
+
+#[derive(Clone)]
+struct DraggedTableCol {
+    unit_index: usize,
+    col: usize,
+}
+
+#[derive(Clone)]
+struct DraggedTableRow {
+    unit_index: usize,
+    row: usize,
+}
+
+struct DragGhost;
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size(px(1.))
+    }
+}
+
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
     editor: Entity<DocumentEditor<B>>,
@@ -67,6 +94,8 @@ pub struct RenderedEditor<B: Hooks> {
     /// Active table cell when editing a GFM table inline without expanding to
     /// raw pipe Markdown.
     active_table: Option<ActiveTableCell>,
+    /// Open Grab menu on a table row/column handle.
+    table_menu: Option<TableGrabMenu>,
     input: Entity<TextareaState>,
     /// The client's rendering of blocks, by their Markdown.
     views: HashMap<String, AnyView>,
@@ -185,6 +214,7 @@ impl<B: Hooks> RenderedEditor<B> {
             units,
             active: None,
             active_table: None,
+            table_menu: None,
             input,
             views: HashMap::new(),
             carets: Vec::new(),
@@ -319,28 +349,88 @@ impl<B: Hooks> RenderedEditor<B> {
         let header_bg = cx.theme().muted.opacity(0.45);
         let active_bg = cx.theme().primary.opacity(0.08);
         let active_ring = cx.theme().primary.opacity(0.7);
-        let muted = cx.theme().muted_foreground;
         let radius = cx.theme().radius;
         let rows_count = table.row_count();
         let cols_count = table.col_count();
 
         let mut grid = v_flex()
-            .flex_1()
+            .w_full()
             .min_w_0()
             .rounded(radius)
             .border_1()
-            .border_color(border_color)
-            .overflow_hidden();
+            .border_color(border_color);
 
         for r in 0..rows_count {
             let is_header = r == 0;
+            let row_menu_open = self.table_menu
+                == Some(TableGrabMenu::Row {
+                    unit_index: index,
+                    row: r,
+                });
             let mut row_el = h_flex()
+                .relative()
                 .w_full()
                 .items_stretch()
-                .when(is_header, |this| this.bg(header_bg))
+                .when(is_header, |this| this.bg(header_bg).rounded_t(radius))
                 .when(r + 1 < rows_count, |this| {
                     this.border_b_1().border_color(border_color)
                 });
+            if editable && !is_header {
+                let row_handle_id = ElementId::NamedInteger(
+                    "table-row-grab".into(),
+                    ((index as u64) << 16) | (r as u64),
+                );
+                row_el = row_el.child(
+                    div()
+                        .id(row_handle_id)
+                        .test_support()
+                        .absolute()
+                        .left(px(-20.))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_grab()
+                        .text_color(if row_menu_open {
+                            cx.theme().primary
+                        } else {
+                            transparent_black()
+                        })
+                        .when(row_menu_open, |s| s.bg(cx.theme().muted.opacity(0.6)))
+                        .rounded(px(4.))
+                        .hover(|s| {
+                            s.text_color(cx.theme().foreground)
+                                .bg(cx.theme().muted.opacity(0.6))
+                        })
+                        .on_drag(
+                            DraggedTableRow {
+                                unit_index: index,
+                                row: r,
+                            },
+                            |_, _, _, cx| cx.new(|_| DragGhost),
+                        )
+                        .on_drop(cx.listener(
+                            move |this, drag: &DraggedTableRow, window, cx| {
+                                if drag.unit_index == index {
+                                    this.table_move_row(index, drag.row, r, window, cx);
+                                }
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_table_menu(
+                                TableGrabMenu::Row {
+                                    unit_index: index,
+                                    row: r,
+                                },
+                                cx,
+                            );
+                        }))
+                        .text_xs()
+                        .child("⋮"),
+                );
+            }
             for c in 0..cols_count {
                 let align = table.alignments.get(c).copied().unwrap_or(TableAlign::None);
                 let is_active = active_cell == Some((r, c));
@@ -416,158 +506,416 @@ impl<B: Hooks> RenderedEditor<B> {
             grid = grid.child(row_el);
         }
 
-        // Floating overlay toolbar above the table when a cell is active so
-        // focusing the table never shifts its layout position.
-        let toolbar = active_cell.filter(|_| editable).map(|(active_r, active_c)| {
-            let current_align = table
-                .alignments
-                .get(active_c)
-                .copied()
-                .unwrap_or(TableAlign::None);
-            let pill = |id: &'static str, label: SharedString, selected: bool| {
-                div()
-                    .id(ElementId::NamedInteger(id.into(), index as u64))
-                    .test_support()
-                    .px_2()
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(if selected {
-                        cx.theme().primary
-                    } else {
-                        muted
-                    })
-                    .when(selected, |this| this.bg(cx.theme().primary.opacity(0.12)))
-                    .hover(|s| s.bg(cx.theme().muted.opacity(0.6)))
-                    .child(label)
-            };
-            h_flex()
+        // Top hover bar: one Grab handle per column (drag to reorder, click for menu).
+        let col_handles = editable.then(|| {
+            let mut bar = h_flex()
                 .absolute()
-                .top(px(-28.))
-                .right(px(24.))
-                .px_1()
-                .py(px(2.))
-                .gap_1()
-                .items_center()
-                .rounded(radius)
-                .bg(cx.theme().popover)
-                .border_1()
-                .border_color(border_color)
-                .shadow_sm()
-                .child(
-                    pill(
-                        "table-align-left",
-                        tr("table.align.left"),
-                        matches!(current_align, TableAlign::Left),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.table_set_align(index, active_c, TableAlign::Left, window, cx);
-                    })),
-                )
-                .child(
-                    pill(
-                        "table-align-center",
-                        tr("table.align.center"),
-                        matches!(current_align, TableAlign::Center),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.table_set_align(index, active_c, TableAlign::Center, window, cx);
-                    })),
-                )
-                .child(
-                    pill(
-                        "table-align-right",
-                        tr("table.align.right"),
-                        matches!(current_align, TableAlign::Right),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.table_set_align(index, active_c, TableAlign::Right, window, cx);
-                    })),
-                )
-                .when(active_r > 0, |this| {
-                    this.child(
-                        pill("table-del-row", tr("table.delete_row"), false).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.table_delete_row(index, active_r, window, cx);
-                            }),
-                        ),
-                    )
-                })
-                .when(cols_count > 1, |this| {
-                    this.child(
-                        pill("table-del-col", tr("table.delete_col"), false).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.table_delete_col(index, active_c, window, cx);
-                            }),
-                        ),
-                    )
-                })
-        });
-
-        let table_with_col_add = h_flex()
-            .w_full()
-            .items_stretch()
-            .gap_1()
-            .child(grid)
-            .when(editable, |this| {
-                this.child(
+                .top(px(-18.))
+                .left_0()
+                .right_0()
+                .h(px(18.))
+                .items_center();
+            for c in 0..cols_count {
+                let col_menu_open = self.table_menu
+                    == Some(TableGrabMenu::Col {
+                        unit_index: index,
+                        col: c,
+                    });
+                let col_handle_id = ElementId::NamedInteger(
+                    "table-col-grab".into(),
+                    ((index as u64) << 16) | (c as u64),
+                );
+                bar = bar.child(
                     div()
-                        .id(ElementId::NamedInteger(
-                            "table-add-col".into(),
-                            index as u64,
-                        ))
+                        .id(col_handle_id)
                         .test_support()
-                        .w(px(20.))
-                        .rounded(radius)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
                         .flex()
                         .items_center()
                         .justify_center()
+                        .cursor_grab()
+                        .rounded(px(4.))
                         .text_xs()
-                        .text_color(muted.opacity(0.6))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(cx.theme().muted.opacity(0.5)).text_color(cx.theme().foreground))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.table_add_col(index, window, cx);
+                        .text_color(if col_menu_open {
+                            cx.theme().primary
+                        } else {
+                            transparent_black()
+                        })
+                        .when(col_menu_open, |s| s.bg(cx.theme().muted.opacity(0.6)))
+                        .hover(|s| {
+                            s.text_color(cx.theme().foreground)
+                                .bg(cx.theme().muted.opacity(0.6))
+                        })
+                        .on_drag(
+                            DraggedTableCol {
+                                unit_index: index,
+                                col: c,
+                            },
+                            |_, _, _, cx| cx.new(|_| DragGhost),
+                        )
+                        .on_drop(cx.listener(
+                            move |this, drag: &DraggedTableCol, window, cx| {
+                                if drag.unit_index == index {
+                                    this.table_move_col(index, drag.col, c, window, cx);
+                                }
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_table_menu(
+                                TableGrabMenu::Col {
+                                    unit_index: index,
+                                    col: c,
+                                },
+                                cx,
+                            );
                         }))
-                        .child("+"),
-                )
+                        .child("⋯"),
+                );
+            }
+            bar
+        });
+
+        // Floating Grab menu opened by clicking a column or row handle.
+        let grab_menu = editable
+            .then(|| self.table_menu.clone())
+            .flatten()
+            .and_then(|menu| {
+                let item = |id: &'static str, label: SharedString, danger: bool| {
+                    div()
+                        .id(ElementId::NamedInteger(id.into(), index as u64))
+                        .test_support()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(if danger {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().foreground
+                        })
+                        .hover(|s| s.bg(cx.theme().muted.opacity(0.6)))
+                        .child(label)
+                };
+                match menu {
+                    TableGrabMenu::Col {
+                        unit_index,
+                        col: c,
+                    } if unit_index == index && c < cols_count => {
+                        let current_align = table
+                            .alignments
+                            .get(c)
+                            .copied()
+                            .unwrap_or(TableAlign::None);
+                        Some(
+                            v_flex()
+                                .id(ElementId::NamedInteger(
+                                    "table-col-menu".into(),
+                                    index as u64,
+                                ))
+                                .test_support()
+                                .absolute()
+                                .top(px(2.))
+                                .right_0()
+                                .min_w(px(150.))
+                                .p_1()
+                                .gap(px(2.))
+                                .rounded(radius)
+                                .bg(cx.theme().popover)
+                                .border_1()
+                                .border_color(border_color)
+                                .shadow_md()
+                                .child(
+                                    item(
+                                        "table-menu-insert-col-left",
+                                        tr("table.insert_col_left"),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.table_insert_col_at(index, c, window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    item(
+                                        "table-menu-insert-col-right",
+                                        tr("table.insert_col_right"),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.table_insert_col_at(index, c + 1, window, cx);
+                                        },
+                                    )),
+                                )
+                                .when(c > 0, |this| {
+                                    this.child(
+                                        item(
+                                            "table-menu-move-col-left",
+                                            tr("table.move_col_left"),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.table_move_col(index, c, c - 1, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(c + 1 < cols_count, |this| {
+                                    this.child(
+                                        item(
+                                            "table-menu-move-col-right",
+                                            tr("table.move_col_right"),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.table_move_col(index, c, c + 1, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    h_flex()
+                                        .pt_1()
+                                        .gap_1()
+                                        .border_t_1()
+                                        .border_color(border_color)
+                                        .child(
+                                            item(
+                                                "table-align-left",
+                                                tr("table.align.left"),
+                                                false,
+                                            )
+                                            .when(
+                                                matches!(current_align, TableAlign::Left),
+                                                |s| s.text_color(cx.theme().primary),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.table_set_align(
+                                                        index,
+                                                        c,
+                                                        TableAlign::Left,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            item(
+                                                "table-align-center",
+                                                tr("table.align.center"),
+                                                false,
+                                            )
+                                            .when(
+                                                matches!(current_align, TableAlign::Center),
+                                                |s| s.text_color(cx.theme().primary),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.table_set_align(
+                                                        index,
+                                                        c,
+                                                        TableAlign::Center,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            item(
+                                                "table-align-right",
+                                                tr("table.align.right"),
+                                                false,
+                                            )
+                                            .when(
+                                                matches!(current_align, TableAlign::Right),
+                                                |s| s.text_color(cx.theme().primary),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.table_set_align(
+                                                        index,
+                                                        c,
+                                                        TableAlign::Right,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        ),
+                                )
+                                .when(cols_count > 1, |this| {
+                                    this.child(
+                                        item("table-del-col", tr("table.delete_col"), true)
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.table_delete_col(index, c, window, cx);
+                                                },
+                                            )),
+                                    )
+                                }),
+                        )
+                    }
+                    TableGrabMenu::Row {
+                        unit_index,
+                        row: r,
+                    } if unit_index == index && r > 0 && r < rows_count => Some(
+                        v_flex()
+                            .id(ElementId::NamedInteger(
+                                "table-row-menu".into(),
+                                index as u64,
+                            ))
+                            .test_support()
+                            .absolute()
+                            .top(px(2.))
+                            .left_0()
+                            .min_w(px(150.))
+                            .p_1()
+                            .gap(px(2.))
+                            .rounded(radius)
+                            .bg(cx.theme().popover)
+                            .border_1()
+                            .border_color(border_color)
+                            .shadow_md()
+                            .child(
+                                item(
+                                    "table-menu-insert-row-above",
+                                    tr("table.insert_row_above"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.table_insert_row_at(index, r - 1, window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                item(
+                                    "table-menu-insert-row-below",
+                                    tr("table.insert_row_below"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.table_insert_row_at(index, r, window, cx);
+                                    },
+                                )),
+                            )
+                            .when(r > 1, |this| {
+                                this.child(
+                                    item(
+                                        "table-menu-move-row-up",
+                                        tr("table.move_row_up"),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.table_move_row(index, r, r - 1, window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(r + 1 < rows_count, |this| {
+                                this.child(
+                                    item(
+                                        "table-menu-move-row-down",
+                                        tr("table.move_row_down"),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.table_move_row(index, r, r + 1, window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                item("table-del-row", tr("table.delete_row"), true).on_click(
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.table_delete_row(index, r, window, cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+                    _ => None,
+                }
             });
 
-        let mut body = v_flex()
+        // Right-edge hover `+` (append column) & bottom-edge hover `+` (append row).
+        let right_add = editable.then(|| {
+            div()
+                .id(ElementId::NamedInteger(
+                    "table-add-col".into(),
+                    index as u64,
+                ))
+                .test_support()
+                .absolute()
+                .right(px(-22.))
+                .top_0()
+                .bottom_0()
+                .w(px(20.))
+                .rounded(radius)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(transparent_black())
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(cx.theme().muted.opacity(0.5))
+                        .text_color(cx.theme().foreground)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.table_add_col(index, window, cx);
+                }))
+                .child("+")
+        });
+        let bottom_add = editable.then(|| {
+            div()
+                .id(ElementId::NamedInteger(
+                    "table-add-row".into(),
+                    index as u64,
+                ))
+                .test_support()
+                .absolute()
+                .bottom(px(-22.))
+                .left_0()
+                .right_0()
+                .h(px(20.))
+                .rounded(radius)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(transparent_black())
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(cx.theme().muted.opacity(0.5))
+                        .text_color(cx.theme().foreground)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.table_add_row(index, window, cx);
+                }))
+                .child("+")
+        });
+
+        let body = div()
             .relative()
             .flex_1()
             .min_w_0()
-            .gap_1()
-            .child(table_with_col_add);
-        if editable {
-            body = body.child(
-                div()
-                    .id(ElementId::NamedInteger(
-                        "table-add-row".into(),
-                        index as u64,
-                    ))
-                    .test_support()
-                    .w_full()
-                    .h(px(20.))
-                    .rounded(radius)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(muted.opacity(0.6))
-                    .cursor_pointer()
-                    .hover(|s| {
-                        s.bg(cx.theme().muted.opacity(0.5))
-                            .text_color(cx.theme().foreground)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.table_add_row(index, window, cx);
-                    }))
-                    .child("+"),
-            );
-        }
-        body = body.children(toolbar);
+            .child(grid)
+            .children(col_handles)
+            .children(right_add)
+            .children(bottom_add)
+            .children(grab_menu);
 
         h_flex()
             .id(ElementId::NamedInteger(
@@ -645,6 +993,7 @@ impl<B: Hooks> RenderedEditor<B> {
         if read_only {
             self.active = None;
             self.active_table = None;
+            self.table_menu = None;
             self.doc_selection = None;
             self.pending_click.set(None);
         }
@@ -1298,6 +1647,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.preferred_col = None;
         self.doc_selection = None;
         self.active_table = None;
+        self.table_menu = None;
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         let caret = if at_end { source.len() } else { 0 };
@@ -1320,6 +1670,7 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         self.active = None;
         self.active_table = None;
+        self.table_menu = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1378,6 +1729,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.active = None;
         self.doc_selection = None;
         self.preferred_col = None;
+        self.table_menu = None;
         self.active_table = Some(ActiveTableCell {
             table_range,
             row,
@@ -1618,8 +1970,110 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         };
         table.set_align(col, align);
+        self.table_menu = None;
         let focus = self.active_table.as_ref().map(|c| (c.row, c.col));
         self.apply_table_edit(range, table, focus, false, window, cx);
+    }
+
+    pub fn table_insert_row_at(
+        &mut self,
+        unit_index: usize,
+        body_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        self.table_menu = None;
+        let new_row = table.insert_row(body_index);
+        self.apply_table_edit(range, table, Some((new_row, 0)), true, window, cx);
+    }
+
+    pub fn table_insert_col_at(
+        &mut self,
+        unit_index: usize,
+        at_col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        self.table_menu = None;
+        let new_col = table.insert_col(at_col);
+        self.apply_table_edit(range, table, Some((0, new_col)), true, window, cx);
+    }
+
+    pub fn table_move_row(
+        &mut self,
+        unit_index: usize,
+        from_row: usize,
+        to_row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        self.table_menu = None;
+        if !table.move_row(from_row, to_row) {
+            return;
+        }
+        let col = self.active_table.as_ref().map_or(0, |c| c.col);
+        self.apply_table_edit(range, table, Some((to_row, col)), true, window, cx);
+    }
+
+    pub fn table_move_col(
+        &mut self,
+        unit_index: usize,
+        from_col: usize,
+        to_col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
+            return;
+        };
+        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
+            return;
+        };
+        self.table_menu = None;
+        if !table.move_col(from_col, to_col) {
+            return;
+        }
+        let row = self.active_table.as_ref().map_or(0, |c| c.row);
+        self.apply_table_edit(range, table, Some((row, to_col)), true, window, cx);
+    }
+
+    fn toggle_table_menu(&mut self, menu: TableGrabMenu, cx: &mut Context<Self>) {
+        if self.table_menu.as_ref() == Some(&menu) {
+            self.table_menu = None;
+        } else {
+            self.table_menu = Some(menu);
+        }
+        cx.notify();
     }
 
     /// Moves to the block above or below when the caret leaves the edited
@@ -2019,6 +2473,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.preferred_col = None;
         self.doc_selection = None;
         self.active_table = None;
+        self.table_menu = None;
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         self.input.update(cx, |input, cx| {
