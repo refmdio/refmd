@@ -106,7 +106,6 @@ impl<B: Hooks> RenderedEditor<B> {
             TextareaState::new(window, cx)
                 .soft_wrap(true)
                 .auto_grow(1, 4000)
-                .placeholder(tr("editor.placeholder"))
         });
         let focus = cx.focus_handle();
         let input_focus = input.focus_handle(cx);
@@ -1405,9 +1404,6 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let language = crate::i18n::current();
         if self.language != Some(language) {
             self.language = Some(language);
-            self.input.update(cx, |input, cx| {
-                input.set_placeholder(tr("editor.placeholder"), window, cx)
-            });
             self.editor
                 .update(cx, |editor, cx| editor.follow_language(window, cx));
         }
@@ -1461,12 +1457,6 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                             )),
                     )
                     .children(children)
-                    .when(empty, |this| {
-                        this.child(
-                            Label::new(tr("rendered.empty"))
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                    })
                     // Empty canvas below the last block: clicking it appends a
                     // new paragraph and starts editing immediately, like Obsidian.
                     .when(editable, |this| {

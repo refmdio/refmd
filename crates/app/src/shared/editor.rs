@@ -871,7 +871,6 @@ impl<B: Backend> DocumentEditor<B> {
                 .folding(false)
                 .auto_close(false)
                 .soft_wrap(true)
-                .placeholder(tr("editor.placeholder"))
                 .default_value(body_value)
         });
         let subscriptions = vec![
@@ -1550,9 +1549,6 @@ impl<B: Backend> DocumentEditor<B> {
             self.language = Some(language);
             self.title.update(cx, |title, cx| {
                 title.set_placeholder(tr("common.untitled"), window, cx)
-            });
-            self.body.update(cx, |body, cx| {
-                body.set_placeholder(tr("editor.placeholder"), window, cx)
             });
         }
     }
