@@ -134,11 +134,10 @@ impl<B: Backend> DocumentEditor<B> {
                 let pos = super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
                 rt.sync_text(&text, Some(pos));
             }
+            let mut wake = rt.subscribe_wake();
             self._nvim_poll = Some(cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(25))
-                        .await;
+                use futures::StreamExt as _;
+                while wake.next().await.is_some() {
                     let keep = this
                         .update_in(cx, |this, window, cx| {
                             if this.nvim.is_none() {

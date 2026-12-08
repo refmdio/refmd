@@ -56,6 +56,7 @@ pub struct DesktopNvim {
     bridge: Arc<Mutex<NvimBridge>>,
     events_rx: std::sync::mpsc::Receiver<NvimEvent>,
     ready: Arc<AtomicBool>,
+    wakers: Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>>,
 }
 
 impl Drop for DesktopNvim {
@@ -85,20 +86,27 @@ impl DesktopNvim {
 
         let stdin_for_guest = stdin.clone();
         let ready = Arc::new(AtomicBool::new(false));
+        let wakers: Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>> =
+            Arc::new(Mutex::new(Vec::new()));
         let stdout_sink = RpcStdoutSink::new(
             bridge.clone(),
             events_tx.clone(),
             bootstrap_id,
             ready.clone(),
+            wakers.clone(),
         );
         let root = runtime_root.to_path_buf();
         let events_for_guest = events_tx;
+        let wakers_for_guest = wakers.clone();
 
         std::thread::Builder::new()
             .name("refmd-nvim-wasi".into())
             .spawn(move || {
                 if let Err(err) = run_wasi(&wasm_bytes, &root, stdin_for_guest, stdout_sink) {
                     let _ = events_for_guest.send(NvimEvent::Error(err));
+                    if let Ok(mut list) = wakers_for_guest.lock() {
+                        list.retain(|tx| tx.unbounded_send(()).is_ok());
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -108,6 +116,7 @@ impl DesktopNvim {
             bridge,
             events_rx,
             ready,
+            wakers,
         })
     }
 
@@ -170,6 +179,15 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
 
     fn drain_events(&self) -> Vec<NvimEvent> {
         DesktopNvim::drain_events(self)
+    }
+
+    fn subscribe_wake(&self) -> futures::channel::mpsc::UnboundedReceiver<()> {
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let _ = tx.unbounded_send(());
+        if let Ok(mut list) = self.wakers.lock() {
+            list.push(tx);
+        }
+        rx
     }
 }
 
@@ -411,6 +429,7 @@ struct StdoutState {
     ready_flag: Arc<AtomicBool>,
     bridge: Arc<Mutex<NvimBridge>>,
     events: std::sync::mpsc::Sender<NvimEvent>,
+    wakers: Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>>,
 }
 
 impl RpcStdoutSink {
@@ -419,6 +438,7 @@ impl RpcStdoutSink {
         events: std::sync::mpsc::Sender<NvimEvent>,
         bootstrap_id: u64,
         ready_flag: Arc<AtomicBool>,
+        wakers: Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>>,
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(StdoutState {
@@ -428,6 +448,7 @@ impl RpcStdoutSink {
                 ready_flag,
                 bridge,
                 events,
+                wakers,
             })),
         }
     }
@@ -460,6 +481,7 @@ impl OutputStream for RpcStdoutSink {
             return Err(StreamError::Closed);
         };
         state.buf.extend_from_slice(&bytes);
+        let mut emitted = false;
         loop {
             match decode_one(&state.buf) {
                 Ok(Some((val, consumed))) => {
@@ -475,22 +497,28 @@ impl OutputStream for RpcStdoutSink {
                             .map(|mut b| b.handle_rpc(rpc))
                             .unwrap_or_default();
                         for ev in events {
+                            emitted = true;
                             let _ = state.events.send(ev);
                         }
                         if is_bootstrap_done && !state.ready_sent {
                             state.ready_sent = true;
                             state.ready_flag.store(true, Ordering::Release);
+                            emitted = true;
                             let _ = state.events.send(NvimEvent::Ready);
                         }
                     }
                 }
                 Ok(None) => break,
                 Err(err) => {
+                    emitted = true;
                     let _ = state.events.send(NvimEvent::Error(err));
                     state.buf.clear();
                     break;
                 }
             }
+        }
+        if emitted && let Ok(mut list) = state.wakers.lock() {
+            list.retain(|tx| tx.unbounded_send(()).is_ok());
         }
         Ok(())
     }

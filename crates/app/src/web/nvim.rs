@@ -25,6 +25,13 @@ struct Shared {
     bootstrap_id: u64,
     ready_sent: bool,
     events: VecDeque<NvimEvent>,
+    wakers: Vec<futures::channel::mpsc::UnboundedSender<()>>,
+}
+
+impl Shared {
+    fn wake(&mut self) {
+        self.wakers.retain(|tx| tx.unbounded_send(()).is_ok());
+    }
 }
 
 /// Handle to a running Neovim WASI Web Worker.
@@ -40,6 +47,7 @@ pub struct WebNvim {
 impl Drop for WebNvim {
     fn drop(&mut self) {
         let _ = Atomics::store(&self.ring_ctrl, 2, 1);
+        let _ = Atomics::add(&self.ring_ctrl, 3, 1);
         let _ = Atomics::notify(&self.ring_ctrl, 3);
     }
 }
@@ -67,6 +75,7 @@ impl WebNvim {
             bootstrap_id: id2,
             ready_sent: false,
             events: VecDeque::new(),
+            wakers: Vec::new(),
         }));
 
         let sab_for_boot = sab.clone();
@@ -125,13 +134,18 @@ impl WebNvim {
                             }
                         }
                     }
+                    if !st.events.is_empty() {
+                        st.wake();
+                    }
                 }
                 Some("error") => {
                     let msg = Reflect::get(&data, &"message".into())
                         .ok()
                         .and_then(|v| v.as_string())
                         .unwrap_or_else(|| "Neovim worker error".into());
-                    state.borrow_mut().events.push_back(NvimEvent::Error(msg));
+                    let mut st = state.borrow_mut();
+                    st.events.push_back(NvimEvent::Error(msg));
+                    st.wake();
                 }
                 _ => {}
             }
@@ -168,6 +182,7 @@ impl WebNvim {
         }
         let new_tail = (tail + bytes.len()) % self.ring_cap;
         let _ = Atomics::store(&self.ring_ctrl, 1, new_tail as i32);
+        let _ = Atomics::add(&self.ring_ctrl, 3, 1);
         let _ = Atomics::notify(&self.ring_ctrl, 3);
     }
 }
@@ -204,5 +219,15 @@ impl NvimRuntime for WebNvim {
 
     fn drain_events(&self) -> Vec<NvimEvent> {
         self.shared.borrow_mut().events.drain(..).collect()
+    }
+
+    fn subscribe_wake(&self) -> futures::channel::mpsc::UnboundedReceiver<()> {
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut st = self.shared.borrow_mut();
+        if !st.events.is_empty() {
+            let _ = tx.unbounded_send(());
+        }
+        st.wakers.push(tx);
+        rx
     }
 }

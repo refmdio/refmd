@@ -146,6 +146,9 @@ pub trait NvimRuntime {
     fn set_clipboard(&self, text: &str);
     /// Drains all pending events without blocking.
     fn drain_events(&self) -> Vec<NvimEvent>;
+    /// Returns a channel signaled immediately whenever new events arrive so
+    /// editors can react without polling timers.
+    fn subscribe_wake(&self) -> futures::channel::mpsc::UnboundedReceiver<()>;
 }
 
 /// Pure stateful bridge between Neovim's MessagePack-RPC notifications and
