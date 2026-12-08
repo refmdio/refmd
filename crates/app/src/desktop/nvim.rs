@@ -535,3 +535,7 @@ impl OutputStream for RpcStdoutSink {
 #[cfg(test)]
 #[path = "nvim_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "nvim_editor_tests.rs"]
+mod editor_tests;

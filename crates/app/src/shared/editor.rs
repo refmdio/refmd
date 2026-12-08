@@ -207,13 +207,41 @@ impl<B: Backend> DocumentEditor<B> {
         suffix_keys: &str,
         cx: &App,
     ) {
-        let current = self.body.read(cx).value().to_string();
-        if let Some((base, cursor)) = self.nvim_insert_base.take()
-            && let Some(delta_keys) =
+        let (current, current_cursor) = {
+            let body = self.body.read(cx);
+            (body.value().to_string(), body.cursor())
+        };
+        if let Some((base, cursor)) = self.nvim_insert_base.take() {
+            if current == base {
+                if current_cursor != cursor {
+                    let (line, col) =
+                        super::nvim::byte_offset_to_nvim_pos(&current, current_cursor);
+                    if suffix_keys == "<Esc>" {
+                        rt.send_input(suffix_keys);
+                        let normal_col = if col > 0 {
+                            let line_start = current_cursor - col;
+                            current[line_start..current_cursor]
+                                .char_indices()
+                                .next_back()
+                                .map_or(0, |(idx, _)| idx)
+                        } else {
+                            0
+                        };
+                        rt.set_cursor(line, normal_col);
+                        return;
+                    }
+                    rt.set_cursor(line, col);
+                }
+                rt.send_input(suffix_keys);
+                return;
+            }
+            if let Some(delta_keys) =
                 super::nvim::protocol::insert_delta_to_nvim_input(&base, cursor, &current)
-        {
-            rt.send_input(&format!("{delta_keys}{suffix_keys}"));
-            return;
+                && !delta_keys.contains("<CR>")
+            {
+                rt.send_input(&format!("{delta_keys}{suffix_keys}"));
+                return;
+            }
         }
         self.sync_nvim_buffer(cx);
         rt.send_input(suffix_keys);
@@ -336,9 +364,19 @@ impl<B: Backend> DocumentEditor<B> {
                 }
                 super::nvim::NvimEvent::BufferTextChanged(new_text) => {
                     if self.editable && self.body.read(cx).value().as_ref() != new_text.as_str() {
+                        let offset = super::nvim::nvim_pos_to_byte_offset(
+                            &new_text,
+                            self.nvim_state.line,
+                            self.nvim_state.col,
+                        );
+                        let pos = position(&new_text, offset);
                         self.body.update(cx, |body, cx| {
                             body.set_value(new_text.clone(), window, cx);
+                            body.set_cursor_position(pos, window, cx);
                         });
+                        // Clear `nvim_insert_base` so the accompanying `StateChanged`
+                        // applies Neovim's updated cursor and re-snapshots the base.
+                        self.nvim_insert_base = None;
                         self.schedule_save(cx);
                         changed = true;
                     }
@@ -368,11 +406,6 @@ impl<B: Backend> DocumentEditor<B> {
                             self.nvim_insert_base = None;
                         }
                     }
-                    if !was_insert && is_insert {
-                        self.body.update(cx, |body, cx| body.focus(window, cx));
-                    } else if !is_insert && self.body.focus_handle(cx).is_focused(window) {
-                        window.focus(&self.focus, cx);
-                    }
                     changed = true;
                 }
                 super::nvim::NvimEvent::WorkbenchAction(action) => {
@@ -391,6 +424,19 @@ impl<B: Backend> DocumentEditor<B> {
             }
         }
         if changed {
+            // Reconcile focus AFTER any `body.set_value` / `set_cursor_position`
+            // calls (which focus `body` internally).
+            if self.nvim_ready && focused {
+                let is_insert = matches!(
+                    self.nvim_state.mode,
+                    super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+                );
+                if is_insert && !self.body.focus_handle(cx).is_focused(window) {
+                    self.body.update(cx, |body, cx| body.focus(window, cx));
+                } else if !is_insert && self.body.focus_handle(cx).is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
+            }
             self.update_nvim_marks(cx);
             cx.emit(EditorEvent::NvimStateChanged);
             cx.notify();
@@ -429,11 +475,11 @@ impl<B: Backend> DocumentEditor<B> {
             let is_escape =
                 ks.key == "escape" || (ks.modifiers.control && (ks.key == "[" || ks.key == "c"));
             if is_escape {
+                self.poll_nvim(window, cx);
                 self.nvim_state.message = None;
                 self.flush_insert_to_nvim(rt.as_ref(), "<Esc>", cx);
                 window.prevent_default();
                 cx.stop_propagation();
-                self.poll_nvim(window, cx);
                 return;
             }
             let is_insert_ctrl = ks.modifiers.control
@@ -444,6 +490,7 @@ impl<B: Backend> DocumentEditor<B> {
                     "w" | "u" | "r" | "o" | "t" | "d" | "n" | "p" | "h"
                 );
             if is_insert_ctrl {
+                self.poll_nvim(window, cx);
                 if ks.key == "r" {
                     self.sync_host_clipboard_to_nvim(cx);
                 }
@@ -451,7 +498,6 @@ impl<B: Backend> DocumentEditor<B> {
                 self.flush_insert_to_nvim(rt.as_ref(), &ctrl_key, cx);
                 window.prevent_default();
                 cx.stop_propagation();
-                self.poll_nvim(window, cx);
                 return;
             }
             return;
@@ -1083,7 +1129,8 @@ impl<B: Backend> DocumentEditor<B> {
             return;
         }
         let current = self.body.read(cx).value().to_string();
-        if text != current {
+        let text_changed = text != current;
+        if text_changed {
             let focused = self.body.focus_handle(cx).is_focused(window);
             let cursor = map_offset(&current, &text, self.body.read(cx).cursor());
             let value = text.clone();
@@ -1104,7 +1151,23 @@ impl<B: Backend> DocumentEditor<B> {
             });
         }
         self.synced_text = text;
-        self.sync_nvim_buffer(cx);
+        let in_nvim_insert = self.nvim.is_some()
+            && self.nvim_ready
+            && matches!(
+                self.nvim_state.mode,
+                super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
+            );
+        // Never push the user's own auto-save echo to Neovim mid-Insert:
+        // `flush_insert_to_nvim` owns syncing Insert-mode edits so `nvim_insert_base`
+        // never gets out of sync and duplicates typed text on `<Esc>`.
+        if !in_nvim_insert {
+            self.sync_nvim_buffer(cx);
+        } else if text_changed {
+            let new_cursor = self.body.read(cx).cursor();
+            let new_val = self.body.read(cx).value().to_string();
+            self.sync_nvim_buffer(cx);
+            self.nvim_insert_base = Some((new_val, new_cursor));
+        }
         self.update_nvim_marks(cx);
         cx.notify();
     }

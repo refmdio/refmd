@@ -1,5 +1,5 @@
-//! Real `nvim-opt.wasm` integration tests ported with semantic equivalence from
-//! all non-VS-Code-specific suites in `vscode-neovim/src/test/integ/*.test.ts`.
+//! Real `nvim-opt.wasm` integration tests covering Neovim editing, motions,
+//! Visual modes, undo, macros, registers, command line, and multi-byte text.
 //!
 //! Every test asserts intermediate cursor coordinates `(line, byte_col)`,
 //! Neovim mode transitions, Visual selection `(anchor, head)` coordinates,
@@ -154,8 +154,7 @@ fn wait_for_action(nvim: &DesktopNvim, expected: NvimWorkbenchAction) -> bool {
     false
 }
 
-/// Suite 1: `basic-editing-navigation.test.ts` (all 11 non-CRLF tests) +
-/// `vscode-integration-specific.test.ts` ("Edit on long lines works").
+/// Suite 1: Basic editing, motions, counts, line joins, and edits on long lines.
 #[test]
 fn integ_01_basic_editing_navigation() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
@@ -373,8 +372,7 @@ fn integ_01_basic_editing_navigation() {
     assert_cursor(&nvim, 1, 1597);
 }
 
-/// Suite 2: `insert-mode.test.ts` (all 20 non-VS-Code-snippet tests) +
-/// `insert-mode-additions.test.ts` (all 7 tests).
+/// Suite 2: Insert mode editing, line breaks, backspaces, and insert-mode Ctrl keys.
 #[test]
 fn integ_02_insert_mode_and_additions() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
@@ -531,7 +529,7 @@ fn integ_02_insert_mode_and_additions() {
         "blah1 blah2\nblah3blah2\n"
     );
 
-    // `insert-mode-additions.test.ts` — all 7 tests:
+    // Insert-mode Ctrl keys (<C-o>, <C-a>, <C-r>, <C-w>, <C-h>, <C-u>):
     // 1. <C-o> cursor movement
     sync_and_assert_no_echo(&nvim, "test", Some((0, 2)));
     nvim.send_input("i123<C-o>h");
@@ -586,7 +584,7 @@ fn integ_02_insert_mode_and_additions() {
     assert_cursor(&nvim, 0, 4);
 }
 
-/// Suite 3: `dot-repeat.test.ts` (all 12 non-auto-closing-bracket tests) +
+/// Suite 3: Dot-repeat (`.`) and composite escape sequences.
 /// counted insert + `cgn`.
 #[test]
 fn integ_03_dot_repeat() {
@@ -710,7 +708,7 @@ fn integ_03_dot_repeat() {
     );
 }
 
-/// Suite 4: `visual-modes.test.ts` (all 10 non-VS-Code-multicursor tests, with full
+/// Suite 4: Visual, Visual Line, and Visual Block modes with full
 /// per-step selection `(anchor, head)` & cursor assertions).
 #[test]
 fn integ_04_visual_modes() {
@@ -1054,7 +1052,7 @@ fn integ_04_visual_modes() {
     assert_eq!(wait_for_text(&nvim, "a2\nb2\nc1"), "a2\nb2\nc1");
 }
 
-/// 5. `undo.test.ts` (all 7 non-VS-Code-isDirty tests).
+/// Suite 5: Undo/redo history and initial-load undo protection.
 #[test]
 fn integ_05_undo() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
@@ -1133,7 +1131,7 @@ fn integ_05_undo() {
     assert_eq!(wait_for_text(&nvim, ""), "");
 }
 
-/// Suite 6: `multi-byte-chars.test.ts` (all 13 tests, asserting every intermediate
+/// Suite 6: Multi-byte UTF-8 / CJK / emoji characters, asserting every intermediate
 /// UTF-8 byte cursor column and Visual selection coordinate).
 #[test]
 fn integ_06_multi_byte_chars() {
@@ -1335,8 +1333,7 @@ fn integ_06_multi_byte_chars() {
     nvim.send_input("<Esc>");
 }
 
-/// Suite 7: `command-line.test.ts` (all 10 tests) + `messages.test.ts` +
-/// `buffer-write-cmd.test.ts` (`:w`/`ZZ`).
+/// Suite 7: Ex command line, messages, and buffer write (`:w`/`ZZ`).
 #[test]
 fn integ_07_command_line_messages_write_and_incsearch() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
@@ -1432,7 +1429,7 @@ fn integ_07_command_line_messages_write_and_incsearch() {
     nvim.send_input("gt");
     assert!(wait_for_action(&nvim, NvimWorkbenchAction::NextTab));
 
-    // Messages: echo/echom, messages history, messages clear, E492, E486 (messages.test.ts)
+    // Messages: echo/echom, messages history, messages clear, E492, E486
     nvim.send_input(":messages clear<CR>");
     nvim.send_input(":echom 'msg_one' | echom 'msg_two'<CR>");
     let m1 = wait_for_state(&nvim, |s| {
@@ -1454,7 +1451,7 @@ fn integ_07_command_line_messages_write_and_incsearch() {
     assert!(m3.and_then(|s| s.message).is_some_and(|m| m.contains("E486")));
 }
 
-/// 7b. `incsearch.test.ts`: live cursor preview BEFORE <CR> (mode == Command) +
+/// Suite 7b: Incremental search live cursor preview BEFORE <CR> (mode == Command) +
 /// subsequent `/` search when register `/` is non-empty.
 #[test]
 fn integ_07b_incsearch() {
@@ -1484,22 +1481,21 @@ fn integ_07b_incsearch() {
     assert_mode_and_cursor(&nvim, NvimMode::Normal, 170, 7);
 }
 
-/// Suite 8: `macros.test.ts` (all 5 tests) + `yanking.test.ts` (all 3 tests) +
-/// `external-changes.test.ts` + `jumping.test.ts` (#543) + system clipboard.
+/// Suite 8: Macros, yanking/pasting, external changes, marks (#543), and system clipboard.
 #[test]
 fn integ_08_macros_yanking_clipboard_external_and_jumping() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
         return;
     };
 
-    // `macros.test.ts` 1: "Macros work"
+    // Macros: basic recording and playback
     sync_and_assert_no_echo(&nvim, "a1\nb2\nc3", Some((0, 0)));
     nvim.send_input("qa0xjq");
     assert_eq!(wait_for_text(&nvim, "1\nb2\nc3"), "1\nb2\nc3");
     nvim.send_input("2@a");
     assert_eq!(wait_for_text(&nvim, "1\n2\n3"), "1\n2\n3");
 
-    // `macros.test.ts` 2 & 3: "Macros with insert mode" & "Cursor while recording"
+    // Macros with insert mode and cursor tracking while recording
     sync_and_assert_no_echo(&nvim, "a\nb\nc", Some((0, 0)));
     nvim.send_input("qaA123");
     assert_eq!(wait_for_text(&nvim, "a123\nb\nc"), "a123\nb\nc");
@@ -1507,13 +1503,13 @@ fn integ_08_macros_yanking_clipboard_external_and_jumping() {
     nvim.send_input("<Esc>jq2@a");
     assert_eq!(wait_for_text(&nvim, "a123\nb123\nc123"), "a123\nb123\nc123");
 
-    // `macros.test.ts` 4: "Insert mode is ok after exiting macro insert mode"
+    // Insert mode remains usable after exiting macro insert mode
     sync_and_assert_no_echo(&nvim, "a\nb\nc", Some((0, 0)));
     nvim.send_input("qbA1<Esc>qot<BS><BS><Esc>");
     assert_eq!(wait_for_text(&nvim, "a1\nb\nc"), "a1\nb\nc");
     assert_mode_and_cursor(&nvim, NvimMode::Normal, 0, 1);
 
-    // `macros.test.ts` 5: "Macros with o/O"
+    // Macros with o/O
     sync_and_assert_no_echo(&nvim, "a\nb\nc", Some((0, 0)));
     nvim.send_input("qaotest<Esc>q");
     assert_eq!(wait_for_text(&nvim, "a\ntest\nb\nc"), "a\ntest\nb\nc");
@@ -1537,7 +1533,7 @@ fn integ_08_macros_yanking_clipboard_external_and_jumping() {
     );
     assert_cursor(&nvim, 3, 3);
 
-    // `yanking.test.ts` 1: "Yank and paste works"
+    // Yanking: yank and paste
     sync_and_assert_no_echo(&nvim, "some line\notherline", Some((1, 1)));
     nvim.send_input("yyp");
     assert_eq!(
@@ -1554,7 +1550,7 @@ fn integ_08_macros_yanking_clipboard_external_and_jumping() {
     );
     assert_cursor(&nvim, 1, 0);
 
-    // `yanking.test.ts` 2: "Pasting into document with single line"
+    // Yanking: pasting into single-line document
     sync_and_assert_no_echo(&nvim, "some line\notherline", Some((0, 0)));
     nvim.send_input("yj");
     sync_and_assert_no_echo(&nvim, "", Some((0, 0)));
@@ -1572,7 +1568,7 @@ fn integ_08_macros_yanking_clipboard_external_and_jumping() {
     );
     assert_cursor(&nvim, 1, 0);
 
-    // `yanking.test.ts` 3: "pasting line after vi{"
+    // Yanking: pasting line after vi{
     sync_and_assert_no_echo(
         &nvim,
         "var test='a'\n\nfunction blah() {\n    var another;\n}\n",
@@ -1587,7 +1583,7 @@ fn integ_08_macros_yanking_clipboard_external_and_jumping() {
         "var test='a'\n\nfunction blah() {\n\nvar test='a'\n}\n"
     );
 
-    // `external-changes.test.ts` + `jumping.test.ts` (#543 lowercase mark survives external edit)
+    // External changes and lowercase mark preservation across external edits
     sync_and_assert_no_echo(
         &nvim,
         "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7",
