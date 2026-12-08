@@ -1146,9 +1146,10 @@ impl<B: Backend> DocumentEditor<B> {
         self.merge_text(text, window, cx);
     }
 
-    /// Merges the document's current state, after changes from others,
-    /// keeping the caret where it was in the text around it.
-    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Merges the document's current body text only (without re-querying the
+    /// workspace document list for title changes), used on high-frequency live
+    /// remote edits so the receiving worker isn't flooded with list queries.
+    pub fn refresh_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.body.read(cx).is_composing() {
             // Replacing the text would end the composition; wait for it.
             self.remote_waiting = true;
@@ -1164,7 +1165,15 @@ impl<B: Backend> DocumentEditor<B> {
                 this.merge_text(text, window, cx);
             }
         });
-        self.sync_title(window, cx);
+    }
+
+    /// Merges the document's current state, after changes from others,
+    /// keeping the caret where it was in the text around it.
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_body(window, cx);
+        if !self.remote_waiting {
+            self.sync_title(window, cx);
+        }
     }
 
     /// Shows the document's current title, unless the user is editing it.

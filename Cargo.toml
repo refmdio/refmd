@@ -47,6 +47,35 @@ opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
 
+# Post-quantum signing (ML-DSA / SHAKE), AES-GCM, and Loro CRDT are
+# 25-50x slower unoptimized in dev WASM, which stalls live collaborative sync.
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.sha3]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.loro]
+opt-level = 3
+
+[profile.dev.package.loro-internal]
+opt-level = 3
+
+[profile.dev.package.hybrid-array]
+opt-level = 3
+
 # The web client's release build: a smaller download (requirements, section
 # 2.3) at a small cost in speed. The name section is stripped.
 [profile.web-release]

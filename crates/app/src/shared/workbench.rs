@@ -360,6 +360,8 @@ pub struct Workbench<B: Hooks> {
     pub nvim_enabled: bool,
     /// Shared Neovim WASI runtime while Neovim mode is enabled.
     pub nvim_runtime: Option<Rc<dyn super::nvim::NvimRuntime>>,
+    /// Debounced sidebar/metadata refresh for high-frequency live document edits.
+    list_refresh: Option<Task<()>>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -441,6 +443,7 @@ impl<B: Hooks> Workbench<B> {
             link_preview: None,
             nvim_enabled: false,
             nvim_runtime: None,
+            list_refresh: None,
         };
         workbench.refresh_lists(cx);
         workbench.load_nvim_setting(window, cx);
@@ -520,11 +523,26 @@ impl<B: Hooks> Workbench<B> {
 
     /// Handles what the backend reports.
     pub fn on_event(&mut self, event: BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A fork is reported with a warning and changes (forks.rs).
-        if matches!(
-            event,
-            BackendEvent::Changed { .. } | BackendEvent::Warning(_)
-        ) {
+        let doc_only_live = matches!(
+            &event,
+            BackendEvent::Changed {
+                workspaces,
+                documents,
+                account: false,
+            } if workspaces.is_empty()
+                && !documents.is_empty()
+                && documents.iter().all(|(ws, doc)| {
+                    self.workspace == Some(*ws)
+                        && self.documents.iter().any(|d| d.resource == *doc)
+                })
+        );
+        // A fork is reported with a warning and workspace/account changes (forks.rs).
+        if !doc_only_live
+            && matches!(
+                event,
+                BackendEvent::Changed { .. } | BackendEvent::Warning(_)
+            )
+        {
             self.forks.update(cx, |banner, cx| banner.refresh(cx));
         }
         match event {
@@ -540,9 +558,18 @@ impl<B: Hooks> Workbench<B> {
                 ref workspaces,
                 ..
             } => {
-                self.refresh_lists(cx);
-                self.documents_changed(documents, window, cx);
-                self.close_tabs_of_lost_workspaces(workspaces, window, cx);
+                if doc_only_live {
+                    // Live remote typing: pull only the changed document body right
+                    // away and coalesce sidebar/title/tab-list checks so the single-
+                    // threaded engine worker isn't flooded per keystroke batch.
+                    self.documents_changed(documents, false, window, cx);
+                    self.schedule_list_refresh(window, cx);
+                } else {
+                    self.list_refresh = None;
+                    self.refresh_lists(cx);
+                    self.documents_changed(documents, true, window, cx);
+                    self.close_tabs_of_lost_workspaces(workspaces, window, cx);
+                }
                 B::changed(self, &event, window, cx);
                 cx.notify();
             }
@@ -564,6 +591,22 @@ impl<B: Hooks> Workbench<B> {
                 self.refresh_lists(cx);
             }
         }
+    }
+
+    /// Coalesces sidebar and open-tab metadata checks after live document edits
+    /// so remote renames or trash markers still settle without blocking typing.
+    fn schedule_list_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_refresh = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.list_refresh = None;
+                this.refresh_lists(cx);
+                this.check_open_documents(window, cx);
+            })
+            .ok();
+        }));
     }
 
     /// Shows the first request to join the account in a dialog, as soon as

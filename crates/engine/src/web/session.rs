@@ -808,6 +808,25 @@ async fn handle(
                     join_workspace(context, client, joined, sender, workspace).await;
                 }
             }
+            let live_doc_only = matches!(scope, Scope::Workspace(_))
+                && !lost
+                && !changes.documents.is_empty()
+                && changes.workspaces.is_empty()
+                && changes.accounts.is_empty()
+                && !changes.account_messages
+                && changes.forks.is_empty();
+            if live_doc_only {
+                // Deliver live document edits to the UI immediately before
+                // running background workspace maintenance.
+                context.changed(changes.clone());
+                if let Scope::Workspace(workspace) = scope {
+                    context.with(|engine| engine.wrap_uncovered(workspace, now()))?;
+                    if context.with(|engine| engine.has_outbox(scope))? {
+                        flush_scope(context, client, joined, scope).await?;
+                    }
+                }
+                return Ok(());
+            }
             if let Scope::Workspace(workspace) = scope
                 && !lost
             {

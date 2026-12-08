@@ -487,7 +487,7 @@ impl<B: Hooks> Workbench<B> {
         if host.take_wrote() {
             self.plugins_wrote(cx);
             let open: Vec<(ItemId, ItemId)> = self.open_documents();
-            self.documents_changed(&open, window, cx);
+            self.documents_changed(&open, true, window, cx);
         }
         let plugins = enabled(host.as_ref());
         let Some(editor) = self.editor.clone() else {

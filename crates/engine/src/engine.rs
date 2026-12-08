@@ -1159,13 +1159,12 @@ impl Engine {
         text: &str,
         created: Timestamp,
     ) -> Result<bool, Error> {
-        if self.document_text(workspace, resource)? == text {
-            return Ok(false);
-        }
+        let mut changed = false;
         self.edit_document(workspace, resource, created, |document| {
-            document.replace_body(text).map(|_| ())
+            changed = document.replace_body(text)?;
+            Ok(())
         })?;
-        Ok(true)
+        Ok(changed)
     }
 
     /// Renames a document or folder.

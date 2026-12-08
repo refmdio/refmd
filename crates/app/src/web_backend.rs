@@ -1312,11 +1312,11 @@ impl<T: Transport> Hooks for WebBackend<T> {
 
     fn changed(
         workbench: &mut Workbench<Self>,
-        _: &BackendEvent,
+        event: &BackendEvent,
         _: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) {
-        panels::changed(workbench, cx);
+        panels::changed(workbench, event, cx);
     }
 }
 

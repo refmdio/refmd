@@ -1758,6 +1758,7 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn documents_changed(
         &mut self,
         documents: &[Document],
+        include_metadata: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1768,7 +1769,9 @@ impl<B: Hooks> Workbench<B> {
             .filter(|(key, _)| documents.contains(&(key.1, key.2)))
             .map(|(key, open)| (*key, open.editor.clone()))
             .collect();
-        self.check_open_documents(window, cx);
+        if include_metadata {
+            self.check_open_documents(window, cx);
+        }
         // The views of documents of plugin-defined types show their data
         // as it is now.
         let views: Vec<Entity<super::plugins::view::PluginView>> = self
@@ -1782,7 +1785,13 @@ impl<B: Hooks> Workbench<B> {
             view.update(cx, |view, cx| view.reopen(cx));
         }
         for (key, editor) in editors {
-            editor.update(cx, |editor, cx| editor.refresh(window, cx));
+            editor.update(cx, |editor, cx| {
+                if include_metadata {
+                    editor.refresh(window, cx);
+                } else {
+                    editor.refresh_body(window, cx);
+                }
+            });
             if self
                 .editing
                 .layout
@@ -1798,7 +1807,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Reads the documents of the workspaces with open tabs again.
-    fn check_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn check_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspaces: std::collections::BTreeSet<ItemId> = self
             .editing
             .layout

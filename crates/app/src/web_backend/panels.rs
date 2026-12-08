@@ -470,22 +470,42 @@ pub fn open_plugins<T: Transport>(
 }
 
 /// Refreshes the open panels after a change.
-pub fn changed<T: Transport>(this: &mut Bench<T>, cx: &mut Context<Bench<T>>) {
-    if let Some(panel) = &this.extra.members {
+pub fn changed<T: Transport>(
+    this: &mut Bench<T>,
+    event: &crate::shared::model::BackendEvent,
+    cx: &mut Context<Bench<T>>,
+) {
+    let crate::shared::model::BackendEvent::Changed {
+        workspaces,
+        documents,
+        account,
+    } = event
+    else {
+        return;
+    };
+    if !workspaces.is_empty() {
+        if let Some(panel) = &this.extra.members {
+            panel.update(cx, |panel, cx| panel.refresh(cx));
+        }
+        if let Some(panel) = &this.extra.sharing {
+            panel.update(cx, |panel, cx| panel.refresh(cx));
+        }
+        if let Some(view) = &this.extra.trash {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
+    }
+    if *account && let Some(panel) = &this.extra.devices {
         panel.update(cx, |panel, cx| panel.refresh(cx));
     }
-    if let Some(panel) = &this.extra.sharing {
-        panel.update(cx, |panel, cx| panel.refresh(cx));
-    }
-    if let Some(panel) = &this.extra.devices {
-        panel.update(cx, |panel, cx| panel.refresh(cx));
-    }
-    if let Some(view) = &this.extra.trash {
-        view.update(cx, |view, cx| view.refresh(cx));
-    }
-    // The comments shown, whatever changed: the session does not say
-    // which documents' comments did.
-    if let Some(view) = this.comments_view().cloned() {
-        view.update(cx, |view, cx| view.refresh(cx));
+    if (!workspaces.is_empty() || !documents.is_empty())
+        && let Some(view) = this.comments_view().cloned()
+    {
+        // Debounce comment reloads on live document edits so they don't contend
+        // with incoming CRDT text updates on the single-threaded engine worker.
+        if workspaces.is_empty() && !*account {
+            view.update(cx, |view, cx| view.refresh_later(cx));
+        } else {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
     }
 }
