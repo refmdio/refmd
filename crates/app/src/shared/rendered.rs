@@ -416,14 +416,15 @@ impl<B: Hooks> RenderedEditor<B> {
             grid = grid.child(row_el);
         }
 
-        // Compact toolbar above the table when a cell inside it is active.
+        // Floating overlay toolbar above the table when a cell is active so
+        // focusing the table never shifts its layout position.
         let toolbar = active_cell.filter(|_| editable).map(|(active_r, active_c)| {
             let current_align = table
                 .alignments
                 .get(active_c)
                 .copied()
                 .unwrap_or(TableAlign::None);
-            let pill = |id: &'static str, label: &'static str, selected: bool| {
+            let pill = |id: &'static str, label: SharedString, selected: bool| {
                 div()
                     .id(ElementId::NamedInteger(id.into(), index as u64))
                     .test_support()
@@ -442,15 +443,22 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(label)
             };
             h_flex()
-                .w_full()
-                .pb_1()
+                .absolute()
+                .top(px(-28.))
+                .right(px(24.))
+                .px_1()
+                .py(px(2.))
                 .gap_1()
                 .items_center()
-                .justify_end()
+                .rounded(radius)
+                .bg(cx.theme().popover)
+                .border_1()
+                .border_color(border_color)
+                .shadow_sm()
                 .child(
                     pill(
                         "table-align-left",
-                        "L",
+                        tr("table.align.left"),
                         matches!(current_align, TableAlign::Left),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -460,7 +468,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 .child(
                     pill(
                         "table-align-center",
-                        "C",
+                        tr("table.align.center"),
                         matches!(current_align, TableAlign::Center),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -470,7 +478,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 .child(
                     pill(
                         "table-align-right",
-                        "R",
+                        tr("table.align.right"),
                         matches!(current_align, TableAlign::Right),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -479,20 +487,20 @@ impl<B: Hooks> RenderedEditor<B> {
                 )
                 .when(active_r > 0, |this| {
                     this.child(
-                        pill("table-del-row", "-Row", false).on_click(cx.listener(
-                            move |this, _, window, cx| {
+                        pill("table-del-row", tr("table.delete_row"), false).on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.table_delete_row(index, active_r, window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     )
                 })
                 .when(cols_count > 1, |this| {
                     this.child(
-                        pill("table-del-col", "-Col", false).on_click(cx.listener(
-                            move |this, _, window, cx| {
+                        pill("table-del-col", tr("table.delete_col"), false).on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.table_delete_col(index, active_c, window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     )
                 })
         });
@@ -527,10 +535,10 @@ impl<B: Hooks> RenderedEditor<B> {
             });
 
         let mut body = v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .gap_1()
-            .children(toolbar)
             .child(table_with_col_add);
         if editable {
             body = body.child(
@@ -559,6 +567,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child("+"),
             );
         }
+        body = body.children(toolbar);
 
         h_flex()
             .id(ElementId::NamedInteger(

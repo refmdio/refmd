@@ -2339,14 +2339,22 @@ fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
             .unwrap()
     });
 
-    // Click cell (1, 0) ("1") and edit it inline.
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let cell = ElementId::NamedInteger("rendered-table-cell".into(), 1 << 8);
-        window.click(cell, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
+    // Click cell (1, 0) ("1") and edit it inline; the table must not shift vertically.
+    let (cell_before_y, cell_after_y) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let cell = ElementId::NamedInteger("rendered-table-cell".into(), 1 << 8);
+            let before_y = window.find(cell.clone()).bounds().origin.y;
+            window.click(cell.clone(), cx);
+            window.render_frame(cx);
+            let after_y = window.find(cell).bounds().origin.y;
+            (before_y, after_y)
+        })
+        .unwrap();
+    assert!(
+        (f32::from(cell_after_y) - f32::from(cell_before_y)).abs() <= 1.0,
+        "focusing table shifted cell vertically: before={cell_before_y:?}, after={cell_after_y:?}"
+    );
     cx.read(|cx| {
         assert_eq!(rendered.read(cx).active_table_cell(), Some((1, 0)));
         assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "1");
