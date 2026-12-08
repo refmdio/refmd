@@ -2386,6 +2386,15 @@ fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
     press(cx, handle, "up");
     press(cx, handle, "up");
     cx.read(|cx| assert_eq!(rendered.read(cx).active_table_cell(), Some((0, 0))));
+    // Right at the end of header cell (0, 0) moves to (0, 1) at offset 0;
+    // Left at offset 0 moves back to (0, 0).
+    press(cx, handle, "right");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).active_table_cell(), Some((0, 1)));
+        assert_eq!(rendered.read(cx).input().read(cx).cursor(), 0);
+    });
+    press(cx, handle, "left");
+    cx.read(|cx| assert_eq!(rendered.read(cx).active_table_cell(), Some((0, 0))));
     cx.update_window(handle, |_, window, cx| {
         rendered.update(cx, |r, cx| {
             r.table_set_align(0, 0, super::rendered_markdown::TableAlign::Right, window, cx)

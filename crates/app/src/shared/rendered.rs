@@ -1344,6 +1344,18 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edit_table_cell_in_range_at(table_range, row, col, true, window, cx);
+    }
+
+    fn edit_table_cell_in_range_at(
+        &mut self,
+        table_range: Range<usize>,
+        row: usize,
+        col: usize,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only || !self.editor.read(cx).editable() || table_range.end > self.text.len() {
             return;
         }
@@ -1353,6 +1365,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let row = row.min(table.row_count().saturating_sub(1));
         let col = col.min(table.col_count().saturating_sub(1));
         let cell_text = table.cell(row, col).to_owned();
+        let caret = if at_end { cell_text.len() } else { 0 };
         self.active = None;
         self.doc_selection = None;
         self.preferred_col = None;
@@ -1364,7 +1377,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.scroll_to_caret.set(true);
         self.input.update(cx, |input, cx| {
             input.set_value(cell_text.clone(), window, cx);
-            let (l, c) = line_and_column(&cell_text, cell_text.len());
+            let (l, c) = line_and_column(&cell_text, caret);
             input.set_cursor_position(Position::new(l, c), window, cx);
             input.focus(window, cx);
         });
@@ -1756,9 +1769,6 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(active) = self.active.clone() else {
-            return false;
-        };
         let (len, cursor, has_selection, composing) = {
             let input = self.input.read(cx);
             (
@@ -1771,6 +1781,89 @@ impl<B: Hooks> RenderedEditor<B> {
         if composing || has_selection {
             return false;
         }
+        if let Some(cell) = self.active_table.clone() {
+            if cell.table_range.end > self.text.len() {
+                return false;
+            }
+            let Some(table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
+                return false;
+            };
+            let rows = table.row_count();
+            let cols = table.col_count();
+            if left && cursor == 0 {
+                if cell.col > 0 {
+                    self.edit_table_cell_in_range_at(
+                        cell.table_range,
+                        cell.row,
+                        cell.col - 1,
+                        true,
+                        window,
+                        cx,
+                    );
+                    return true;
+                }
+                if cell.row > 0 {
+                    self.edit_table_cell_in_range_at(
+                        cell.table_range,
+                        cell.row - 1,
+                        cols - 1,
+                        true,
+                        window,
+                        cx,
+                    );
+                    return true;
+                }
+                if let Some(prev) = self
+                    .units
+                    .iter()
+                    .rposition(|unit| unit.range.end < cell.table_range.start)
+                {
+                    self.active_table = None;
+                    let range = self.units[prev].range.clone();
+                    self.last_block = prev;
+                    self.edit_range(range, true, window, cx);
+                    return true;
+                }
+            } else if !left && cursor == len {
+                if cell.col + 1 < cols {
+                    self.edit_table_cell_in_range_at(
+                        cell.table_range,
+                        cell.row,
+                        cell.col + 1,
+                        false,
+                        window,
+                        cx,
+                    );
+                    return true;
+                }
+                if cell.row + 1 < rows {
+                    self.edit_table_cell_in_range_at(
+                        cell.table_range,
+                        cell.row + 1,
+                        0,
+                        false,
+                        window,
+                        cx,
+                    );
+                    return true;
+                }
+                if let Some(next) = self
+                    .units
+                    .iter()
+                    .position(|unit| unit.range.start > cell.table_range.end)
+                {
+                    self.active_table = None;
+                    let range = self.units[next].range.clone();
+                    self.last_block = next;
+                    self.edit_range(range, false, window, cx);
+                    return true;
+                }
+            }
+            return false;
+        }
+        let Some(active) = self.active.clone() else {
+            return false;
+        };
         if left && cursor == 0 {
             if let Some(prev) = self
                 .units
@@ -1779,7 +1872,20 @@ impl<B: Hooks> RenderedEditor<B> {
             {
                 let range = self.units[prev].range.clone();
                 self.last_block = prev;
-                self.edit_range(range, true, window, cx);
+                if self.units[prev].kind == LiveUnitKind::Table
+                    && let Some(table) = parse_gfm_table(&self.text[range.clone()])
+                {
+                    self.edit_table_cell_in_range_at(
+                        range,
+                        table.row_count().saturating_sub(1),
+                        table.col_count().saturating_sub(1),
+                        true,
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.edit_range(range, true, window, cx);
+                }
                 return true;
             }
         } else if !left
@@ -1791,7 +1897,11 @@ impl<B: Hooks> RenderedEditor<B> {
         {
             let range = self.units[next].range.clone();
             self.last_block = next;
-            self.edit_range(range, false, window, cx);
+            if self.units[next].kind == LiveUnitKind::Table {
+                self.edit_table_cell_in_range_at(range, 0, 0, false, window, cx);
+            } else {
+                self.edit_range(range, false, window, cx);
+            }
             return true;
         }
         false
