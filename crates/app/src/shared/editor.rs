@@ -95,6 +95,8 @@ pub struct DocumentEditor<B: Backend> {
     /// The document is being fetched, because this device did not hold it
     /// yet; nothing can be typed until it arrives.
     pending: bool,
+    /// Whether `focus_title` was requested while the document was still loading.
+    focus_title_on_load: bool,
     /// Whether this device may change the document.
     editable: bool,
     /// The plugins' commands of the editor's menu.
@@ -737,21 +739,25 @@ impl<B: Backend> DocumentEditor<B> {
         // The desktop answers at once; the web client fills the text in when
         // its worker answers.
         let mut reply = backend.document_text(workspace, resource);
-        let mut pending = false;
-        let text = match (&mut reply).now_or_never() {
-            Some(result) => {
-                pending = backend.document_pending(workspace, resource);
-                result.unwrap_or_default()
-            }
+        let (text, pending) = match (&mut reply).now_or_never() {
+            Some(result) => (
+                result.unwrap_or_default(),
+                backend.document_pending(workspace, resource),
+            ),
             None => {
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(text) = reply.await {
-                        this.update_in(cx, |this, window, cx| this.loaded(text, window, cx))
-                            .ok();
-                    }
+                    let result = reply.await;
+                    this.update_in(cx, |this, window, cx| match result {
+                        Ok(text) => this.loaded(text, window, cx),
+                        Err(_) => {
+                            this.pending = false;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
                 })
                 .detach();
-                String::new()
+                (String::new(), true)
             }
         };
         let title_value = title.to_owned();
@@ -808,6 +814,7 @@ impl<B: Backend> DocumentEditor<B> {
             remote_waiting: false,
             caret_after_merge: None,
             pending,
+            focus_title_on_load: false,
             editable: true,
             menu_commands: None,
             nvim: None,
@@ -874,15 +881,23 @@ impl<B: Backend> DocumentEditor<B> {
     fn loaded(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.pending = self.backend.document_pending(self.workspace, self.resource);
         cx.notify();
-        if self.body.read(cx).value().is_empty() {
+        if self.body.read(cx).value().is_empty() && !text.is_empty() {
+            let title_focused = self.title.focus_handle(cx).is_focused(window);
             self.body
                 .update(cx, |body, cx| body.set_value(text.clone(), window, cx));
+            if title_focused {
+                self.title
+                    .update(cx, |title, cx| title.focus(window, cx));
+            }
             self.synced_text = text;
             if self.nvim_was_focused {
                 self.sync_nvim_buffer(cx);
             }
             self.update_nvim_marks(cx);
             cx.notify();
+        }
+        if !self.pending && std::mem::take(&mut self.focus_title_on_load) {
+            self.title.update(cx, |title, cx| title.focus(window, cx));
         }
     }
 
@@ -1167,8 +1182,12 @@ impl<B: Backend> DocumentEditor<B> {
     }
 
     /// Moves focus to the title, for a document just created.
-    pub fn focus_title(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.title.update(cx, |title, cx| title.focus(window, cx));
+    pub fn focus_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            self.focus_title_on_load = true;
+        } else {
+            self.title.update(cx, |title, cx| title.focus(window, cx));
+        }
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -1441,7 +1460,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_language(window, cx);
         if self.pending {
-            // The text arrives from the server; nothing can be typed before.
+            // The text arrives asynchronously; nothing can be typed before.
             return v_flex()
                 .id("document-editor")
                 .track_focus(&self.focus)

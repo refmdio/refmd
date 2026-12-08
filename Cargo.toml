@@ -76,6 +76,48 @@ opt-level = 3
 [profile.dev.package.hybrid-array]
 opt-level = 3
 
+# Text shaping, glyph rasterization, rope editing, and Markdown syntax
+# highlighting run on every line when opening a document; at opt-level = 0
+# in dev WASM, opening a blog-length note takes several seconds.
+[profile.dev.package.cosmic-text]
+opt-level = 3
+
+[profile.dev.package.harfrust]
+opt-level = 3
+
+[profile.dev.package.swash]
+opt-level = 3
+
+[profile.dev.package.skrifa]
+opt-level = 3
+
+[profile.dev.package.read-fonts]
+opt-level = 3
+
+[profile.dev.package.ttf-parser]
+opt-level = 3
+
+[profile.dev.package.ropey]
+opt-level = 3
+
+[profile.dev.package.syntect]
+opt-level = 3
+
+[profile.dev.package.fancy-regex]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.unicode-bidi]
+opt-level = 3
+
+[profile.dev.package.unicode-linebreak]
+opt-level = 3
+
+[profile.dev.package.refmd-markdown]
+opt-level = 3
+
 # The web client's release build: a smaller download (requirements, section
 # 2.3) at a small cost in speed. The name section is stripped.
 [profile.web-release]
