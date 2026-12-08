@@ -849,6 +849,28 @@ impl<B: Hooks> RenderedEditor<B> {
                 .position(|unit| unit.range.start > active.end)
         };
         let Some(index) = next else {
+            // At the bottom of a closed multi-line block (Code / Table /
+            // FrontMatter) at the end of the document, pressing Down creates a
+            // new blank line below so the user can always exit the block.
+            if !up
+                && self.editor.read(cx).editable()
+                && self
+                    .units
+                    .iter()
+                    .any(|u| unit_overlaps_active(u, &active) && u.kind.is_multiline_block())
+            {
+                let mut next_text = self.text.clone();
+                if !next_text.ends_with('\n') {
+                    next_text.push('\n');
+                }
+                let end = next_text.len();
+                self.set_text_local(next_text.clone());
+                self.editor
+                    .update(cx, |editor, cx| editor.replace_text(next_text, window, cx));
+                self.last_block = self.units.len().saturating_sub(1);
+                self.edit_range_at(end..end, 0, window, cx);
+                return true;
+            }
             return false;
         };
         let range = self.units[index].range.clone();
@@ -1113,7 +1135,14 @@ impl<B: Hooks> RenderedEditor<B> {
             .filter(|u| unit_overlaps_active(u, &active))
             .collect();
 
-        if overlapping.iter().any(|u| u.kind.is_multiline_block()) {
+        // Keep multi-line blocks (Code, Table, FrontMatter) whole while the
+        // caret is still inside that block; once the caret moves onto a line
+        // outside the block (e.g. pressing Enter after a closing ``` fence),
+        // release the completed block and focus the new line.
+        if overlapping
+            .iter()
+            .any(|u| u.kind.is_multiline_block() && doc_cursor >= u.range.start && doc_cursor <= u.range.end)
+        {
             return;
         }
 

@@ -2020,3 +2020,50 @@ fn rendered_shift_arrows_and_select_all_select_across_lines(cx: &mut TestAppCont
         assert_eq!(rendered.read(cx).text(), "");
     });
 }
+
+/// Pressing Enter after a closing code fence (or Down on the closing fence at
+/// the end of the document) exits the code block onto a new line below.
+#[gpui_kit::test]
+fn rendered_can_exit_fenced_code_block_with_enter_or_down(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend
+        .texts
+        .borrow_mut()
+        .insert(ALPHA, "```rust\nfn main() {}\n```".into());
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // 1. Enter after closing fence releases the code block onto a new line.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.edit_block(0, true, window, cx));
+        window.render_frame(cx);
+        window.input("\n", cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
+        assert_eq!(rendered.read(cx).units().len(), 2);
+    });
+
+    // 2. Backspace merges back, then pressing Down on the closing fence also
+    // creates a new line below and exits the code block.
+    press(cx, handle, "backspace");
+    press(cx, handle, "down");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
+        assert_eq!(rendered.read(cx).units().len(), 2);
+    });
+}
