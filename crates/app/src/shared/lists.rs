@@ -163,15 +163,81 @@ fn line_at(text: &str, at: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// Enter at byte offset `caret`: the next item, with the same indentation
-/// and the next marker, or the end of the list when the item is empty, with
-/// a blank line after the list, so that what follows is a paragraph of its
-/// own rather than more of the last item.
-/// `None` where Enter only breaks the line: outside lists and quotes, or with
-/// the caret before the item's text.
+/// Returns `(indent_bytes, fence_char, fence_count, info_trimmed)` if `line`
+/// is a Markdown code fence delimiter (` ``` ` or `~~~`).
+fn fence_line(line: &str) -> Option<(usize, u8, usize, &str)> {
+    let trimmed = line.trim_start_matches(' ');
+    let indent = line.len() - trimmed.len();
+    if indent > 3 {
+        return None;
+    }
+    let ch = *trimmed.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == ch).count();
+    if count < 3 {
+        return None;
+    }
+    let rest = trimmed[count..].trim();
+    if ch == b'`' && rest.contains('`') {
+        return None;
+    }
+    Some((indent, ch, count, rest))
+}
+
+/// Whether `prefix_text` (everything before the current line) ends inside an
+/// unclosed fenced code block.
+fn inside_open_fence(prefix_text: &str) -> bool {
+    let mut open: Option<(u8, usize)> = None;
+    for raw in prefix_text.split('\n') {
+        let line = raw.trim_end_matches('\r');
+        if let Some((ch, count)) = open {
+            if let Some((_, c, n, rest)) = fence_line(line)
+                && c == ch
+                && n >= count
+                && rest.is_empty()
+            {
+                open = None;
+            }
+        } else if let Some((_, ch, count, _)) = fence_line(line) {
+            open = Some((ch, count));
+        }
+    }
+    open.is_some()
+}
+
+/// Whether `suffix_text` (everything after the current line) already contains
+/// a matching closing fence.
+fn has_closing_fence(suffix_text: &str, ch: u8, count: usize) -> bool {
+    for raw in suffix_text.split('\n').skip(1) {
+        let line = raw.trim_end_matches('\r');
+        if let Some((_, c, n, rest)) = fence_line(line) {
+            return c == ch && n >= count && rest.is_empty();
+        }
+    }
+    false
+}
+
+/// Enter at byte offset `caret`: auto-closes an unclosed fenced code block
+/// (` ``` ` / ` ```lang ` / `~~~`), or continues/ends a list item or quote.
+/// `None` where Enter only breaks the line.
 pub fn enter(text: &str, caret: usize) -> Option<Edit> {
     let (start, end) = line_at(text, caret);
     let line = &text[start..end];
+    if caret == end
+        && let Some((indent, ch, count, _)) = fence_line(line)
+        && !inside_open_fence(&text[..start])
+        && !has_closing_fence(&text[end..], ch, count)
+    {
+        let fence: String = std::iter::repeat_n(ch as char, count).collect();
+        let inserted = format!("\n\n{}{fence}", &line[..indent]);
+        return Some(Edit {
+            range: caret..caret,
+            caret: caret + 1,
+            text: inserted,
+        });
+    }
     let prefix = prefix(line)?;
     if caret < start + prefix.len() {
         return None;
@@ -341,5 +407,21 @@ mod tests {
             press_tab("- 日本|語", false).as_deref(),
             Some("  - 日本|語")
         );
+    }
+
+    #[test]
+    fn auto_closes_unclosed_code_fences_on_enter() {
+        assert_eq!(
+            press_enter("```rust|").as_deref(),
+            Some("```rust\n|\n```")
+        );
+        assert_eq!(press_enter("```|").as_deref(), Some("```\n|\n```"));
+        assert_eq!(
+            press_enter("  ~~~mermaid|").as_deref(),
+            Some("  ~~~mermaid\n|\n  ~~~")
+        );
+        // Do not auto-close on a closing fence or when already closed below.
+        assert_eq!(press_enter("```rust\nfn a() {}\n```|"), None);
+        assert_eq!(press_enter("```rust|\nfn a() {}\n```"), None);
     }
 }
