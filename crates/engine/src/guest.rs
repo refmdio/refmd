@@ -334,6 +334,8 @@ impl GuestEngine {
         let mut changes = Changes::default();
         // Excerpts of one key batch share its position; each is a part.
         let mut previous: Option<(u64, i64)> = None;
+        let mut rows = Vec::with_capacity(batch.objects.len());
+        let mut max_position: Option<u64> = None;
         for stored in &batch.objects {
             let part = match previous {
                 Some((position, part)) if position == stored.position => part + 1,
@@ -342,11 +344,17 @@ impl GuestEngine {
             previous = Some((stored.position, part));
             let status = self.evaluate(&stored.object, &mut changes)?;
             let resource = content_resource(&stored.object);
+            max_position = Some(max_position.map_or(stored.position, |m| m.max(stored.position)));
+            rows.push((stored, part, status, resource));
+        }
+        if !rows.is_empty() {
             self.store.transaction(|transaction| -> Result<(), Error> {
-                transaction.execute(
+                let mut insert_obj = transaction.prepare_cached(
                     "INSERT OR IGNORE INTO objects (scope_kind, scope_id, position, part, object_type, object, stored_at, resource, status)
                      VALUES (?1, ?2, ?3, ?9, ?4, ?5, ?6, ?7, ?8)",
-                    params![
+                )?;
+                for (stored, part, status, resource) in rows {
+                    insert_obj.execute(params![
                         kind,
                         id.to_vec(),
                         stored.position as i64,
@@ -356,13 +364,15 @@ impl GuestEngine {
                         resource.map(|resource| resource.0.to_vec()),
                         status as i64,
                         part
-                    ],
-                )?;
-                transaction.execute(
-                    "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (scope_kind, scope_id) DO UPDATE SET position = max(position, excluded.position)",
-                    params![kind, id.to_vec(), stored.position as i64],
-                )?;
+                    ])?;
+                }
+                if let Some(pos) = max_position {
+                    transaction.execute(
+                        "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (?1, ?2, ?3)
+                         ON CONFLICT (scope_kind, scope_id) DO UPDATE SET position = max(position, excluded.position)",
+                        params![kind, id.to_vec(), pos as i64],
+                    )?;
+                }
                 Ok(())
             })?;
         }
@@ -547,14 +557,67 @@ impl GuestEngine {
             changes.workspaces.insert(self.workspace);
         }
         self.anchored = anchored;
-        for resource in received {
-            for (_, object) in self.content_objects(resource)? {
-                if let Ok(AnyObject::UpdateBatch(batch)) = object.parse() {
-                    // A change that does not open stays unread.
-                    let _ = self.import(&batch);
-                }
+        if !received.is_empty() {
+            let mut per_resource = Vec::with_capacity(received.len());
+            for resource in received {
+                per_resource.push((resource, self.content_objects(resource)?));
             }
-            changes.documents.insert((self.workspace, resource));
+            let workspace = self.workspace;
+            let certificate_hash = self.certificate_hash;
+            let view = self.view.as_ref();
+            self.store.transaction(|transaction| -> Result<(), Error> {
+                let Some(view) = view else {
+                    return Ok(());
+                };
+                let context = Context::new(view.log(), view.directory());
+                for (resource, objects) in &per_resource {
+                    let mut document =
+                        document::load(transaction, workspace, *resource, &certificate_hash)?;
+                    let mut changed = false;
+                    let mut key_cache: BTreeMap<u64, Option<[u8; 32]>> = BTreeMap::new();
+                    for (_, object) in objects {
+                        let Ok(AnyObject::UpdateBatch(batch)) = object.parse() else {
+                            continue;
+                        };
+                        let header = &batch.tbs.header;
+                        if header.signer.certificate == certificate_hash {
+                            continue;
+                        }
+                        let key = match key_cache.get(&header.key_version) {
+                            Some(cached) => *cached,
+                            None => {
+                                let loaded = document::resource_key(
+                                    transaction,
+                                    workspace,
+                                    header.resource,
+                                    header.key_version,
+                                )?;
+                                key_cache.insert(header.key_version, loaded);
+                                loaded
+                            }
+                        };
+                        let Some(key) = key else {
+                            continue;
+                        };
+                        let Ok(signer) = context.signer(&header.signer) else {
+                            continue;
+                        };
+                        if let Ok(true) = document::import_unsaved(
+                            &mut document,
+                            &batch,
+                            signer.signing_key,
+                            &key,
+                        ) {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        document::save(transaction, workspace, *resource, &mut document)?;
+                    }
+                    changes.documents.insert((workspace, *resource));
+                }
+                Ok(())
+            })?;
         }
         Ok(changes)
     }
@@ -696,20 +759,25 @@ impl GuestEngine {
         let mut changes = Changes::default();
         loop {
             let pending = self.objects_with_status(Status::Pending, None)?;
-            let mut progressed = false;
+            let mut updates = Vec::new();
             for (row, object) in pending {
                 let status = self.evaluate(&object, &mut changes)?;
                 if status != Status::Pending {
-                    progressed = true;
-                    self.store.connection().execute(
-                        "UPDATE objects SET status = ?1 WHERE scope_kind = ?2 AND scope_id = ?3 AND rowid = ?4",
-                        params![status as i64, kind, id.to_vec(), row as i64],
-                    )?;
+                    updates.push((row, status));
                 }
             }
-            if !progressed {
+            if updates.is_empty() {
                 break;
             }
+            self.store.transaction(|transaction| -> Result<(), Error> {
+                let mut stmt = transaction.prepare_cached(
+                    "UPDATE objects SET status = ?1 WHERE scope_kind = ?2 AND scope_id = ?3 AND rowid = ?4",
+                )?;
+                for (row, status) in updates {
+                    stmt.execute(params![status as i64, kind, id.to_vec(), row as i64])?;
+                }
+                Ok(())
+            })?;
         }
         changes.extend(self.receive_keys()?);
         Ok(changes)
