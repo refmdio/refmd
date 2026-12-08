@@ -495,10 +495,11 @@ defmodule RefmdWeb.PublicationController do
         grid-column: 3;
         display: block;
         position: sticky;
-        top: 2.5rem;
+        top: 4rem;
         align-self: start;
+        margin-top: 4.5rem;
         width: 14rem;
-        max-height: calc(100vh - 5rem);
+        max-height: calc(100vh - 6rem);
         overflow-y: auto;
         padding-left: 1rem;
         border-left: 1px solid var(--border);
