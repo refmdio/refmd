@@ -129,7 +129,7 @@ impl<B: Hooks> Render for NvimConfigEditor<B> {
             .child(
                 h_flex()
                     .w_full()
-                    .h(rems(2.75))
+                    .h(rems(super::shell::HEADER))
                     .flex_none()
                     .px_4()
                     .gap_3()
