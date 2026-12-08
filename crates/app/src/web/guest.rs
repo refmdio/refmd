@@ -649,11 +649,27 @@ impl GuestView {
         update: crate::shared::model::PresenceUpdate,
         cx: &mut Context<Self>,
     ) {
-        if self.edited(cx) != Some((update.workspace, update.resource)) {
+        let document = (update.workspace, update.resource);
+        if self.edited(cx) != Some(document) {
             return;
         }
-        self.peers.update(update);
+        let device = update.device.clone();
+        let joined = self.peers.update(update);
         self.show_carets(cx);
+        if let Some(label_id) = joined {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::shared::presence::BADGE_DURATION)
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.peers.hide_label(document, &device, label_id) {
+                        this.show_carets(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Draws others' carets and selections in the editor.

@@ -1991,9 +1991,23 @@ impl<B: Hooks> Workbench<B> {
 
     fn presence_arrived(&mut self, update: PresenceUpdate, cx: &mut Context<Self>) {
         let document = (update.workspace, update.resource);
-        self.editing.peers.update(update);
+        let device = update.device.clone();
+        let joined = self.editing.peers.update(update);
         self.show_carets(document, cx);
         cx.notify();
+        if let Some(label_id) = joined {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(presence::BADGE_DURATION).await;
+                this.update(cx, |this, cx| {
+                    if this.editing.peers.hide_label(document, &device, label_id) {
+                        this.show_carets(document, cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn heartbeat(&mut self, cx: &mut Context<Self>) {

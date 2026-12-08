@@ -584,6 +584,21 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
         assert!(at.size.height > gpui_kit::px(0.));
     });
 
+    // After a few seconds, the inline caret badge hides while the caret and
+    // collaborator list entry stay active.
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let carets = wb.carets((WORKSPACE, BETA));
+        assert_eq!(carets.len(), 1);
+        assert_eq!(carets[0].name, "ana@example.com");
+        assert!(!carets[0].show_label);
+        let editor = wb.editor().unwrap().read(cx);
+        assert_eq!(editor.carets().len(), 1);
+        assert!(editor.carets()[0].name.is_empty());
+    });
+
     // Rendered editing draws it too; a caret not repeated disappears.
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_mode(Mode::Rendered, window, cx)

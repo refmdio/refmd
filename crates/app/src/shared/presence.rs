@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::TextDecoration;
@@ -20,6 +21,9 @@ use super::model::{ItemId, PresenceUpdate};
 pub const HEARTBEAT_SECONDS: u64 = 10;
 /// A caret not repeated for this many heartbeats is no longer shown.
 const STALE_TICKS: u64 = 3;
+/// How long a collaborator's name badge stays visible beside their caret after
+/// they first appear in a document.
+pub const BADGE_DURATION: Duration = Duration::from_secs(3);
 
 /// Another person's caret in a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +35,9 @@ pub struct Caret {
     pub head: usize,
     /// The index of the person's color.
     pub color: usize,
+    /// Whether the inline name badge beside the caret is currently shown.
+    pub show_label: bool,
+    label_id: u64,
     seen: u64,
 }
 
@@ -47,27 +54,62 @@ pub struct Peers {
     documents: BTreeMap<(ItemId, ItemId), BTreeMap<String, Caret>>,
     /// Colors handed out so far, so that a device keeps its color.
     colors: BTreeMap<String, usize>,
+    next_label_id: u64,
     tick: u64,
 }
 
 impl Peers {
-    pub fn update(&mut self, update: PresenceUpdate) {
+    /// Records a peer's caret update. Returns `Some(label_id)` when the peer
+    /// newly appeared in this document so the caller can hide its inline name
+    /// badge after [`BADGE_DURATION`].
+    pub fn update(&mut self, update: PresenceUpdate) -> Option<u64> {
         let next = self.colors.len();
         let color = *self.colors.entry(update.device.clone()).or_insert(next);
-        self.documents
+        let carets = self
+            .documents
             .entry((update.workspace, update.resource))
-            .or_default()
-            .insert(
-                update.device.clone(),
-                Caret {
-                    device: update.device,
-                    name: update.person.name(),
-                    anchor: update.anchor,
-                    head: update.head,
-                    color,
-                    seen: self.tick,
-                },
-            );
+            .or_default();
+        if let Some(existing) = carets.get_mut(&update.device) {
+            existing.name = update.person.name();
+            existing.anchor = update.anchor;
+            existing.head = update.head;
+            existing.color = color;
+            existing.seen = self.tick;
+            return None;
+        }
+        self.next_label_id = self.next_label_id.wrapping_add(1);
+        let label_id = self.next_label_id;
+        carets.insert(
+            update.device.clone(),
+            Caret {
+                device: update.device,
+                name: update.person.name(),
+                anchor: update.anchor,
+                head: update.head,
+                color,
+                show_label: true,
+                label_id,
+                seen: self.tick,
+            },
+        );
+        Some(label_id)
+    }
+
+    /// Hides the inline name badge for `device` in `document` if it still
+    /// matches `label_id`. Returns whether the visibility changed.
+    pub fn hide_label(&mut self, document: (ItemId, ItemId), device: &str, label_id: u64) -> bool {
+        let Some(caret) = self
+            .documents
+            .get_mut(&document)
+            .and_then(|carets| carets.get_mut(device))
+        else {
+            return false;
+        };
+        if caret.label_id == label_id && caret.show_label {
+            caret.show_label = false;
+            return true;
+        }
+        false
     }
 
     /// Advances the clock by one heartbeat, dropping carets that were not
@@ -174,7 +216,11 @@ pub fn caret_marks(text: &str, start: usize, carets: &[Caret], cx: &App) -> Vec<
         .map(|caret| CaretMark {
             at: byte_offset(text, caret.head - start),
             color: color(caret.color, cx),
-            name: badge_label(&caret.name),
+            name: if caret.show_label {
+                badge_label(&caret.name)
+            } else {
+                SharedString::default()
+            },
         })
         .collect()
 }
