@@ -465,3 +465,72 @@ fn a_guest_reads_what_was_written_before_a_device_was_removed() {
         assert_eq!(guest.document_text(plan).unwrap(), "Hello", "{link:?}");
     }
 }
+
+#[test]
+fn link_is_not_treated_as_revoked_mid_catch_up() {
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let doc = alice
+        .create_document(workspace, "Note", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, doc, "Shared body", 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let link = alice
+        .create_share_link(workspace, doc, ShareLevel::View, None, 5)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let mut guest = join(&mut server, &alice, workspace, link);
+    let full = server.guest_batch(
+        guest.workspace(),
+        guest.link(),
+        guest.certificate_hash(),
+        0,
+    );
+    // Simulate a multi-page catch-up where page 1 ends before the
+    // CreateShareLink authorization entry and LinkKeys arrive.
+    let split = full
+        .objects
+        .iter()
+        .position(|stored| stored.object.object_type.value() == 21)
+        .expect("LinkKeys object")
+        .saturating_sub(1);
+    assert!(split > 0, "first page must contain earlier entries");
+
+    let page1 = refmd_protocol::sync::ObjectBatch {
+        objects: full.objects[..split].to_vec(),
+        caught_up: false,
+    };
+    let page2 = refmd_protocol::sync::ObjectBatch {
+        objects: full.objects[split..].to_vec(),
+        caught_up: true,
+    };
+
+    guest.ingest(&page1).unwrap();
+    for account in guest.missing_accounts().unwrap() {
+        for record in server.account_records(account) {
+            guest.add_account_record(&record).unwrap();
+        }
+    }
+    guest.retry_pending().unwrap();
+    assert!(
+        guest.view().is_some(),
+        "page 1 established the workspace view"
+    );
+    assert!(
+        !guest.revoked(),
+        "link must not look revoked before its CreateShareLink entry arrives"
+    );
+
+    guest.ingest(&page2).unwrap();
+    guest.retry_pending().unwrap();
+    assert!(!guest.revoked());
+    assert!(guest.anchored());
+    assert_eq!(guest.document_text(doc).unwrap(), "Shared body");
+}

@@ -309,7 +309,7 @@ impl GuestEngine {
                 .current()
                 .links()
                 .get(&self.link)
-                .is_none_or(|link| link.revoked())
+                .is_some_and(|link| link.revoked())
         })
     }
 

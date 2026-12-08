@@ -299,7 +299,7 @@ async fn joined(context: &Context, signals: &mut Signals, socket: &Socket) -> Re
                     let mut changes = context.with(|engine| engine.ingest(&batch))?;
                     changes.extend(fetch_accounts(context, &channel, caught_up).await?);
                     context.changed(changes);
-                    if context.engine.borrow().revoked() {
+                    if caught_up && context.engine.borrow().revoked() {
                         return Ok(Exit::Revoked);
                     }
                 }
