@@ -132,7 +132,21 @@ impl GuestView {
                 .default_value(name_value)
         });
         let tree_state = cx.new(|cx| TreeState::new(cx));
+        let this = cx.entity().downgrade();
+        let handle = window.window_handle();
+        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle {
+                return;
+            }
+            let handled = this
+                .update(cx, |this, cx| this.intercept(&event.keystroke, window, cx))
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
         let subscriptions = vec![
+            interceptor,
             cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_name(window, cx),
                 _ => {}
@@ -410,6 +424,13 @@ impl GuestView {
             },
         ));
 
+        let rendered_input = rendered.read(cx).input().clone();
+        doc_subscriptions.push(cx.observe(&rendered_input, |this, _, cx| {
+            if this.editable() {
+                this.selection_moved(cx);
+            }
+        }));
+
         let body = editor.read(cx).body().clone();
         doc_subscriptions.push(cx.observe(&body, |this, body, cx| {
             if this.editable() {
@@ -436,6 +457,27 @@ impl GuestView {
         self.narrow_pane = NarrowPane::Document;
         self.apply_marks(cx);
         cx.notify();
+    }
+
+    /// Handles rendered-editing keystrokes (cross-line cursor navigation,
+    /// selection, block merging, table navigation, and formatting shortcuts)
+    /// using the same `RenderedEditor::intercept_keystroke` path as the main
+    /// workbench.
+    fn intercept(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mode != ViewMode::Rendered {
+            return false;
+        }
+        let Some(rendered) = self.open.as_ref().map(|open| open.rendered.clone()) else {
+            return false;
+        };
+        rendered.update(cx, |rendered, cx| {
+            rendered.intercept_keystroke(keystroke, false, false, window, cx)
+        })
     }
 
     fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1074,7 +1116,15 @@ impl GuestView {
             .bg(cx.theme().background)
             .child(self.render_pane_header(show_side_toggles, cx))
             .child(self.render_view_header(cx))
-            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(content),
+            )
             .into_any_element()
     }
 
@@ -1302,9 +1352,12 @@ impl Render for GuestView {
         // Keep the active comment thread synced with the caret position.
         if let (Some((comments, _)), Some(open)) = (&self.comments, &self.open) {
             let body = open.editor.read(cx).body().read(cx);
-            let caret = body.value()[..body.cursor().min(body.value().len())]
-                .chars()
-                .count();
+            let value = body.value();
+            let mut end = body.cursor().min(value.len());
+            while end > 0 && !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            let caret = value[..end].chars().count();
             comments.update(cx, |comments, cx| comments.caret(caret, cx));
         }
 

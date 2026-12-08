@@ -1073,6 +1073,151 @@ impl<B: Hooks> RenderedEditor<B> {
         self.focus.is_focused(window) || self.input.focus_handle(cx).is_focused(window)
     }
 
+    /// Handles rendered-editing keystrokes (cross-line cursor navigation,
+    /// selection, block merging, table navigation, and formatting shortcuts)
+    /// before GPUI key bindings run. Returns `true` when handled.
+    pub fn intercept_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        nvim_enabled: bool,
+        nvim_claims_ctrl: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let plain = keystroke.modifiers == Modifiers::default();
+        // Cross-line selection handling in Rendered mode (when Neovim is off).
+        if !nvim_enabled && self.is_focused(window, cx) {
+            let shift_only = keystroke.modifiers.shift
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform;
+            let secondary = keystroke.modifiers.secondary(cx)
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.shift;
+            if secondary && keystroke.key == "a" {
+                return self.select_all(window, cx);
+            }
+            if shift_only {
+                match keystroke.key.as_str() {
+                    "up" | "down" => {
+                        let up = keystroke.key == "up";
+                        if self.extend_selection_vertical(up, window, cx) {
+                            return true;
+                        }
+                    }
+                    "left" | "right" => {
+                        let left = keystroke.key == "left";
+                        if self.extend_selection_horizontal(left, window, cx) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if self.has_doc_selection() {
+                if secondary {
+                    match keystroke.key.as_str() {
+                        "c" => return self.copy_doc_selection(cx),
+                        "x" => return self.replace_doc_selection("", true, window, cx),
+                        _ => {}
+                    }
+                }
+                match (plain, keystroke.key.as_str()) {
+                    (true, "backspace" | "delete") => {
+                        return self.replace_doc_selection("", false, window, cx);
+                    }
+                    (true, "up" | "left") => {
+                        return self.collapse_doc_selection(true, window, cx);
+                    }
+                    (true, "down" | "right") => {
+                        return self.collapse_doc_selection(false, window, cx);
+                    }
+                    (true, "escape") => {
+                        self.stop_editing(window, cx);
+                        return true;
+                    }
+                    (true, "enter") => {
+                        return self.replace_doc_selection("\n", false, window, cx);
+                    }
+                    _ => {
+                        if !keystroke.modifiers.control
+                            && !keystroke.modifiers.alt
+                            && !keystroke.modifiers.platform
+                            && let Some(ch) = keystroke.key_char.as_deref()
+                            && !ch.is_empty()
+                            && !ch.chars().all(char::is_control)
+                        {
+                            return self.replace_doc_selection(ch, false, window, cx);
+                        }
+                    }
+                }
+            }
+        }
+        // Enter starts editing a document drawn rendered (when Neovim is off).
+        if !nvim_enabled
+            && plain
+            && keystroke.key == "enter"
+            && self.focus.is_focused(window)
+        {
+            self.resume(window, cx);
+            return true;
+        }
+        if self.input.focus_handle(cx).is_focused(window) {
+            let secondary = keystroke.modifiers.secondary(cx) && !keystroke.modifiers.alt;
+            if secondary && !nvim_claims_ctrl {
+                let marker = match (keystroke.modifiers.shift, keystroke.key.as_str()) {
+                    (false, "b") => Some("**"),
+                    (false, "i") => Some("*"),
+                    (false, "`") => Some("`"),
+                    (true, "x") => Some("~~"),
+                    _ => None,
+                };
+                if let Some(marker) = marker {
+                    return self.toggle_format(marker, window, cx);
+                }
+            }
+            if !nvim_enabled {
+                let shift_only = keystroke.modifiers.shift
+                    && !keystroke.modifiers.control
+                    && !keystroke.modifiers.alt
+                    && !keystroke.modifiers.platform;
+                if (plain || shift_only)
+                    && keystroke.key == "tab"
+                    && self.table_tab(shift_only, window, cx)
+                {
+                    return true;
+                }
+                if (plain || shift_only)
+                    && keystroke.key == "enter"
+                    && self.table_enter(shift_only, window, cx)
+                {
+                    return true;
+                }
+                match (plain, keystroke.key.as_str()) {
+                    (true, "up" | "down") => {
+                        let up = keystroke.key == "up";
+                        return self.navigate(up, window, cx);
+                    }
+                    (true, "left" | "right") => {
+                        let left = keystroke.key == "left";
+                        return self.navigate_horizontal(left, window, cx);
+                    }
+                    (true, "backspace") => return self.merge_backward(window, cx),
+                    (true, "delete") => return self.merge_forward(window, cx),
+                    (true, "escape") => {
+                        self.stop_editing(window, cx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
     /// Forwards keystrokes to the document's Neovim runtime when Neovim mode
     /// is enabled.
     fn handle_nvim_key(
