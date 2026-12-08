@@ -1405,6 +1405,94 @@ impl<B: Hooks> Workbench<B> {
             .active_tab()
             .and_then(|open| open.rendered.clone())
             .filter(|_| self.mode() == Some(Mode::Rendered));
+        // Cross-line selection handling in Rendered mode (when Neovim is off).
+        if let Some(rendered) = &rendered
+            && !self.nvim_enabled
+            && rendered.read(cx).is_focused(window, cx)
+        {
+            let shift_only = keystroke.modifiers.shift
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform;
+            let secondary = keystroke.modifiers.secondary(cx)
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.shift;
+            if secondary && keystroke.key == "a" {
+                return rendered.update(cx, |r, cx| r.select_all(window, cx));
+            }
+            if shift_only {
+                match keystroke.key.as_str() {
+                    "up" | "down" => {
+                        let up = keystroke.key == "up";
+                        if rendered.update(cx, |r, cx| r.extend_selection_vertical(up, window, cx))
+                        {
+                            return true;
+                        }
+                    }
+                    "left" | "right" => {
+                        let left = keystroke.key == "left";
+                        if rendered
+                            .update(cx, |r, cx| r.extend_selection_horizontal(left, window, cx))
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if rendered.read(cx).has_doc_selection() {
+                if secondary {
+                    match keystroke.key.as_str() {
+                        "c" => return rendered.update(cx, |r, cx| r.copy_doc_selection(cx)),
+                        "x" => {
+                            return rendered.update(cx, |r, cx| {
+                                r.replace_doc_selection("", true, window, cx)
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                match (plain, keystroke.key.as_str()) {
+                    (true, "backspace" | "delete") => {
+                        return rendered.update(cx, |r, cx| {
+                            r.replace_doc_selection("", false, window, cx)
+                        });
+                    }
+                    (true, "up" | "left") => {
+                        return rendered.update(cx, |r, cx| {
+                            r.collapse_doc_selection(true, window, cx)
+                        });
+                    }
+                    (true, "down" | "right") => {
+                        return rendered.update(cx, |r, cx| {
+                            r.collapse_doc_selection(false, window, cx)
+                        });
+                    }
+                    (true, "escape") => {
+                        rendered.update(cx, |r, cx| r.stop_editing(window, cx));
+                        return true;
+                    }
+                    (true, "enter") => {
+                        return rendered.update(cx, |r, cx| {
+                            r.replace_doc_selection("\n", false, window, cx)
+                        });
+                    }
+                    _ => {
+                        if !keystroke.modifiers.control
+                            && !keystroke.modifiers.alt
+                            && !keystroke.modifiers.platform
+                            && let Some(ch) = keystroke.key_char.as_deref()
+                            && !ch.is_empty()
+                            && !ch.chars().all(char::is_control)
+                        {
+                            return rendered.update(cx, |r, cx| {
+                                r.replace_doc_selection(ch, false, window, cx)
+                            });
+                        }
+                    }
+                }
+            }
+        }
         // Enter starts editing a document drawn rendered (when Neovim is off).
         if let Some(rendered) = &rendered
             && !self.nvim_enabled

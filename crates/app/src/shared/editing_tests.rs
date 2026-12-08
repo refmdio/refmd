@@ -1967,3 +1967,56 @@ fn rendered_click_has_zero_vertical_jump_and_accurate_caret(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+/// Normal (non-Neovim) mode in Rendered editing supports Shift+Up/Down/Left/Right
+/// cross-line selection, Ctrl+A select-all, Copy, and Backspace deletion.
+#[gpui_kit::test]
+fn rendered_shift_arrows_and_select_all_select_across_lines(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // Start at the end of "First paragraph" (unit 2) and press Shift+Up twice
+    // to select across the blank line into "# Alpha".
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let r = wb.active_tab().unwrap().rendered.clone().unwrap();
+        r.update(cx, |r, cx| r.edit_block(1, true, window, cx));
+    });
+    press(cx, handle, "shift-up");
+    press(cx, handle, "shift-up");
+    cx.read(|cx| {
+        let sel = rendered.read(cx).doc_selection_range().unwrap();
+        assert_eq!(sel, 7.."# Alpha\n\nFirst paragraph".len());
+    });
+
+    // Backspace deletes the entire cross-line selection and updates the doc.
+    press(cx, handle, "backspace");
+    cx.read(|cx| {
+        assert!(!rendered.read(cx).has_doc_selection());
+        assert_eq!(rendered.read(cx).text(), "# Alpha\n\n- one\n- two");
+    });
+
+    // Ctrl/Cmd+A selects the entire document, and Backspace clears it.
+    press(cx, handle, "secondary-a");
+    cx.read(|cx| {
+        let sel = rendered.read(cx).doc_selection_range().unwrap();
+        assert_eq!(sel, 0.."# Alpha\n\n- one\n- two".len());
+    });
+    press(cx, handle, "backspace");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).text(), "");
+    });
+}
