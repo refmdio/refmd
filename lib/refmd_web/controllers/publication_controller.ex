@@ -483,14 +483,21 @@ defmodule RefmdWeb.PublicationController do
     .toc-list a:hover { color: var(--accent); }
     @media (min-width: 1080px) {
       .page-shell.has-toc {
-        grid-template-columns: minmax(0, 46rem) 14rem;
-        align-items: start;
+        max-width: none;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 48rem) minmax(14rem, 1fr);
+        gap: 2.5rem;
+      }
+      .page-shell.has-toc .doc-main {
+        grid-column: 2;
       }
       .toc-mobile { display: none; }
-      .toc-sidebar { display: block; }
-      .toc-sticky {
+      .toc-sidebar {
+        grid-column: 3;
+        display: block;
         position: sticky;
         top: 2.5rem;
+        align-self: start;
+        width: 14rem;
         max-height: calc(100vh - 5rem);
         overflow-y: auto;
         padding-left: 1rem;
