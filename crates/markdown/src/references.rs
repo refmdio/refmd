@@ -52,12 +52,13 @@ pub struct Embed {
     pub offset: usize,
 }
 
-/// A Markdown image (`![alt](url)` or `![alt|300](url)`).
+/// A Markdown image (`![alt](url)`, `![alt|300](url)`, or `![alt|300x200](url)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageRef {
     pub alt: String,
     pub url: String,
     pub width: Option<u32>,
+    pub height: Option<u32>,
     pub offset: usize,
 }
 
@@ -91,11 +92,12 @@ pub fn parse_image_line(line: &str) -> Option<ImageRef> {
     if url.is_empty() || url.contains(')') {
         return None;
     }
-    let (alt, width) = split_alt_width(raw_alt);
+    let (alt, width, height) = split_alt_size(raw_alt);
     Some(ImageRef {
         alt,
         url: url.to_owned(),
         width,
+        height,
         offset: 0,
     })
 }
@@ -126,19 +128,33 @@ fn parse_embed_inner(inner: &str, offset: usize) -> Embed {
     }
 }
 
-fn split_alt_width(raw_alt: &str) -> (String, Option<u32>) {
+/// Splits trailing `|WIDTH` or `|WIDTHxHEIGHT` size notation from an image's
+/// alt text.
+pub fn split_alt_size(raw_alt: &str) -> (String, Option<u32>, Option<u32>) {
     if let Some((left, right)) = raw_alt.rsplit_once('|')
-        && let Some(w) = parse_width_spec(right.trim())
+        && let Some((w, h)) = parse_size_spec(right.trim())
     {
-        return (left.trim().to_owned(), Some(w));
+        return (left.trim().to_owned(), Some(w), h);
     }
-    (raw_alt.to_owned(), None)
+    (raw_alt.to_owned(), None, None)
+}
+
+/// Parses `WIDTH` or `WIDTHxHEIGHT` (case-insensitive `x`) within 16..=4096 px.
+pub fn parse_size_spec(spec: &str) -> Option<(u32, Option<u32>)> {
+    if let Some((w_str, h_str)) = spec.split_once(['x', 'X']) {
+        let w: u32 = w_str.trim().parse().ok()?;
+        let h: u32 = h_str.trim().parse().ok()?;
+        if (16..=4096).contains(&w) && (16..=4096).contains(&h) {
+            return Some((w, Some(h)));
+        }
+        return None;
+    }
+    let w: u32 = spec.parse().ok()?;
+    (16..=4096).contains(&w).then_some((w, None))
 }
 
 fn parse_width_spec(spec: &str) -> Option<u32> {
-    let width_part = spec.split('x').next().unwrap_or(spec);
-    let n: u32 = width_part.parse().ok()?;
-    (16..=4096).contains(&n).then_some(n)
+    parse_size_spec(spec).map(|(w, _)| w)
 }
 
 /// Extracts all unique inline `#tag` / `#parent/child` names from Markdown text,
@@ -366,6 +382,7 @@ mod tests {
                 alt: "diagram".into(),
                 url: "https://example.com/a.png".into(),
                 width: Some(400),
+                height: None,
                 offset: 0,
             })
         );

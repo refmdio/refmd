@@ -181,11 +181,65 @@ pub fn attached_image(data: Vec<u8>) -> Rendered {
     }
 }
 
+/// Maximum width in CSS pixels that an embedded image fills inside the
+/// readable column (`44rem` minus horizontal padding), before responsive
+/// `max_w_full()` clamps it further on narrow windows.
+const EMBEDDED_IMAGE_MAX_WIDTH: f32 = 640.;
+
 /// An image a document embeds from an attachment.
 #[derive(Clone, Debug, PartialEq)]
 struct EmbeddedImage {
     attachment: ItemId,
     alt: String,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+impl EmbeddedImage {
+    fn from_markdown(attachment: ItemId, raw_alt: &str) -> Self {
+        let (alt, width, height) = refmd_markdown::references::split_alt_size(raw_alt);
+        Self {
+            attachment,
+            alt,
+            width,
+            height,
+        }
+    }
+}
+
+/// Computes the rendered `(width, height)` for an image of natural dimensions
+/// `(natural_w, natural_h)`, respecting optional `|WIDTH` / `|WIDTHxHEIGHT`
+/// overrides while clamping to `max_w` with aspect ratio preserved.
+fn fit_image_size(
+    natural_w: f32,
+    natural_h: f32,
+    max_w: f32,
+    requested_w: Option<u32>,
+    requested_h: Option<u32>,
+) -> (f32, f32) {
+    let aspect = if natural_w > 0. && natural_h > 0. {
+        natural_h / natural_w
+    } else {
+        1.
+    };
+    let (w, h) = match (requested_w, requested_h) {
+        (Some(rw), Some(rh)) => (rw as f32, rh as f32),
+        (Some(rw), None) => {
+            let w = rw as f32;
+            (w, w * aspect)
+        }
+        (None, Some(rh)) => {
+            let h = rh as f32;
+            (h / aspect, h)
+        }
+        (None, None) => (natural_w, natural_h),
+    };
+    if w > max_w && max_w > 0. {
+        let scale = max_w / w;
+        (max_w, h * scale)
+    } else {
+        (w, h)
+    }
 }
 
 /// A part of a paragraph that has attached images among its text: a run of
@@ -225,10 +279,10 @@ fn paragraph_parts(
         if !text.is_empty() {
             parts.push(ParagraphPart::Text(text.to_owned()));
         }
-        parts.push(ParagraphPart::Image(EmbeddedImage {
+        parts.push(ParagraphPart::Image(EmbeddedImage::from_markdown(
             attachment,
-            alt: image.alt.clone(),
-        }));
+            &image.alt,
+        )));
         images += 1;
         from = end;
     }
@@ -252,10 +306,32 @@ fn draw_image(
         .map(|images| images.get(embedded.attachment))
     {
         Some(Rendered::Image(image, width, height)) if width > 0. => {
-            img(image).w(px(width)).h(px(height)).into_any_element()
+            let (w, h) = fit_image_size(
+                width,
+                height,
+                EMBEDDED_IMAGE_MAX_WIDTH,
+                embedded.width,
+                embedded.height,
+            );
+            img(image)
+                .w(px(w))
+                .h(px(h))
+                .max_w_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
         }
         Some(Rendered::Image(image, _, _)) => {
-            img(image).max_w(px(RENDER_WIDTH as f32)).into_any_element()
+            let mut el = img(image)
+                .max_w(px(EMBEDDED_IMAGE_MAX_WIDTH))
+                .max_w_full()
+                .object_fit(ObjectFit::Contain);
+            if let Some(w) = embedded.width {
+                el = el.w(px((w as f32).min(EMBEDDED_IMAGE_MAX_WIDTH)));
+            }
+            if let Some(h) = embedded.height {
+                el = el.h(px(h as f32));
+            }
+            el.into_any_element()
         }
         Some(Rendered::Pending) => {
             Label::new(tr_with("preview.loading", &[("name", &embedded.alt)]))
@@ -622,20 +698,16 @@ impl Render for Preview {
             markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
                 [markdown_ast::Node::Image(image)] => {
                     let attachment = attachment_of(&image.url)?;
+                    let embedded = EmbeddedImage::from_markdown(attachment, &image.alt);
+                    let label = if embedded.alt.is_empty() {
+                        tr("preview.attached_image").to_string()
+                    } else {
+                        embedded.alt.clone()
+                    };
                     Some(
-                        MarkdownNode::new(
-                            IMAGE_NODE,
-                            EmbeddedImage {
-                                attachment,
-                                alt: image.alt.clone(),
-                            },
-                        )
-                        .text(image.alt.clone())
-                        .accessibility_label(if image.alt.is_empty() {
-                            tr("preview.attached_image").to_string()
-                        } else {
-                            image.alt.clone()
-                        }),
+                        MarkdownNode::new(IMAGE_NODE, embedded)
+                            .text(image.alt.clone())
+                            .accessibility_label(label),
                     )
                 }
                 // A link alone to a file that isn't an image is drawn as the
@@ -958,5 +1030,28 @@ mod tests {
         );
         assert_eq!(fenced_language("~~~ math\nx"), Some("math".into()));
         assert_eq!(fenced_language("# Title"), None);
+    }
+
+    #[test]
+    fn fit_image_size_clamps_large_images_and_honors_explicit_dimensions() {
+        // 4K screenshot scales down to readable column width preserving 16:9.
+        let (w, h) = super::fit_image_size(3840., 2160., 640., None, None);
+        assert_eq!((w, h), (640., 360.));
+
+        // Small image stays at natural size.
+        let (w, h) = super::fit_image_size(200., 100., 640., None, None);
+        assert_eq!((w, h), (200., 100.));
+
+        // Explicit width scales height proportionally.
+        let (w, h) = super::fit_image_size(1200., 600., 640., Some(300), None);
+        assert_eq!((w, h), (300., 150.));
+
+        // Explicit WxH clamps if width exceeds column width.
+        let (w, h) = super::fit_image_size(1200., 600., 640., Some(1280), Some(640));
+        assert_eq!((w, h), (640., 320.));
+
+        // Explicit WxH within column width is preserved.
+        let (w, h) = super::fit_image_size(1200., 600., 640., Some(400), Some(250));
+        assert_eq!((w, h), (400., 250.));
     }
 }

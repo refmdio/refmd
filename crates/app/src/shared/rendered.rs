@@ -4064,9 +4064,15 @@ impl<B: Hooks> RenderedEditor<B> {
                 let muted = cx.theme().muted_foreground;
                 let radius = cx.theme().radius;
                 if let Some(safe_url) = allowed {
-                    let mut img_el = img(safe_url).rounded(radius).max_w_full();
+                    let mut img_el = img(safe_url)
+                        .rounded(radius)
+                        .max_w_full()
+                        .object_fit(ObjectFit::Contain);
                     if let Some(w) = image.width {
                         img_el = img_el.w(px(w as f32));
+                    }
+                    if let Some(h) = image.height {
+                        img_el = img_el.h(px(h as f32));
                     }
                     v_flex()
                         .id(ElementId::NamedInteger(
