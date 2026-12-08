@@ -1,7 +1,8 @@
 //! The web client opened from a share link: what the link shares, rendered and
 //! edited with the same `DocumentEditor`, `RenderedEditor`, `KeyboardTree`,
-//! outline, comments, and shell chrome as the main workbench. The guest has no
-//! account; its keys and copy live in a store of their own.
+//! curved tab bar, view header, outline, comments, and status bar as the main
+//! workbench. The guest has no account; its keys and copy live in a store of
+//! their own.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -11,6 +12,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
@@ -26,6 +29,7 @@ use crate::shared::backend::Backend as _;
 use crate::shared::comments::Mark;
 use crate::shared::comments_view::{CommentsEvent, CommentsView};
 use crate::shared::editor::{DocumentEditor, EditorEvent};
+use crate::shared::panes::{VIEW_HEADER, tab_shape};
 use crate::shared::presence::{HEARTBEAT_SECONDS, Peers};
 use crate::shared::rendered::RenderedEditor;
 use crate::shared::shell::{HEADER, SIDEBAR, counts, outline};
@@ -84,6 +88,9 @@ pub struct GuestView {
     documents: Vec<Document>,
     open: Option<OpenDocument>,
     mode: ViewMode,
+    /// The editing mode to return to when toggling out of Preview, matching
+    /// `Workbench::toggle_preview_mode`.
+    edit_mode: ViewMode,
     status: Status,
     name: Entity<InputState>,
     tree_state: Entity<TreeState>,
@@ -126,10 +133,9 @@ impl GuestView {
         });
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let subscriptions = vec![
-            cx.subscribe_in(&name, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.save_name(window, cx);
-                }
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_name(window, cx),
+                _ => {}
             }),
         ];
         let editable = guest.level == ShareLevel::Edit && !guest.revoked;
@@ -146,6 +152,7 @@ impl GuestView {
             } else {
                 ViewMode::Preview
             },
+            edit_mode: ViewMode::Rendered,
             status,
             name,
             tree_state,
@@ -254,7 +261,6 @@ impl GuestView {
                         .into_iter()
                         .filter(|document| document.kind != KIND_FOLDER)
                         .collect();
-                    // Keep open document title up to date if renamed.
                     if let Some(open) = &mut this.open
                         && let Some(doc) = this
                             .documents
@@ -307,6 +313,9 @@ impl GuestView {
         if self.mode == mode {
             return;
         }
+        if mode != ViewMode::Preview {
+            self.edit_mode = mode;
+        }
         self.mode = mode;
         if let Some(open) = &self.open {
             let read_only = !self.editable() || mode == ViewMode::Preview;
@@ -314,6 +323,19 @@ impl GuestView {
                 .update(cx, |rendered, cx| rendered.set_read_only(read_only, cx));
         }
         cx.notify();
+    }
+
+    fn toggle_preview_mode(&mut self, cx: &mut Context<Self>) {
+        if self.mode == ViewMode::Preview {
+            let target = if self.editable() {
+                self.edit_mode
+            } else {
+                ViewMode::Source
+            };
+            self.set_mode(target, cx);
+        } else {
+            self.set_mode(ViewMode::Preview, cx);
+        }
     }
 
     fn open_document(&mut self, document: &Document, window: &mut Window, cx: &mut Context<Self>) {
@@ -418,6 +440,9 @@ impl GuestView {
 
     fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
+        if self.guest.display_name.as_deref().unwrap_or_default() == name {
+            return;
+        }
         let request = self
             .bridge
             .call(Call::SetDisplayName { name: name.clone() });
@@ -425,8 +450,10 @@ impl GuestView {
             let result = request.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(_) => {
-                    this.guest.display_name = Some(name.clone());
-                    window.push_notification(tr_with("guest.named", &[("name", &name)]), cx);
+                    this.guest.display_name = (!name.is_empty()).then_some(name.clone());
+                    if !name.is_empty() {
+                        window.push_notification(tr_with("guest.named", &[("name", &name)]), cx);
+                    }
                     cx.notify();
                 }
                 Err(error) => window.push_notification(error, cx),
@@ -447,6 +474,30 @@ impl GuestView {
         }
     }
 
+    /// The titles of the folders containing the open document, outermost first.
+    fn folders_of_open(&self) -> Vec<String> {
+        let Some(open) = &self.open else {
+            return Vec::new();
+        };
+        let mut folders = Vec::new();
+        let mut parent = self
+            .all_documents
+            .iter()
+            .find(|doc| doc.id == open.resource)
+            .and_then(|doc| doc.parent.as_deref());
+        while let Some(folder_id) = parent {
+            let Some(doc) = self.all_documents.iter().find(|doc| doc.id == folder_id) else {
+                break;
+            };
+            folders.insert(0, display_title(&doc.title));
+            parent = doc.parent.as_deref();
+            if folders.len() > 32 {
+                break;
+            }
+        }
+        folders
+    }
+
     /// Builds `TreeRow`s for `KeyboardTree`, preserving folder hierarchy even
     /// when a subfolder (whose parent is outside the shared set) is the root.
     fn build_tree_rows(&self) -> Vec<TreeRow> {
@@ -455,9 +506,7 @@ impl GuestView {
             .iter()
             .filter_map(|doc| ItemId::decode(&doc.id))
             .collect();
-        let selected = self
-            .open_resource()
-            .and_then(|id| ItemId::decode(&id));
+        let selected = self.open_resource().and_then(|id| ItemId::decode(&id));
 
         let mut rows = Vec::new();
         self.collect_tree_rows(None, &known, selected, 0, &mut rows);
@@ -520,154 +569,299 @@ impl GuestView {
         }
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn left_toggle(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("guest-toggle-left")
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::PanelLeft))
+            .tooltip(tr("shell.left_sidebar"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.left_open = !this.left_open;
+                cx.notify();
+            }))
+    }
+
+    fn right_toggle(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("guest-toggle-right")
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::PanelRight))
+            .tooltip(tr("shell.right_sidebar"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.right_open = !this.right_open;
+                cx.notify();
+            }))
+    }
+
+    /// The tab bar across the top of the pane, matching `Workbench::render_pane_header`.
+    fn render_pane_header(&self, show_side_toggles: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let has_sidebar = self.has_sidebar();
-        let editable = self.editable();
         let title = self
             .open
             .as_ref()
             .map(|open| open.title.clone())
             .unwrap_or_else(|| tr("guest.shared_with_you"));
-        let others = match self.guest.names.as_slice() {
-            [] => None,
-            names => Some(tr_with("guest.also_here", &[("names", &names.join(", "))])),
-        };
-        let mode = self.mode;
+        let bar_chain = chain(&["window", "pane", "tab-bar"]);
+        let part = PartName::new("tab").state(States::ACTIVE, true);
+
+        let tab = h_flex()
+            .id("guest-active-tab")
+            .relative()
+            .h(rems(2.0))
+            .max_w(rems(16.))
+            .min_w(rems(6.))
+            .items_center()
+            .gap_1p5()
+            .pl_3()
+            .pr_3()
+            .rounded_t(rems(0.625))
+            .text_size(rems(0.8125))
+            .text_color(theme.foreground)
+            .child(tab_shape(theme.background, theme.border))
+            .themed(&within(&bar_chain, part), cx)
+            .child(div().flex_1().min_w_0().truncate().child(title));
 
         h_flex()
-            .id("guest-header")
+            .id("pane-header")
+            .relative()
             .h(rems(HEADER))
+            .flex_none()
             .w_full()
-            .px_2()
-            .gap_2()
-            .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .when(has_sidebar, |bar| {
-                bar.child(
-                    Button::new("guest-toggle-left")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(Lucide::PanelLeft))
-                        .tooltip(tr("shell.left_sidebar"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.left_open = !this.left_open;
-                            cx.notify();
-                        })),
+            .items_end()
+            .pl_2()
+            .bg(theme.sidebar)
+            .themed(&bar_chain, cx)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme.sidebar_border),
+            )
+            .when(show_side_toggles && has_sidebar && !self.left_open, |this| {
+                this.child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .pl_1()
+                        .pr_1()
+                        .child(self.left_toggle(cx)),
                 )
             })
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .items_end()
+                    .child(tab),
+            )
+            .when(show_side_toggles && !self.right_open, |this| {
+                this.child(
+                    h_flex()
+                        .h_full()
+                        .pl_1()
+                        .pr_3()
+                        .items_center()
+                        .child(self.right_toggle(cx)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The view header directly above the document, matching `Workbench::render_view_header`:
+    /// folder breadcrumb, guest permission/profile popover, collaborators popover,
+    /// reading/editing icon toggle, and document `⋮` mode menu.
+    fn render_view_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let folders = self.folders_of_open();
+        let editable = self.editable();
+        let mode = self.mode;
+        let reading = mode == ViewMode::Preview;
+
+        let location = h_flex()
+            .id("location")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .items_center()
+            .text_size(rems(0.8125))
+            .text_color(theme.muted_foreground)
+            .when(!folders.is_empty(), |this| {
+                let path = folders.join(" / ");
+                this.child(div().truncate().child(path))
+            })
+            .child(
+                div()
+                    .id("guest-level")
+                    .role(Role::Status)
+                    .aria_label(self.level_text())
+                    .test_support()
+                    .flex_none()
+                    .px_2()
+                    .py(px(1.))
+                    .rounded(rems(0.375))
+                    .bg(theme.secondary)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(self.level_text()),
+            );
+
+        let carets = self
+            .edited(cx)
+            .map(|doc| self.peers.of(doc))
+            .unwrap_or_default();
+
+        // Guest display name in a clean popover (saves on Enter or blur; no
+        // permanent input or Save button cluttering the header).
+        let name_input = self.name.clone();
+        let current_name = self.guest.display_name.clone();
+        let name_trigger = Button::new("guest-profile")
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::User))
+            .when_some(current_name, |btn, label| btn.label(label))
+            .tooltip(tr("guest.your_name"));
+        let name_popover = Popover::new("guest-profile-popover")
+            .anchor(Anchor::TopRight)
+            .trigger(name_trigger)
+            .content(move |_, _, cx| {
+                v_flex()
+                    .w(rems(15.))
                     .gap_2()
-                    .items_center()
-                    .child(Icon::new(IconName::Globe).small().text_color(cx.theme().muted_foreground))
                     .child(
                         div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_semibold()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id("guest-level")
-                            .role(Role::Status)
-                            .aria_label(self.level_text())
-                            .test_support()
-                            .flex_none()
-                            .px_2()
-                            .py(px(2.))
-                            .rounded(rems(0.375))
-                            .bg(cx.theme().secondary)
                             .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
-                            .child(self.level_text()),
-                    ),
-            )
-            .when(self.open.is_some(), |bar| {
-                bar.child(
-                    segmented("guest-view-mode", tr("tabs.modes"), cx)
-                        .when(editable, |seg| {
-                            seg.child(
-                                segment(
-                                    "guest-rendered",
-                                    tr("tabs.mode_rendered"),
-                                    mode == ViewMode::Rendered,
-                                    cx,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_mode(ViewMode::Rendered, cx);
-                                })),
-                            )
-                        })
-                        .child(
-                            segment(
-                                "guest-preview",
-                                tr("tabs.mode_preview"),
-                                mode == ViewMode::Preview,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_mode(ViewMode::Preview, cx);
-                            })),
-                        )
-                        .child(
-                            segment(
-                                "guest-source",
-                                tr("tabs.mode_source"),
-                                mode == ViewMode::Source,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_mode(ViewMode::Source, cx);
-                            })),
-                        ),
-                )
-            })
-            .when_some(others, |bar, others| {
-                bar.child(
-                    Label::new(others)
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
-                )
-            })
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        div().w(px(140.)).child(
-                            Input::new(&self.name)
-                                .id("guest-name")
-                                .xsmall()
-                                .aria_label(tr("guest.your_name")),
-                        ),
+                            .child(tr("guest.your_name")),
                     )
                     .child(
-                        Button::new("save-guest-name")
-                            .ghost()
-                            .xsmall()
-                            .label(tr("guest.save_name"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.save_name(window, cx)),
-                            ),
-                    ),
-            )
-            .child(
-                Button::new("guest-toggle-right")
+                        Input::new(&name_input)
+                            .id("guest-name")
+                            .small()
+                            .aria_label(tr("guest.your_name")),
+                    )
+            });
+
+        // Reading / editing toggle icon button — identical to `panes.rs`.
+        let view_switch = self.open.is_some().then(|| {
+            let label = if reading {
+                if editable {
+                    tr("tabs.current_reading")
+                } else {
+                    tr("tabs.mode_source")
+                }
+            } else {
+                tr("tabs.current_editing")
+            };
+            Button::new("toggle-reading")
+                .ghost()
+                .small()
+                .icon(if reading {
+                    Icon::new(Lucide::Pencil)
+                } else {
+                    Icon::new(Lucide::BookOpen)
+                })
+                .tooltip(label)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_preview_mode(cx)))
+        });
+
+        // Document `⋮` dropdown menu — identical to `Workbench::view_menu`.
+        let more = self.open.is_some().then(|| {
+            let this = cx.entity().downgrade();
+            Button::new("document-menu")
+                .ghost()
+                .small()
+                .icon(IconName::EllipsisVertical)
+                .tooltip(tr("tabs.document_menu"))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                    let item = |label: SharedString, target: ViewMode| {
+                        let this = this.clone();
+                        PopupMenuItem::new(label)
+                            .checked(mode == target)
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.set_mode(target, cx)).ok();
+                            })
+                    };
+                    menu = menu
+                        .item(item(tr("tabs.mode_source"), ViewMode::Source))
+                        .item(item(tr("tabs.mode_preview"), ViewMode::Preview));
+                    if editable {
+                        menu = menu.item(item(tr("tabs.mode_rendered"), ViewMode::Rendered));
+                    }
+                    menu
+                })
+        });
+
+        h_flex()
+            .id("view-header")
+            .h(rems(VIEW_HEADER))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .items_center()
+            .child(location)
+            .when(!carets.is_empty(), |this| {
+                let peers = carets.clone();
+                let count = peers.len().to_string();
+                let icon = if peers.len() > 1 {
+                    Lucide::Users
+                } else {
+                    Lucide::User
+                };
+                let trigger = Button::new("present")
                     .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::PanelRight))
-                    .tooltip(tr("shell.right_sidebar"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.right_open = !this.right_open;
-                        cx.notify();
-                    })),
-            )
+                    .small()
+                    .icon(icon)
+                    .label(count)
+                    .tooltip(tr("presence.collaborators"));
+                this.child(
+                    Popover::new("present-popover")
+                        .anchor(Anchor::TopRight)
+                        .trigger(trigger)
+                        .content(move |_, _, cx| {
+                            v_flex()
+                                .id("present-list")
+                                .test_support()
+                                .min_w(rems(12.))
+                                .max_w(rems(18.))
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(tr("presence.editing_now")),
+                                )
+                                .children(peers.iter().map(|caret| {
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .size_2()
+                                                .rounded_full()
+                                                .flex_none()
+                                                .bg(crate::shared::presence::color(
+                                                    caret.color,
+                                                    cx,
+                                                )),
+                                        )
+                                        .child(Label::new(caret.name.clone()).text_sm().truncate())
+                                }))
+                        }),
+                )
+            })
+            .child(name_popover)
+            .children(view_switch)
+            .children(more)
+            .into_any_element()
     }
 
     fn render_left_sidebar(&self, full: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -714,10 +908,12 @@ impl GuestView {
             .child(
                 h_flex()
                     .h(rems(HEADER))
-                    .px_3()
+                    .px_2()
+                    .gap_2()
                     .items_center()
                     .border_b_1()
                     .border_color(cx.theme().sidebar_border)
+                    .when(!full, |this| this.child(self.left_toggle(cx)))
                     .child(
                         Label::new(tr("workbench.documents"))
                             .text_xs()
@@ -742,10 +938,12 @@ impl GuestView {
             .child(
                 Button::new("view-outline")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(Icon::new(Lucide::ListTree))
                     .tooltip(tr("shell.outline"))
-                    .when(tab == RightTab::Outline, |btn| btn.bg(cx.theme().sidebar_accent))
+                    .when(tab == RightTab::Outline, |btn| {
+                        btn.bg(cx.theme().sidebar_accent)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right_tab = RightTab::Outline;
                         cx.notify();
@@ -755,7 +953,7 @@ impl GuestView {
                 bar.child(
                     Button::new("view-comments")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(Icon::new(Lucide::MessageSquare))
                         .tooltip(tr("comments.title"))
                         .when(tab == RightTab::Comments, |btn| {
@@ -766,7 +964,9 @@ impl GuestView {
                             cx.notify();
                         })),
                 )
-            });
+            })
+            .child(div().flex_1())
+            .when(!full, |bar| bar.child(self.right_toggle(cx)));
 
         let body = match (tab, self.comments.as_ref().map(|(view, _)| view.clone())) {
             (RightTab::Comments, Some(comments)) => comments.into_any_element(),
@@ -853,8 +1053,8 @@ impl GuestView {
             .into_any_element()
     }
 
-    fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
-        match &self.open {
+    fn render_pane(&self, show_side_toggles: bool, cx: &mut Context<Self>) -> AnyElement {
+        let content = match &self.open {
             Some(open) => match self.mode {
                 ViewMode::Source => open.editor.clone().into_any_element(),
                 ViewMode::Rendered | ViewMode::Preview => open.rendered.clone().into_any_element(),
@@ -865,7 +1065,17 @@ impl GuestView {
                 .justify_center()
                 .child(Label::new(tr("guest.opening")).text_color(cx.theme().muted_foreground))
                 .into_any_element(),
-        }
+        };
+
+        v_flex()
+            .id("pane")
+            .size_full()
+            .min_w_0()
+            .bg(cx.theme().background)
+            .child(self.render_pane_header(show_side_toggles, cx))
+            .child(self.render_view_header(cx))
+            .child(div().flex_1().min_h_0().w_full().child(content))
+            .into_any_element()
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -972,8 +1182,9 @@ impl GuestView {
             return;
         };
         let carets = self.peers.of(document);
-        open.editor
-            .update(cx, |editor, cx| editor.set_presence_carets(carets.clone(), cx));
+        open.editor.update(cx, |editor, cx| {
+            editor.set_presence_carets(carets.clone(), cx)
+        });
         open.rendered
             .update(cx, |rendered, cx| rendered.set_carets(carets, cx));
     }
@@ -1102,7 +1313,8 @@ impl Render for GuestView {
         // turns (WCAG 1.4.10, 1.4.4).
         let narrow = window.bounds().size.width < window.rem_size() * 40.;
         let has_sidebar = self.has_sidebar();
-        let body = if narrow {
+
+        if narrow {
             let pane = match self.narrow_pane {
                 NarrowPane::Documents if !has_sidebar => NarrowPane::Document,
                 pane => pane,
@@ -1117,43 +1329,50 @@ impl Render for GuestView {
             };
             v_flex()
                 .relative()
-                .flex_1()
-                .min_h_0()
+                .size_full()
+                .bg(cx.theme().background)
+                .text_color(cx.theme().foreground)
                 .child(
-                    h_flex().px_2().py_1().child(
-                        segmented("guest-panes", tr("guest.shared_with_you"), cx)
-                            .when(has_sidebar, |this| {
-                                this.child(choice(
-                                    "guest-pane-documents",
-                                    tr("workbench.documents"),
-                                    NarrowPane::Documents,
+                    h_flex()
+                        .px_2()
+                        .py_1()
+                        .bg(cx.theme().sidebar)
+                        .border_b_1()
+                        .border_color(cx.theme().sidebar_border)
+                        .child(
+                            segmented("guest-panes", tr("guest.shared_with_you"), cx)
+                                .when(has_sidebar, |this| {
+                                    this.child(choice(
+                                        "guest-pane-documents",
+                                        tr("workbench.documents"),
+                                        NarrowPane::Documents,
+                                    ))
+                                })
+                                .child(choice(
+                                    "guest-pane-document",
+                                    tr("guest.document"),
+                                    NarrowPane::Document,
                                 ))
-                            })
-                            .child(choice(
-                                "guest-pane-document",
-                                tr("guest.document"),
-                                NarrowPane::Document,
-                            ))
-                            .child(choice(
-                                "guest-pane-comments",
-                                tr("comments.title"),
-                                NarrowPane::Right,
-                            )),
-                    ),
+                                .child(choice(
+                                    "guest-pane-comments",
+                                    tr("comments.title"),
+                                    NarrowPane::Right,
+                                )),
+                        ),
                 )
                 .child(div().flex_1().min_h_0().map(|this| match pane {
                     NarrowPane::Documents => this.child(self.render_left_sidebar(true, cx)),
                     NarrowPane::Right => this.child(self.render_right_sidebar(true, cx)),
-                    NarrowPane::Document => this.size_full().child(self.render_main(cx)),
+                    NarrowPane::Document => this.size_full().child(self.render_pane(false, cx)),
                 }))
                 .child(self.render_status(cx))
                 .into_any_element()
         } else {
             h_flex()
                 .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
+                .size_full()
+                .bg(cx.theme().background)
+                .text_color(cx.theme().foreground)
                 .when(has_sidebar && self.left_open, |this| {
                     this.child(self.render_left_sidebar(false, cx))
                 })
@@ -1162,20 +1381,13 @@ impl Render for GuestView {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .child(self.render_main(cx)),
+                        .child(self.render_pane(true, cx)),
                 )
                 .when(self.right_open, |this| {
                     this.child(self.render_right_sidebar(false, cx))
                 })
                 .child(self.render_status(cx))
                 .into_any_element()
-        };
-
-        v_flex()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(self.render_header(cx))
-            .child(body)
+        }
     }
 }

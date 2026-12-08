@@ -39,7 +39,7 @@ const TAB_WIDTH: f32 = 12.5;
 const TAB_GROUP: &str = "pane-tab";
 
 /// The height of a tab's header with its commands, in rem.
-const VIEW_HEADER: f32 = 2.375;
+pub(crate) const VIEW_HEADER: f32 = 2.375;
 
 impl<B: Hooks> Workbench<B> {
     pub(crate) fn render_pane(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
@@ -1184,7 +1184,7 @@ impl<B: Hooks> Workbench<B> {
 /// into the line under the tabs, so that the tab and the document under it
 /// read as one surface. Drawn behind the tab's title, reaching past its
 /// sides by the flare.
-fn tab_shape(fill: Hsla, line: Hsla) -> impl IntoElement {
+pub(crate) fn tab_shape(fill: Hsla, line: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
