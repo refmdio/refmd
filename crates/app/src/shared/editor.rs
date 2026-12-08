@@ -24,8 +24,10 @@ use super::text::{line_and_column, map_offset};
 use super::theme_parts::{Themed as _, ThemedText as _, editor_chain};
 use crate::i18n::tr;
 
-/// Maximum interval between live CRDT syncs while typing continuously.
-pub const SAVE_DELAY: Duration = Duration::from_millis(120);
+/// Minimum interval between consecutive live CRDT syncs during continuous
+/// typing (leading edit fires immediately at 0ms; follow-up edits coalesce
+/// during this cooldown and while a previous `set_text` is in flight).
+pub const SAVE_DELAY: Duration = Duration::from_millis(80);
 
 /// Something the workbench shows outside the editor.
 pub enum EditorEvent {
@@ -78,6 +80,10 @@ pub struct DocumentEditor<B: Backend> {
     synced_text: String,
     synced_title: String,
     save: Option<Task<()>>,
+    /// A `set_text` call is currently executing in the backend; further edits
+    /// coalesce into `save_dirty` until it returns and cooldown expires.
+    save_in_flight: bool,
+    save_dirty: bool,
     /// A change from others arrived while text was being composed.
     remote_waiting: bool,
     /// Where the caret goes after the next merge, as after text a plugin
@@ -709,6 +715,8 @@ impl<B: Backend> DocumentEditor<B> {
             synced_text: text,
             synced_title: title_value,
             save: None,
+            save_in_flight: false,
+            save_dirty: false,
             remote_waiting: false,
             caret_after_merge: None,
             pending,
@@ -1058,35 +1066,60 @@ impl<B: Backend> DocumentEditor<B> {
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
-        // Trailing throttle (not pure debounce): keep the pending timer so
-        // continuous typing still syncs live to CRDT peers every `SAVE_DELAY`.
-        if self.save.is_some() {
+        // Leading + trailing throttle with in-flight backpressure:
+        // - Idle -> first edit syncs immediately (0ms) and starts an 80ms cooldown.
+        // - During cooldown or in-flight `set_text` -> coalesce into `save_dirty`.
+        if self.save_in_flight || self.save.is_some() {
+            self.save_dirty = true;
             return;
         }
+        self.save_now(cx);
+        self.start_save_cooldown(cx);
+    }
+
+    fn start_save_cooldown(&mut self, cx: &mut Context<Self>) {
         self.save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            this.update(cx, |this, cx| this.save_now(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.save = None;
+                if this.save_dirty && !this.save_in_flight {
+                    this.save_dirty = false;
+                    this.save_now(cx);
+                    this.start_save_cooldown(cx);
+                }
+            })
+            .ok();
         }));
     }
 
     /// Saves the title and text now if they changed.
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
         self.save = None;
+        self.save_dirty = false;
         if !self.editable {
             return;
         }
         let text = self.body.read(cx).value().to_string();
         let title = self.title.read(cx).value().trim().to_owned();
         if text != self.synced_text {
+            self.save_in_flight = true;
             let reply = self
                 .backend
                 .set_text(self.workspace, self.resource, text.clone());
-            settle(self, cx, reply, move |this, result, cx| match result {
-                Ok(()) => {
-                    this.synced_text = text;
-                    cx.emit(EditorEvent::Saved);
+            settle(self, cx, reply, move |this, result, cx| {
+                this.save_in_flight = false;
+                match result {
+                    Ok(()) => {
+                        this.synced_text = text;
+                        cx.emit(EditorEvent::Saved);
+                    }
+                    Err(error) => cx.emit(EditorEvent::Failed(error.into())),
                 }
-                Err(error) => cx.emit(EditorEvent::Failed(error.into())),
+                if this.save_dirty && this.save.is_none() {
+                    this.save_dirty = false;
+                    this.save_now(cx);
+                    this.start_save_cooldown(cx);
+                }
             });
         }
         if title != self.synced_title {
@@ -1112,7 +1145,7 @@ impl<B: Backend> DocumentEditor<B> {
             return;
         }
         self.remote_waiting = false;
-        if self.save.is_some() {
+        if self.save.is_some() || self.save_dirty {
             self.save_now(cx);
         }
         let reply = self.backend.document_text(self.workspace, self.resource);

@@ -841,10 +841,24 @@ fn editor_nvim_continuous_typing_syncs_live_to_crdt_before_pause(cx: &mut TestAp
     h.press(cx, "i");
     h.wait_mode(cx, NvimMode::Insert);
 
-    // Type continuously faster than SAVE_DELAY (10 chars at 50ms intervals = 500ms total).
-    // With a trailing throttle (not pure debounce), CRDT saves MUST fire during typing!
+    // Leading edit from idle fires immediately at 0ms (no timer wait).
+    let saves_before = *h.backend.save_count.borrow();
+    cx.update_window(h.window, |_, window, cx| {
+        window.input("a", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        *h.backend.save_count.borrow(),
+        saves_before + 1,
+        "first keystroke from idle must sync immediately at 0ms"
+    );
+
+    // Type continuously faster than SAVE_DELAY (9 more chars at 50ms intervals).
+    // With leading + 80ms trailing throttle, CRDT saves keep firing live during typing!
     let mut mid_typing_saves = 0usize;
-    for ch in "abcdefghij".chars() {
+    for ch in "bcdefghij".chars() {
         cx.update_window(h.window, |_, window, cx| {
             window.input(&ch.to_string(), cx);
             window.render_frame(cx);
@@ -852,10 +866,10 @@ fn editor_nvim_continuous_typing_syncs_live_to_crdt_before_pause(cx: &mut TestAp
         .unwrap();
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
-        mid_typing_saves = *h.backend.save_count.borrow();
+        mid_typing_saves = *h.backend.save_count.borrow() - saves_before;
     }
     assert!(
-        mid_typing_saves >= 2,
+        mid_typing_saves >= 4,
         "continuous typing must sync live to CRDT before pausing (got {mid_typing_saves} saves)"
     );
     // Final flush after pause
