@@ -696,6 +696,19 @@ impl<B: Hooks> Workbench<B> {
                 this.toggle_preview_mode(window, cx)
             }))
         });
+        let split_active = self.is_split_view(id);
+        let unlink = self.editing.layout.leader_of(id).is_some().then(|| {
+            Button::new(ElementId::NamedInteger(
+                "unlink-pane".into(),
+                u64::from(id.0),
+            ))
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::Link))
+            .tooltip(tr("tabs.unlink_pane"))
+            .accessibility_label(tr("tabs.unlink_pane"))
+            .on_click(cx.listener(move |this, _, window, cx| this.unlink_pane(id, window, cx)))
+        });
         let more = tab.is_some().then(|| {
             let this = cx.entity().downgrade();
             let plugin_actions = self.plugin_document_actions(cx);
@@ -710,6 +723,7 @@ impl<B: Hooks> Workbench<B> {
                         &this,
                         id,
                         mode,
+                        split_active,
                         (typed, text_toggle.clone()),
                         menu,
                         cx,
@@ -788,6 +802,7 @@ impl<B: Hooks> Workbench<B> {
             })
             .children(commands)
             .children(self.render_plugin_pane_buttons(id, cx))
+            .children(unlink)
             .children(view_switch)
             .children(more)
             .into_any_element()
@@ -799,6 +814,7 @@ impl<B: Hooks> Workbench<B> {
         this: &WeakEntity<Self>,
         id: PaneId,
         mode: Option<Mode>,
+        split_active: bool,
         (typed, text_toggle): (bool, Option<(bool, String)>),
         menu: PopupMenu,
         _: &mut Context<PopupMenu>,
@@ -857,9 +873,11 @@ impl<B: Hooks> Workbench<B> {
                     Some(mode == Some(Mode::Rendered)),
                     |this, window, cx| this.set_mode(Mode::Rendered, window, cx),
                 ))
-                .item(run(tr("tabs.split_view"), None, |this, window, cx| {
-                    this.split_view(window, cx)
-                }))
+                .item(run(
+                    tr("tabs.split_view"),
+                    Some(split_active),
+                    |this, window, cx| this.split_view(window, cx),
+                ))
                 .separator();
         }
         menu.item(run(tr("command.split_right"), None, |this, window, cx| {

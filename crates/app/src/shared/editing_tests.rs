@@ -1248,6 +1248,88 @@ fn a_split_view_shows_plain_markdown_and_the_view_that_follows_it(cx: &mut TestA
     );
 }
 
+#[gpui_kit::test]
+fn split_view_toggles_unlinks_and_drops_independently(cx: &mut TestAppContext) {
+    use super::dragging::{DraggedItem, DropTarget};
+    use super::layout::OpenMode;
+    init(cx);
+    let (backend, _senders) = Memory::new();
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(OpenMode::Split, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let (leader, follower) = cx.read(|cx| {
+        let panes = workbench.read(cx).layout().panes();
+        assert_eq!(panes.len(), 2);
+        (panes[0].id, panes[1].id)
+    });
+
+    // Dropping another document onto the linked follower pane unlinks it and
+    // leaves the leader pane untouched (and does not spawn a third pane).
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.drag_over(
+            DropTarget::Pane {
+                pane: follower,
+                side: None,
+            },
+            true,
+            cx,
+        );
+        wb.drop_item(
+            &DraggedItem {
+                resource: BETA,
+                title: "Beta".into(),
+                folder: false,
+            },
+            window,
+            cx,
+        );
+    });
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let panes = wb.layout().panes();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(
+            panes[0].active_tab().and_then(super::layout::Tab::document),
+            Some((WORKSPACE, ALPHA))
+        );
+        assert_eq!(
+            panes[1].active_tab().and_then(super::layout::Tab::document),
+            Some((WORKSPACE, BETA))
+        );
+        assert!(wb.layout().leader_of(follower).is_none());
+    });
+
+    // Re-opening split view on the leader pane shows the unlink button on the
+    // follower, and running SplitView again toggles the follower closed.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.focus_pane(leader, window, cx);
+        wb.run_command(Command::SplitView, window, cx);
+    });
+    let new_follower = cx.read(|cx| workbench.read(cx).layout().follower_of(leader).unwrap());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find(ElementId::NamedInteger(
+                    "unlink-pane".into(),
+                    u64::from(new_follower.0)
+                ))
+                .visible()
+        );
+    })
+    .unwrap();
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(Command::SplitView, window, cx);
+    });
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert!(wb.layout().follower_of(leader).is_none());
+        assert!(wb.layout().pane(new_follower).is_none());
+    });
+}
+
 /// How documents open is chosen in the settings' Editor page, and kept.
 #[gpui_kit::test]
 fn the_open_mode_is_chosen_in_the_settings(cx: &mut TestAppContext) {

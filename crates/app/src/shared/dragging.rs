@@ -231,6 +231,10 @@ impl<B: Hooks> Workbench<B> {
         self.save_editor(cx);
         match target {
             DropTarget::Tabs { pane, position } => {
+                // Dropping a document into a pane detaches it from any split-view
+                // leader so only the target pane changes.
+                self.editing.layout.set_follows(pane, None);
+                self.editing.no_auto_split = true;
                 self.editing.layout.focus(pane);
                 let count = |this: &Self| {
                     this.editing
@@ -251,6 +255,10 @@ impl<B: Hooks> Workbench<B> {
                 self.place_tab(pane, index, pane, position, window, cx);
             }
             DropTarget::Pane { pane, side: None } => {
+                // Dropping onto a linked pane unlinks it and opens the document
+                // there, leaving the leader pane untouched.
+                self.editing.layout.set_follows(pane, None);
+                self.editing.no_auto_split = true;
                 self.editing.layout.focus(pane);
                 self.open_document(dragged.resource, window, cx);
             }
@@ -259,6 +267,7 @@ impl<B: Hooks> Workbench<B> {
                 side: Some(side),
             } => {
                 self.editing.layout.split_with(pane, side, Tab::blank());
+                self.editing.no_auto_split = true;
                 self.open_document(dragged.resource, window, cx);
             }
             DropTarget::Text { .. } => {}
@@ -359,6 +368,7 @@ impl<B: Hooks> Workbench<B> {
     ) {
         self.save_editor(cx);
         let document = self.tab_document(from, index);
+        self.editing.layout.set_follows(from, None);
         let before = self.editing.layout.panes().len();
         self.editing.layout.split_tab(from, index, target, side);
         if self.editing.layout.panes().len() > before || self.editing.layout.pane(from).is_none() {

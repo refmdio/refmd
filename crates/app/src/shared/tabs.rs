@@ -81,6 +81,9 @@ pub struct Editing<B: Hooks> {
     /// Whether the next document opened goes to a new tab rather than in
     /// place of the focused tab's.
     pub(crate) new_tab: bool,
+    /// Whether the next document opened should skip automatically spawning a
+    /// linked preview pane (used when dropping a document into a specific pane).
+    pub(crate) no_auto_split: bool,
     /// How documents open, as this device's setting says.
     pub open_mode: OpenMode,
     /// The ranges the threads of each document comment on, as the comments
@@ -115,6 +118,7 @@ impl<B: Hooks> Default for Editing<B> {
             tasks: Vec::new(),
             pane_widths: Default::default(),
             new_tab: false,
+            no_auto_split: false,
             open_mode: OpenMode::default(),
             scrolled: BTreeMap::new(),
             marks: BTreeMap::new(),
@@ -271,9 +275,10 @@ impl<B: Hooks> Workbench<B> {
         }
         // A narrow window has no room for a split view, and a document of a
         // plugin's type, which shows in its plugin's view, no need for one.
+        let no_auto_split = std::mem::take(&mut self.editing.no_auto_split);
         let typed = self.is_typed((workspace, resource));
         let open_mode = match self.editing.open_mode {
-            OpenMode::Split if self.shell.narrow || typed => OpenMode::Plain,
+            OpenMode::Split if self.shell.narrow || typed || no_auto_split => OpenMode::Plain,
             mode => mode,
         };
         // How documents open applies to a document the pane has no tab of
@@ -654,9 +659,48 @@ impl<B: Hooks> Workbench<B> {
         self.editing.layout.focus(leader);
     }
 
-    /// Shows the focused pane's document as plain Markdown, with the view
-    /// in a pane to its right that follows it.
+    /// Whether `pane` is currently part of a linked split view (either the
+    /// leader or its following preview pane).
+    pub(crate) fn is_split_view(&self, pane: PaneId) -> bool {
+        self.editing.layout.follower_of(pane).is_some()
+            || self.editing.layout.leader_of(pane).is_some()
+    }
+
+    /// Stops `pane` from following its split-view leader, turning it into an
+    /// independent pane.
+    pub fn unlink_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.layout.leader_of(pane).is_none() {
+            return;
+        }
+        self.editing.layout.set_follows(pane, None);
+        self.sync_editor(window, cx);
+        self.layout_changed(cx);
+        cx.notify();
+    }
+
+    /// Toggles split view for the focused pane: opens a linked preview pane if
+    /// none is active, or closes the linked preview pane if one is already
+    /// paired with the focused pane.
     pub fn split_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.editing.layout.focused;
+        if let Some(leader) = self.editing.layout.leader_of(focused) {
+            self.editing.layout.close_pane(focused);
+            self.editing.layout.focus(leader);
+            self.forget_closed_panes();
+            self.sync_editor(window, cx);
+            self.focus_active(window, cx);
+            self.layout_changed(cx);
+            return;
+        }
+        if let Some(follower) = self.editing.layout.follower_of(focused) {
+            self.editing.layout.close_pane(follower);
+            self.editing.layout.focus(focused);
+            self.forget_closed_panes();
+            self.sync_editor(window, cx);
+            self.focus_active(window, cx);
+            self.layout_changed(cx);
+            return;
+        }
         if self
             .editing
             .layout
@@ -665,9 +709,6 @@ impl<B: Hooks> Workbench<B> {
             .is_none()
         {
             return;
-        }
-        if let Some(leader) = self.editing.layout.leader_of(self.editing.layout.focused) {
-            self.editing.layout.focus(leader);
         }
         if self.mode() != Some(Mode::Source) {
             self.set_mode(Mode::Source, window, cx);
