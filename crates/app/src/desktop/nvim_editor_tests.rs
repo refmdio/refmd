@@ -763,6 +763,77 @@ fn editor_nvim_unfocused_split_pane_refresh_preserves_active_insert_cursor(
 }
 
 #[gpui_kit::test]
+fn editor_nvim_large_insert_escape_has_zero_flash_and_zero_crdt_churn(cx: &mut TestAppContext) {
+    let Some(h) = NvimEditorHarness::start(cx, "start:") else {
+        return;
+    };
+    let chunk = "abcdefghij".repeat(30); // 300 chars
+    let expected = format!("start:{chunk}");
+
+    h.press(cx, "A");
+    h.wait_mode(cx, NvimMode::Insert);
+    // Insert 300 chars into GPUI body
+    cx.update_window(h.window, |_, window, cx| {
+        window.input(&chunk, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(h.body_text(cx), expected);
+
+    // Let auto-save commit the typed text to backend before pressing Escape.
+    cx.executor()
+        .advance_clock(SAVE_DELAY + Duration::from_millis(50));
+    cx.run_until_parked();
+    let saves_before_esc = *h.backend.save_count.borrow();
+
+    // Press Escape and sample EVERY poll tick: text must NEVER flash shorter or empty,
+    // and Escape must NOT trigger any extra CRDT save_count writes!
+    h.press(cx, "escape");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut reached_normal = false;
+    while Instant::now() < deadline {
+        h.runtime.wake();
+        cx.run_until_parked();
+        cx.update_window(h.window, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let cur = h.body_text(cx);
+        assert_eq!(
+            cur, expected,
+            "body flashed intermediate/partial text during <Esc> flush!"
+        );
+        if h.status(cx)
+            .is_some_and(|(ready, mode, _, _, _)| ready && mode == NvimMode::Normal)
+        {
+            reached_normal = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(reached_normal, "did not reach Normal mode after <Esc>");
+    cx.executor()
+        .advance_clock(SAVE_DELAY + Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(
+        *h.backend.save_count.borrow(),
+        saves_before_esc,
+        "<Esc> flush must not cause spurious CRDT delete/re-insert saves"
+    );
+    h.assert_state(cx, &expected, NvimMode::Normal, Some((0, expected.len() - 1)));
+
+    // Counted insert (`5i-` + `<Esc>`) must still expand cleanly via the single final sync.
+    h.press(cx, "0");
+    h.press_seq(cx, &["5", "i"]);
+    h.wait_mode(cx, NvimMode::Insert);
+    h.type_insert(cx, "-");
+    h.press(cx, "escape");
+    let expected_with_dashes = format!("-----{expected}");
+    h.assert_state(cx, &expected_with_dashes, NvimMode::Normal, Some((0, 4)));
+}
+
+#[gpui_kit::test]
 fn editor_nvim_external_change_during_normal_and_insert(cx: &mut TestAppContext) {
     let Some(h) = NvimEditorHarness::start(cx, "one\ntwo") else {
         return;

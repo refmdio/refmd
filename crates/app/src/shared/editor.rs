@@ -100,6 +100,11 @@ pub struct DocumentEditor<B: Backend> {
     /// so committed edits can be replayed via `nvim_input` (preserving `.`,
     /// `Ctrl-v I`, `10i-`, `cgn`, and Japanese IME commits).
     nvim_insert_base: Option<(String, usize)>,
+    /// True while `<Esc>` is replaying an Insert-mode delta into Neovim;
+    /// intermediate `BufferTextChanged` echoes are buffered until Normal mode
+    /// arrives so GPUI never flashes partial text or triggers CRDT churn.
+    nvim_flushing_insert: bool,
+    nvim_pending_flush_text: Option<String>,
     nvim_last_clipboard: Option<String>,
     _nvim_poll: Option<Task<()>>,
     focus: FocusHandle,
@@ -126,6 +131,8 @@ impl<B: Backend> DocumentEditor<B> {
         self.nvim_state = super::nvim::NvimState::default();
         self.nvim_was_focused = false;
         self.nvim_insert_base = None;
+        self.nvim_flushing_insert = false;
+        self.nvim_pending_flush_text = None;
         self.nvim_last_clipboard = None;
         self._nvim_poll = None;
         if let Some(rt) = &self.nvim {
@@ -239,6 +246,10 @@ impl<B: Backend> DocumentEditor<B> {
                 super::nvim::protocol::insert_delta_to_nvim_input(&base, cursor, &current)
                 && !delta_keys.contains("<CR>")
             {
+                if suffix_keys == "<Esc>" {
+                    self.nvim_flushing_insert = true;
+                    self.nvim_pending_flush_text = None;
+                }
                 rt.send_input(&format!("{delta_keys}{suffix_keys}"));
                 return;
             }
@@ -363,7 +374,11 @@ impl<B: Backend> DocumentEditor<B> {
                     changed = true;
                 }
                 super::nvim::NvimEvent::BufferTextChanged(new_text) => {
-                    if self.editable && self.body.read(cx).value().as_ref() != new_text.as_str() {
+                    if self.nvim_flushing_insert {
+                        self.nvim_pending_flush_text = Some(new_text);
+                    } else if self.editable
+                        && self.body.read(cx).value().as_ref() != new_text.as_str()
+                    {
                         let offset = super::nvim::nvim_pos_to_byte_offset(
                             &new_text,
                             self.nvim_state.line,
@@ -393,6 +408,18 @@ impl<B: Backend> DocumentEditor<B> {
                         self.nvim_state.mode,
                         super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
                     );
+                    if !is_insert && self.nvim_flushing_insert {
+                        self.nvim_flushing_insert = false;
+                        if let Some(final_text) = self.nvim_pending_flush_text.take()
+                            && self.editable
+                            && self.body.read(cx).value().as_ref() != final_text.as_str()
+                        {
+                            self.body.update(cx, |body, cx| {
+                                body.set_value(final_text, window, cx);
+                            });
+                            self.schedule_save(cx);
+                        }
+                    }
                     if !is_insert || !was_insert || self.nvim_insert_base.is_none() {
                         let text = self.body.read(cx).value().to_string();
                         let offset = super::nvim::nvim_pos_to_byte_offset(&text, line, col);
@@ -693,6 +720,8 @@ impl<B: Backend> DocumentEditor<B> {
             nvim_marks: None,
             nvim_was_focused: false,
             nvim_insert_base: None,
+            nvim_flushing_insert: false,
+            nvim_pending_flush_text: None,
             nvim_last_clipboard: None,
             _nvim_poll: None,
             language: None,
