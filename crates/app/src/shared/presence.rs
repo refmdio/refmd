@@ -203,10 +203,11 @@ fn badge_text_color(bg: Hsla, cx: &App) -> Hsla {
     if bg.l > 0.58 { dark } else { light }
 }
 
-/// Draws `marks` over the text of `input` as bars as tall as a line, with a
-/// compact user badge beside each bar, in each person's color: a layer to put
-/// over the input, which it covers. Each bar and badge is placed where the
-/// input laid its text out in this frame, and clipped to the layer.
+/// Draws `marks` over the text of `input` as bars as tall as a line, a left-edge
+/// line indicator, and a compact user badge beside each bar, in each person's
+/// color: a layer to put over the input, which it covers. Each bar and badge is
+/// placed where the input laid its text out in this frame, and clipped to the
+/// layer.
 pub fn caret_layer<M: gpui_kit::base::input::InputModeKind>(
     input: &Entity<gpui_kit::base::input::InputBaseState<M>>,
     marks: Vec<CaretMark>,
@@ -230,8 +231,29 @@ pub fn caret_layer<M: gpui_kit::base::input::InputModeKind>(
             let font_size = px(10.5);
             let badge_h = px(15.);
             let pad_x = px(5.);
+            let badge_gap_x = px(4.);
+            let badge_gap_y = px(2.);
+            let line_bar_w = px(3.);
+            let mut line_slots: Vec<f32> = Vec::with_capacity(positioned.len());
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 for (at, mark) in positioned {
+                    let top_f: f32 = at.top().into();
+                    let slot = line_slots
+                        .iter()
+                        .filter(|&&y| (y - top_f).abs() < 2.0)
+                        .count() as f32;
+                    line_slots.push(top_f);
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(bounds.left() + px(1.) + px(4.) * slot, at.top()),
+                                size(line_bar_w, at.size.height),
+                            ),
+                            mark.color.opacity(0.85),
+                        )
+                        .corner_radii(Corners::all(px(1.5))),
+                    );
+
                     let width = px(2.);
                     let bar_left = at.left() - width / 2.;
                     window.paint_quad(fill(
@@ -254,10 +276,11 @@ pub fn caret_layer<M: gpui_kit::base::input::InputModeKind>(
                             .text_system()
                             .shape_line(mark.name.clone(), font_size, &[run], None);
                     let badge_w = shaped.width + pad_x * 2.;
-                    let badge_x = (bar_left + width)
+                    let badge_x = (bar_left + width + badge_gap_x)
                         .min(bounds.right() - badge_w - px(2.))
                         .max(bounds.left() + px(2.));
-                    let badge_y = (at.top() - badge_h + px(2.)).max(bounds.top() + px(1.));
+                    let badge_y =
+                        (at.top() - badge_h - badge_gap_y).max(bounds.top() + px(1.));
                     window.paint_quad(
                         fill(
                             Bounds::new(point(badge_x, badge_y), size(badge_w, badge_h)),
