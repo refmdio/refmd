@@ -1091,6 +1091,29 @@ impl PluginsPanel {
 impl Render for PluginsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let plugins = self.plugins.clone();
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let matches = |plugin: &Installed| {
+            query.is_empty()
+                || plugin.name().to_lowercase().contains(&query)
+                || plugin.manifest.id.to_lowercase().contains(&query)
+                || plugin.manifest.publisher.to_lowercase().contains(&query)
+                || crate::shared::plugins::localized(&plugin.manifest.description)
+                    .to_lowercase()
+                    .contains(&query)
+        };
+        let official_total = plugins.iter().filter(|p| p.official).count();
+        let third_party_total = plugins.len().saturating_sub(official_total);
+        let official: Vec<(usize, &Installed)> = plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.official && matches(p))
+            .collect();
+        let third_party: Vec<(usize, &Installed)> = plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.official && matches(p))
+            .collect();
+
         v_flex()
             .id("plugins-panel")
             // Holds codes, safety numbers, or permission prompts: a protected
@@ -1099,159 +1122,183 @@ impl Render for PluginsPanel {
             .test_support()
             .w_full()
             .min_w_0()
-            .gap_3()
-            // What plugins are, and installing one, from a file or an
-            // address.
+            .gap_4()
+            .when(!plugins.is_empty(), |this| {
+                this.child(
+                    Input::new(&self.search)
+                        .small()
+                        .aria_label(tr("plugins.search_placeholder")),
+                )
+            })
+            // Section 1: Built-in (official) plugins.
+            .when(official_total > 0, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(crate::shared::workbench::section_heading(
+                            "heading-plugins-installed",
+                            tr_with(
+                                "plugins.official_count",
+                                &[("count", &official_total.to_string())],
+                            ),
+                        ))
+                        .when(official.is_empty(), |sec| {
+                            sec.child(
+                                div()
+                                    .py_3()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(tr("plugins.no_matches")),
+                            )
+                        })
+                        .children(
+                            official
+                                .into_iter()
+                                .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
+                        ),
+                )
+            })
+            // Section 2: Third-party plugins (install + recommendations + installed).
             .child(
-                h_flex()
-                    .gap_4()
-                    .items_center()
+                v_flex()
+                    .when(official_total > 0, |this| {
+                        this.pt_4()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                    })
+                    .gap_3()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(tr("plugins.hint")),
-                    )
-                    .child({
-                        let (file, address) = (cx.entity().downgrade(), cx.entity().downgrade());
-                        crate::shared::install_ui::install_button(
-                            "install-plugin",
-                            self.downloading,
-                            move |window, cx| {
-                                file.update(cx, |this, cx| this.choose_file(window, cx))
-                                    .ok();
-                            },
-                            move |window, cx| {
-                                address
-                                    .update(cx, |this, cx| this.open_address(window, cx))
-                                    .ok();
-                            },
-                        )
-                    }),
-            )
-            .when(self.address_open, |this| {
-                this.child(crate::shared::install_ui::address_field(
-                    "plugin-address",
-                    &self.address,
-                    tr("plugins.address"),
-                    self.address_error.clone(),
-                    self.downloading,
-                    |this: &mut Self, window, cx| this.install_typed(window, cx),
-                    |this: &mut Self, _, cx| this.close_address(cx),
-                    cx,
-                ))
-            })
-            .when_some(self.message.clone(), |this, (message, error)| {
-                this.child(crate::shared::install_ui::status_line(
-                    "plugins-message",
-                    message,
-                    error,
-                    cx,
-                ))
-            })
-            .when(!self.recommended.is_empty(), |this| {
-                this.child(crate::shared::workbench::section_heading(
-                    "heading-plugins-recommended",
-                    tr("plugins.recommended"),
-                ))
-                .children(self.recommended.clone().into_iter().enumerate().map(
-                    |(index, (workspace, id, url, hash))| {
                         h_flex()
-                            .gap_2()
+                            .gap_4()
+                            .items_center()
+                            .justify_between()
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Label::new(id).text_sm())
+                                    .gap_0p5()
+                                    .child(crate::shared::workbench::section_heading(
+                                        if official_total == 0 {
+                                            "heading-plugins-installed"
+                                        } else {
+                                            "heading-plugins-third-party"
+                                        },
+                                        tr_with(
+                                            "plugins.third_party_count",
+                                            &[("count", &third_party_total.to_string())],
+                                        ),
+                                    ))
                                     .child(
-                                        Label::new(tr_with(
-                                            "plugins.recommended_by",
-                                            &[("workspace", &workspace)],
-                                        ))
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground),
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(tr("plugins.hint")),
                                     ),
                             )
-                            .child(
-                                Button::new(SharedString::from(format!(
-                                    "install-recommended-{index}"
-                                )))
-                                .small()
-                                .label(tr("plugins.install_ellipsis"))
-                                .disabled(self.downloading)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.download_checked(&url, Some(hash.clone()), window, cx)
+                            .child({
+                                let (file, address) =
+                                    (cx.entity().downgrade(), cx.entity().downgrade());
+                                crate::shared::install_ui::install_button(
+                                    "install-plugin",
+                                    self.downloading,
+                                    move |window, cx| {
+                                        file.update(cx, |this, cx| this.choose_file(window, cx))
+                                            .ok();
                                     },
-                                )),
-                            )
-                    },
-                ))
-            })
-            .child(
-                v_flex()
-                    .pt_4()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .gap_2()
-                    .child(
-                        crate::shared::workbench::section_heading(
-                            "heading-plugins-installed",
-                            tr_with(
-                                "plugins.installed_count",
-                                &[("count", &plugins.len().to_string())],
-                            ),
-                        ),
+                                    move |window, cx| {
+                                        address
+                                            .update(cx, |this, cx| this.open_address(window, cx))
+                                            .ok();
+                                    },
+                                )
+                            }),
                     )
-                    .when(!plugins.is_empty(), |this| {
-                        this.child(
-                            Input::new(&self.search)
-                                .small()
-                                .aria_label(tr("plugins.search_placeholder")),
-                        )
-                    }),
-            )
-            .when(plugins.is_empty(), |this| {
-                this.child(
-                    Label::new(tr("plugins.none"))
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground),
-                )
-            })
-            .map(|this| {
-                let query = self.search.read(cx).value().trim().to_lowercase();
-                let filtered: Vec<(usize, &Installed)> = plugins
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, plugin)| {
-                        query.is_empty()
-                            || plugin.name().to_lowercase().contains(&query)
-                            || plugin.manifest.id.to_lowercase().contains(&query)
-                            || plugin.manifest.publisher.to_lowercase().contains(&query)
-                            || crate::shared::plugins::localized(&plugin.manifest.description)
-                                .to_lowercase()
-                                .contains(&query)
+                    .when(self.address_open, |this| {
+                        this.child(crate::shared::install_ui::address_field(
+                            "plugin-address",
+                            &self.address,
+                            tr("plugins.address"),
+                            self.address_error.clone(),
+                            self.downloading,
+                            |this: &mut Self, window, cx| this.install_typed(window, cx),
+                            |this: &mut Self, _, cx| this.close_address(cx),
+                            cx,
+                        ))
                     })
-                    .collect();
-                if !plugins.is_empty() && filtered.is_empty() {
-                    this.child(
-                        div()
-                            .py_6()
-                            .text_center()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(tr("plugins.no_matches")),
-                    )
-                } else {
-                    this.children(
-                        filtered
+                    .when_some(self.message.clone(), |this, (message, error)| {
+                        this.child(crate::shared::install_ui::status_line(
+                            "plugins-message",
+                            message,
+                            error,
+                            cx,
+                        ))
+                    })
+                    .when(!self.recommended.is_empty(), |this| {
+                        this.child(crate::shared::workbench::section_heading(
+                            "heading-plugins-recommended",
+                            tr("plugins.recommended"),
+                        ))
+                        .children(self.recommended.clone().into_iter().enumerate().map(
+                            |(index, (workspace, id, url, hash))| {
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Label::new(id).text_sm())
+                                            .child(
+                                                Label::new(tr_with(
+                                                    "plugins.recommended_by",
+                                                    &[("workspace", &workspace)],
+                                                ))
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "install-recommended-{index}"
+                                        )))
+                                        .small()
+                                        .label(tr("plugins.install_ellipsis"))
+                                        .disabled(self.downloading)
+                                        .on_click(cx.listener(
+                                            move |this, _, window, cx| {
+                                                this.download_checked(
+                                                    &url,
+                                                    Some(hash.clone()),
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                        )),
+                                    )
+                            },
+                        ))
+                    })
+                    .when(third_party_total == 0, |this| {
+                        this.child(
+                            Label::new(tr("plugins.third_party_none"))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    })
+                    .when(third_party_total > 0 && third_party.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .py_3()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr("plugins.no_matches")),
+                        )
+                    })
+                    .children(
+                        third_party
                             .into_iter()
                             .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
-                    )
-                }
-            })
+                    ),
+            )
     }
 }
 
