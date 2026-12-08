@@ -73,6 +73,9 @@ pub struct RenderedEditor<B: Hooks> {
     /// Window click coordinates waiting for the newly mounted active line's
     /// `Textarea` layout so the caret lands on the exact clicked character.
     pending_click: PendingClick,
+    /// When true, the next paint of the active line scrolls the viewport so
+    /// the caret stays visible.
+    scroll_to_caret: Rc<Cell<bool>>,
     /// The block a document dragged over the editor is over.
     drag_block: Option<usize>,
     /// The ranges comments are on, in characters of the document, and
@@ -177,6 +180,7 @@ impl<B: Hooks> RenderedEditor<B> {
             preferred_col: None,
             doc_selection: None,
             pending_click: Rc::new(Cell::new(None)),
+            scroll_to_caret: Rc::new(Cell::new(false)),
             drag_block: None,
             marks: Vec::new(),
             plugin_marks: Vec::new(),
@@ -468,7 +472,11 @@ impl<B: Hooks> RenderedEditor<B> {
         let was_focused = self.is_focused(window, cx)
             || self.editor.read(cx).body().focus_handle(cx).is_focused(window);
 
+        let range_changed = self.active.as_ref() != Some(&target_range);
         self.active = Some(target_range);
+        if range_changed {
+            self.scroll_to_caret.set(true);
+        }
         if !self.input.read(cx).is_composing() {
             let needs_value = self.input.read(cx).value().as_ref() != source.as_str();
             let needs_cursor = needs_value || !is_insert || self.input.read(cx).cursor() != local_caret;
@@ -982,6 +990,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.preferred_col = None;
         self.doc_selection = None;
         self.active = Some(range);
+        self.scroll_to_caret.set(true);
         let caret = if at_end { source.len() } else { 0 };
         self.input.update(cx, |input, cx| {
             input.set_value(source.clone(), window, cx);
@@ -1245,6 +1254,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.preferred_col = None;
         self.doc_selection = None;
         self.active = Some(range);
+        self.scroll_to_caret.set(true);
         self.input.update(cx, |input, cx| {
             input.set_value(source.clone(), window, cx);
             let (line, column) = line_and_column(&source, caret);
@@ -1311,6 +1321,7 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         self.preferred_col = None;
         self.active = Some(start..end);
+        self.scroll_to_caret.set(true);
         self.set_text_local(text.clone());
         self.editor
             .update(cx, |editor, cx| editor.replace_text(text, window, cx));
@@ -2800,12 +2811,41 @@ impl<B: Hooks> RenderedEditor<B> {
             field = field.font_family(mono);
         }
         let pending_click = self.pending_click.clone();
+        let scroll_to_caret = self.scroll_to_caret.clone();
+        let scroll_for_caret = self.scroll.clone();
         let input_for_click = self.input.clone();
         let editor_for_click = self.editor.clone();
         let focus_for_click = self.focus.clone();
         let click_resolver = canvas(
             |_, _, _| {},
-            move |_, _, window, cx| {
+            move |bounds, _, window, cx| {
+                if scroll_to_caret.get() {
+                    let viewport = scroll_for_caret.bounds();
+                    if viewport.size.height <= px(1.) {
+                        window.refresh();
+                    } else {
+                        scroll_to_caret.set(false);
+                        let target = input_for_click
+                            .read(cx)
+                            .cursor_layout()
+                            .map(|(b, _)| b)
+                            .unwrap_or(bounds);
+                        let margin = px(48.).min(viewport.size.height / 3.);
+                        let offset = scroll_for_caret.offset();
+                        let max_y = scroll_for_caret.max_offset().y;
+                        let mut next_y = offset.y;
+                        if target.bottom() + margin > viewport.bottom() {
+                            next_y -= (target.bottom() + margin) - viewport.bottom();
+                        } else if target.top() - margin < viewport.top() {
+                            next_y += viewport.top() - (target.top() - margin);
+                        }
+                        let clamped_y = next_y.clamp(-max_y, px(0.));
+                        if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
+                            scroll_for_caret.set_offset(point(offset.x, clamped_y));
+                            window.refresh();
+                        }
+                    }
+                }
                 let Some((unit_start, pt)) = pending_click.get() else {
                     return;
                 };

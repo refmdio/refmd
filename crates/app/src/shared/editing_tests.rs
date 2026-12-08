@@ -2289,4 +2289,26 @@ fn rendered_editor_scrolls_long_documents(cx: &mut TestAppContext) {
         view_after_y < view_before_y,
         "view mode did not scroll on wheel event: before={view_before_y:?}, after={view_after_y:?}"
     );
+
+    // Moving the caret to an off-screen line near the bottom scrolls the
+    // viewport automatically to keep the caret visible.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(super::layout::Mode::Rendered, window, cx);
+    });
+    let (caret_before_y, caret_after_y) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let before_y = rendered.read(cx).scroll_offset().y;
+            let last_unit = rendered.read(cx).units().len().saturating_sub(1);
+            rendered.update(cx, |r, cx| r.edit_unit(last_unit, true, window, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let after_y = rendered.read(cx).scroll_offset().y;
+            (before_y, after_y)
+        })
+        .unwrap();
+    assert!(
+        caret_after_y < caret_before_y - px(200.),
+        "moving caret to bottom line did not scroll viewport: before={caret_before_y:?}, after={caret_after_y:?}"
+    );
 }
