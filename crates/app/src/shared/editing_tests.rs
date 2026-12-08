@@ -2067,3 +2067,77 @@ fn rendered_can_exit_fenced_code_block_with_enter_or_down(cx: &mut TestAppContex
         assert_eq!(rendered.read(cx).units().len(), 2);
     });
 }
+
+/// Clicking a fenced code block in Rendered mode must not shift either the code
+/// text's (x, y) position or the line following the code block.
+#[gpui_kit::test]
+fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestEventExt as _;
+    use gpui_kit::{MouseButton, point, px};
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend
+        .texts
+        .borrow_mut()
+        .insert(ALPHA, "```rust\nfn main() {}\n```\nAfter code".into());
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+    let (code_before, after_before, code_after, after_after) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let code_before = window
+                .try_find(ElementId::NamedInteger("rendered-code-line".into(), 0))
+                .expect("non-active code line should be rendered")
+                .bounds();
+            let after_before = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+                .expect("paragraph after code block should be rendered")
+                .bounds();
+            let click_pt = point(code_before.origin.x + px(24.), code_before.center().y);
+            window.pointer_down(click_pt, MouseButton::Left, cx);
+            window.pointer_up(click_pt, MouseButton::Left, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let code_start = "```rust\n".len();
+            let code_end = code_start + "fn main() {}".len();
+            let code_after = rendered
+                .read(cx)
+                .input()
+                .read(cx)
+                .range_to_bounds(&(code_start..code_end))
+                .expect("active code line bounds should be laid out");
+            let after_after = window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+                .expect("paragraph after code block should still be rendered")
+                .bounds();
+            (code_before, after_before, code_after, after_after)
+        })
+        .unwrap();
+    let dx = (f32::from(code_after.origin.x) - f32::from(code_before.origin.x)).abs();
+    let dy = (f32::from(code_after.origin.y) - f32::from(code_before.origin.y)).abs();
+    let following_dy = (f32::from(after_after.origin.y) - f32::from(after_before.origin.y)).abs();
+    assert!(
+        dx <= 1.0 && dy <= 1.0,
+        "code text shifted by (dx={dx}px, dy={dy}px): before={:?}, after={:?}",
+        code_before.origin,
+        code_after.origin
+    );
+    assert!(
+        following_dy <= 1.0,
+        "line following code block shifted by {following_dy}px: before={:?}, after={:?}",
+        after_before.origin.y,
+        after_after.origin.y
+    );
+}

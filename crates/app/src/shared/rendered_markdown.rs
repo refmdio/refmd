@@ -307,6 +307,28 @@ pub fn split_live_units(text: &str) -> Vec<LiveUnit> {
     units
 }
 
+/// Splits a fenced code block's raw Markdown source into
+/// `(body_lines, has_closing_fence)`. The first line is the opening fence; when
+/// the final line is a matching closing fence, it is omitted from `body_lines`
+/// and `has_closing_fence` is `true`.
+pub fn split_fenced_code_lines(source: &str) -> (Vec<&str>, bool) {
+    let lines: Vec<&str> = split_raw_lines(source).into_iter().map(|l| l.text).collect();
+    if lines.is_empty() {
+        return (Vec::new(), false);
+    }
+    let Some((marker, count, _)) = fence_info(lines[0]) else {
+        return (lines, false);
+    };
+    if lines.len() >= 2
+        && fence_info(lines[lines.len() - 1])
+            .is_some_and(|(m, c, rest)| m == marker && c >= count && rest.is_empty())
+    {
+        (lines[1..lines.len() - 1].to_vec(), true)
+    } else {
+        (lines[1..].to_vec(), false)
+    }
+}
+
 /// Concealed/rendered inline representation of a single non-active Markdown
 /// line, ready for `gpui_kit::StyledText::new(text).with_highlights(highlights)`.
 pub struct RenderedInline {

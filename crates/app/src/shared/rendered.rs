@@ -29,7 +29,8 @@ use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::rendered_markdown::{
     ActiveBlockStyle, LiveUnit, LiveUnitKind, active_block_style, inline_decorations,
-    render_inline_styled, split_live_units, toggle_inline_format, unit_typography,
+    render_inline_styled, split_fenced_code_lines, split_live_units, toggle_inline_format,
+    unit_typography,
 };
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
@@ -1910,6 +1911,92 @@ impl<B: Hooks> RenderedEditor<B> {
                     (Some(properties), _) => properties,
                     (None, Some(view)) => view.into_any_element(),
                     (None, None) => {
+                        if let LiveUnitKind::Code { language } = &unit.kind {
+                            let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                            let mono = cx.theme().mono_font_family.clone();
+                            let (body_lines, has_close) = split_fenced_code_lines(&source);
+                            let header_row = h_flex()
+                                .w_full()
+                                .h(lh)
+                                .items_center()
+                                .justify_end()
+                                .when(!language.is_empty(), |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(language.clone()),
+                                    )
+                                });
+                            let mut rows = v_flex()
+                                .w_full()
+                                .text_size(fs)
+                                .line_height(lh)
+                                .font_weight(fw)
+                                .font_family(mono)
+                                .text_color(cx.theme().foreground)
+                                .child(header_row);
+                            for (line_idx, line) in body_lines.into_iter().enumerate() {
+                                let row = div()
+                                    .id(ElementId::NamedInteger(
+                                        "rendered-code-line".into(),
+                                        ((index as u64) << 20) | (line_idx as u64),
+                                    ))
+                                    .test_support()
+                                    .w_full()
+                                    .min_h(lh)
+                                    .when(!line.is_empty(), |this| {
+                                        this.child(StyledText::new(line.to_owned()))
+                                    });
+                                rows = rows.child(row);
+                            }
+                            if has_close {
+                                rows = rows.child(div().w_full().h(lh));
+                            }
+                            return h_flex()
+                                .id(ElementId::NamedInteger(
+                                    "rendered-block".into(),
+                                    index as u64,
+                                ))
+                                .test_support()
+                                .w_full()
+                                .items_start()
+                                .gap_2()
+                                .pl_2()
+                                .py(px(1.))
+                                .border_l_2()
+                                .border_color(transparent_black())
+                                .when(row_selected, |this| this.bg(visual_bg))
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        this.edit_unit_at_point(index, event.position(), window, cx);
+                                    },
+                                ))
+                                .on_drag_move(cx.listener(
+                                    move |this,
+                                          event: &DragMoveEvent<super::dragging::DraggedItem>,
+                                          _,
+                                          _| {
+                                        if event.bounds.contains(&event.event.position) {
+                                            this.drag_block = Some(drag_block_index);
+                                        }
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded(cx.theme().radius)
+                                        .bg(cx.theme().muted.opacity(0.45))
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .themed(&within(&content_parts, part), cx)
+                                        .child(rows),
+                                )
+                                .into_any_element();
+                        }
                         let tv = super::links::guard(TextView::new(&self.block_text(
                             index,
                             &source,
@@ -2303,31 +2390,49 @@ impl<B: Hooks> RenderedEditor<B> {
             .child(presence::caret_layer(&self.input, self.caret_marks.clone()))
             .children(self.render_empty_line_nvim_cursor(cx))
             .child(click_resolver);
-        let mut container = div()
+        let container = div()
             .id("rendered-source")
             .test_support()
             .w_full()
             .py(px(1.));
-        container = match style {
-            ActiveBlockStyle::Code => container
-                .px_3()
-                .py_2()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().muted.opacity(0.45))
-                .border_1()
-                .border_color(cx.theme().border),
-            ActiveBlockStyle::Quote => container
-                .pl_3()
-                .border_l_2()
-                .border_color(cx.theme().muted_foreground.opacity(0.5)),
-            _ => container
-                .pl_2()
-                .border_l_2()
-                .border_color(transparent_black()),
+        let content_parts = content_chain("rendered");
+        let code_part = theme_parts::PartName::new("code-block");
+        let (container, child) = match style {
+            ActiveBlockStyle::Code => (
+                container
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().muted.opacity(0.45))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .themed(&within(&content_parts, code_part), cx)
+                    .child(field)
+                    .into_any_element(),
+            ),
+            ActiveBlockStyle::Quote => (
+                container
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(cx.theme().muted_foreground.opacity(0.5)),
+                field.into_any_element(),
+            ),
+            _ => (
+                container
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                field.into_any_element(),
+            ),
         };
         let _ = editable;
         container
-            .child(field)
+            .child(child)
             // Before the text field takes them: Enter, Tab, and Shift+Tab in
             // Markdown lists and quotes, as in the source.
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
