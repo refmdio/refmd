@@ -491,6 +491,7 @@ impl Manage for Backend {
             let options = refmd_engine::session::api::PublishOptions {
                 listed: publish.listed,
                 language: Some(publish.language).filter(|tag| !tag.is_empty()),
+                theme: publish.theme,
             };
             refmd_engine::session::run_blocking(api.publish_text(
                 workspace.into(),

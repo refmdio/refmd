@@ -63,6 +63,8 @@ pub struct PublishOptions {
     /// The publisher's interface language, as a BCP 47 tag, which the page
     /// states.
     pub language: Option<String>,
+    /// Validated theme tokens for the published page.
+    pub theme: Option<serde_json::Value>,
 }
 
 /// A document's publication as the server reports it.
@@ -229,6 +231,7 @@ impl Api {
             "markdown": publication.markdown,
             "listed": options.listed,
             "language": options.language,
+            "theme": options.theme,
         });
         let response = self
             .request("POST", "/api/publications", Some(&body))

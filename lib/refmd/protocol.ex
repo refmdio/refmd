@@ -160,6 +160,14 @@ defmodule Refmd.Protocol do
   def render_markdown(_markdown), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
+  Renders published Markdown to HTML along with its extracted description and
+  table of contents (`{html, description, [{level, id, text}]}`).
+  """
+  @spec render_publication(String.t()) ::
+          {String.t(), String.t() | nil, [{pos_integer(), String.t(), String.t()}]}
+  def render_publication(_markdown), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
   The kind and sequence number of an encoded account record, or `nil`.
   """
   @spec account_record_kind(binary()) ::

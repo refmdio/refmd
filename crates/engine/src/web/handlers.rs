@@ -882,6 +882,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             markdown,
             listed,
             language,
+            theme,
         } => {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             let draft = match (title, markdown) {
@@ -890,7 +891,8 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 }
                 _ => with_engine(|engine| engine.publication_draft(workspace, resource))?,
             };
-            publish(workspace, resource, draft, listed, language).await
+            let theme = theme.and_then(|raw| serde_json::from_str(&raw).ok());
+            publish(workspace, resource, draft, listed, language, theme).await
         }
         Call::PublicationStatus {
             workspace,
@@ -980,6 +982,7 @@ async fn publish(
     publication: crate::publication::PublicationDraft,
     listed: bool,
     language: Option<String>,
+    theme: Option<serde_json::Value>,
 ) -> Result<Reply, String> {
     let request = with_engine(|engine| {
         engine.sign_publication(workspace, resource, &publication.markdown, now())
@@ -990,6 +993,7 @@ async fn publish(
         "markdown": publication.markdown,
         "listed": listed,
         "language": language,
+        "theme": theme,
     })
     .to_string();
     let reply = http::request(

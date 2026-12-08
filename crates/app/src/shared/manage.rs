@@ -139,6 +139,8 @@ pub struct Publish {
     pub listed: bool,
     /// The publisher's interface language, as a BCP 47 tag.
     pub language: String,
+    /// Theme tokens for the published page.
+    pub theme: Option<serde_json::Value>,
 }
 
 /// A document's publication: its address and whether search engines may

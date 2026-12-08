@@ -1476,6 +1476,7 @@ fn publications_carry_their_text_listing_and_language() {
             markdown: "# Plan\n\n![mermaid: graph TD](data:image/png;base64,AAAA)".to_owned(),
             listed: true,
             language: "ja".to_owned(),
+            theme: Some(serde_json::json!({"mode": "dark"})),
         },
     ))
     .unwrap();
@@ -1487,8 +1488,12 @@ fn publications_carry_their_text_listing_and_language() {
             markdown: Some(markdown),
             listed: true,
             language: Some(language),
+            theme: Some(theme),
             ..
-        } if title == "Plan" && markdown.ends_with("base64,AAAA)") && language == "ja"
+        } if title == "Plan"
+            && markdown.ends_with("base64,AAAA)")
+            && language == "ja"
+            && theme.contains("\"dark\"")
     )));
     assert_eq!(
         futures::executor::block_on(backend.publication(workspace, document)).unwrap(),

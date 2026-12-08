@@ -8141,6 +8141,7 @@ name = "refmd-markdown"
 version = "0.0.0"
 dependencies = [
  "comrak",
+ "syntect",
 ]
 
 [[package]]

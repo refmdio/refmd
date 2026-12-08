@@ -242,6 +242,7 @@ impl<B: Manage> SharingPanel<B> {
             let renderer = self.renderer.clone();
             let listed = self.listed;
             let language = crate::i18n::current().tag().to_owned();
+            let theme = crate::shared::appearance::Appearance::publication_theme_snapshot(cx);
             cx.spawn(async move |this, cx| {
                 let draft = match draft.await {
                     Ok(draft) => draft,
@@ -251,7 +252,14 @@ impl<B: Manage> SharingPanel<B> {
                         return;
                     }
                 };
-                let finished = crate::shared::publish::prepare(draft.markdown, renderer, cx).await;
+                let finished = crate::shared::publish::prepare_with_theme(
+                    draft.markdown,
+                    renderer,
+                    theme.plugin_theme,
+                    theme.diagram_bg,
+                    cx,
+                )
+                .await;
                 let result = backend
                     .publish(
                         workspace,
@@ -261,6 +269,7 @@ impl<B: Manage> SharingPanel<B> {
                             markdown: finished.markdown,
                             listed,
                             language,
+                            theme: Some(theme.json),
                         },
                     )
                     .await;
@@ -810,6 +819,17 @@ impl<B: Manage> SharingPanel<B> {
                             .text_xs()
                             .text_color(muted),
                     ),
+            )
+            .child(
+                Label::new(tr_with(
+                    "share.publish_theme",
+                    &[(
+                        "theme",
+                        &crate::shared::appearance::Appearance::theme(cx).name(cx),
+                    )],
+                ))
+                .text_xs()
+                .text_color(muted),
             )
             .children(status_line(
                 "publish-message",

@@ -167,6 +167,11 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
 
 /// Draws an SVG as a PNG on white, at twice its size within the limits.
 pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, String> {
+    svg_to_png_on(svg, [255, 255, 255])
+}
+
+/// Draws an SVG as a PNG on `bg_rgb`, at twice its size within the limits.
+pub fn svg_to_png_on(svg: &[u8], bg_rgb: [u8; 3]) -> Result<Vec<u8>, String> {
     let options = usvg::Options {
         fontdb: fonts(),
         ..usvg::Options::default()
@@ -186,7 +191,9 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, String> {
     );
     let mut pixmap = resvg::tiny_skia::Pixmap::new(pixels_wide, pixels_high)
         .ok_or("the drawing is too large")?;
-    pixmap.fill(resvg::tiny_skia::Color::WHITE);
+    pixmap.fill(resvg::tiny_skia::Color::from_rgba8(
+        bg_rgb[0], bg_rgb[1], bg_rgb[2], 255,
+    ));
     resvg::render(
         &tree,
         resvg::tiny_skia::Transform::from_scale(scale, scale),
@@ -250,10 +257,23 @@ pub fn rasterize_svg_images(text: &str) -> String {
 }
 
 /// Draws the blocks of `text` that `renderer` renders, waiting for the
-/// plugins, and finishes the text for publication.
+/// plugins, and finishes the text for publication using the default light
+/// publication theme.
 pub async fn prepare(
     text: String,
     renderer: Option<Arc<dyn BlockRenderer>>,
+    cx: &AsyncApp,
+) -> Finished {
+    prepare_with_theme(text, renderer, publication_theme(), [255, 255, 255], cx).await
+}
+
+/// Draws the blocks of `text` that `renderer` renders with `theme`, waiting
+/// for the plugins, and finishes the text for publication.
+pub async fn prepare_with_theme(
+    text: String,
+    renderer: Option<Arc<dyn BlockRenderer>>,
+    theme: String,
+    diagram_bg: [u8; 3],
     cx: &AsyncApp,
 ) -> Finished {
     let blocks: Vec<CodeBlock> = match &renderer {
@@ -265,7 +285,6 @@ pub async fn prepare(
     };
     let mut drawn: Vec<Option<Result<Vec<u8>, String>>> = vec![None; blocks.len()];
     if let Some(renderer) = &renderer {
-        let theme = publication_theme();
         for step in 0..=RENDER_STEPS {
             let mut waiting = false;
             for (block, slot) in blocks.iter().zip(drawn.iter_mut()) {
@@ -286,7 +305,7 @@ pub async fn prepare(
                         let png = cx
                             .background_spawn(async move {
                                 match image.format() {
-                                    ImageFormat::Svg => svg_to_png(image.bytes()),
+                                    ImageFormat::Svg => svg_to_png_on(image.bytes(), diagram_bg),
                                     ImageFormat::Png => Ok(image.bytes().to_vec()),
                                     _ => Err("the drawing isn't SVG or PNG".to_owned()),
                                 }

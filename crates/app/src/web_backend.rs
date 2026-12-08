@@ -920,6 +920,7 @@ impl<T: Transport> Manage for WebBackend<T> {
             markdown: Some(publish.markdown),
             listed: publish.listed,
             language: Some(publish.language).filter(|tag| !tag.is_empty()),
+            theme: publish.theme.map(|value| value.to_string()),
         };
         self.ask(call, |answer| match answer {
             Answer::Url { url } => url,

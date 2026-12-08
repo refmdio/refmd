@@ -17,11 +17,17 @@ defmodule Refmd.Sync.Publications do
   # letters or digits.
   @language ~r/\A[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,7}\z/
 
+  @hex_color ~r/\A#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?\z/
+  @font_name ~r/\A[A-Za-z0-9][A-Za-z0-9 \-]{0,63}\z/
+  @palette_keys ~w(bg fg muted accent border surface code_bg code_fg quote_border)
+  @theme_modes ~w(system light dark)
+
   @doc """
   Publishes or republishes a document under a signed `publish` request whose
   content hash is the Markdown's; returns its public slug. `options` may give
-  `listed`, whether search engines may list the page (default false), and
-  `language`, the publisher's language tag (ignored unless well formed).
+  `listed`, whether search engines may list the page (default false),
+  `language`, the publisher's language tag (ignored unless well formed), and
+  `theme`, a validated theme token map for the published page.
   """
   def publish(request, title, markdown, options \\ [])
 
@@ -32,7 +38,7 @@ defmodule Refmd.Sync.Publications do
 
     with {:ok, %{workspace: workspace, resource: resource}} <-
            ServerRequests.accept(request, [:publish], matches),
-         html = Protocol.render_markdown(markdown),
+         {html, description, toc_entries} = Protocol.render_publication(markdown),
          # Rendering can expand some input many times over.
          :ok <- if(byte_size(html) <= @max_html, do: :ok, else: {:error, :too_large}) do
       existing = find(workspace, resource)
@@ -42,6 +48,11 @@ defmodule Refmd.Sync.Publications do
           do: existing.slug,
           else: Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
 
+      toc =
+        Enum.map(toc_entries, fn {level, id, text} ->
+          %{"level" => level, "id" => id, "text" => text}
+        end)
+
       Publication
       |> Ash.Changeset.for_create(:publish, %{
         slug: slug,
@@ -50,7 +61,10 @@ defmodule Refmd.Sync.Publications do
         title: title,
         html: html,
         listed: Keyword.get(options, :listed) == true,
-        language: language(Keyword.get(options, :language))
+        language: language(Keyword.get(options, :language)),
+        theme: sanitize_theme(Keyword.get(options, :theme)),
+        description: description,
+        toc: toc
       })
       |> Ash.create(authorize?: false)
       |> case do
@@ -61,6 +75,64 @@ defmodule Refmd.Sync.Publications do
   end
 
   def publish(_request, _title, _markdown, _options), do: {:error, :too_large}
+
+  @doc "Validates and normalizes a publication theme token map, or returns nil."
+  def sanitize_theme(%{} = theme) do
+    mode =
+      case theme["mode"] do
+        m when m in @theme_modes -> m
+        _ -> "system"
+      end
+
+    light = sanitize_palette(theme["light"])
+    dark = sanitize_palette(theme["dark"])
+
+    if map_size(light) == 0 and map_size(dark) == 0 and mode == "system" do
+      nil
+    else
+      %{
+        "mode" => mode,
+        "name" => sanitize_name(theme["name"]),
+        "light" => light,
+        "dark" => dark,
+        "font_sans" => sanitize_font(theme["font_sans"]),
+        "font_mono" => sanitize_font(theme["font_mono"])
+      }
+      |> Enum.reject(fn {_k, v} -> is_nil(v) or v == %{} end)
+      |> Map.new()
+    end
+  end
+
+  def sanitize_theme(_), do: nil
+
+  defp sanitize_palette(%{} = palette) do
+    @palette_keys
+    |> Enum.reduce(%{}, fn key, acc ->
+      case palette[key] do
+        value when is_binary(value) ->
+          if Regex.match?(@hex_color, value), do: Map.put(acc, key, value), else: acc
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp sanitize_palette(_), do: %{}
+
+  defp sanitize_font(name) when is_binary(name) do
+    trimmed = String.trim(name)
+    if Regex.match?(@font_name, trimmed), do: trimmed, else: nil
+  end
+
+  defp sanitize_font(_), do: nil
+
+  defp sanitize_name(name) when is_binary(name) do
+    trimmed = String.trim(name)
+    if trimmed != "" and String.length(trimmed) <= 64, do: trimmed, else: nil
+  end
+
+  defp sanitize_name(_), do: nil
 
   @doc "A well-formed language tag, or nil."
   def language(tag) when is_binary(tag) and byte_size(tag) <= 35 do

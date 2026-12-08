@@ -68,16 +68,41 @@ defmodule RefmdWeb.PublicationControllerTest do
 
     %{"slug" => slug, "url" => url} =
       authed(owner)
-      |> post("/api/publications", Map.merge(params, %{"listed" => true, "language" => "ja"}))
+      |> post(
+        "/api/publications",
+        Map.merge(params, %{
+          "listed" => true,
+          "language" => "ja",
+          "theme" => %{
+            "mode" => "dark",
+            "name" => "Catppuccin",
+            "dark" => %{
+              "bg" => "#1e1e2e",
+              "fg" => "#cdd6f4",
+              "accent" => "#89b4fa",
+              "border" => "red; } body { display:none"
+            },
+            "font_sans" => "IBM Plex Sans",
+            "font_mono" => "Bad;Font"
+          }
+        })
+      )
       |> json_response(200)
 
     assert String.ends_with?(url, "/p/" <> slug)
 
     page = build_conn() |> get("/p/" <> slug)
     assert page.status == 200
-    assert page.resp_body =~ "<h1>Published</h1>"
+    assert page.resp_body =~ ~s(<h1 id="published">Published)
     assert page.resp_body =~ "Notes &lt;b&gt;"
     assert page.resp_body =~ ~s(<html lang="ja">)
+    assert page.resp_body =~ ~s(property="og:title" content="Notes &lt;b&gt;")
+    assert page.resp_body =~ "--bg: #1e1e2e;"
+    assert page.resp_body =~ "--accent: #89b4fa;"
+    assert page.resp_body =~ "color-scheme: dark;"
+    assert page.resp_body =~ ~s("IBM Plex Sans")
+    refute page.resp_body =~ "display:none"
+    refute page.resp_body =~ "Bad;Font"
     assert [csp] = Plug.Conn.get_resp_header(page, "content-security-policy")
     assert csp =~ "default-src 'none'"
     assert csp =~ "img-src data: https:"

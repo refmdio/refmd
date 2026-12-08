@@ -680,6 +680,19 @@ fn render_markdown(markdown: String) -> String {
     refmd_markdown::to_html(&markdown)
 }
 
+/// Renders published Markdown along with its extracted description and TOC
+/// entries (`{html, description, [{level, id, text}]}`).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn render_publication(markdown: String) -> (String, Option<String>, Vec<(u8, String, String)>) {
+    let rendered = refmd_markdown::render_publication(&markdown);
+    let toc = rendered
+        .toc
+        .into_iter()
+        .map(|entry| (entry.level, entry.id, entry.text))
+        .collect();
+    (rendered.html, rendered.description, toc)
+}
+
 /// The kind and sequence number of an encoded account record:
 /// `{kind, sequence}` with `kind` one of `:authority`, `:device_certificate`,
 /// `:device_revocation`, `:account_encryption_key`, or `:recovery_key`, or

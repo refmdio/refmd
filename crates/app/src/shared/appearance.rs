@@ -924,6 +924,96 @@ pub(crate) fn pair(themes: &[ThemeConfig]) -> Option<(Rc<ThemeConfig>, Rc<ThemeC
     }
 }
 
+/// Snapshot of the active theme for publishing a document as a static web page.
+#[derive(Clone, Debug)]
+pub struct PublicationThemeSnapshot {
+    /// Human-readable theme name for display in the publish dialog.
+    pub name: String,
+    /// Structured JSON tokens sent to the server (`mode`, `light`, `dark`, fonts).
+    pub json: Value,
+    /// Theme JSON passed to diagram/math plugins when rendering images for the page.
+    pub plugin_theme: String,
+    /// Background RGB used when rasterizing SVG diagrams to PNG.
+    pub diagram_bg: [u8; 3],
+}
+
+impl Appearance {
+    /// Captures the active theme's light and dark palettes and mode so a
+    /// published web page matches the user's current theme.
+    pub fn publication_theme_snapshot(cx: &App) -> PublicationThemeSnapshot {
+        let mode = Self::mode(cx);
+        let choice = Self::theme(cx);
+        let name = choice.name(cx).to_string();
+        let (light_cfg, dark_cfg) = configurations(&choice, cx);
+
+        let mut light = Theme::default();
+        light.apply_config(&light_cfg);
+        let mut dark = Theme::default();
+        dark.apply_config(&dark_cfg);
+
+        let rgb = |color: Hsla| -> [u8; 3] {
+            let c = color.to_rgb();
+            let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            [ch(c.r), ch(c.g), ch(c.b)]
+        };
+        let hex = |color: Hsla| -> String {
+            let [r, g, b] = rgb(color);
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        let palette = |t: &Theme| {
+            json!({
+                "bg": hex(t.background),
+                "fg": hex(t.foreground),
+                "muted": hex(t.muted_foreground),
+                "accent": hex(t.primary),
+                "border": hex(t.border),
+                "surface": hex(t.secondary),
+                "code_bg": hex(t.muted),
+                "code_fg": hex(t.foreground),
+                "quote_border": hex(t.primary),
+            })
+        };
+
+        let font_sans = light.font_family.to_string();
+        let font_mono = light.mono_font_family.to_string();
+        let json = json!({
+            "mode": mode.tag(),
+            "name": name,
+            "light": palette(&light),
+            "dark": palette(&dark),
+            "font_sans": font_sans,
+            "font_mono": font_mono,
+        });
+
+        let diagram = if mode == Mode::Dark { &dark } else { &light };
+        let plugin_theme = json!({
+            "mode": if mode == Mode::Dark { "dark" } else { "light" },
+            "colors": {
+                "background": hex(diagram.background),
+                "foreground": hex(diagram.foreground),
+                "muted": hex(diagram.muted_foreground),
+                "accent": hex(diagram.primary),
+                "border": hex(diagram.border),
+                "success": hex(diagram.success),
+                "warning": hex(diagram.warning),
+                "danger": hex(diagram.danger),
+            },
+            "fonts": {
+                "text": diagram.font_family.to_string(),
+                "mono": diagram.mono_font_family.to_string(),
+            },
+        })
+        .to_string();
+
+        PublicationThemeSnapshot {
+            name,
+            json,
+            plugin_theme,
+            diagram_bg: rgb(diagram.background),
+        }
+    }
+}
+
 /// The built-in themes as sets, for listing.
 pub fn built_in_sets() -> Vec<ThemeSet> {
     vec![theme_builtin::high_contrast()]

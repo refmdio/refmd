@@ -21,10 +21,10 @@ defmodule Refmd.Sync.Publication do
 
     create :publish do
       primary? true
-      accept [:slug, :workspace, :resource, :title, :html, :listed, :language]
+      accept [:slug, :workspace, :resource, :title, :html, :listed, :language, :theme, :description, :toc]
       upsert? true
       upsert_identity :unique_resource
-      upsert_fields [:title, :html, :listed, :language, :updated_at]
+      upsert_fields [:title, :html, :listed, :language, :theme, :description, :toc, :updated_at]
     end
   end
 
@@ -37,6 +37,9 @@ defmodule Refmd.Sync.Publication do
     attribute :html, :string, allow_nil?: false, public?: true
     attribute :listed, :boolean, allow_nil?: false, default: false, public?: true
     attribute :language, :string, public?: true
+    attribute :theme, :map, public?: true
+    attribute :description, :string, public?: true
+    attribute :toc, {:array, :map}, allow_nil?: false, default: [], public?: true
     create_timestamp :inserted_at
     update_timestamp :updated_at
   end

@@ -408,6 +408,9 @@ pub enum Call {
         listed: bool,
         /// The publisher's interface language, as a BCP 47 tag.
         language: Option<String>,
+        /// Theme tokens (JSON) for the published page.
+        #[serde(default)]
+        theme: Option<String>,
     },
     /// The document's publication, if any; answered with
     /// [`Reply::Publication`].
