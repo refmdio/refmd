@@ -24,8 +24,8 @@ use super::text::{line_and_column, map_offset};
 use super::theme_parts::{Themed as _, ThemedText as _, editor_chain};
 use crate::i18n::tr;
 
-/// How long typing pauses before the edits are saved and sent.
-pub const SAVE_DELAY: Duration = Duration::from_millis(300);
+/// Maximum interval between live CRDT syncs while typing continuously.
+pub const SAVE_DELAY: Duration = Duration::from_millis(120);
 
 /// Something the workbench shows outside the editor.
 pub enum EditorEvent {
@@ -1058,6 +1058,11 @@ impl<B: Backend> DocumentEditor<B> {
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        // Trailing throttle (not pure debounce): keep the pending timer so
+        // continuous typing still syncs live to CRDT peers every `SAVE_DELAY`.
+        if self.save.is_some() {
+            return;
+        }
         self.save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             this.update(cx, |this, cx| this.save_now(cx)).ok();

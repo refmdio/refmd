@@ -834,6 +834,41 @@ fn editor_nvim_large_insert_escape_has_zero_flash_and_zero_crdt_churn(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn editor_nvim_continuous_typing_syncs_live_to_crdt_before_pause(cx: &mut TestAppContext) {
+    let Some(h) = NvimEditorHarness::start(cx, "") else {
+        return;
+    };
+    h.press(cx, "i");
+    h.wait_mode(cx, NvimMode::Insert);
+
+    // Type continuously faster than SAVE_DELAY (10 chars at 50ms intervals = 500ms total).
+    // With a trailing throttle (not pure debounce), CRDT saves MUST fire during typing!
+    let mut mid_typing_saves = 0usize;
+    for ch in "abcdefghij".chars() {
+        cx.update_window(h.window, |_, window, cx| {
+            window.input(&ch.to_string(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        mid_typing_saves = *h.backend.save_count.borrow();
+    }
+    assert!(
+        mid_typing_saves >= 2,
+        "continuous typing must sync live to CRDT before pausing (got {mid_typing_saves} saves)"
+    );
+    // Final flush after pause
+    cx.executor()
+        .advance_clock(SAVE_DELAY + Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(
+        h.backend.texts.borrow().get(&DOC_A).map(String::as_str),
+        Some("abcdefghij")
+    );
+}
+
+#[gpui_kit::test]
 fn editor_nvim_external_change_during_normal_and_insert(cx: &mut TestAppContext) {
     let Some(h) = NvimEditorHarness::start(cx, "one\ntwo") else {
         return;
