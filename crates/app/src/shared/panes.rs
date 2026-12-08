@@ -735,23 +735,55 @@ impl<B: Hooks> Workbench<B> {
             .child(navigation)
             .child(location)
             .when(!carets.is_empty(), |this| {
+                let peers = carets.clone();
+                let count = peers.len().to_string();
+                let icon = if peers.len() > 1 {
+                    gpui_kit::assets::IconName::Users
+                } else {
+                    gpui_kit::assets::IconName::User
+                };
+                let trigger =
+                    Button::new(ElementId::NamedInteger("present".into(), u64::from(id.0)))
+                        .ghost()
+                        .small()
+                        .icon(icon)
+                        .label(count)
+                        .tooltip(tr("presence.collaborators"));
                 this.child(
-                    h_flex()
-                        .id(ElementId::NamedInteger("present".into(), u64::from(id.0)))
-                        .test_support()
-                        .gap_3()
-                        .text_xs()
-                        .children(carets.iter().map(|caret| {
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .size_2()
-                                        .rounded_full()
-                                        .bg(super::presence::color(caret.color, cx)),
-                                )
-                                .child(Label::new(caret.name.clone()).text_xs())
-                        })),
+                    gpui_kit::component::popover::Popover::new(ElementId::NamedInteger(
+                        "present-popover".into(),
+                        u64::from(id.0),
+                    ))
+                    .anchor(gpui_kit::Anchor::TopRight)
+                    .trigger(trigger)
+                    .content(move |_, _, cx| {
+                        v_flex()
+                            .id("present-list")
+                            .test_support()
+                            .min_w(rems(12.))
+                            .max_w(rems(18.))
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(tr("presence.editing_now")),
+                            )
+                            .children(peers.iter().map(|caret| {
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .size_2()
+                                            .rounded_full()
+                                            .flex_none()
+                                            .bg(super::presence::color(caret.color, cx)),
+                                    )
+                                    .child(Label::new(caret.name.clone()).text_sm().truncate())
+                            }))
+                    }),
                 )
             })
             .children(commands)

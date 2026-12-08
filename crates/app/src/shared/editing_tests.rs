@@ -560,11 +560,11 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window
-                .find(ElementId::NamedInteger("present".into(), 1))
-                .visible()
-        );
+        let trigger = ElementId::NamedInteger("present".into(), 1);
+        assert!(window.find(trigger.clone()).visible());
+        window.click(trigger, cx);
+        window.render_frame(cx);
+        assert!(window.find("present-list").visible());
     })
     .unwrap();
     cx.read(|cx| {
@@ -572,13 +572,13 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
         let carets = wb.carets((WORKSPACE, BETA));
         assert_eq!(carets.len(), 1);
         assert_eq!(carets[0].name, "ana@example.com");
-        // The selection is tinted; the caret is a bar at its end, where the
-        // text was laid out.
+        // The selection is tinted; the caret is a bar with a user badge at its end.
         let editor = wb.editor().unwrap().read(cx);
         assert_eq!(editor.presence_ranges(cx), vec![0..4_usize]);
         let carets = editor.carets();
         assert_eq!(carets.len(), 1);
         assert_eq!(carets[0].at, 4);
+        assert_eq!(carets[0].name.as_ref(), "ana@example.com");
         let at = editor.body().read(cx).range_to_bounds(&(4..4)).unwrap();
         assert_eq!(at.size.width, gpui_kit::px(0.));
         assert!(at.size.height > gpui_kit::px(0.));

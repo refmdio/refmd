@@ -7,8 +7,8 @@ use std::ops::Range;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::TextDecoration;
 use gpui_kit::{
-    App, Bounds, ContentMask, Entity, HighlightStyle, Hsla, IntoElement, Styled as _, canvas, fill,
-    point, px, size,
+    App, Bounds, ContentMask, Corners, Entity, FontWeight, HighlightStyle, Hsla, IntoElement,
+    SharedString, Styled as _, TextRun, canvas, fill, point, px, size,
 };
 
 #[cfg(test)]
@@ -156,11 +156,12 @@ pub fn decorations(text: &str, start: usize, carets: &[Caret], cx: &App) -> Vec<
 }
 
 /// Another person's caret in an editor's text: where it is, in bytes of
-/// the text, and their color.
+/// the text, their color, and their display name for the caret badge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaretMark {
     pub at: usize,
     pub color: Hsla,
+    pub name: SharedString,
 }
 
 /// The carets of others in an editor showing `text`, which starts at
@@ -173,14 +174,39 @@ pub fn caret_marks(text: &str, start: usize, carets: &[Caret], cx: &App) -> Vec<
         .map(|caret| CaretMark {
             at: byte_offset(text, caret.head - start),
             color: color(caret.color, cx),
+            name: badge_label(&caret.name),
         })
         .collect()
 }
 
-/// Draws `marks` over the text of `input` as bars as tall as a line, like
-/// the reader's own caret but in each person's color: a layer to put over
-/// the input, which it covers. Each bar is placed where the input laid its
-/// text out in this frame, and clipped to the layer.
+/// Shortens long collaborator labels (such as full email addresses) for the
+/// compact badge beside a remote caret.
+fn badge_label(name: &str) -> SharedString {
+    const MAX_CHARS: usize = 20;
+    let mut chars = name.chars();
+    let prefix: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…").into()
+    } else {
+        prefix.into()
+    }
+}
+
+/// High-contrast theme foreground color for text drawn on a peer badge.
+fn badge_text_color(bg: Hsla, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let (dark, light) = if theme.is_dark() {
+        (theme.background, theme.foreground)
+    } else {
+        (theme.foreground, theme.background)
+    };
+    if bg.l > 0.58 { dark } else { light }
+}
+
+/// Draws `marks` over the text of `input` as bars as tall as a line, with a
+/// compact user badge beside each bar, in each person's color: a layer to put
+/// over the input, which it covers. Each bar and badge is placed where the
+/// input laid its text out in this frame, and clipped to the layer.
 pub fn caret_layer<M: gpui_kit::base::input::InputModeKind>(
     input: &Entity<gpui_kit::base::input::InputBaseState<M>>,
     marks: Vec<CaretMark>,
@@ -189,20 +215,65 @@ pub fn caret_layer<M: gpui_kit::base::input::InputModeKind>(
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
-            let input = input.read(cx);
+            let positioned: Vec<_> = {
+                let input = input.read(cx);
+                marks
+                    .iter()
+                    .filter_map(|mark| {
+                        let at = input.range_to_bounds(&(mark.at..mark.at))?;
+                        Some((at, mark))
+                    })
+                    .collect()
+            };
+            let mut font = window.text_style().font();
+            font.weight = FontWeight::MEDIUM;
+            let font_size = px(10.5);
+            let badge_h = px(15.);
+            let pad_x = px(5.);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                for mark in &marks {
-                    let Some(at) = input.range_to_bounds(&(mark.at..mark.at)) else {
-                        continue;
-                    };
+                for (at, mark) in positioned {
                     let width = px(2.);
+                    let bar_left = at.left() - width / 2.;
                     window.paint_quad(fill(
-                        Bounds::new(
-                            point(at.left() - width / 2., at.top()),
-                            size(width, at.size.height),
-                        ),
+                        Bounds::new(point(bar_left, at.top()), size(width, at.size.height)),
                         mark.color,
                     ));
+                    if mark.name.is_empty() {
+                        continue;
+                    }
+                    let run = TextRun {
+                        len: mark.name.len(),
+                        font: font.clone(),
+                        color: badge_text_color(mark.color, cx),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped =
+                        window
+                            .text_system()
+                            .shape_line(mark.name.clone(), font_size, &[run], None);
+                    let badge_w = shaped.width + pad_x * 2.;
+                    let badge_x = (bar_left + width)
+                        .min(bounds.right() - badge_w - px(2.))
+                        .max(bounds.left() + px(2.));
+                    let badge_y = (at.top() - badge_h + px(2.)).max(bounds.top() + px(1.));
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(point(badge_x, badge_y), size(badge_w, badge_h)),
+                            mark.color,
+                        )
+                        .corner_radii(Corners::all(px(3.))),
+                    );
+                    let text_y = badge_y + (badge_h - font_size) / 2. - px(1.);
+                    let _ = shaped.paint(
+                        point(badge_x + pad_x, text_y),
+                        font_size,
+                        gpui_kit::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
             });
         },
